@@ -4,7 +4,10 @@ use crate::application::ports::{Clock, GroupRepository, IdGenerator, UserReposit
 use crate::domain::entities::Group;
 use crate::domain::errors::DomainError;
 use crate::domain::ids::{GroupId, InviteCode, UserId};
-use crate::domain::rules::{validate_group_description, validate_group_name};
+use crate::domain::rules::{
+    ensure_group_member_limit, ensure_user_group_limit, validate_group_description,
+    validate_group_name,
+};
 use crate::domain::views::{GroupDetailView, GroupSummaryView, MemberSummaryView};
 
 const MAX_INVITE_CODE_ATTEMPTS: usize = 10;
@@ -39,6 +42,8 @@ impl GroupService {
     ) -> Result<GroupDetailView, DomainError> {
         let valid_name = validate_group_name(name)?;
         let valid_description = validate_group_description(description)?;
+        let current_groups = self.groups.list_for_user(actor).await?;
+        ensure_user_group_limit(current_groups.len())?;
         let invite_code = self.generate_unique_invite_code().await?;
         let now = self.clock.now();
 
@@ -74,12 +79,18 @@ impl GroupService {
             .await?
             .ok_or(DomainError::NotFound)?;
 
+        if !existing.is_member(actor) {
+            let current_groups = self.groups.list_for_user(actor).await?;
+            ensure_user_group_limit(current_groups.len())?;
+        }
+
         let actor_id = actor.clone();
         let updated = self
             .groups
             .mutate_group(
                 &existing.id,
                 Box::new(move |group| {
+                    ensure_group_member_limit(group, &actor_id)?;
                     group.add_member(actor_id);
                     Ok(())
                 }),

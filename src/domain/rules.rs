@@ -12,6 +12,42 @@ const MAX_URL_LEN: usize = 2048;
 const MAX_GROUP_NAME_LEN: usize = 100;
 const MAX_GROUP_DESCRIPTION_LEN: usize = 500;
 
+/// Small-disk anti-flood bounds to prevent unbounded file growth on compact persistent volumes.
+pub const MAX_PRESENTS_PER_GROUP: usize = 500;
+pub const MAX_GROUPS_PER_USER: usize = 50;
+pub const MAX_MEMBERS_PER_GROUP: usize = 100;
+
+/// Ensures a user does not exceed `MAX_GROUPS_PER_USER` memberships.
+pub fn ensure_user_group_limit(current_group_count: usize) -> Result<(), DomainError> {
+    if current_group_count >= MAX_GROUPS_PER_USER {
+        return Err(DomainError::ValidationError(format!(
+            "you may belong to at most {MAX_GROUPS_PER_USER} groups"
+        )));
+    }
+    Ok(())
+}
+
+/// Ensures adding `candidate` to `group` does not exceed `MAX_MEMBERS_PER_GROUP`.
+/// Idempotent if `candidate` is already a member of `group`.
+pub fn ensure_group_member_limit(group: &Group, candidate: &UserId) -> Result<(), DomainError> {
+    if !group.is_member(candidate) && group.member_ids.len() >= MAX_MEMBERS_PER_GROUP {
+        return Err(DomainError::ValidationError(format!(
+            "group has reached the maximum of {MAX_MEMBERS_PER_GROUP} members"
+        )));
+    }
+    Ok(())
+}
+
+/// Ensures a group does not exceed `MAX_PRESENTS_PER_GROUP` presents.
+pub fn ensure_group_present_limit(current_present_count: usize) -> Result<(), DomainError> {
+    if current_present_count >= MAX_PRESENTS_PER_GROUP {
+        return Err(DomainError::ValidationError(format!(
+            "group has reached the maximum of {MAX_PRESENTS_PER_GROUP} presents"
+        )));
+    }
+    Ok(())
+}
+
 /// Projects a present strictly for its recipient, stripping all claim and purchase state.
 ///
 /// Guarantees non-interference: two `Present` values that differ only in
@@ -543,5 +579,41 @@ mod tests {
             )
             .is_err()
         );
+    }
+
+    #[test]
+    fn small_disk_anti_flood_limits_enforce_caps() {
+        assert!(ensure_user_group_limit(MAX_GROUPS_PER_USER - 1).is_ok());
+        assert!(matches!(
+            ensure_user_group_limit(MAX_GROUPS_PER_USER),
+            Err(DomainError::ValidationError(_))
+        ));
+
+        assert!(ensure_group_present_limit(MAX_PRESENTS_PER_GROUP - 1).is_ok());
+        assert!(matches!(
+            ensure_group_present_limit(MAX_PRESENTS_PER_GROUP),
+            Err(DomainError::ValidationError(_))
+        ));
+
+        let full_members: Vec<UserId> = (0..MAX_MEMBERS_PER_GROUP)
+            .map(|i| UserId::new(format!("usr_{i}")))
+            .collect();
+        let full_group = Group {
+            id: GroupId::new("grp-full"),
+            name: "Full Group".to_owned(),
+            description: String::new(),
+            invite_code: InviteCode::new("GIFT-FULL-0001"),
+            created_by: UserId::new("usr_0"),
+            member_ids: full_members,
+            created_at: Utc::now(),
+        };
+
+        // Existing member re-join remains allowed (idempotent)
+        assert!(ensure_group_member_limit(&full_group, &UserId::new("usr_0")).is_ok());
+        // New candidate beyond cap is rejected
+        assert!(matches!(
+            ensure_group_member_limit(&full_group, &UserId::new("usr_overflow")),
+            Err(DomainError::ValidationError(_))
+        ));
     }
 }

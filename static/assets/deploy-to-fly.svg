@@ -1,0 +1,11 @@
+<svg xmlns="http://www.w3.org/2000/svg" width="188" height="40" viewBox="0 0 188 40" fill="none" role="img" aria-label="Deploy to Fly.io">
+  <title>Deploy to Fly.io</title>
+  <rect x="0.75" y="0.75" width="186.5" height="38.5" rx="19.25" fill="#1E1B18" stroke="#3D3630" stroke-width="1.5"/>
+  <rect x="6" y="6" width="28" height="28" rx="14" fill="#B8421B"/>
+  <!-- Stylized Fly.io-inspired hot-air balloon / launch emblem -->
+  <path d="M20 11.5C16.7 11.5 14.2 14.0 14.2 17.2C14.2 20.1 16.4 22.8 18.2 24.4H21.8C23.6 22.8 25.8 20.1 25.8 17.2C25.8 14.0 23.3 11.5 20 11.5Z" fill="#FAF7F2"/>
+  <path d="M20 11.5C18.5 13.4 18.1 15.8 18.5 24.4M20 11.5C21.5 13.4 21.9 15.8 21.5 24.4" stroke="#B8421B" stroke-width="1.15" stroke-linecap="round"/>
+  <rect x="18.1" y="25.6" width="3.8" height="2.4" rx="0.9" fill="#FAF7F2"/>
+  <text x="44" y="24.5" fill="#FAF7F2" font-family="-apple-system, BlinkMacSystemFont, 'Segoe UI', Roboto, Helvetica, Arial, sans-serif" font-size="13.5" font-weight="600" letter-spacing="0.01em">Deploy to Fly.io</text>
+  <path d="M167 16.5L171 20L167 23.5" stroke="#E5A28A" stroke-width="1.75" stroke-linecap="round" stroke-linejoin="round"/>
+</svg>

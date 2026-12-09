@@ -1,0 +1,28 @@
+# Build artifacts & local runtime data
+/target
+/data
+
+# Proofs, formal verification, docs, and test suites (not needed in runtime image)
+/proofs
+/formal
+/docs
+/tests
+/scripts
+
+# Git & CI metadata
+.git
+.github
+.gitignore
+
+# Secrets & local environment files
+.env
+.env.*
+
+# Python & temporary/media artifacts
+__pycache__
+**/__pycache__
+*.pyc
+*.tmp-*
+*.webm
+*.mp4
+.DS_Store

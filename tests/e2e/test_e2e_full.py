@@ -151,6 +151,11 @@ def run_e2e_suite() -> dict[str, Any]:
                 }""",
                 timeout=10000,
             )
+            page_alice.wait_for_selector("#btn-deploy-fly", state="visible", timeout=10000)
+            deploy_btn_box = page_alice.locator("#btn-deploy-fly").bounding_box()
+            assert deploy_btn_box is not None and deploy_btn_box["height"] >= 44, (
+                f"Expected #btn-deploy-fly height >= 44px (Fitts's Law), got {deploy_btn_box}"
+            )
             assert_no_horizontal_overflow(page_alice, "landing-desktop")
             assert_all_visible_images_loaded(page_alice, "landing-desktop")
             err_alice.assert_clean()
@@ -158,9 +163,144 @@ def run_e2e_suite() -> dict[str, Any]:
             shot_landing = shots_dir / "01_desktop_landing.png"
             take_clean_screenshot(page_alice, shot_landing, full_page=True)
             results["screenshots"].append(str(shot_landing))
+
+            # Verify Deploy to Fly.io interactive modal on Desktop (1440x900)
+            with page_alice.expect_response(
+                lambda r: r.url.endswith("/api/deploy/fly-info") and r.status == 200,
+                timeout=10000,
+            ) as fly_info_resp_info:
+                page_alice.click("#btn-deploy-fly")
+            fly_info_raw = fly_info_resp_info.value.text()
+            for secret_val in (rust_server.client_id, rust_server.client_secret):
+                assert secret_val not in fly_info_raw, (
+                    f"SECURITY VIOLATION! Test secret leaked in /api/deploy/fly-info: {secret_val!r}"
+                )
+
+            page_alice.wait_for_selector("#modal-deploy-fly[open]", state="visible", timeout=10000)
+            gh_href = page_alice.locator("#btn-fly-github-deploy").get_attribute("href") or ""
+            assert gh_href.endswith("/actions/workflows/fly-deploy.yml"), (
+                f"Expected #btn-fly-github-deploy href to end with /actions/workflows/fly-deploy.yml, got {gh_href!r}"
+            )
+
+            page_alice.fill("#input-fly-app-name", "family-gifts-2026")
+            page_alice.select_option("#select-fly-region", "mad")
+            assert (
+                page_alice.locator("#fly-redirect-uri-preview").inner_text().strip()
+                == "https://family-gifts-2026.fly.dev/auth/google/callback"
+            ), (
+                f"Unexpected redirect URI preview: "
+                f"{page_alice.locator('#fly-redirect-uri-preview').inner_text()!r}"
+            )
+            assert (
+                page_alice.locator("#fly-cli-preview").inner_text().strip()
+                == "./scripts/deploy_fly.sh --app family-gifts-2026 --region mad"
+            ), (
+                f"Unexpected CLI preview: {page_alice.locator('#fly-cli-preview').inner_text()!r}"
+            )
+
+            secrets_text = page_alice.locator("#fly-secrets-list").inner_text()
+            for expected_secret_name in ("FLY_API_TOKEN", "GOOGLE_CLIENT_ID", "GOOGLE_CLIENT_SECRET"):
+                assert expected_secret_name in secrets_text, (
+                    f"Expected {expected_secret_name} in #fly-secrets-list, got: {secrets_text!r}"
+                )
+            modal_full_text = page_alice.locator("#modal-deploy-fly").inner_text()
+            for secret_val in (rust_server.client_id, rust_server.client_secret):
+                assert secret_val not in modal_full_text, (
+                    f"SECURITY VIOLATION! Test secret value leaked in Fly.io modal DOM: {secret_val!r}"
+                )
+
+            assert_no_horizontal_overflow(page_alice, "desktop-deploy-fly-modal")
+            page_alice.evaluate(
+                """() => {
+                    const body = document.querySelector('#modal-deploy-fly .modal__body');
+                    if (body) body.scrollTop = 0;
+                }"""
+            )
+            pinned_top = page_alice.evaluate(
+                """() => {
+                    const header = document.querySelector('#modal-deploy-fly .modal__header');
+                    const footer = document.querySelector('#modal-deploy-fly .modal__footer');
+                    const vh = window.innerHeight;
+                    const hr = header ? header.getBoundingClientRect() : null;
+                    const fr = footer ? footer.getBoundingClientRect() : null;
+                    return {
+                        ok: !!(hr && fr && hr.top >= 0 && hr.bottom <= vh && fr.top >= 0 && fr.bottom <= vh),
+                        headerRect: hr ? { top: hr.top, bottom: hr.bottom } : null,
+                        footerRect: fr ? { top: fr.top, bottom: fr.bottom } : null,
+                        vh,
+                    };
+                }"""
+            )
+            assert pinned_top["ok"], f"Expected pinned modal header and footer in desktop viewport: {pinned_top}"
+            shot_fly_desktop = shots_dir / "12_desktop_deploy_fly_modal.png"
+            take_clean_screenshot(page_alice, shot_fly_desktop, full_page=False)
+            results["screenshots"].append(str(shot_fly_desktop))
+
+            # Scroll modal body to bottom to capture complete Required Secrets + storage note + pinned footer
+            page_alice.evaluate(
+                """() => {
+                    const body = document.querySelector('#modal-deploy-fly .modal__body');
+                    if (body) body.scrollTop = body.scrollHeight;
+                }"""
+            )
+            page_alice.wait_for_timeout(150)
+            scrolled_bottom = page_alice.evaluate(
+                """() => {
+                    const body = document.querySelector('#modal-deploy-fly .modal__body');
+                    const header = document.querySelector('#modal-deploy-fly .modal__header');
+                    const footer = document.querySelector('#modal-deploy-fly .modal__footer');
+                    const note = document.getElementById('fly-storage-note');
+                    const vh = window.innerHeight;
+                    const hr = header ? header.getBoundingClientRect() : null;
+                    const fr = footer ? footer.getBoundingClientRect() : null;
+                    const nr = note ? note.getBoundingClientRect() : null;
+                    return {
+                        ok: !!(body && hr && fr && nr && hr.top >= 0 && fr.bottom <= vh && nr.top >= hr.bottom - 1 && nr.bottom <= fr.top + 1),
+                        scrollTop: body ? body.scrollTop : null,
+                        scrollHeight: body ? body.scrollHeight : null,
+                        headerRect: hr ? { top: hr.top, bottom: hr.bottom } : null,
+                        footerRect: fr ? { top: fr.top, bottom: fr.bottom } : null,
+                        noteRect: nr ? { top: nr.top, bottom: nr.bottom } : null,
+                    };
+                }"""
+            )
+            assert scrolled_bottom["ok"], (
+                f"Expected #fly-storage-note and pinned header/footer visible when scrolled to bottom: {scrolled_bottom}"
+            )
+            shot_fly_desktop_secrets = shots_dir / "12b_desktop_deploy_fly_modal_secrets.png"
+            take_clean_screenshot(page_alice, shot_fly_desktop_secrets, full_page=False)
+            results["screenshots"].append(str(shot_fly_desktop_secrets))
+
+            # Scroll back to top before continuing slug validation checks
+            page_alice.evaluate(
+                """() => {
+                    const body = document.querySelector('#modal-deploy-fly .modal__body');
+                    if (body) body.scrollTop = 0;
+                }"""
+            )
+
+            # Validate invalid Fly app slug handling
+            page_alice.fill("#input-fly-app-name", "Bad_Name!")
+            page_alice.wait_for_selector("#fly-app-name-error", state="visible", timeout=5000)
+            assert page_alice.locator("#btn-copy-fly-redirect").is_disabled(), (
+                "Expected #btn-copy-fly-redirect to be disabled on invalid slug"
+            )
+            assert page_alice.locator("#btn-copy-fly-cli").is_disabled(), (
+                "Expected #btn-copy-fly-cli to be disabled on invalid slug"
+            )
+
+            # Restore valid slug and close modal
+            page_alice.fill("#input-fly-app-name", "family-gifts-2026")
+            page_alice.wait_for_selector("#fly-app-name-error", state="hidden", timeout=5000)
+            assert not page_alice.locator("#btn-copy-fly-redirect").is_disabled()
+            assert not page_alice.locator("#btn-copy-fly-cli").is_disabled()
+            page_alice.click("#btn-close-deploy-fly")
+            page_alice.wait_for_selector("#modal-deploy-fly[open]", state="hidden", timeout=5000)
+            assert page_alice.locator("#modal-deploy-fly").get_attribute("open") is None
+
             record_pass(
-                "1. Unauthenticated Landing Page",
-                "Hero illustration naturalWidth>0, Google Sign-In visible, 0 errors, 0 overflow",
+                "1. Unauthenticated Landing Page + Deploy to Fly.io Modal (Desktop)",
+                f"Hero illustration naturalWidth>0, #btn-deploy-fly height={deploy_btn_box['height']:.1f}px>=44px, Fly modal previews/secrets/slug-validation verified, 0 errors, 0 overflow",
             )
 
             # ------------------------------------------------------------------
@@ -629,11 +769,87 @@ def run_e2e_suite() -> dict[str, Any]:
             err_mobile_anon = PageErrorTracker(page_mobile_anon, "mobile-anon")
             page_mobile_anon.goto(rust_server.base_url, wait_until="networkidle")
             page_mobile_anon.wait_for_selector("#btn-google-signin", state="visible", timeout=10000)
+            page_mobile_anon.wait_for_selector("#btn-deploy-fly", state="visible", timeout=10000)
+            mobile_deploy_box = page_mobile_anon.locator("#btn-deploy-fly").bounding_box()
+            assert mobile_deploy_box is not None and mobile_deploy_box["height"] >= 44, (
+                f"Expected mobile #btn-deploy-fly height >= 44px, got {mobile_deploy_box}"
+            )
             assert_no_horizontal_overflow(page_mobile_anon, "mobile-landing")
             assert_all_visible_images_loaded(page_mobile_anon, "mobile-landing")
             shot_m_land = shots_dir / "08_mobile_landing.png"
             take_clean_screenshot(page_mobile_anon, shot_m_land, full_page=True)
             results["screenshots"].append(str(shot_m_land))
+
+            # Open Deploy to Fly.io modal on mobile (390x844), assert zero overflow & clean control fit
+            with page_mobile_anon.expect_response(
+                lambda r: r.url.endswith("/api/deploy/fly-info") and r.status == 200,
+                timeout=10000,
+            ):
+                page_mobile_anon.click("#btn-deploy-fly")
+            page_mobile_anon.wait_for_selector("#modal-deploy-fly[open]", state="visible", timeout=10000)
+            assert_no_horizontal_overflow(page_mobile_anon, "mobile-deploy-fly-modal")
+            modal_fit = page_mobile_anon.evaluate(
+                """() => {
+                    const modal = document.getElementById('modal-deploy-fly');
+                    if (!modal) return { ok: false, reason: 'missing modal' };
+                    const vw = document.documentElement.clientWidth;
+                    const vh = window.innerHeight;
+                    const rect = modal.getBoundingClientRect();
+                    const header = modal.querySelector('.modal__header');
+                    const footer = modal.querySelector('.modal__footer');
+                    const hr = header ? header.getBoundingClientRect() : null;
+                    const fr = footer ? footer.getBoundingClientRect() : null;
+                    const controls = [
+                        '#btn-fly-github-deploy',
+                        '#input-fly-app-name',
+                        '#select-fly-region',
+                        '#btn-copy-fly-redirect',
+                        '#btn-copy-fly-cli',
+                        '#btn-close-deploy-fly',
+                    ];
+                    const overflowing = [];
+                    for (const sel of controls) {
+                        const el = document.querySelector(sel);
+                        if (!el) {
+                            overflowing.push({ sel, reason: 'missing' });
+                            continue;
+                        }
+                        const r = el.getBoundingClientRect();
+                        if (r.left < -1 || r.right > vw + 1) {
+                            overflowing.push({ sel, left: r.left, right: r.right, vw });
+                        }
+                    }
+                    const codeBoxes = Array.from(modal.querySelectorAll('.fly-code-box')).map((cb) => ({
+                        id: cb.id,
+                        scrollWidth: cb.scrollWidth,
+                        clientWidth: cb.clientWidth,
+                        overflows: cb.scrollWidth > cb.clientWidth + 1,
+                    }));
+                    const codeBoxesOk = codeBoxes.length >= 2 && codeBoxes.every((c) => !c.overflows);
+                    const pinnedOk = !!(hr && fr && hr.top >= 0 && fr.bottom <= vh + 1);
+                    return {
+                        ok: rect.left >= -1 && rect.right <= vw + 1 && modal.scrollWidth <= modal.clientWidth + 1 && overflowing.length === 0 && codeBoxesOk && pinnedOk,
+                        modalRect: { left: rect.left, right: rect.right, width: rect.width },
+                        modalScrollWidth: modal.scrollWidth,
+                        modalClientWidth: modal.clientWidth,
+                        vw,
+                        vh,
+                        pinnedOk,
+                        headerRect: hr ? { top: hr.top, bottom: hr.bottom } : null,
+                        footerRect: fr ? { top: fr.top, bottom: fr.bottom } : null,
+                        codeBoxes,
+                        overflowing,
+                    };
+                }"""
+            )
+            assert modal_fit["ok"], f"Mobile Fly.io modal controls/code-boxes overflow or unpinned: {modal_fit}"
+            shot_m_fly = shots_dir / "13_mobile_deploy_fly_modal.png"
+            take_clean_screenshot(page_mobile_anon, shot_m_fly, full_page=False)
+            results["screenshots"].append(str(shot_m_fly))
+
+            page_mobile_anon.click("#btn-close-deploy-fly")
+            page_mobile_anon.wait_for_selector("#modal-deploy-fly[open]", state="hidden", timeout=5000)
+            assert page_mobile_anon.locator("#modal-deploy-fly").get_attribute("open") is None
 
             # Sign in as Bob on Mobile (390x844) and inspect all 3 tabs
             sign_in_via_google_oauth(page_mobile_anon, rust_server.base_url, "bob", "Bob Chen")
@@ -665,8 +881,8 @@ def run_e2e_suite() -> dict[str, Any]:
                 tracker.assert_clean()
 
             record_pass(
-                "10. Responsive (1440x900 & 390x844) + Keyboard A11y + Zero Errors",
-                "Zero horizontal overflow, zero broken images, zero console/page errors, Arrow/Home tab navigation verified",
+                "10. Responsive (1440x900 & 390x844) + Mobile Fly.io Modal + Keyboard A11y + Zero Errors",
+                f"Zero horizontal overflow, mobile #btn-deploy-fly height={mobile_deploy_box['height']:.1f}px>=44px, mobile Fly modal fits cleanly, zero broken images, zero console/page errors",
             )
 
             browser.close()

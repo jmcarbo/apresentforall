@@ -20,7 +20,7 @@ use url::Url;
 
 use apresentforall::adapters::outbound::oauth::google::GoogleOAuthConfig;
 use apresentforall::build_app;
-use apresentforall::config::AppConfig;
+use apresentforall::config::{AppConfig, DEFAULT_DEPLOY_REPO_URL};
 
 #[derive(Clone)]
 struct MockIdpState {
@@ -292,6 +292,10 @@ async fn full_end_to_end_http_api_privacy_oauth_pkce_and_coordination() {
         data_dir: temp_data.path().to_path_buf(),
         static_dir: temp_static.path().to_path_buf(),
         allow_private_scrape_urls: true,
+        fly_app_name: None,
+        fly_region: None,
+        cookie_secure: false,
+        deploy_repo_url: DEFAULT_DEPLOY_REPO_URL.to_owned(),
         google_oauth: GoogleOAuthConfig {
             auth_url: format!("{idp_base}/authorize"),
             token_url: format!("{idp_base}/token"),
@@ -813,4 +817,129 @@ async fn full_end_to_end_http_api_privacy_oauth_pkce_and_coordination() {
     let (status, _, _) =
         send_json(&app, Method::GET, "/api/me", Some(&alice_sess), None).await;
     assert_eq!(status, StatusCode::UNAUTHORIZED);
+}
+
+#[tokio::test]
+async fn fly_deploy_info_returns_public_metadata_and_never_leaks_secrets() {
+    let temp_data = TempDir::new().unwrap();
+    let temp_static = TempDir::new().unwrap();
+    std::fs::write(
+        temp_static.path().join("index.html"),
+        "<!doctype html><html><body>APFA SPA</body></html>",
+    )
+    .unwrap();
+
+    let secret_client_id = "sensitive-google-client-id-12345";
+    let secret_client_secret = "sensitive-google-client-secret-67890";
+
+    // Case 1: Local defaults with OAuth configured
+    let local_config = AppConfig {
+        host: "127.0.0.1".to_owned(),
+        port: 3000,
+        data_dir: temp_data.path().to_path_buf(),
+        static_dir: temp_static.path().to_path_buf(),
+        allow_private_scrape_urls: false,
+        fly_app_name: None,
+        fly_region: None,
+        cookie_secure: false,
+        deploy_repo_url: DEFAULT_DEPLOY_REPO_URL.to_owned(),
+        google_oauth: GoogleOAuthConfig {
+            auth_url: "https://accounts.google.com/o/oauth2/v2/auth".to_owned(),
+            token_url: "https://oauth2.googleapis.com/token".to_owned(),
+            userinfo_url: "https://openidconnect.googleapis.com/v1/userinfo".to_owned(),
+            client_id: secret_client_id.to_owned(),
+            client_secret: secret_client_secret.to_owned(),
+            redirect_uri: "http://127.0.0.1:3000/auth/google/callback".to_owned(),
+        },
+    };
+
+    let local_app = build_app(&local_config).unwrap();
+    let (status, headers, raw_body) =
+        send_json(&local_app, Method::GET, "/api/deploy/fly-info", None, None).await;
+    assert_eq!(status, StatusCode::OK);
+    assert_eq!(headers.get("cache-control").unwrap(), "no-store");
+    assert!(headers.get("strict-transport-security").is_none());
+
+    // Secret non-leakage invariant
+    assert!(
+        !raw_body.contains(secret_client_id),
+        "LEAK! fly-info response contained client_id: {raw_body}"
+    );
+    assert!(
+        !raw_body.contains(secret_client_secret),
+        "LEAK! fly-info response contained client_secret: {raw_body}"
+    );
+    assert!(!raw_body.contains("12345"));
+    assert!(!raw_body.contains("67890"));
+
+    let payload: Value = serde_json::from_str(&raw_body).unwrap();
+    assert_eq!(payload["repo_url"], DEFAULT_DEPLOY_REPO_URL);
+    assert_eq!(
+        payload["workflow_url"],
+        format!("{DEFAULT_DEPLOY_REPO_URL}/actions/workflows/fly-deploy.yml")
+    );
+    assert_eq!(payload["default_app_name"], "apresentforall");
+    assert_eq!(payload["default_region"], "iad");
+    assert_eq!(payload["volume_name"], "apfa_data");
+    assert_eq!(payload["volume_mount"], "/data");
+    assert_eq!(payload["health_path"], "/api/health");
+    assert_eq!(payload["running_on_fly"], false);
+    assert!(payload["fly_app_name"].is_null());
+    assert_eq!(payload["oauth_configured"], true);
+
+    let secrets = payload["required_secrets"].as_array().unwrap();
+    assert_eq!(secrets.len(), 3);
+    let secret_names: Vec<&str> = secrets
+        .iter()
+        .map(|s| s["name"].as_str().unwrap())
+        .collect();
+    assert_eq!(
+        secret_names,
+        vec!["FLY_API_TOKEN", "GOOGLE_CLIENT_ID", "GOOGLE_CLIENT_SECRET"]
+    );
+    for secret in secrets {
+        assert!(!secret["scope"].as_str().unwrap().trim().is_empty());
+        assert!(!secret["description"].as_str().unwrap().trim().is_empty());
+    }
+
+    // Case 2: Running on Fly.io with custom repo URL, region, and OAuth not yet configured
+    let fly_config = AppConfig {
+        host: "0.0.0.0".to_owned(),
+        port: 8080,
+        data_dir: temp_data.path().to_path_buf(),
+        static_dir: temp_static.path().to_path_buf(),
+        allow_private_scrape_urls: false,
+        fly_app_name: Some("family-gifts-prod".to_owned()),
+        fly_region: Some("ams".to_owned()),
+        cookie_secure: true,
+        deploy_repo_url: "https://github.com/acme/family-gifts/".to_owned(),
+        google_oauth: GoogleOAuthConfig {
+            auth_url: "https://accounts.google.com/o/oauth2/v2/auth".to_owned(),
+            token_url: "https://oauth2.googleapis.com/token".to_owned(),
+            userinfo_url: "https://openidconnect.googleapis.com/v1/userinfo".to_owned(),
+            client_id: String::new(),
+            client_secret: String::new(),
+            redirect_uri: "https://family-gifts-prod.fly.dev/auth/google/callback".to_owned(),
+        },
+    };
+
+    let fly_app = build_app(&fly_config).unwrap();
+    let (status, fly_headers, fly_body) =
+        send_json(&fly_app, Method::GET, "/api/deploy/fly-info", None, None).await;
+    assert_eq!(status, StatusCode::OK);
+    assert_eq!(
+        fly_headers.get("strict-transport-security").unwrap(),
+        "max-age=31536000; includeSubDomains"
+    );
+    let fly_payload: Value = serde_json::from_str(&fly_body).unwrap();
+    assert_eq!(fly_payload["repo_url"], "https://github.com/acme/family-gifts");
+    assert_eq!(
+        fly_payload["workflow_url"],
+        "https://github.com/acme/family-gifts/actions/workflows/fly-deploy.yml"
+    );
+    assert_eq!(fly_payload["default_app_name"], "family-gifts-prod");
+    assert_eq!(fly_payload["default_region"], "ams");
+    assert_eq!(fly_payload["running_on_fly"], true);
+    assert_eq!(fly_payload["fly_app_name"], "family-gifts-prod");
+    assert_eq!(fly_payload["oauth_configured"], false);
 }

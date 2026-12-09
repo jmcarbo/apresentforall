@@ -1,9 +1,9 @@
 {
   "checks": [
     {
-      "name": "1. Unauthenticated Landing Page",
+      "name": "1. Unauthenticated Landing Page + Deploy to Fly.io Modal (Desktop)",
       "status": "PASS",
-      "detail": "Hero illustration naturalWidth>0, Google Sign-In visible, 0 errors, 0 overflow"
+      "detail": "Hero illustration naturalWidth>0, #btn-deploy-fly height=44.0px>=44px, Fly modal previews/secrets/slug-validation verified, 0 errors, 0 overflow"
     },
     {
       "name": "2. Alice Google OAuth2 + PKCE Sign-In",
@@ -13,7 +13,7 @@
     {
       "name": "3. Group Creation",
       "status": "PASS",
-      "detail": "Created 'Winter Holiday Circle' with description rendered in group bar (id=grp_14453661c548462eb3df87932c7f4216, invite=GIFT-5AHQ-UZ3B)"
+      "detail": "Created 'Winter Holiday Circle' with description rendered in group bar (id=grp_37f6a03d08484fdda99f80afee094a53, invite=GIFT-BB9U-2N62)"
     },
     {
       "name": "4. URL Auto-Extraction + Edit + Delete + Surprise Shield",
@@ -43,16 +43,18 @@
     {
       "name": "9. Plain-File Persistence & Full Server Restart",
       "status": "PASS",
-      "detail": "Verified human-readable JSON in users/groups/presents/sessions; restarted Rust PID 36175->36631; sessions, group description, claims, purchases & blindness intact"
+      "detail": "Verified human-readable JSON in users/groups/presents/sessions; restarted Rust PID 77465->77873; sessions, group description, claims, purchases & blindness intact"
     },
     {
-      "name": "10. Responsive (1440x900 & 390x844) + Keyboard A11y + Zero Errors",
+      "name": "10. Responsive (1440x900 & 390x844) + Mobile Fly.io Modal + Keyboard A11y + Zero Errors",
       "status": "PASS",
-      "detail": "Zero horizontal overflow, zero broken images, zero console/page errors, Arrow/Home tab navigation verified"
+      "detail": "Zero horizontal overflow, mobile #btn-deploy-fly height=44.0px>=44px, mobile Fly modal fits cleanly, zero broken images, zero console/page errors"
     }
   ],
   "screenshots": [
     "/home/antigravity/jmcarbo/apresentforall/proofs/screenshots/01_desktop_landing.png",
+    "/home/antigravity/jmcarbo/apresentforall/proofs/screenshots/12_desktop_deploy_fly_modal.png",
+    "/home/antigravity/jmcarbo/apresentforall/proofs/screenshots/12b_desktop_deploy_fly_modal_secrets.png",
     "/home/antigravity/jmcarbo/apresentforall/proofs/screenshots/02_desktop_google_oauth_chooser.png",
     "/home/antigravity/jmcarbo/apresentforall/proofs/screenshots/03_desktop_create_group_modal.png",
     "/home/antigravity/jmcarbo/apresentforall/proofs/screenshots/04_desktop_alice_my_wishlist.png",
@@ -60,28 +62,29 @@
     "/home/antigravity/jmcarbo/apresentforall/proofs/screenshots/06_desktop_bob_my_buying.png",
     "/home/antigravity/jmcarbo/apresentforall/proofs/screenshots/07_desktop_carol_group_wishlists.png",
     "/home/antigravity/jmcarbo/apresentforall/proofs/screenshots/08_mobile_landing.png",
+    "/home/antigravity/jmcarbo/apresentforall/proofs/screenshots/13_mobile_deploy_fly_modal.png",
     "/home/antigravity/jmcarbo/apresentforall/proofs/screenshots/09_mobile_my_wishlist.png",
     "/home/antigravity/jmcarbo/apresentforall/proofs/screenshots/10_mobile_group_wishlists.png",
     "/home/antigravity/jmcarbo/apresentforall/proofs/screenshots/11_mobile_my_buying.png"
   ],
   "data_files": {
     "users": [
-      "usr_0d894b77a603494ca76eebd26fd7d5a0.json",
-      "usr_3101f56cfaa14f3c9207404d1a126020.json",
-      "usr_a8f92e979206484b9b5f7a3afaeea9a4.json"
+      "usr_265bdd6995c44795bf8b2e0f2db5bd7c.json",
+      "usr_4b041fe91ed94b9987dfc76ee1734c29.json",
+      "usr_62ba3aeb802144b7871a45d6ee1a939e.json"
     ],
     "groups": [
-      "grp_14453661c548462eb3df87932c7f4216.json"
+      "grp_37f6a03d08484fdda99f80afee094a53.json"
     ],
     "presents": [
-      "prs_030dbdce84f14732a47c79deee6e066b.json",
-      "prs_9f1f38ffbeb0423092364647e1a81b1e.json",
-      "prs_e2c563eb10e1498e97ef60e8ba7d2796.json"
+      "prs_77ef0674609e48068a96032ae7283748.json",
+      "prs_7b83f14a441a4f3cab34fde3c7345a80.json",
+      "prs_e35d04677654491cb26689ec94865980.json"
     ],
     "sessions": [
-      "8lV-Xl9kXeu1Hfpj1xuLa5IzgR4ned-22UAoiXMYKoc.json",
-      "XTe2yImifWsCC0ze3wyTyvfpaITzF4UmdU3Adsiqzf4.json",
-      "bdqlvgdBwEISdYN5uv1fOGzM61B-oVTSzfWwXURIJ4w.json"
+      "NrlvzgPTMWs87H5nam3lBVGTR5StQOOyX28-yuqvi0U.json",
+      "XOIWj7KSadDrVYFE9ok5hdeuI5xJAJzz6Tesp6a5Cmg.json",
+      "YcIjfn1b4WfGriOX09cc2CvyakEdxTWElFer_1PleRY.json"
     ]
   }
 }

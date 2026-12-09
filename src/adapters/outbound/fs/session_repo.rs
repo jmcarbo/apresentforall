@@ -1,6 +1,8 @@
+use std::fs;
 use std::path::PathBuf;
 
 use async_trait::async_trait;
+use chrono::{DateTime, Utc};
 use tokio::sync::RwLock;
 
 use crate::adapters::outbound::fs::storage::{
@@ -63,5 +65,68 @@ impl SessionRepository for FileSessionRepository {
         tokio::task::spawn_blocking(move || delete_file(&path))
             .await
             .map_err(|e| DomainError::StorageError(format!("task join error: {e}")))?
+    }
+
+    async fn prune_expired(&self, now: DateTime<Utc>) -> Result<usize, DomainError> {
+        let _guard = self.lock.write().await;
+        let dir = self.dir.clone();
+        tokio::task::spawn_blocking(move || -> Result<usize, DomainError> {
+            if !dir.exists() {
+                return Ok(0);
+            }
+
+            let entries = fs::read_dir(&dir).map_err(|e| {
+                DomainError::StorageError(format!(
+                    "failed to list sessions directory {}: {e}",
+                    dir.display()
+                ))
+            })?;
+
+            let mut deleted = 0usize;
+            for entry in entries {
+                let entry = match entry {
+                    Ok(e) => e,
+                    Err(err) => {
+                        tracing::warn!(
+                            dir = %dir.display(),
+                            error = %err,
+                            "failed to read session directory entry during prune"
+                        );
+                        continue;
+                    }
+                };
+                let path = entry.path();
+                if !path.is_file() {
+                    continue;
+                }
+                let Some(file_name) = path.file_name().and_then(|s| s.to_str()) else {
+                    continue;
+                };
+                if file_name.starts_with('.') || !file_name.ends_with(".json") {
+                    continue;
+                }
+
+                match read_json::<Session>(&path) {
+                    Ok(Some(session)) => {
+                        if session.is_expired(now) {
+                            delete_file(&path)?;
+                            deleted += 1;
+                        }
+                    }
+                    Ok(None) => {}
+                    Err(err) => {
+                        tracing::warn!(
+                            path = %path.display(),
+                            error = %err,
+                            "skipping unreadable session file during prune"
+                        );
+                    }
+                }
+            }
+
+            Ok(deleted)
+        })
+        .await
+        .map_err(|e| DomainError::StorageError(format!("task join error: {e}")))?
     }
 }

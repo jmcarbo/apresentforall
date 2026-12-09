@@ -1,6 +1,7 @@
 use std::fs::{self, File, OpenOptions};
 use std::io::Write;
 use std::path::{Path, PathBuf};
+use std::time::{Duration, SystemTime};
 
 use serde::Serialize;
 use serde::de::DeserializeOwned;
@@ -190,4 +191,75 @@ pub fn entity_file_path(dir: &Path, id: &str) -> Result<PathBuf, DomainError> {
         ));
     }
     Ok(dir.join(format!("{id}.json")))
+}
+
+const DATA_COLLECTIONS: [&str; 4] = ["users", "groups", "presents", "sessions"];
+
+/// Scans `{users,groups,presents,sessions}` under `data_dir` and removes any orphaned `.tmp-*`
+/// crash-recovery file whose modification timestamp is older than `max_age`.
+/// Fresh in-flight temp files and normal `.json` entity files are left untouched.
+pub fn cleanup_stale_temp_files(data_dir: &Path, max_age: Duration) -> Result<usize, DomainError> {
+    let now = SystemTime::now();
+    let mut removed = 0usize;
+
+    for sub in DATA_COLLECTIONS {
+        let dir = data_dir.join(sub);
+        if !dir.exists() {
+            continue;
+        }
+
+        let entries = fs::read_dir(&dir).map_err(|e| {
+            DomainError::StorageError(format!(
+                "failed to list directory {} for temp cleanup: {e}",
+                dir.display()
+            ))
+        })?;
+
+        for entry in entries {
+            let entry = match entry {
+                Ok(e) => e,
+                Err(err) => {
+                    tracing::warn!(
+                        dir = %dir.display(),
+                        error = %err,
+                        "failed to read directory entry during stale temp cleanup"
+                    );
+                    continue;
+                }
+            };
+
+            let path = entry.path();
+            if !path.is_file() {
+                continue;
+            }
+            let Some(file_name) = path.file_name().and_then(|s| s.to_str()) else {
+                continue;
+            };
+            if !file_name.starts_with(".tmp-") {
+                continue;
+            }
+
+            let modified = match entry.metadata().and_then(|m| m.modified()) {
+                Ok(m) => m,
+                Err(err) if err.kind() == std::io::ErrorKind::NotFound => continue,
+                Err(err) => {
+                    tracing::warn!(
+                        path = %path.display(),
+                        error = %err,
+                        "failed to read mtime for temp file during cleanup"
+                    );
+                    continue;
+                }
+            };
+
+            if let Ok(age) = now.duration_since(modified)
+                && age >= max_age
+            {
+                delete_file(&path)?;
+                removed += 1;
+            }
+        }
+    }
+
+    Ok(removed)
 }

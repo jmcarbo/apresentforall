@@ -146,8 +146,19 @@
     </main>
 
     <footer class="auth-footer">
-      <div class="container">
-        <span>A Present For All — Designed for birthdays, holidays, and everyday celebrations.</span>
+      <div class="container auth-footer__inner">
+        <p class="auth-footer__text">Self-host for your family or team · Plain-file storage on a persistent volume</p>
+        <button type="button" id="btn-deploy-fly" class="btn btn--secondary btn--fly">
+          <svg class="btn--fly__icon" width="18" height="18" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.9" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
+            <path d="M12 2C7.8 2 5 5.2 5 9.2c0 3.2 2.4 5.9 4.5 7.8h5c2.1-1.9 4.5-4.6 4.5-7.8C19 5.2 16.2 2 12 2z"/>
+            <path d="M12 2c-1.8 2.4-2.5 5-2.5 7.2 0 2.5.8 5.2 2.5 7.8"/>
+            <path d="M12 2c1.8 2.4 2.5 5 2.5 7.2 0 2.5-.8 5.2-2.5 7.8"/>
+            <line x1="10" y1="17" x2="10.5" y2="19"/>
+            <line x1="14" y1="17" x2="13.5" y2="19"/>
+            <rect x="9.5" y="19" width="5" height="3" rx="1"/>
+          </svg>
+          <span>Deploy to Fly.io</span>
+        </button>
       </div>
     </footer>
   </div>
@@ -621,6 +632,126 @@
     <div class="modal__footer">
       <button type="button" class="btn btn--secondary" data-close-modal="modal-confirm-delete">Keep wish</button>
       <button type="button" id="btn-confirm-delete" class="btn btn--danger">Remove wish</button>
+    </div>
+  </dialog>
+
+  <!-- Deploy to Fly.io Self-Hosting Guide Modal -->
+  <dialog id="modal-deploy-fly" class="modal modal--wide" aria-labelledby="modal-deploy-fly-title" aria-describedby="modal-deploy-fly-subtitle">
+    <div class="modal__header modal__header--top">
+      <div class="modal__title-group">
+        <h2 id="modal-deploy-fly-title">Deploy to Fly.io</h2>
+        <p id="modal-deploy-fly-subtitle" class="modal__subtitle">
+          Launch your own private instance on a single Fly Machine with a persistent /data volume.
+        </p>
+      </div>
+      <button type="button" id="btn-close-deploy-fly" class="btn btn--ghost modal__close" data-close-modal="modal-deploy-fly" aria-label="Close dialog">✕</button>
+    </div>
+
+    <div class="modal__body fly-modal__body">
+      <!-- Option 1: One-Click GitHub Actions Deploy -->
+      <section class="fly-section" aria-labelledby="fly-option-1-title">
+        <p class="fly-section__eyebrow">Option 1 · Recommended</p>
+        <h3 id="fly-option-1-title" class="fly-section__title">One-Click GitHub Actions Deploy</h3>
+        <p class="fly-section__desc">
+          Fork this repository, add the three repository secrets below in GitHub Settings → Secrets and variables → Actions, then click Run workflow.
+        </p>
+        <div class="fly-section__action">
+          <a
+            id="btn-fly-github-deploy"
+            class="btn btn--primary btn--full"
+            href="https://github.com/jmcarbo/apresentforall/actions/workflows/fly-deploy.yml"
+            target="_blank"
+            rel="noopener noreferrer"
+          >
+            <span>Open Deploy to Fly.io Workflow</span>
+            <span aria-hidden="true">↗</span>
+            <span class="sr-only"> (opens in a new tab)</span>
+          </a>
+        </div>
+      </section>
+
+      <!-- Option 2: Configure Your Instance (Live Generator) -->
+      <section class="fly-section" aria-labelledby="fly-option-2-title">
+        <p class="fly-section__eyebrow">Option 2 · Local CLI &amp; OAuth Setup</p>
+        <h3 id="fly-option-2-title" class="fly-section__title">Configure Your Instance</h3>
+
+        <div class="fly-config-grid">
+          <div class="field">
+            <label for="input-fly-app-name" class="field__label">Fly.io App Name</label>
+            <input
+              id="input-fly-app-name"
+              name="fly_app_name"
+              type="text"
+              class="input"
+              value="apresentforall"
+              placeholder="apresentforall"
+              autocomplete="off"
+              autocapitalize="off"
+              spellcheck="false"
+              maxlength="63"
+              aria-describedby="fly-app-name-error"
+            >
+            <p id="fly-app-name-error" class="field__error" role="alert" aria-live="polite" hidden></p>
+          </div>
+
+          <div class="field">
+            <label for="select-fly-region" class="field__label">Primary Region</label>
+            <select id="select-fly-region" name="fly_region" class="select">
+              <option value="iad" selected>iad — Ashburn (US-East)</option>
+              <option value="ord">ord — Chicago</option>
+              <option value="sjc">sjc — San Jose</option>
+              <option value="mad">mad — Madrid</option>
+              <option value="lhr">lhr — London</option>
+              <option value="fra">fra — Frankfurt</option>
+              <option value="ams">ams — Amsterdam</option>
+              <option value="nrt">nrt — Tokyo</option>
+              <option value="syd">syd — Sydney</option>
+            </select>
+          </div>
+        </div>
+
+        <div class="fly-generated-group">
+          <div class="field">
+            <span class="field__label">Google OAuth2 Redirect URI</span>
+            <div class="fly-copy-row">
+              <code id="fly-redirect-uri-preview" class="fly-code-box">https://apresentforall.fly.dev/auth/google/callback</code>
+              <button type="button" id="btn-copy-fly-redirect" class="btn btn--secondary fly-copy-btn" aria-label="Copy Google OAuth2 Redirect URI">Copy</button>
+            </div>
+            <span class="field__hint">Add this Authorized redirect URI in your Google Cloud OAuth 2.0 Web Client.</span>
+          </div>
+
+          <div class="field">
+            <span class="field__label">CLI Deploy Command</span>
+            <div class="fly-copy-row">
+              <code id="fly-cli-preview" class="fly-code-box">./scripts/deploy_fly.sh --app apresentforall --region iad</code>
+              <button type="button" id="btn-copy-fly-cli" class="btn btn--secondary fly-copy-btn" aria-label="Copy CLI Deploy Command">Copy</button>
+            </div>
+          </div>
+        </div>
+      </section>
+
+      <!-- Required Secrets & Info Checklist -->
+      <section class="fly-section" aria-labelledby="fly-secrets-title">
+        <h3 id="fly-secrets-title" class="fly-section__title">Required Secrets</h3>
+        <ul id="fly-secrets-list" class="fly-secrets-list" aria-label="Required deployment secrets"></ul>
+
+        <div class="fly-note" role="note">
+          <span class="fly-note__icon" aria-hidden="true">
+            <svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round">
+              <ellipse cx="12" cy="5" rx="9" ry="3"/>
+              <path d="M21 12c0 1.66-4 3-9 3s-9-1.34-9-3"/>
+              <path d="M3 5v14c0 1.66 4 3 9 3s9-1.34 9-3V5"/>
+            </svg>
+          </span>
+          <p id="fly-storage-note" class="fly-note__text">
+            Single-machine stateful mode (--ha=false) keeps plain-file locks consistent on a 1 GB Fly Volume.
+          </p>
+        </div>
+      </section>
+    </div>
+
+    <div class="modal__footer">
+      <button type="button" class="btn btn--secondary" data-close-modal="modal-deploy-fly">Close</button>
     </div>
   </dialog>
 

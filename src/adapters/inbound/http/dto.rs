@@ -1,6 +1,7 @@
 use chrono::{DateTime, Utc};
 use serde::{Deserialize, Serialize};
 
+use crate::config::sanitize_deploy_repo_url;
 use crate::domain::entities::{ExtractedPresentMetadata, User};
 use crate::domain::views::{
     BuyingPresentView, GroupDetailView, GroupPresentView, GroupSummaryView, MemberSummaryView,
@@ -10,6 +11,77 @@ use crate::domain::views::{
 #[derive(Debug, Serialize)]
 pub struct HealthResponse {
     pub status: &'static str,
+}
+
+#[derive(Debug, Clone, Serialize)]
+pub struct FlySecretSpecDto {
+    pub name: &'static str,
+    pub scope: &'static str,
+    pub description: &'static str,
+}
+
+/// Public, non-secret Fly.io deployment metadata exposed by `GET /api/deploy/fly-info`.
+/// Intentionally stores only a boolean `oauth_configured` flag and NEVER secret values.
+#[derive(Debug, Clone, Serialize)]
+pub struct FlyDeployInfoDto {
+    pub repo_url: String,
+    pub workflow_url: String,
+    pub default_app_name: String,
+    pub default_region: String,
+    pub volume_name: &'static str,
+    pub volume_mount: &'static str,
+    pub health_path: &'static str,
+    pub running_on_fly: bool,
+    pub fly_app_name: Option<String>,
+    pub oauth_configured: bool,
+    pub required_secrets: Vec<FlySecretSpecDto>,
+}
+
+impl FlyDeployInfoDto {
+    pub fn new(
+        deploy_repo_url: &str,
+        fly_app_name: Option<String>,
+        fly_region: Option<String>,
+        oauth_configured: bool,
+    ) -> Self {
+        let repo_url = sanitize_deploy_repo_url(Some(deploy_repo_url));
+        let workflow_url = format!("{repo_url}/actions/workflows/fly-deploy.yml");
+        let running_on_fly = fly_app_name.is_some();
+        let default_app_name = fly_app_name
+            .clone()
+            .unwrap_or_else(|| "apresentforall".to_owned());
+        let default_region = fly_region.unwrap_or_else(|| "iad".to_owned());
+
+        Self {
+            repo_url,
+            workflow_url,
+            default_app_name,
+            default_region,
+            volume_name: "apfa_data",
+            volume_mount: "/data",
+            health_path: "/api/health",
+            running_on_fly,
+            fly_app_name,
+            oauth_configured,
+            required_secrets: vec![
+                FlySecretSpecDto {
+                    name: "FLY_API_TOKEN",
+                    scope: "GitHub Actions",
+                    description: "Fly.io API deploy token used by the GitHub Actions workflow.",
+                },
+                FlySecretSpecDto {
+                    name: "GOOGLE_CLIENT_ID",
+                    scope: "Fly.io / GitHub Actions",
+                    description: "Google OAuth 2.0 Web Application Client ID.",
+                },
+                FlySecretSpecDto {
+                    name: "GOOGLE_CLIENT_SECRET",
+                    scope: "Fly.io / GitHub Actions",
+                    description: "Google OAuth 2.0 Web Application Client Secret.",
+                },
+            ],
+        }
+    }
 }
 
 #[derive(Debug, Serialize, Deserialize)]

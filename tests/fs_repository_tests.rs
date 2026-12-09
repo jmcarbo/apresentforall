@@ -1,4 +1,5 @@
 use std::sync::Arc;
+use std::time::{Duration, SystemTime};
 
 use tempfile::TempDir;
 use tokio::sync::Barrier;
@@ -6,6 +7,7 @@ use tokio::sync::Barrier;
 use apresentforall::adapters::outbound::fs::group_repo::FileGroupRepository;
 use apresentforall::adapters::outbound::fs::present_repo::FilePresentRepository;
 use apresentforall::adapters::outbound::fs::session_repo::FileSessionRepository;
+use apresentforall::adapters::outbound::fs::storage::cleanup_stale_temp_files;
 use apresentforall::adapters::outbound::fs::user_repo::FileUserRepository;
 use apresentforall::adapters::outbound::system::{SystemClock, UuidIdGenerator};
 use apresentforall::application::group_service::GroupService;
@@ -16,6 +18,7 @@ use apresentforall::application::present_service::PresentService;
 use apresentforall::domain::entities::{OAuthUserProfile, Session, User};
 use apresentforall::domain::errors::DomainError;
 use apresentforall::domain::ids::{GroupId, PresentId, SessionId, UserId};
+use apresentforall::domain::rules::MAX_GROUPS_PER_USER;
 
 fn make_user(id: &str, name: &str) -> User {
     let now = SystemClock.now();
@@ -323,4 +326,146 @@ async fn concurrent_upsert_by_google_sub_never_creates_duplicate_users() {
         .filter(|e| e.file_name().to_string_lossy().ends_with(".json"))
         .collect();
     assert_eq!(user_files.len(), 1, "exactly one user file must exist on disk");
+}
+
+#[tokio::test]
+async fn session_repo_prune_expired_removes_expired_and_keeps_active_sessions() {
+    let temp = TempDir::new().unwrap();
+    let session_repo = FileSessionRepository::new(temp.path()).unwrap();
+    let now = SystemClock.now();
+
+    let expired_old = Session {
+        id: SessionId::new("sess_expired_old"),
+        user_id: UserId::new("usr_alice"),
+        created_at: now - chrono::Duration::days(20),
+        expires_at: now - chrono::Duration::days(6),
+    };
+    let expired_exact = Session {
+        id: SessionId::new("sess_expired_exact"),
+        user_id: UserId::new("usr_bob"),
+        created_at: now - chrono::Duration::days(14),
+        expires_at: now,
+    };
+    let active = Session {
+        id: SessionId::new("sess_active"),
+        user_id: UserId::new("usr_carol"),
+        created_at: now - chrono::Duration::hours(1),
+        expires_at: now + chrono::Duration::days(13),
+    };
+
+    session_repo.save(&expired_old).await.unwrap();
+    session_repo.save(&expired_exact).await.unwrap();
+    session_repo.save(&active).await.unwrap();
+
+    // Drop a corrupt JSON file into sessions/ to verify prune logs & skips without crashing
+    let corrupt_path = temp.path().join("sessions").join("corrupt.json");
+    std::fs::write(&corrupt_path, "{not valid json").unwrap();
+
+    let pruned = session_repo.prune_expired(now).await.unwrap();
+    assert_eq!(pruned, 2);
+
+    assert!(
+        session_repo
+            .find_by_id(&expired_old.id)
+            .await
+            .unwrap()
+            .is_none()
+    );
+    assert!(
+        session_repo
+            .find_by_id(&expired_exact.id)
+            .await
+            .unwrap()
+            .is_none()
+    );
+    let kept = session_repo
+        .find_by_id(&active.id)
+        .await
+        .unwrap()
+        .expect("active session must be preserved");
+    assert_eq!(kept.user_id, active.user_id);
+    assert!(corrupt_path.exists(), "unreadable file should not crash prune");
+}
+
+#[test]
+fn cleanup_stale_temp_files_removes_only_old_tmp_files() {
+    let temp = TempDir::new().unwrap();
+    let users_dir = temp.path().join("users");
+    let presents_dir = temp.path().join("presents");
+    std::fs::create_dir_all(&users_dir).unwrap();
+    std::fs::create_dir_all(&presents_dir).unwrap();
+
+    // Real entity JSON files (must NEVER be deleted even if old)
+    let real_user = users_dir.join("usr_alice.json");
+    std::fs::write(&real_user, "{\"id\":\"usr_alice\"}\n").unwrap();
+    let old_mtime = SystemTime::now() - Duration::from_secs(3600);
+    std::fs::OpenOptions::new()
+        .write(true)
+        .open(&real_user)
+        .unwrap()
+        .set_modified(old_mtime)
+        .unwrap();
+
+    // Stale crash temp files (older than 10 min -> MUST be removed)
+    let stale_user_tmp = users_dir.join(".tmp-stale-user.json");
+    std::fs::write(&stale_user_tmp, "partial").unwrap();
+    std::fs::OpenOptions::new()
+        .write(true)
+        .open(&stale_user_tmp)
+        .unwrap()
+        .set_modified(old_mtime)
+        .unwrap();
+
+    let stale_present_tmp = presents_dir.join(".tmp-stale-present.json");
+    std::fs::write(&stale_present_tmp, "partial").unwrap();
+    std::fs::OpenOptions::new()
+        .write(true)
+        .open(&stale_present_tmp)
+        .unwrap()
+        .set_modified(old_mtime)
+        .unwrap();
+
+    // Fresh in-flight temp file (must be kept)
+    let fresh_tmp = presents_dir.join(".tmp-fresh-inflight.json");
+    std::fs::write(&fresh_tmp, "in progress").unwrap();
+
+    let removed = cleanup_stale_temp_files(temp.path(), Duration::from_secs(600)).unwrap();
+    assert_eq!(removed, 2);
+
+    assert!(!stale_user_tmp.exists(), "stale user temp file must be deleted");
+    assert!(
+        !stale_present_tmp.exists(),
+        "stale present temp file must be deleted"
+    );
+    assert!(fresh_tmp.exists(), "fresh temp file must be preserved");
+    assert!(real_user.exists(), "normal entity JSON file must be preserved");
+}
+
+#[tokio::test]
+async fn group_service_enforces_max_groups_per_user_guardrail() {
+    let temp = TempDir::new().unwrap();
+    let user_repo = Arc::new(FileUserRepository::new(temp.path()).unwrap());
+    let group_repo = Arc::new(FileGroupRepository::new(temp.path()).unwrap());
+    let id_gen = Arc::new(UuidIdGenerator);
+    let clock = Arc::new(SystemClock);
+
+    let alice = make_user("usr_alice", "Alice");
+    user_repo.save(&alice).await.unwrap();
+
+    let group_svc = GroupService::new(group_repo, user_repo, id_gen, clock);
+
+    for i in 0..MAX_GROUPS_PER_USER {
+        group_svc
+            .create_group(&alice.id, &format!("Group {i}"), None)
+            .await
+            .unwrap();
+    }
+
+    let overflow = group_svc
+        .create_group(&alice.id, "Group Overflow", None)
+        .await;
+    assert!(
+        matches!(overflow, Err(DomainError::ValidationError(_))),
+        "expected ValidationError when exceeding MAX_GROUPS_PER_USER, got {overflow:?}"
+    );
 }

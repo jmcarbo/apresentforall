@@ -1,0 +1,126 @@
+name: Deploy to Fly.io
+
+on:
+  workflow_dispatch:
+    inputs:
+      app_name:
+        description: "Fly.io app name (globally unique DNS label, 3-63 lowercase chars)"
+        required: true
+        default: "apresentforall"
+        type: string
+      region:
+        description: "Primary Fly.io region (closest to your gift circle)"
+        required: true
+        default: "iad"
+        type: choice
+        options:
+          - iad
+          - ord
+          - sjc
+          - mad
+          - lhr
+          - fra
+          - ams
+          - nrt
+          - syd
+      volume_size_gb:
+        description: "Persistent volume size in GB (1 = Fly.io minimum, recommended for small disk budget)"
+        required: true
+        default: "1"
+        type: string
+      fly_org:
+        description: "Fly.io organization slug"
+        required: true
+        default: "personal"
+        type: string
+      dry_run:
+        description: "Preview planned commands without mutating Fly.io resources"
+        required: false
+        default: false
+        type: boolean
+
+permissions:
+  contents: read
+
+concurrency:
+  group: fly-deploy
+  cancel-in-progress: false
+
+jobs:
+  deploy:
+    name: Deploy to Fly.io
+    runs-on: ubuntu-latest
+    timeout-minutes: 30
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
+
+      - name: Setup flyctl
+        uses: superfly/flyctl-actions/setup-flyctl@bbcd1a56a152a17ba6a0f72011ea586b7364cbaa # master
+
+      - name: Deploy stateful app to Fly.io
+        id: deploy
+        env:
+          FLY_API_TOKEN: ${{ secrets.FLY_API_TOKEN }}
+          GOOGLE_CLIENT_ID: ${{ secrets.GOOGLE_CLIENT_ID }}
+          GOOGLE_CLIENT_SECRET: ${{ secrets.GOOGLE_CLIENT_SECRET }}
+          APP_NAME: ${{ inputs.app_name }}
+          REGION: ${{ inputs.region }}
+          VOLUME_SIZE_GB: ${{ inputs.volume_size_gb }}
+          FLY_ORG: ${{ inputs.fly_org }}
+          DRY_RUN: ${{ inputs.dry_run }}
+        run: |
+          set -euo pipefail
+          args=(
+            --app "$APP_NAME"
+            --region "$REGION"
+            --org "$FLY_ORG"
+            --volume-size "$VOLUME_SIZE_GB"
+          )
+          if [ "$DRY_RUN" = "true" ]; then
+            args+=(--dry-run)
+          fi
+          ./scripts/deploy_fly.sh "${args[@]}"
+
+      - name: Write deployment summary
+        if: always()
+        env:
+          APP_NAME: ${{ inputs.app_name }}
+          REGION: ${{ inputs.region }}
+          VOLUME_SIZE_GB: ${{ inputs.volume_size_gb }}
+          FLY_ORG: ${{ inputs.fly_org }}
+          DRY_RUN: ${{ inputs.dry_run }}
+          DEPLOY_OUTCOME: ${{ steps.deploy.outcome }}
+        run: |
+          set -euo pipefail
+          {
+            echo "## Fly.io Deployment Summary"
+            echo ""
+            if [ "$DRY_RUN" = "true" ]; then
+              echo "- **Mode:** Dry run (no resources were created or modified)"
+            else
+              echo "- **Mode:** Live deployment"
+            fi
+            echo "- **Status:** \`${DEPLOY_OUTCOME}\`"
+            if [[ "$APP_NAME" =~ ^[a-z0-9][a-z0-9-]{1,61}[a-z0-9]$ ]]; then
+              APP_URL="https://${APP_NAME}.fly.dev"
+              REDIRECT_URI="${APP_URL}/auth/google/callback"
+              echo "- **App Name:** \`${APP_NAME}\`"
+              echo "- **Organization:** \`${FLY_ORG}\`"
+              echo "- **Region:** \`${REGION}\`"
+              echo "- **Persistent Volume:** \`apfa_data\` -> \`/data\` (\`${VOLUME_SIZE_GB} GB\`)"
+              echo "- **App URL:** ${APP_URL}"
+              echo "- **Health Check:** ${APP_URL}/api/health"
+              echo ""
+              echo "### Google Cloud Console OAuth 2.0 Settings"
+              echo ""
+              echo "Ensure your Google OAuth 2.0 Web Client includes these exact entries:"
+              echo ""
+              echo "| Setting | Value |"
+              echo "| --- | --- |"
+              echo "| **Authorized JavaScript Origin** | \`${APP_URL}\` |"
+              echo "| **Authorized Redirect URI** | \`${REDIRECT_URI}\` |"
+            else
+              echo "- **Note:** Deployment aborted because the supplied \`app_name\` failed DNS label validation."
+            fi
+          } >> "$GITHUB_STEP_SUMMARY"

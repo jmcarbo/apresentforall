@@ -119,6 +119,20 @@ const dom = {
   confirmDeleteTitle: document.getElementById('confirm-delete-title'),
   btnConfirmDelete: document.getElementById('btn-confirm-delete'),
 
+  btnDeployFly: document.getElementById('btn-deploy-fly'),
+  modalDeployFly: document.getElementById('modal-deploy-fly'),
+  btnCloseDeployFly: document.getElementById('btn-close-deploy-fly'),
+  btnFlyGithubDeploy: document.getElementById('btn-fly-github-deploy'),
+  inputFlyAppName: document.getElementById('input-fly-app-name'),
+  flyAppNameError: document.getElementById('fly-app-name-error'),
+  selectFlyRegion: document.getElementById('select-fly-region'),
+  flyRedirectUriPreview: document.getElementById('fly-redirect-uri-preview'),
+  btnCopyFlyRedirect: document.getElementById('btn-copy-fly-redirect'),
+  flyCliPreview: document.getElementById('fly-cli-preview'),
+  btnCopyFlyCli: document.getElementById('btn-copy-fly-cli'),
+  flySecretsList: document.getElementById('fly-secrets-list'),
+  flyStorageNote: document.getElementById('fly-storage-note'),
+
   toastContainer: document.getElementById('toast-container'),
 };
 
@@ -270,6 +284,7 @@ function setupModals() {
     dom.modalJoinGroup,
     dom.modalEditPresent,
     dom.modalConfirmDelete,
+    dom.modalDeployFly,
   ];
 
   for (const dialog of dialogs) {
@@ -567,6 +582,292 @@ async function loadGroupsAndWorkspace() {
 }
 
 /* ==========================================================================
+   Clipboard Utility
+   ========================================================================== */
+
+const copyFeedbackTimers = new WeakMap();
+
+async function copyTextToClipboard(text) {
+  if (navigator.clipboard && typeof navigator.clipboard.writeText === 'function') {
+    await navigator.clipboard.writeText(text);
+    return;
+  }
+  const temp = document.createElement('textarea');
+  temp.value = text;
+  temp.setAttribute('readonly', '');
+  temp.style.position = 'fixed';
+  temp.style.opacity = '0';
+  document.body.appendChild(temp);
+  temp.select();
+  document.execCommand('copy');
+  temp.remove();
+}
+
+async function copyWithButtonFeedback(button, defaultLabel, text, successMessage, fallbackMessage) {
+  if (!text) return;
+  try {
+    await copyTextToClipboard(text);
+    if (button) {
+      const existingTimer = copyFeedbackTimers.get(button);
+      if (existingTimer) window.clearTimeout(existingTimer);
+      button.textContent = 'Copied ✓';
+      const timer = window.setTimeout(() => {
+        button.textContent = defaultLabel;
+        copyFeedbackTimers.delete(button);
+      }, 2000);
+      copyFeedbackTimers.set(button, timer);
+    }
+    notify(successMessage, 'success');
+  } catch {
+    notify(fallbackMessage || text, 'info');
+  }
+}
+
+/* ==========================================================================
+   Self-Hosting: Deploy to Fly.io Guide Modal
+   ========================================================================== */
+
+const FLY_APP_NAME_RE = /^[a-z0-9][a-z0-9-]{1,61}[a-z0-9]$/;
+const FLY_REGION_RE = /^[a-z]{3}$/;
+
+const FLY_DEPLOY_DEFAULTS = Object.freeze({
+  workflow_url: 'https://github.com/jmcarbo/apresentforall/actions/workflows/fly-deploy.yml',
+  default_app_name: 'apresentforall',
+  default_region: 'iad',
+  callback_path: '/auth/google/callback',
+  deploy_script: './scripts/deploy_fly.sh',
+  regions: [
+    { code: 'iad', label: 'iad — Ashburn (US-East)' },
+    { code: 'ord', label: 'ord — Chicago' },
+    { code: 'sjc', label: 'sjc — San Jose' },
+    { code: 'mad', label: 'mad — Madrid' },
+    { code: 'lhr', label: 'lhr — London' },
+    { code: 'fra', label: 'fra — Frankfurt' },
+    { code: 'ams', label: 'ams — Amsterdam' },
+    { code: 'nrt', label: 'nrt — Tokyo' },
+    { code: 'syd', label: 'syd — Sydney' },
+  ],
+  required_secrets: [
+    {
+      name: 'FLY_API_TOKEN',
+      scope: 'GitHub Actions secret',
+      description: 'Fly.io org/account deploy token (fly tokens create org -o personal)',
+    },
+    {
+      name: 'GOOGLE_CLIENT_ID',
+      scope: 'GitHub / Fly secret',
+      description: 'OAuth 2.0 Web Client ID from Google Cloud Console.',
+    },
+    {
+      name: 'GOOGLE_CLIENT_SECRET',
+      scope: 'GitHub / Fly secret',
+      description: 'OAuth 2.0 Web Client Secret paired with your Client ID.',
+    },
+  ],
+  storage_note:
+    'Single-machine stateful mode (--ha=false) keeps plain-file locks consistent on a 1 GB Fly Volume.',
+});
+
+const flyDeployState = {
+  workflowUrl: FLY_DEPLOY_DEFAULTS.workflow_url,
+  callbackPath: FLY_DEPLOY_DEFAULTS.callback_path,
+  deployScript: FLY_DEPLOY_DEFAULTS.deploy_script,
+  userEditedAppName: false,
+  userEditedRegion: false,
+  lastValidAppName: FLY_DEPLOY_DEFAULTS.default_app_name,
+  fetchSeq: 0,
+};
+
+function renderFlySecretsList(secrets) {
+  if (!dom.flySecretsList) return;
+  const items =
+    Array.isArray(secrets) && secrets.length > 0
+      ? secrets
+      : FLY_DEPLOY_DEFAULTS.required_secrets;
+
+  const frag = document.createDocumentFragment();
+  for (const item of items) {
+    if (!item || typeof item !== 'object') continue;
+    const name = String(item.name || item.key || '').trim();
+    if (!name) continue;
+    const scope = String(item.scope || item.required_in || item.target || 'Required secret').trim();
+    const description = String(item.description || '').trim();
+
+    const li = el(
+      'li',
+      { className: 'fly-secret-item' },
+      el(
+        'div',
+        { className: 'fly-secret-item__head' },
+        el('code', { className: 'fly-secret-item__name', text: name }),
+        el('span', { className: 'fly-secret-item__scope', text: scope })
+      ),
+      description ? el('p', { className: 'fly-secret-item__desc', text: description }) : null
+    );
+    frag.appendChild(li);
+  }
+
+  dom.flySecretsList.replaceChildren(frag);
+}
+
+function renderFlyRegionOptions(regions) {
+  if (!dom.selectFlyRegion || !Array.isArray(regions) || regions.length === 0) return;
+
+  const normalized = [];
+  const seen = new Set();
+  for (const entry of regions) {
+    if (!entry || typeof entry !== 'object') continue;
+    const code = String(entry.code || '').trim().toLowerCase();
+    if (!FLY_REGION_RE.test(code) || seen.has(code)) continue;
+    seen.add(code);
+    const rawLabel = String(entry.label || entry.name || '').trim();
+    const label = rawLabel
+      ? rawLabel.toLowerCase().startsWith(code)
+        ? rawLabel
+        : `${code} — ${rawLabel}`
+      : code;
+    normalized.push({ code, label });
+  }
+  if (normalized.length === 0) return;
+
+  const prevValue = dom.selectFlyRegion.value;
+  const frag = document.createDocumentFragment();
+  for (const r of normalized) {
+    const opt = el('option', { value: r.code, text: r.label });
+    if (r.code === prevValue) opt.selected = true;
+    frag.appendChild(opt);
+  }
+  dom.selectFlyRegion.replaceChildren(frag);
+  if (seen.has(prevValue)) {
+    dom.selectFlyRegion.value = prevValue;
+  }
+}
+
+function updateFlyDeployPreviews() {
+  if (!dom.inputFlyAppName || !dom.selectFlyRegion) return;
+
+  const rawApp = dom.inputFlyAppName.value.trim();
+  const rawRegion = dom.selectFlyRegion.value.trim().toLowerCase();
+  const region = FLY_REGION_RE.test(rawRegion) ? rawRegion : FLY_DEPLOY_DEFAULTS.default_region;
+  const isValid = FLY_APP_NAME_RE.test(rawApp);
+
+  if (isValid) {
+    flyDeployState.lastValidAppName = rawApp;
+    dom.inputFlyAppName.classList.remove('input--invalid');
+    dom.inputFlyAppName.removeAttribute('aria-invalid');
+    if (dom.flyAppNameError) {
+      dom.flyAppNameError.textContent = '';
+      dom.flyAppNameError.hidden = true;
+    }
+    if (dom.flyRedirectUriPreview) {
+      dom.flyRedirectUriPreview.textContent = `https://${rawApp}.fly.dev${flyDeployState.callbackPath}`;
+    }
+    if (dom.flyCliPreview) {
+      dom.flyCliPreview.textContent = `${flyDeployState.deployScript} --app ${rawApp} --region ${region}`;
+    }
+    if (dom.btnCopyFlyRedirect) dom.btnCopyFlyRedirect.disabled = false;
+    if (dom.btnCopyFlyCli) dom.btnCopyFlyCli.disabled = false;
+  } else {
+    dom.inputFlyAppName.classList.add('input--invalid');
+    dom.inputFlyAppName.setAttribute('aria-invalid', 'true');
+    if (dom.flyAppNameError) {
+      dom.flyAppNameError.textContent =
+        rawApp.length < 3
+          ? 'Use 3–63 lowercase letters, numbers, or hyphens.'
+          : 'Use lowercase letters, numbers, and hyphens only; start and end with a letter or number.';
+      dom.flyAppNameError.hidden = false;
+    }
+    const previewApp = flyDeployState.lastValidAppName || FLY_DEPLOY_DEFAULTS.default_app_name;
+    if (dom.flyRedirectUriPreview) {
+      dom.flyRedirectUriPreview.textContent = `https://${previewApp}.fly.dev${flyDeployState.callbackPath}`;
+    }
+    if (dom.flyCliPreview) {
+      dom.flyCliPreview.textContent = `${flyDeployState.deployScript} --app ${previewApp} --region ${region}`;
+    }
+    if (dom.btnCopyFlyRedirect) dom.btnCopyFlyRedirect.disabled = true;
+    if (dom.btnCopyFlyCli) dom.btnCopyFlyCli.disabled = true;
+  }
+}
+
+function applyFlyDeployInfo(info) {
+  const safeWorkflowUrl =
+    sanitizeHttpUrl(info?.workflow_url) || sanitizeHttpUrl(FLY_DEPLOY_DEFAULTS.workflow_url);
+  if (safeWorkflowUrl && dom.btnFlyGithubDeploy) {
+    flyDeployState.workflowUrl = safeWorkflowUrl;
+    dom.btnFlyGithubDeploy.href = safeWorkflowUrl;
+  }
+
+  if (typeof info?.callback_path === 'string' && /^\/[A-Za-z0-9/_-]+$/.test(info.callback_path.trim())) {
+    flyDeployState.callbackPath = info.callback_path.trim();
+  }
+
+  if (typeof info?.deploy_script === 'string' && /^[./A-Za-z0-9_-]+$/.test(info.deploy_script.trim())) {
+    flyDeployState.deployScript = info.deploy_script.trim();
+  }
+
+  if (Array.isArray(info?.regions) && info.regions.length > 0) {
+    renderFlyRegionOptions(info.regions);
+  }
+
+  if (!flyDeployState.userEditedAppName && dom.inputFlyAppName) {
+    const candidateApp = String(info?.default_app_name || info?.app_name || '').trim().toLowerCase();
+    if (FLY_APP_NAME_RE.test(candidateApp)) {
+      dom.inputFlyAppName.value = candidateApp;
+    }
+  }
+
+  if (!flyDeployState.userEditedRegion && dom.selectFlyRegion) {
+    const candidateRegion = String(
+      info?.default_region || info?.primary_region || info?.region || ''
+    )
+      .trim()
+      .toLowerCase();
+    if (FLY_REGION_RE.test(candidateRegion)) {
+      const hasOption = Array.from(dom.selectFlyRegion.options).some(
+        (opt) => opt.value === candidateRegion
+      );
+      if (hasOption) {
+        dom.selectFlyRegion.value = candidateRegion;
+      }
+    }
+  }
+
+  const secrets = info?.required_secrets || info?.secrets || FLY_DEPLOY_DEFAULTS.required_secrets;
+  renderFlySecretsList(secrets);
+
+  const note = String(info?.storage_note || info?.note || '').trim();
+  if (note && dom.flyStorageNote) {
+    dom.flyStorageNote.textContent = note;
+  }
+
+  updateFlyDeployPreviews();
+}
+
+function initFlyDeployModal() {
+  applyFlyDeployInfo(FLY_DEPLOY_DEFAULTS);
+}
+
+async function openDeployFlyModal() {
+  if (!dom.modalDeployFly) return;
+  updateFlyDeployPreviews();
+  openModal(dom.modalDeployFly);
+  if (dom.btnFlyGithubDeploy) {
+    dom.btnFlyGithubDeploy.focus();
+  }
+
+  const seq = ++flyDeployState.fetchSeq;
+  try {
+    const info = await api.getFlyDeployInfo();
+    if (seq !== flyDeployState.fetchSeq) return;
+    if (info && typeof info === 'object') {
+      applyFlyDeployInfo(info);
+    }
+  } catch {
+    // Offline or endpoint unavailable: static defaults remain seamlessly active
+  }
+}
+
+/* ==========================================================================
    User Actions: Groups & Invite Code
    ========================================================================== */
 
@@ -574,30 +875,13 @@ async function handleCopyInviteCode() {
   const code = dom.groupInviteCode.textContent?.trim();
   if (!code || code === '------') return;
 
-  try {
-    if (navigator.clipboard && typeof navigator.clipboard.writeText === 'function') {
-      await navigator.clipboard.writeText(code);
-    } else {
-      const temp = document.createElement('textarea');
-      temp.value = code;
-      temp.setAttribute('readonly', '');
-      temp.style.position = 'fixed';
-      temp.style.opacity = '0';
-      document.body.appendChild(temp);
-      temp.select();
-      document.execCommand('copy');
-      temp.remove();
-    }
-
-    const origLabel = dom.btnCopyInvite.textContent;
-    dom.btnCopyInvite.textContent = 'Copied ✓';
-    notify(`Invite code "${code}" copied to clipboard.`, 'success');
-    window.setTimeout(() => {
-      dom.btnCopyInvite.textContent = origLabel || 'Copy code';
-    }, 2000);
-  } catch {
-    notify(`Invite code: ${code}`, 'info');
-  }
+  await copyWithButtonFeedback(
+    dom.btnCopyInvite,
+    'Copy code',
+    code,
+    `Invite code "${code}" copied to clipboard.`,
+    `Invite code: ${code}`
+  );
 }
 
 async function handleCreateGroupSubmit(event) {
@@ -1131,6 +1415,49 @@ function bindEvents() {
   dom.formEditPresent.addEventListener('submit', handleEditPresentSubmit);
   dom.btnConfirmDelete.addEventListener('click', handleConfirmDelete);
 
+  // Deploy to Fly.io modal & live configuration generator
+  if (dom.btnDeployFly) {
+    dom.btnDeployFly.addEventListener('click', openDeployFlyModal);
+  }
+
+  if (dom.inputFlyAppName) {
+    dom.inputFlyAppName.addEventListener('input', () => {
+      flyDeployState.userEditedAppName = true;
+      updateFlyDeployPreviews();
+    });
+  }
+
+  if (dom.selectFlyRegion) {
+    dom.selectFlyRegion.addEventListener('change', () => {
+      flyDeployState.userEditedRegion = true;
+      updateFlyDeployPreviews();
+    });
+  }
+
+  if (dom.btnCopyFlyRedirect) {
+    dom.btnCopyFlyRedirect.addEventListener('click', () => {
+      const uri = dom.flyRedirectUriPreview?.textContent?.trim() || '';
+      copyWithButtonFeedback(
+        dom.btnCopyFlyRedirect,
+        'Copy',
+        uri,
+        'Google OAuth2 Redirect URI copied to clipboard.'
+      );
+    });
+  }
+
+  if (dom.btnCopyFlyCli) {
+    dom.btnCopyFlyCli.addEventListener('click', () => {
+      const cmd = dom.flyCliPreview?.textContent?.trim() || '';
+      copyWithButtonFeedback(
+        dom.btnCopyFlyCli,
+        'Copy',
+        cmd,
+        'CLI deploy command copied to clipboard.'
+      );
+    });
+  }
+
   // Delegated actions across panels (My Wishlist, Group Wishlists, My Buying)
   dom.workspaceView.addEventListener('click', (event) => {
     const actionEl = event.target.closest('[data-action]');
@@ -1179,6 +1506,7 @@ function bindEvents() {
 async function bootstrap() {
   setupHeroIllustrationFallback();
   setupModals();
+  initFlyDeployModal();
   bindEvents();
 
   api.setUnauthorizedHandler(() => {

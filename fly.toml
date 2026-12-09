@@ -1,0 +1,56 @@
+# Fly.io production configuration for "A Present For All"
+#
+# Stateful single-machine deployment backed by a persistent Fly Volume (/data).
+# Override the default app name cleanly at deploy time with:
+#   flyctl deploy --app <your-app-name> --ha=false
+# or via ./scripts/deploy_fly.sh --app <your-app-name>
+
+app = "apresentforall"
+primary_region = "iad"
+kill_signal = "SIGTERM"
+kill_timeout = 10
+
+[build]
+  dockerfile = "Dockerfile"
+
+[env]
+  HOST = "0.0.0.0"
+  PORT = "8080"
+  DATA_DIR = "/data"
+  STATIC_DIR = "/app/static"
+  COOKIE_SECURE = "true"
+  ALLOW_PRIVATE_SCRAPE_URLS = "false"
+  RUST_LOG = "apresentforall=info,tower_http=info"
+
+[mounts]
+  source = "apfa_data"
+  destination = "/data"
+  initial_size = "1gb"
+  auto_extend_size_threshold = 90
+  auto_extend_size_increment = "1gb"
+  auto_extend_size_limit = "2gb"
+
+[http_service]
+  internal_port = 8080
+  force_https = true
+  auto_stop_machines = "stop"
+  auto_start_machines = true
+  min_machines_running = 0
+  processes = ["app"]
+
+  [http_service.concurrency]
+    type = "requests"
+    soft_limit = 50
+    hard_limit = 100
+
+  [[http_service.checks]]
+    grace_period = "10s"
+    interval = "15s"
+    method = "GET"
+    path = "/api/health"
+    timeout = "3s"
+
+[[vm]]
+  memory = "256mb"
+  cpu_kind = "shared"
+  cpus = 1

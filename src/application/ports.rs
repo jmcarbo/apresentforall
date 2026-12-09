@@ -60,6 +60,8 @@ pub trait SessionRepository: Send + Sync {
     async fn find_by_id(&self, id: &SessionId) -> Result<Option<Session>, DomainError>;
     async fn save(&self, session: &Session) -> Result<(), DomainError>;
     async fn delete(&self, id: &SessionId) -> Result<(), DomainError>;
+    /// Deletes all persisted sessions whose `expires_at <= now` and returns the count removed.
+    async fn prune_expired(&self, now: DateTime<Utc>) -> Result<usize, DomainError>;
 }
 
 #[async_trait]

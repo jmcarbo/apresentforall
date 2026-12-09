@@ -151,6 +151,11 @@ impl AuthService {
         }
         self.sessions.delete(session_id).await
     }
+
+    /// Prunes expired session files from persistent storage to bound disk usage.
+    pub async fn prune_expired_sessions(&self) -> Result<usize, DomainError> {
+        self.sessions.prune_expired(self.clock.now()).await
+    }
 }
 
 pub fn compute_pkce_s256_challenge(code_verifier: &str) -> String {

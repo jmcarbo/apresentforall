@@ -16,8 +16,9 @@ use tower_http::set_header::SetResponseHeaderLayer;
 use tower_http::trace::TraceLayer;
 
 use crate::adapters::inbound::http::csrf::{OriginTuple, csrf_protect};
+use crate::adapters::inbound::http::dto::FlyDeployInfoDto;
 use crate::adapters::inbound::http::error::ApiErrorBody;
-use crate::adapters::inbound::http::handlers::{auth, groups, health, presents};
+use crate::adapters::inbound::http::handlers::{auth, deploy, groups, health, presents};
 use crate::application::auth_service::AuthService;
 use crate::application::group_service::GroupService;
 use crate::application::metadata_service::MetadataService;
@@ -33,11 +34,13 @@ pub struct AppState {
     pub metadata_service: Arc<MetadataService>,
     pub cookie_secure: bool,
     pub allowed_origin: Option<OriginTuple>,
+    pub fly_deploy_info: Arc<FlyDeployInfoDto>,
 }
 
 pub fn build_router(state: AppState, static_dir: PathBuf) -> Router {
     let api_routes = Router::new()
         .route("/health", get(health::health))
+        .route("/deploy/fly-info", get(deploy::fly_info))
         .route("/me", get(auth::me))
         .route("/groups", get(groups::list_groups).post(groups::create_group))
         .route("/groups/join", post(groups::join_group))
@@ -85,7 +88,9 @@ pub fn build_router(state: AppState, static_dir: PathBuf) -> Router {
     let index_file = static_dir.join("index.html");
     let static_service = ServeDir::new(static_dir).fallback(ServeFile::new(index_file));
 
-    Router::new()
+    let cookie_secure = state.cookie_secure;
+
+    let router = Router::new()
         .nest("/api", api_routes)
         .nest("/auth", auth_routes)
         .fallback_service(static_service)
@@ -106,7 +111,16 @@ pub fn build_router(state: AppState, static_dir: PathBuf) -> Router {
         .layer(SetResponseHeaderLayer::overriding(
             HeaderName::from_static("content-security-policy"),
             HeaderValue::from_static(CONTENT_SECURITY_POLICY),
+        ));
+
+    if cookie_secure {
+        router.layer(SetResponseHeaderLayer::overriding(
+            HeaderName::from_static("strict-transport-security"),
+            HeaderValue::from_static("max-age=31536000; includeSubDomains"),
         ))
+    } else {
+        router
+    }
 }
 
 async fn api_not_found() -> (axum::http::StatusCode, Json<ApiErrorBody>) {

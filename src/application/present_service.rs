@@ -8,8 +8,9 @@ use crate::domain::entities::{Group, Present, User};
 use crate::domain::errors::DomainError;
 use crate::domain::ids::{GroupId, PresentId, UserId};
 use crate::domain::rules::{
-    apply_claim, apply_edit_present, apply_mark_purchased, apply_unclaim, project_for_buyer,
-    project_for_group_member, project_for_recipient, validate_present_input,
+    apply_claim, apply_edit_present, apply_mark_purchased, apply_unclaim,
+    ensure_group_present_limit, project_for_buyer, project_for_group_member, project_for_recipient,
+    validate_present_input,
 };
 use crate::domain::views::{
     BuyingPresentView, GroupPresentView, MemberSummaryView, MemberWishlistView,
@@ -52,6 +53,8 @@ impl PresentService {
     ) -> Result<RecipientPresentView, DomainError> {
         let group = self.require_group_membership(actor, group_id).await?;
         let input = validate_present_input(name, description, url, image_url)?;
+        let existing_presents = self.presents.list_by_group(group_id).await?;
+        ensure_group_present_limit(existing_presents.len())?;
         let now = self.clock.now();
 
         let present = Present {

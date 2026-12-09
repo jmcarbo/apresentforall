@@ -1,0 +1,654 @@
+#!/usr/bin/env python3
+"""Automated test suite for Fly.io deployment infrastructure and scripts/deploy_fly.sh.
+
+Exercises:
+  1. --help output & exit status
+  2. --check-env missing vs. present secrets (asserting zero secret leakage)
+  3. --dry-run command planning (asserting flyctl is NEVER invoked & zero secret leakage)
+  4. First-time full deploy via mock flyctl + live local /api/health endpoint (with retry!):
+     - verifies generated temporary fly.toml has target app, primary_region, initial_size
+     - verifies deploy does NOT pass invalid --primary-region flag
+     - verifies temporary fly.toml is cleaned up on exit
+     - verifies secrets are staged via `secrets import --stage` over stdin (NEVER in argv!)
+  5. First-time deploy with --skip-health-check & custom --redirect-uri
+  6. Idempotent re-deploy when app & volume already exist (skips apps create & volumes create)
+  7. Cross-region split-brain protection: active apfa_data volume in another region ABORTS cleanly
+  8. Destroyed apfa_data volume(s) still allow fresh volume creation
+  9. `flyctl volumes list` error ABORTS immediately (never silently creates duplicate volume)
+ 10. Embedded newline/CR rejection in secrets (zero secret leakage)
+ 11. Strict input validation (app names, regions, orgs incl. trailing hyphen, volume sizes,
+     redirect URIs, health-check retry env vars, shell metacharacters, unknown/incomplete flags)
+ 12. Missing secret rejection on real deploy (before invoking flyctl)
+ 13. Static security & configuration checks on fly-deploy.yml (SHA pinning, timeout, summary guard),
+     fly.toml (auto_extend_size_limit), Dockerfile (root:root /app), and docker-entrypoint.sh (chown -RP)
+"""
+
+from __future__ import annotations
+
+import http.server
+import json
+import os
+import re
+import stat
+import subprocess
+import tempfile
+import threading
+import unittest
+from pathlib import Path
+from typing import Any, Dict, List, Optional, Tuple
+
+REPO_ROOT = Path(__file__).resolve().parents[2]
+DEPLOY_SCRIPT = REPO_ROOT / "scripts" / "deploy_fly.sh"
+WORKFLOW_FILE = REPO_ROOT / ".github" / "workflows" / "fly-deploy.yml"
+FLY_TOML = REPO_ROOT / "fly.toml"
+DOCKERFILE = REPO_ROOT / "Dockerfile"
+ENTRYPOINT = REPO_ROOT / "docker-entrypoint.sh"
+DOCKERIGNORE = REPO_ROOT / ".dockerignore"
+SVG_BADGE = REPO_ROOT / "static" / "assets" / "deploy-to-fly.svg"
+
+TEST_FLY_TOKEN = "test-fly-api-token-placeholder-987654"
+TEST_GOOGLE_CLIENT_ID = "test-oauth-client-id-placeholder-123456"
+TEST_GOOGLE_CLIENT_SECRET = "test-oauth-client-secret-placeholder-xyz"
+ALL_SECRETS = (TEST_FLY_TOKEN, TEST_GOOGLE_CLIENT_ID, TEST_GOOGLE_CLIENT_SECRET)
+
+MOCK_FLYCTL_SCRIPT = r"""#!/usr/bin/env python3
+import json
+import os
+import sys
+from pathlib import Path
+
+log_file = Path(os.environ["MOCK_FLYCTL_LOG"])
+argv = sys.argv[1:]
+stdin_data = ""
+if len(argv) >= 2 and argv[0] == "secrets" and argv[1] == "import":
+    stdin_data = sys.stdin.read()
+
+config_contents = None
+if argv and argv[0] == "deploy" and "--config" in argv:
+    idx = argv.index("--config")
+    if idx + 1 < len(argv):
+        cfg_path = Path(argv[idx + 1])
+        if cfg_path.is_file():
+            config_contents = cfg_path.read_text(encoding="utf-8")
+
+record = {
+    "argv": argv,
+    "cwd": os.getcwd(),
+    "stdin": stdin_data,
+    "config_contents": config_contents,
+}
+with log_file.open("a", encoding="utf-8") as fh:
+    fh.write(json.dumps(record) + "\n")
+
+if not argv:
+    sys.exit(1)
+
+cmd = argv[0]
+
+if cmd == "status":
+    if os.environ.get("MOCK_APP_EXISTS", "false").lower() == "true":
+        print(json.dumps({"Name": "mock-app", "Status": "deployed"}))
+        sys.exit(0)
+    sys.stderr.write("Error: Could not find App\n")
+    sys.exit(1)
+
+if cmd == "apps" and len(argv) >= 2 and argv[1] == "create":
+    print("New app created")
+    sys.exit(0)
+
+if cmd == "volumes" and len(argv) >= 2 and argv[1] == "list":
+    if os.environ.get("MOCK_VOLUMES_FAIL", "false").lower() == "true":
+        sys.stderr.write("Error: unauthorized API request while listing volumes\n")
+        sys.exit(1)
+    volumes_raw = os.environ.get("MOCK_VOLUMES_JSON", "[]")
+    print(volumes_raw)
+    sys.exit(0)
+
+if cmd == "volumes" and len(argv) >= 2 and argv[1] == "create":
+    print(json.dumps({"id": "vol_mock123", "name": "apfa_data", "state": "created"}))
+    sys.exit(0)
+
+if cmd == "secrets" and len(argv) >= 2 and argv[1] == "import":
+    print("Secrets are staged for the first deployment")
+    sys.exit(0)
+
+if cmd == "deploy":
+    if "--primary-region" in argv:
+        sys.stderr.write("Error: unknown flag: --primary-region\n")
+        sys.exit(1)
+    print("--> Building image done")
+    print("Visit your newly deployed app")
+    sys.exit(0)
+
+sys.stderr.write(f"Unexpected mock flyctl invocation: {argv}\n")
+sys.exit(1)
+"""
+
+
+class FlakyHealthServer:
+    """Local HTTP server that fails `fail_first_n` times before returning 200 OK."""
+
+    def __init__(self, fail_first_n: int = 0) -> None:
+        self.fail_first_n = fail_first_n
+        self.requests_received = 0
+        self._lock = threading.Lock()
+        self._server: Optional[http.server.ThreadingHTTPServer] = None
+        self._thread: Optional[threading.Thread] = None
+
+    def __enter__(self) -> "FlakyHealthServer":
+        parent = self
+
+        class Handler(http.server.BaseHTTPRequestHandler):
+            def do_GET(self) -> None:  # noqa: N802
+                if self.path != "/api/health":
+                    self.send_response(404)
+                    self.end_headers()
+                    return
+                with parent._lock:
+                    parent.requests_received += 1
+                    count = parent.requests_received
+                if count <= parent.fail_first_n:
+                    self.send_response(503)
+                    self.end_headers()
+                    self.wfile.write(b'{"status":"starting"}')
+                else:
+                    body = b'{"status":"ok"}'
+                    self.send_response(200)
+                    self.send_header("Content-Type", "application/json")
+                    self.send_header("Content-Length", str(len(body)))
+                    self.end_headers()
+                    self.wfile.write(body)
+
+            def log_message(self, format: str, *args: object) -> None:  # noqa: A002
+                return
+
+        self._server = http.server.ThreadingHTTPServer(("127.0.0.1", 0), Handler)
+        self._thread = threading.Thread(target=self._server.serve_forever, daemon=True)
+        self._thread.start()
+        return self
+
+    @property
+    def url(self) -> str:
+        assert self._server is not None
+        host, port = self._server.server_address
+        return f"http://{host}:{port}/api/health"
+
+    def __exit__(self, exc_type: object, exc: object, tb: object) -> None:
+        if self._server is not None:
+            self._server.shutdown()
+            self._server.server_close()
+        if self._thread is not None:
+            self._thread.join(timeout=2)
+
+
+class TestFlyDeployScript(unittest.TestCase):
+    def setUp(self) -> None:
+        self._tmpdir = tempfile.TemporaryDirectory(prefix="apfa_fly_test_")
+        self.tmp_path = Path(self._tmpdir.name)
+        self.mock_flyctl = self.tmp_path / "flyctl"
+        self.mock_flyctl.write_text(MOCK_FLYCTL_SCRIPT, encoding="utf-8")
+        self.mock_flyctl.chmod(self.mock_flyctl.stat().st_mode | stat.S_IXUSR | stat.S_IXGRP | stat.S_IXOTH)
+        self.log_file = self.tmp_path / "flyctl_calls.jsonl"
+
+    def tearDown(self) -> None:
+        self._tmpdir.cleanup()
+
+    def _base_env(self, include_secrets: bool = True, extra: Optional[Dict[str, str]] = None) -> Dict[str, str]:
+        env = {
+            "PATH": os.environ.get("PATH", "/usr/bin:/bin"),
+            "HOME": str(self.tmp_path),
+            "TMPDIR": str(self.tmp_path),
+            "FLYCTL_BIN": str(self.mock_flyctl),
+            "MOCK_FLYCTL_LOG": str(self.log_file),
+            "HEALTH_CHECK_MAX_ATTEMPTS": "3",
+            "HEALTH_CHECK_INTERVAL_SECS": "1",
+        }
+        if include_secrets:
+            env["FLY_API_TOKEN"] = TEST_FLY_TOKEN
+            env["GOOGLE_CLIENT_ID"] = TEST_GOOGLE_CLIENT_ID
+            env["GOOGLE_CLIENT_SECRET"] = TEST_GOOGLE_CLIENT_SECRET
+        if extra:
+            env.update(extra)
+        return env
+
+    def _run(
+        self,
+        args: List[str],
+        *,
+        include_secrets: bool = True,
+        extra_env: Optional[Dict[str, str]] = None,
+    ) -> Tuple[subprocess.CompletedProcess[str], List[Dict[str, Any]]]:
+        proc = subprocess.run(
+            [str(DEPLOY_SCRIPT), *args],
+            cwd=str(REPO_ROOT),
+            env=self._base_env(include_secrets=include_secrets, extra=extra_env),
+            capture_output=True,
+            text=True,
+            timeout=25,
+            check=False,
+        )
+        records: List[Dict[str, Any]] = []
+        if self.log_file.exists():
+            for line in self.log_file.read_text(encoding="utf-8").splitlines():
+                if line.strip():
+                    records.append(json.loads(line))
+        return proc, records
+
+    def _assert_no_secrets_leaked(
+        self,
+        proc: subprocess.CompletedProcess[str],
+        records: Optional[List[Dict[str, Any]]] = None,
+    ) -> None:
+        combined = proc.stdout + "\n" + proc.stderr
+        for secret in ALL_SECRETS:
+            self.assertNotIn(secret, combined, "Secret value leaked into stdout/stderr!")
+        if records:
+            for rec in records:
+                argv_joined = " ".join(rec["argv"])
+                for secret in ALL_SECRETS:
+                    self.assertNotIn(secret, argv_joined, "Secret value exposed in flyctl CLI argv!")
+
+    def test_help_flag(self) -> None:
+        proc, records = self._run(["--help"], include_secrets=False)
+        self.assertEqual(proc.returncode, 0, proc.stderr)
+        self.assertIn("Usage: ./scripts/deploy_fly.sh", proc.stdout)
+        self.assertEqual(records, [])
+
+    def test_check_env_missing_secrets_fails_cleanly(self) -> None:
+        proc, records = self._run(["--app", "my-gift-app", "--region", "mad", "--check-env"], include_secrets=False)
+        self.assertNotEqual(proc.returncode, 0)
+        self.assertIn("FLY_API_TOKEN:", proc.stdout)
+        self.assertIn("MISSING", proc.stdout)
+        self.assertEqual(records, [])
+        self._assert_no_secrets_leaked(proc, records)
+
+        proc2, records2 = self._run(
+            ["--app", "my-gift-app", "--region", "mad", "--check-env"],
+            include_secrets=False,
+            extra_env={
+                "FLY_API_TOKEN": TEST_FLY_TOKEN,
+                "GOOGLE_CLIENT_ID": TEST_GOOGLE_CLIENT_ID,
+            },
+        )
+        self.assertNotEqual(proc2.returncode, 0)
+        self.assertIn("SET", proc2.stdout)
+        self.assertIn("MISSING", proc2.stdout)
+        self.assertEqual(records2, [])
+        self._assert_no_secrets_leaked(proc2, records2)
+
+    def test_check_env_all_secrets_set_passes_without_leaking(self) -> None:
+        proc, records = self._run(["--app", "my-gift-app", "--region", "iad", "--check-env"], include_secrets=True)
+        self.assertEqual(proc.returncode, 0, proc.stderr)
+        self.assertIn("All required environment secrets are SET", proc.stdout)
+        self.assertNotIn("MISSING", proc.stdout)
+        self.assertEqual(records, [])
+        self._assert_no_secrets_leaked(proc, records)
+
+    def test_dry_run_prints_plan_without_invoking_flyctl_or_leaking_secrets(self) -> None:
+        proc, records = self._run(
+            [
+                "--app",
+                "family-gifts-2026",
+                "--region",
+                "fra",
+                "--org",
+                "personal",
+                "--volume-size",
+                "3",
+                "--dry-run",
+            ],
+            include_secrets=True,
+        )
+        self.assertEqual(proc.returncode, 0, proc.stderr)
+        self.assertEqual(records, [], "--dry-run must NEVER invoke flyctl")
+        self.assertIn("apps create family-gifts-2026 --org personal", proc.stdout)
+        self.assertIn("volumes create apfa_data --app family-gifts-2026 --region fra --size 3 --yes", proc.stdout)
+        self.assertIn("secrets import --app family-gifts-2026 --stage", proc.stdout)
+        self.assertIn("GOOGLE_CLIENT_ID=<REDACTED>", proc.stdout)
+        self.assertIn("GOOGLE_CLIENT_SECRET=<REDACTED>", proc.stdout)
+        self.assertIn('primary_region="fra"', proc.stdout)
+        self.assertIn('initial_size="3gb"', proc.stdout)
+        self.assertIn('auto_extend_size_limit="4gb"', proc.stdout)
+        self.assertIn("--remote-only --ha=false --yes", proc.stdout)
+        self.assertNotIn("--primary-region", proc.stdout)
+        self._assert_no_secrets_leaked(proc, records)
+
+    def test_first_time_deploy_provisions_everything_and_verifies_live_health(self) -> None:
+        with FlakyHealthServer(fail_first_n=1) as health:
+            proc, records = self._run(
+                [
+                    "--app",
+                    "circle-presents",
+                    "--region",
+                    "mad",
+                    "--org",
+                    "my-org",
+                    "--volume-size",
+                    "3",
+                ],
+                include_secrets=True,
+                extra_env={
+                    "MOCK_APP_EXISTS": "false",
+                    "MOCK_VOLUMES_JSON": "[]",
+                    "HEALTH_CHECK_URL": health.url,
+                },
+            )
+            self.assertEqual(proc.returncode, 0, f"stdout:\n{proc.stdout}\nstderr:\n{proc.stderr}")
+            self._assert_no_secrets_leaked(proc, records)
+            self.assertEqual(health.requests_received, 2)
+
+        calls = [r["argv"] for r in records]
+        self.assertEqual(len(calls), 6)
+        self.assertEqual(calls[0], ["status", "--app", "circle-presents", "--json"])
+        self.assertEqual(calls[1], ["apps", "create", "circle-presents", "--org", "my-org"])
+        self.assertEqual(calls[2], ["volumes", "list", "--app", "circle-presents", "--json"])
+        self.assertEqual(
+            calls[3],
+            ["volumes", "create", "apfa_data", "--app", "circle-presents", "--region", "mad", "--size", "3", "--yes"],
+        )
+
+        # Verify secrets staged via `secrets import --stage` over stdin (NEVER argv!)
+        self.assertEqual(calls[4], ["secrets", "import", "--app", "circle-presents", "--stage"])
+        expected_stdin = (
+            f"GOOGLE_CLIENT_ID={TEST_GOOGLE_CLIENT_ID}\n"
+            f"GOOGLE_CLIENT_SECRET={TEST_GOOGLE_CLIENT_SECRET}\n"
+            "GOOGLE_REDIRECT_URI=https://circle-presents.fly.dev/auth/google/callback\n"
+        )
+        self.assertEqual(records[4]["stdin"], expected_stdin)
+
+        # Verify deploy uses generated temporary fly.toml without invalid --primary-region flag
+        deploy_argv = calls[5]
+        self.assertEqual(deploy_argv[0], "deploy")
+        self.assertEqual(deploy_argv[1], "--config")
+        tmp_cfg_path = Path(deploy_argv[2])
+        self.assertEqual(
+            deploy_argv[3:],
+            ["--app", "circle-presents", "--remote-only", "--ha=false", "--yes"],
+        )
+        self.assertNotIn("--primary-region", deploy_argv)
+        # Verify temp file was cleaned up via trap EXIT
+        self.assertFalse(tmp_cfg_path.exists(), f"Temporary fly.toml {tmp_cfg_path} was not cleaned up!")
+
+        # Verify rendered temporary fly.toml substituted app, primary_region, initial_size, and tight auto_extend_size_limit
+        cfg_text = records[5]["config_contents"]
+        self.assertIsNotNone(cfg_text)
+        self.assertIn('app = "circle-presents"', cfg_text)
+        self.assertIn('primary_region = "mad"', cfg_text)
+        self.assertIn('initial_size = "3gb"', cfg_text)
+        self.assertIn('auto_extend_size_limit = "4gb"', cfg_text)
+        self.assertIn('auto_extend_size_threshold = 90', cfg_text)
+        self.assertIn('memory = "256mb"', cfg_text)
+
+        self.assertIn("https://circle-presents.fly.dev", proc.stdout)
+        self.assertIn("https://circle-presents.fly.dev/auth/google/callback", proc.stdout)
+
+    def test_first_time_deploy_skip_health_check_and_custom_redirect_uri(self) -> None:
+        with FlakyHealthServer(fail_first_n=99) as health:
+            proc, records = self._run(
+                [
+                    "--app",
+                    "gifts-custom",
+                    "--region",
+                    "iad",
+                    "--redirect-uri",
+                    "https://gifts.example.com/auth/google/callback",
+                    "--skip-health-check",
+                ],
+                include_secrets=True,
+                extra_env={
+                    "MOCK_APP_EXISTS": "false",
+                    "MOCK_VOLUMES_JSON": "[]",
+                    "HEALTH_CHECK_URL": health.url,
+                },
+            )
+            self.assertEqual(proc.returncode, 0, proc.stderr)
+            self.assertEqual(health.requests_received, 0)
+            self._assert_no_secrets_leaked(proc, records)
+
+        secrets_rec = [r for r in records if r["argv"][:2] == ["secrets", "import"]][0]
+        self.assertIn("GOOGLE_REDIRECT_URI=https://gifts.example.com/auth/google/callback\n", secrets_rec["stdin"])
+
+    def test_idempotent_redeploy_skips_app_and_volume_creation(self) -> None:
+        existing_volumes = json.dumps(
+            [{"id": "vol_abc", "name": "apfa_data", "region": "iad", "state": "created", "size_gb": 1}]
+        )
+        proc, records = self._run(
+            ["--app", "apresentforall", "--region", "iad", "--skip-health-check"],
+            include_secrets=True,
+            extra_env={
+                "MOCK_APP_EXISTS": "true",
+                "MOCK_VOLUMES_JSON": existing_volumes,
+            },
+        )
+        self.assertEqual(proc.returncode, 0, proc.stderr)
+        self._assert_no_secrets_leaked(proc, records)
+
+        invoked_pairs = [(r["argv"][0], r["argv"][1] if len(r["argv"]) > 1 else "") for r in records]
+        self.assertNotIn(("apps", "create"), invoked_pairs)
+        self.assertNotIn(("volumes", "create"), invoked_pairs)
+        self.assertIn(("secrets", "import"), invoked_pairs)
+        self.assertIn(("deploy", "--config"), invoked_pairs)
+
+    def test_active_volume_in_different_region_aborts_to_prevent_split_brain(self) -> None:
+        other_region_volumes = json.dumps(
+            [{"id": "vol_fra", "name": "apfa_data", "region": "fra", "state": "created"}]
+        )
+        proc, records = self._run(
+            ["--app", "apresentforall", "--region", "iad", "--skip-health-check"],
+            include_secrets=True,
+            extra_env={
+                "MOCK_APP_EXISTS": "true",
+                "MOCK_VOLUMES_JSON": other_region_volumes,
+            },
+        )
+        self.assertNotEqual(proc.returncode, 0, "Deploying to a different region than existing active volume must abort!")
+        self.assertIn("fra", proc.stderr)
+        self.assertIn("split-brain", proc.stderr)
+        invoked_pairs = [(r["argv"][0], r["argv"][1] if len(r["argv"]) > 1 else "") for r in records]
+        self.assertNotIn(("volumes", "create"), invoked_pairs)
+        self.assertNotIn(("deploy", "--config"), invoked_pairs)
+        self._assert_no_secrets_leaked(proc, records)
+
+    def test_destroyed_volumes_still_allow_fresh_volume_creation(self) -> None:
+        destroyed_volumes = json.dumps(
+            [
+                {"id": "vol_old_fra", "name": "apfa_data", "region": "fra", "state": "destroyed"},
+                {"id": "vol_old_iad", "name": "apfa_data", "region": "iad", "state": "destroyed"},
+            ]
+        )
+        proc, records = self._run(
+            ["--app", "apresentforall", "--region", "iad", "--skip-health-check"],
+            include_secrets=True,
+            extra_env={
+                "MOCK_APP_EXISTS": "true",
+                "MOCK_VOLUMES_JSON": destroyed_volumes,
+            },
+        )
+        self.assertEqual(proc.returncode, 0, proc.stderr)
+        self._assert_no_secrets_leaked(proc, records)
+        calls = [r["argv"] for r in records]
+        self.assertIn(
+            ["volumes", "create", "apfa_data", "--app", "apresentforall", "--region", "iad", "--size", "1", "--yes"],
+            calls,
+        )
+
+    def test_volumes_list_failure_aborts_immediately_without_creating_duplicate_volume(self) -> None:
+        proc, records = self._run(
+            ["--app", "apresentforall", "--region", "iad", "--skip-health-check"],
+            include_secrets=True,
+            extra_env={
+                "MOCK_APP_EXISTS": "true",
+                "MOCK_VOLUMES_FAIL": "true",
+            },
+        )
+        self.assertNotEqual(proc.returncode, 0, "volumes list failure must abort!")
+        self.assertIn("unauthorized API request", proc.stderr)
+        invoked_pairs = [(r["argv"][0], r["argv"][1] if len(r["argv"]) > 1 else "") for r in records]
+        self.assertNotIn(("volumes", "create"), invoked_pairs)
+        self.assertNotIn(("deploy", "--config"), invoked_pairs)
+        self._assert_no_secrets_leaked(proc, records)
+
+    def test_secrets_with_embedded_newlines_rejected_cleanly(self) -> None:
+        for secret_var in ("GOOGLE_CLIENT_ID", "GOOGLE_CLIENT_SECRET", "FLY_API_TOKEN"):
+            for bad_val in ("abc\nINJECTED=1", "abc\rINJECTED=1"):
+                with self.subTest(var=secret_var, bad_val=repr(bad_val)):
+                    if self.log_file.exists():
+                        self.log_file.unlink()
+                    proc, records = self._run(
+                        ["--app", "apresentforall", "--region", "iad", "--skip-health-check"],
+                        include_secrets=True,
+                        extra_env={secret_var: bad_val},
+                    )
+                    self.assertNotEqual(proc.returncode, 0)
+                    self.assertEqual(records, [], "flyctl must not be called when secret has embedded newline")
+                    self.assertNotIn("INJECTED", proc.stdout + proc.stderr)
+                    self._assert_no_secrets_leaked(proc, records)
+
+    def test_missing_secrets_rejected_before_flyctl(self) -> None:
+        proc, records = self._run(["--app", "apresentforall", "--skip-health-check"], include_secrets=False)
+        self.assertNotEqual(proc.returncode, 0)
+        self.assertEqual(records, [])
+        self._assert_no_secrets_leaked(proc, records)
+
+    def test_input_validation_rejects_invalid_and_malicious_inputs(self) -> None:
+        bad_invocations = [
+            # Invalid app names
+            ["--app", "MyUpperCaseApp", "--dry-run"],
+            ["--app", "ab", "--dry-run"],
+            ["--app", "-leading-dash", "--dry-run"],
+            ["--app", "trailing-dash-", "--dry-run"],
+            ["--app", "bad_underscore", "--dry-run"],
+            ["--app", "app;rm -rf /", "--dry-run"],
+            ["--app", "app$(whoami)", "--dry-run"],
+            # Invalid regions
+            ["--region", "us-east-1", "--dry-run"],
+            ["--region", "IAD", "--dry-run"],
+            ["--region", "ia", "--dry-run"],
+            ["--region", "iad;id", "--dry-run"],
+            # Invalid orgs (including trailing hyphen)
+            ["--org", "BadOrg", "--dry-run"],
+            ["--org", "-bad", "--dry-run"],
+            ["--org", "trailing-hyphen-", "--dry-run"],
+            ["--org", "personal;id", "--dry-run"],
+            # Invalid volume sizes
+            ["--volume-size", "0", "--dry-run"],
+            ["--volume-size", "-1", "--dry-run"],
+            ["--volume-size", "501", "--dry-run"],
+            ["--volume-size", "1gb", "--dry-run"],
+            ["--volume-size", "1;id", "--dry-run"],
+            # Invalid redirect URIs
+            ["--redirect-uri", "http://apresentforall.fly.dev/auth/google/callback", "--dry-run"],
+            ["--redirect-uri", "javascript:alert(1)", "--dry-run"],
+            ["--redirect-uri", "https://apresentforall.fly.dev/cb;id", "--dry-run"],
+            ["--redirect-uri", "https://apresentforall.fly.dev/cb $(id)", "--dry-run"],
+            ["--redirect-uri", "https://apresentforall.fly.dev/cb\nEXTRA=1", "--dry-run"],
+            # Unknown / incomplete flags
+            ["--unknown-flag"],
+            ["--app"],
+            ["--region"],
+        ]
+
+        for args in bad_invocations:
+            with self.subTest(args=args):
+                if self.log_file.exists():
+                    self.log_file.unlink()
+                proc, records = self._run(args, include_secrets=True)
+                self.assertNotEqual(proc.returncode, 0, f"Expected failure for {args}, got exit 0")
+                self.assertEqual(records, [], f"flyctl must not be called on invalid input {args}")
+                self._assert_no_secrets_leaked(proc, records)
+
+        # Invalid health-check retry env vars
+        for env_key, env_val in (
+            ("HEALTH_CHECK_MAX_ATTEMPTS", "0"),
+            ("HEALTH_CHECK_MAX_ATTEMPTS", "abc"),
+            ("HEALTH_CHECK_INTERVAL_SECS", "0"),
+            ("HEALTH_CHECK_INTERVAL_SECS", "1;id"),
+        ):
+            with self.subTest(env_key=env_key, env_val=env_val):
+                proc, records = self._run(["--dry-run"], include_secrets=True, extra_env={env_key: env_val})
+                self.assertNotEqual(proc.returncode, 0)
+                self.assertEqual(records, [])
+
+    def test_static_config_and_workflow_security_invariants(self) -> None:
+        for path in (DEPLOY_SCRIPT, WORKFLOW_FILE, FLY_TOML, DOCKERFILE, ENTRYPOINT, DOCKERIGNORE, SVG_BADGE):
+            self.assertTrue(path.is_file(), f"Missing expected deployment file: {path}")
+        self.assertTrue(os.access(DEPLOY_SCRIPT, os.X_OK), "scripts/deploy_fly.sh must be executable")
+        self.assertTrue(os.access(ENTRYPOINT, os.X_OK), "docker-entrypoint.sh must be executable")
+
+        # Verify GitHub Actions workflow security invariants + immutable SHA pinning
+        workflow = WORKFLOW_FILE.read_text(encoding="utf-8")
+        self.assertIn("contents: read", workflow)
+        self.assertIn("cancel-in-progress: false", workflow)
+        self.assertIn("timeout-minutes: 30", workflow)
+        self.assertIn("workflow_dispatch:", workflow)
+        self.assertIn("GITHUB_STEP_SUMMARY", workflow)
+        self.assertIn("actions/checkout@11d5960a326750d5838078e36cf38b85af677262", workflow)
+        self.assertIn("superfly/flyctl-actions/setup-flyctl@bbcd1a56a152a17ba6a0f72011ea586b7364cbaa", workflow)
+        self.assertIn('if [[ "$APP_NAME" =~ ^[a-z0-9][a-z0-9-]{1,61}[a-z0-9]$ ]]; then', workflow)
+
+        # Ensure zero direct ${{ ... }} interpolation inside run: blocks
+        in_run_block = False
+        run_indent = 0
+        for lineno, line in enumerate(workflow.splitlines(), start=1):
+            stripped = line.lstrip()
+            indent = len(line) - len(stripped)
+            if re.match(r"^run:\s*\|", stripped):
+                in_run_block = True
+                run_indent = indent
+                continue
+            if in_run_block:
+                if stripped and indent <= run_indent:
+                    in_run_block = False
+                else:
+                    self.assertNotIn(
+                        "${{",
+                        line,
+                        f"Unsafe GitHub Actions expression interpolation inside run block at line {lineno}: {line}",
+                    )
+
+        # Verify fly.toml stateful single-machine invariants + auto_extend_size_limit
+        fly_cfg = FLY_TOML.read_text(encoding="utf-8")
+        for expected in (
+            'primary_region = "iad"',
+            'kill_signal = "SIGTERM"',
+            'kill_timeout = 10',
+            'HOST = "0.0.0.0"',
+            'PORT = "8080"',
+            'DATA_DIR = "/data"',
+            'COOKIE_SECURE = "true"',
+            'ALLOW_PRIVATE_SCRAPE_URLS = "false"',
+            'source = "apfa_data"',
+            'destination = "/data"',
+            'initial_size = "1gb"',
+            'auto_extend_size_threshold = 90',
+            'auto_extend_size_increment = "1gb"',
+            'auto_extend_size_limit = "2gb"',
+            'internal_port = 8080',
+            'force_https = true',
+            'auto_stop_machines = "stop"',
+            'auto_start_machines = true',
+            'min_machines_running = 0',
+            'path = "/api/health"',
+            'memory = "256mb"',
+        ):
+            self.assertIn(expected, fly_cfg)
+
+        # Verify Dockerfile hardening invariants (root:root /app, appuser /data)
+        dockerfile = DOCKERFILE.read_text(encoding="utf-8")
+        self.assertIn("debian:bookworm-slim", dockerfile)
+        self.assertIn("gosu", dockerfile)
+        self.assertIn("appuser", dockerfile)
+        self.assertIn("COPY --from=builder --chown=root:root", dockerfile)
+        self.assertIn("COPY --chown=root:root static /app/static", dockerfile)
+        self.assertIn("HEALTHCHECK", dockerfile)
+        self.assertIn("/api/health", dockerfile)
+        self.assertIn('ENTRYPOINT ["/usr/local/bin/docker-entrypoint.sh"]', dockerfile)
+
+        # Verify docker-entrypoint.sh uses chown -RP (no symlink dereference)
+        entrypoint_src = ENTRYPOINT.read_text(encoding="utf-8")
+        self.assertIn("chown -RP appuser:appuser", entrypoint_src)
+        self.assertIn("stat -c '%u:%g'", entrypoint_src)
+
+
+if __name__ == "__main__":
+    unittest.main(verbosity=2)

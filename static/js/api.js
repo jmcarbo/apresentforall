@@ -231,3 +231,12 @@ export function setPurchaseStatus(groupId, presentId, purchased) {
     }
   );
 }
+
+/* ==========================================================================
+   Self-Hosting / Fly.io Deployment Info
+   ========================================================================== */
+
+export function getFlyDeployInfo() {
+  return request('/api/deploy/fly-info', { method: 'GET', suppressUnauthorized: true });
+}
+

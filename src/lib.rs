@@ -3,16 +3,20 @@ pub mod application;
 pub mod config;
 pub mod domain;
 
+use std::path::Path;
 use std::sync::Arc;
+use std::time::Duration;
 
 use axum::Router;
 
 use crate::adapters::inbound::http::csrf::OriginTuple;
+use crate::adapters::inbound::http::dto::FlyDeployInfoDto;
 use crate::adapters::inbound::http::{AppState, build_router};
 use crate::adapters::outbound::fs::group_repo::FileGroupRepository;
 use crate::adapters::outbound::fs::oauth_state_repo::InMemoryOAuthStateRepository;
 use crate::adapters::outbound::fs::present_repo::FilePresentRepository;
 use crate::adapters::outbound::fs::session_repo::FileSessionRepository;
+use crate::adapters::outbound::fs::storage::cleanup_stale_temp_files;
 use crate::adapters::outbound::fs::user_repo::FileUserRepository;
 use crate::adapters::outbound::oauth::google::GoogleOAuthGateway;
 use crate::adapters::outbound::scraper::http_scraper::HttpUrlMetadataFetcher;
@@ -24,8 +28,26 @@ use crate::application::present_service::PresentService;
 use crate::config::AppConfig;
 use crate::domain::errors::DomainError;
 
-/// Composition root wiring all Hexagonal ports, adapters, and application services.
-pub fn build_app(config: &AppConfig) -> Result<Router, DomainError> {
+/// Age threshold after which orphaned `.tmp-*` crash files are safe to sweep.
+pub const STALE_TEMP_FILE_MAX_AGE: Duration = Duration::from_secs(10 * 60);
+
+/// Periodic storage maintenance interval (6 hours) to keep small persistent volumes clean.
+pub const STORAGE_MAINTENANCE_INTERVAL: Duration = Duration::from_secs(6 * 60 * 60);
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct StorageMaintenanceReport {
+    pub stale_temp_files_removed: usize,
+    pub expired_sessions_pruned: usize,
+}
+
+pub struct AppRuntime {
+    pub router: Router,
+    pub auth_service: Arc<AuthService>,
+}
+
+/// Composition root returning both the Axum `Router` and service handles needed
+/// for startup and periodic storage maintenance.
+pub fn build_app_runtime(config: &AppConfig) -> Result<AppRuntime, DomainError> {
     let id_gen = Arc::new(UuidIdGenerator);
     let clock = Arc::new(SystemClock);
 
@@ -64,14 +86,54 @@ pub fn build_app(config: &AppConfig) -> Result<Router, DomainError> {
 
     let metadata_service = Arc::new(MetadataService::new(url_fetcher));
 
+    let oauth_configured = !config.google_oauth.client_id.trim().is_empty()
+        && !config.google_oauth.client_secret.trim().is_empty();
+    let fly_deploy_info = Arc::new(FlyDeployInfoDto::new(
+        &config.deploy_repo_url,
+        config.fly_app_name.clone(),
+        config.fly_region.clone(),
+        oauth_configured,
+    ));
+
     let state = AppState {
-        auth_service,
+        auth_service: auth_service.clone(),
         group_service,
         present_service,
         metadata_service,
-        cookie_secure: config.google_oauth.uses_https_redirect(),
+        cookie_secure: config.cookie_secure,
         allowed_origin: OriginTuple::from_url_str(&config.google_oauth.redirect_uri),
+        fly_deploy_info,
     };
 
-    Ok(build_router(state, config.static_dir.clone()))
+    let router = build_router(state, config.static_dir.clone());
+    Ok(AppRuntime {
+        router,
+        auth_service,
+    })
+}
+
+/// Composition root wiring all Hexagonal ports, adapters, and application services.
+pub fn build_app(config: &AppConfig) -> Result<Router, DomainError> {
+    Ok(build_app_runtime(config)?.router)
+}
+
+/// Executes one storage maintenance pass: sweeps orphaned `.tmp-*` crash files older than
+/// `STALE_TEMP_FILE_MAX_AGE` and prunes expired session files.
+pub async fn run_storage_maintenance(
+    data_dir: &Path,
+    auth_service: &AuthService,
+) -> Result<StorageMaintenanceReport, DomainError> {
+    let dir = data_dir.to_path_buf();
+    let stale_temp_files_removed = tokio::task::spawn_blocking(move || {
+        cleanup_stale_temp_files(&dir, STALE_TEMP_FILE_MAX_AGE)
+    })
+    .await
+    .map_err(|e| DomainError::StorageError(format!("storage maintenance task join error: {e}")))??;
+
+    let expired_sessions_pruned = auth_service.prune_expired_sessions().await?;
+
+    Ok(StorageMaintenanceReport {
+        stale_temp_files_removed,
+        expired_sessions_pruned,
+    })
 }

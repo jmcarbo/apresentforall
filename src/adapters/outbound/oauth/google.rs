@@ -1,3 +1,4 @@
+use std::fmt;
 use std::time::Duration;
 
 use async_trait::async_trait;
@@ -13,7 +14,7 @@ pub const DEFAULT_GOOGLE_TOKEN_URL: &str = "https://oauth2.googleapis.com/token"
 pub const DEFAULT_GOOGLE_USERINFO_URL: &str = "https://openidconnect.googleapis.com/v1/userinfo";
 pub const DEFAULT_GOOGLE_REDIRECT_URI: &str = "http://127.0.0.1:3000/auth/google/callback";
 
-#[derive(Debug, Clone)]
+#[derive(Clone)]
 pub struct GoogleOAuthConfig {
     pub auth_url: String,
     pub token_url: String,
@@ -21,6 +22,19 @@ pub struct GoogleOAuthConfig {
     pub client_id: String,
     pub client_secret: String,
     pub redirect_uri: String,
+}
+
+impl fmt::Debug for GoogleOAuthConfig {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        f.debug_struct("GoogleOAuthConfig")
+            .field("auth_url", &self.auth_url)
+            .field("token_url", &self.token_url)
+            .field("userinfo_url", &self.userinfo_url)
+            .field("client_id", &self.client_id)
+            .field("client_secret", &"[REDACTED]")
+            .field("redirect_uri", &self.redirect_uri)
+            .finish()
+    }
 }
 
 impl GoogleOAuthConfig {
@@ -182,5 +196,31 @@ impl OAuthGateway for GoogleOAuthGateway {
             name,
             avatar_url,
         })
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn debug_redacts_client_secret() {
+        let secret = "super-sensitive-oauth-secret-xyz";
+        let cfg = GoogleOAuthConfig {
+            auth_url: DEFAULT_GOOGLE_AUTH_URL.to_owned(),
+            token_url: DEFAULT_GOOGLE_TOKEN_URL.to_owned(),
+            userinfo_url: DEFAULT_GOOGLE_USERINFO_URL.to_owned(),
+            client_id: "public-client-id".to_owned(),
+            client_secret: secret.to_owned(),
+            redirect_uri: DEFAULT_GOOGLE_REDIRECT_URI.to_owned(),
+        };
+
+        let rendered = format!("{cfg:?}");
+        assert!(
+            !rendered.contains(secret),
+            "Debug output leaked client_secret: {rendered}"
+        );
+        assert!(rendered.contains("[REDACTED]"));
+        assert!(rendered.contains("public-client-id"));
     }
 }
