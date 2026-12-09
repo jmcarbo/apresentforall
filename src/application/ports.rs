@@ -1,0 +1,100 @@
+use async_trait::async_trait;
+use chrono::{DateTime, Utc};
+use url::Url;
+
+use crate::domain::entities::{
+    ExtractedPresentMetadata, Group, OAuthPendingState, OAuthUserProfile, Present, Session, User,
+};
+use crate::domain::errors::DomainError;
+use crate::domain::ids::{GroupId, InviteCode, PresentId, SessionId, UserId};
+
+pub type PresentMutator = Box<dyn FnOnce(&mut Present) -> Result<(), DomainError> + Send>;
+pub type GroupMutator = Box<dyn FnOnce(&mut Group) -> Result<(), DomainError> + Send>;
+
+#[async_trait]
+pub trait UserRepository: Send + Sync {
+    async fn find_by_id(&self, id: &UserId) -> Result<Option<User>, DomainError>;
+    async fn find_by_google_sub(&self, google_sub: &str) -> Result<Option<User>, DomainError>;
+    async fn find_many_by_ids(&self, ids: &[UserId]) -> Result<Vec<User>, DomainError>;
+    async fn save(&self, user: &User) -> Result<(), DomainError>;
+    /// Atomically creates or updates a user keyed by `google_sub` under a write lock,
+    /// preventing duplicate user files on concurrent first-time OAuth callbacks.
+    async fn upsert_by_google_sub(
+        &self,
+        profile: &OAuthUserProfile,
+        new_user_id: UserId,
+        now: DateTime<Utc>,
+    ) -> Result<User, DomainError>;
+}
+
+#[async_trait]
+pub trait GroupRepository: Send + Sync {
+    async fn find_by_id(&self, id: &GroupId) -> Result<Option<Group>, DomainError>;
+    async fn find_by_invite_code(&self, code: &InviteCode) -> Result<Option<Group>, DomainError>;
+    async fn list_for_user(&self, user_id: &UserId) -> Result<Vec<Group>, DomainError>;
+    async fn create(&self, group: &Group) -> Result<(), DomainError>;
+    async fn mutate_group(
+        &self,
+        id: &GroupId,
+        mutate: GroupMutator,
+    ) -> Result<Group, DomainError>;
+}
+
+#[async_trait]
+pub trait PresentRepository: Send + Sync {
+    async fn find_by_id(&self, id: &PresentId) -> Result<Option<Present>, DomainError>;
+    async fn list_by_group(&self, group_id: &GroupId) -> Result<Vec<Present>, DomainError>;
+    async fn create(&self, present: &Present) -> Result<(), DomainError>;
+    /// Atomically reads, applies a pure domain mutation under an exclusive lock,
+    /// and persists the updated `Present` before releasing the lock.
+    async fn mutate_present(
+        &self,
+        id: &PresentId,
+        mutate: PresentMutator,
+    ) -> Result<Present, DomainError>;
+    async fn delete(&self, id: &PresentId) -> Result<(), DomainError>;
+}
+
+#[async_trait]
+pub trait SessionRepository: Send + Sync {
+    async fn find_by_id(&self, id: &SessionId) -> Result<Option<Session>, DomainError>;
+    async fn save(&self, session: &Session) -> Result<(), DomainError>;
+    async fn delete(&self, id: &SessionId) -> Result<(), DomainError>;
+}
+
+#[async_trait]
+pub trait OAuthStateRepository: Send + Sync {
+    async fn save(&self, pending: &OAuthPendingState) -> Result<(), DomainError>;
+    /// Atomically retrieves and removes a pending OAuth state (one-time use).
+    async fn take(&self, state: &str) -> Result<Option<OAuthPendingState>, DomainError>;
+}
+
+#[async_trait]
+pub trait OAuthGateway: Send + Sync {
+    fn build_authorization_url(&self, state: &str, code_challenge: &str)
+        -> Result<String, DomainError>;
+
+    async fn exchange_code(
+        &self,
+        code: &str,
+        code_verifier: &str,
+    ) -> Result<OAuthUserProfile, DomainError>;
+}
+
+#[async_trait]
+pub trait UrlMetadataFetcher: Send + Sync {
+    async fn fetch_metadata(&self, url: &Url) -> Result<ExtractedPresentMetadata, DomainError>;
+}
+
+pub trait IdGenerator: Send + Sync {
+    fn next_user_id(&self) -> UserId;
+    fn next_group_id(&self) -> GroupId;
+    fn next_present_id(&self) -> PresentId;
+    fn next_session_id(&self) -> SessionId;
+    fn next_invite_code(&self) -> InviteCode;
+    fn next_secret_token(&self) -> String;
+}
+
+pub trait Clock: Send + Sync {
+    fn now(&self) -> DateTime<Utc>;
+}

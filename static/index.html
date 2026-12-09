@@ -1,0 +1,632 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+  <meta charset="UTF-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1.0">
+  <meta name="description" content="A Present For All — Share what you wish for and coordinate gifts with your family and friends so no two people buy the same present, while keeping every recipient surprised.">
+  <title>A Present For All — Thoughtful Gift Coordination</title>
+  <link rel="icon" type="image/svg+xml" href="/favicon.svg">
+
+  <!-- Editorial Typography: Fraunces + Plus Jakarta Sans (with crisp system fallbacks) -->
+  <link rel="preconnect" href="https://fonts.googleapis.com">
+  <link rel="preconnect" href="https://fonts.gstatic.com" crossorigin>
+  <link href="https://fonts.googleapis.com/css2?family=Fraunces:opsz,wght@9..144,500;9..144,600;9..144,700&family=Plus+Jakarta+Sans:wght@400;500;600;700&display=swap" rel="stylesheet">
+
+  <!-- Modular Stylesheets -->
+  <link rel="stylesheet" href="/css/tokens.css">
+  <link rel="stylesheet" href="/css/base.css">
+  <link rel="stylesheet" href="/css/layout.css">
+  <link rel="stylesheet" href="/css/components.css">
+</head>
+<body>
+  <a id="skip-link" href="#main-content" class="skip-link">Skip to main content</a>
+
+  <!-- Initial Session Check View -->
+  <div id="boot-view" class="boot-view" aria-live="polite">
+    <span class="spinner spinner--lg" aria-hidden="true"></span>
+    <p class="boot-view__label">Opening your gift circle…</p>
+  </div>
+
+  <!-- ======================================================================
+       1. Unauthenticated Landing / Sign-In View (#auth-view)
+       ====================================================================== -->
+  <div id="auth-view" class="auth-view" hidden aria-hidden="true">
+    <header class="auth-header">
+      <div class="container auth-header__inner">
+        <a href="/" class="brand" aria-label="A Present For All home">
+          <span class="brand__mark" aria-hidden="true">
+            <svg width="22" height="22" viewBox="0 0 24 24" fill="none" stroke="#B8421B" stroke-width="2" stroke-linecap="round" stroke-linejoin="round">
+              <rect x="3" y="8" width="18" height="4" rx="1"/>
+              <path d="M12 8v13"/>
+              <path d="M19 12v7a2 2 0 0 1-2 2H7a2 2 0 0 1-2-2v-7"/>
+              <path d="M7.5 8a2.5 2.5 0 0 1 0-5A4.8 8 0 0 1 12 8a4.8 8 0 0 1 4.5-5 2.5 2.5 0 0 1 0 5"/>
+            </svg>
+          </span>
+          <span class="brand__name">A Present For All</span>
+        </a>
+        <span class="auth-hero__note">Private circles for family &amp; friends</span>
+      </div>
+    </header>
+
+    <main id="main-content" class="auth-main">
+      <div class="container">
+        <div class="auth-hero">
+          <div class="auth-hero__copy">
+            <p class="auth-hero__eyebrow">Thoughtful Gift Coordination</p>
+            <h1 class="auth-hero__title">Give thoughtfully. Keep the surprise.</h1>
+            <p class="auth-hero__lead">
+              Share what you wish for. Coordinate with your circle so no two people buy the same gift — while keeping every recipient blissfully surprised.
+            </p>
+
+            <div class="auth-hero__cta">
+              <a id="btn-google-signin" href="/auth/google" class="btn-google">
+                <svg class="btn-google__icon" viewBox="0 0 24 24" aria-hidden="true">
+                  <path fill="#4285F4" d="M23.745 12.27c0-.79-.07-1.54-.19-2.27h-11.3v4.51h6.47c-.29 1.48-1.14 2.73-2.4 3.58v3h3.86c2.26-2.09 3.56-5.17 3.56-8.82z"/>
+                  <path fill="#34A853" d="M12.255 24c3.24 0 5.95-1.08 7.93-2.91l-3.86-3c-1.08.72-2.45 1.16-4.07 1.16-3.13 0-5.78-2.11-6.73-4.96h-3.98v3.09C3.515 21.3 7.565 24 12.255 24z"/>
+                  <path fill="#FBBC05" d="M5.525 14.29c-.25-.72-.38-1.49-.38-2.29s.14-1.57.38-2.29V6.62h-3.98a11.86 11.86 0 0 0 0 10.76l3.98-3.09z"/>
+                  <path fill="#EA4335" d="M12.255 4.75c1.77 0 3.35.61 4.6 1.8l3.42-3.42C18.205 1.19 15.495 0 12.255 0c-4.69 0-8.74 2.7-10.71 6.62l3.98 3.09c.95-2.85 3.6-4.96 6.73-4.96z"/>
+                </svg>
+                <span>Continue with Google</span>
+              </a>
+              <p class="auth-hero__note">Free for your whole family &amp; friend circle. No spam, ever.</p>
+            </div>
+
+            <div class="auth-principles" aria-label="Core principles">
+              <div class="auth-principle">
+                <span class="auth-principle__icon" aria-hidden="true">
+                  <svg width="18" height="18" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round">
+                    <path d="M10 13a5 5 0 0 0 7.54.54l3-3a5 5 0 0 0-7.07-7.07l-1.72 1.71"/>
+                    <path d="M14 11a5 5 0 0 0-7.54-.54l-3 3a5 5 0 0 0 7.07 7.07l1.71-1.71"/>
+                  </svg>
+                </span>
+                <h2 class="auth-principle__title">URL Auto-Fill</h2>
+                <p class="auth-principle__desc">Paste any store link to automatically gather the title, description, and photo.</p>
+              </div>
+
+              <div class="auth-principle">
+                <span class="auth-principle__icon" aria-hidden="true">
+                  <svg width="18" height="18" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round">
+                    <path d="M12 22s8-4 8-10V5l-8-3-8 3v7c0 6 8 10 8 10z"/>
+                    <path d="m9 12 2 2 4-4"/>
+                  </svg>
+                </span>
+                <h2 class="auth-principle__title">Blind Surprise Shield</h2>
+                <p class="auth-principle__desc">Who claimed your wishes is strictly hidden on the server so surprises stay intact.</p>
+              </div>
+
+              <div class="auth-principle">
+                <span class="auth-principle__icon" aria-hidden="true">
+                  <svg width="18" height="18" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round">
+                    <path d="M16 21v-2a4 4 0 0 0-4-4H6a4 4 0 0 0-4 4v2"/>
+                    <circle cx="9" cy="7" r="4"/>
+                    <path d="M22 21v-2a4 4 0 0 0-3-3.87"/>
+                    <path d="M16 3.13a4 4 0 0 1 0 7.75"/>
+                  </svg>
+                </span>
+                <h2 class="auth-principle__title">Zero Duplicate Gifts</h2>
+                <p class="auth-principle__desc">Everyone else in the circle sees what is already claimed and who is buying it.</p>
+              </div>
+            </div>
+          </div>
+
+          <aside class="auth-hero__visual" aria-label="Editorial gift-giving illustration">
+            <div class="hero-frame">
+              <div class="hero-frame__media">
+                <img
+                  id="hero-gifts-img"
+                  class="hero-frame__img"
+                  src="/assets/hero-gifts.png"
+                  alt="Warmly wrapped presents with twine, botanical sprigs, and handwritten gift tags arranged on linen paper"
+                >
+                <div id="hero-gifts-fallback" class="hero-frame__fallback" hidden>
+                  <svg width="180" height="140" viewBox="0 0 180 140" fill="none" aria-hidden="true">
+                    <rect x="26" y="64" width="66" height="54" rx="6" fill="#FFFFFF" stroke="#D4C9B8" stroke-width="2"/>
+                    <rect x="22" y="54" width="74" height="14" rx="4" fill="#B8421B"/>
+                    <rect x="55" y="54" width="8" height="64" fill="#FAF7F2"/>
+                    <path d="M59 54C52 43 40 41 37 47C35 51 42 54 53 54" stroke="#B8421B" stroke-width="3" stroke-linecap="round"/>
+                    <path d="M59 54C66 43 78 41 81 47C83 51 76 54 65 54" stroke="#B8421B" stroke-width="3" stroke-linecap="round"/>
+                    <rect x="98" y="76" width="56" height="42" rx="6" fill="#EAF4EE" stroke="#246342" stroke-width="2"/>
+                    <rect x="94" y="68" width="64" height="12" rx="4" fill="#246342"/>
+                    <rect x="122" y="68" width="8" height="50" fill="#FAF7F2"/>
+                    <path d="M126 68C121 60 112 58 110 63C108.5 66 113 68 122 68" stroke="#246342" stroke-width="2.5" stroke-linecap="round"/>
+                    <path d="M126 68C131 60 140 58 142 63C143.5 66 139 68 130 68" stroke="#246342" stroke-width="2.5" stroke-linecap="round"/>
+                    <circle cx="144" cy="34" r="16" fill="#EEF2F8" stroke="#2C436E" stroke-width="2"/>
+                    <path d="M144 26l6 2.5v4.5c0 4-2.5 7-6 8.5-3.5-1.5-6-4.5-6-8.5v-4.5L144 26z" fill="#2C436E"/>
+                  </svg>
+                  <p class="auth-hero__note">Wrapped with care · Kept a secret until the big day</p>
+                </div>
+              </div>
+              <div class="hero-frame__caption">
+                <span>One wishlist per person. One clear shopping list for everyone else.</span>
+              </div>
+            </div>
+          </aside>
+        </div>
+      </div>
+    </main>
+
+    <footer class="auth-footer">
+      <div class="container">
+        <span>A Present For All — Designed for birthdays, holidays, and everyday celebrations.</span>
+      </div>
+    </footer>
+  </div>
+
+  <!-- ======================================================================
+       2. Authenticated App Shell (#app-view)
+       ====================================================================== -->
+  <div id="app-view" class="app-view" hidden aria-hidden="true">
+    <header class="app-header">
+      <div class="container app-header__inner">
+        <a href="/" class="brand" aria-label="A Present For All">
+          <span class="brand__mark" aria-hidden="true">
+            <svg width="20" height="20" viewBox="0 0 24 24" fill="none" stroke="#B8421B" stroke-width="2" stroke-linecap="round" stroke-linejoin="round">
+              <rect x="3" y="8" width="18" height="4" rx="1"/>
+              <path d="M12 8v13"/>
+              <path d="M19 12v7a2 2 0 0 1-2 2H7a2 2 0 0 1-2-2v-7"/>
+              <path d="M7.5 8a2.5 2.5 0 0 1 0-5A4.8 8 0 0 1 12 8a4.8 8 0 0 1 4.5-5 2.5 2.5 0 0 1 0 5"/>
+            </svg>
+          </span>
+          <span class="brand__name">A Present For All</span>
+        </a>
+
+        <div class="app-header__group-controls" aria-label="Gift circle switcher">
+          <label for="group-select" class="sr-only">Active gift circle</label>
+          <select id="group-select" class="select select--group" aria-label="Select gift circle" disabled>
+            <option value="">No circles yet</option>
+          </select>
+          <button type="button" id="btn-new-group" class="btn btn--primary">+ New Group</button>
+          <button type="button" id="btn-join-group" class="btn btn--secondary">Join Group</button>
+        </div>
+
+        <div class="app-header__right">
+          <div class="user-pill">
+            <span id="user-profile-avatar" class="avatar avatar--sm" aria-hidden="true"></span>
+            <span id="user-profile-name" class="user-pill__name">Signed in</span>
+          </div>
+          <button type="button" id="btn-logout" class="btn btn--ghost">Sign out</button>
+        </div>
+      </div>
+    </header>
+
+    <main id="app-main-content" class="app-main">
+      <div class="container">
+        <!-- Empty State: No Groups Yet -->
+        <section id="empty-groups-view" aria-labelledby="onboarding-heading" hidden>
+          <div class="onboarding-intro">
+            <h1 id="onboarding-heading">Start or join a gift circle</h1>
+            <p class="auth-hero__lead">
+              Create a private group for your family, partner, or friends — or enter an invite code someone shared with you.
+            </p>
+          </div>
+
+          <div class="onboarding-grid">
+            <article class="onboarding-card">
+              <div class="onboarding-card__icon" aria-hidden="true">
+                <svg width="24" height="24" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round">
+                  <circle cx="12" cy="12" r="10"/>
+                  <path d="M12 8v8"/>
+                  <path d="M8 12h8"/>
+                </svg>
+              </div>
+              <h2>Create your first gift circle</h2>
+              <p class="onboarding-card__text">
+                Give your group a name like “Family Holidays 2026” or “College Friends” and get a shareable invite code instantly.
+              </p>
+              <button type="button" id="btn-empty-create-group" class="btn btn--primary btn--full">Create a Group</button>
+            </article>
+
+            <article class="onboarding-card">
+              <div class="onboarding-card__icon onboarding-card__icon--sage" aria-hidden="true">
+                <svg width="24" height="24" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round">
+                  <path d="M15 3h4a2 2 0 0 1 2 2v14a2 2 0 0 1-2 2h-4"/>
+                  <polyline points="10 17 15 12 10 7"/>
+                  <line x1="15" y1="12" x2="3" y2="12"/>
+                </svg>
+              </div>
+              <h2>Join with an invite code</h2>
+              <p class="onboarding-card__text">
+                Already invited to a circle? Paste the group invite code to view everyone’s wishlists and share yours.
+              </p>
+              <button type="button" id="btn-empty-join-group" class="btn btn--secondary btn--full">Enter Invite Code</button>
+            </article>
+          </div>
+        </section>
+
+        <!-- Active Group Workspace -->
+        <div id="workspace-view" hidden>
+          <!-- Active Group Bar -->
+          <section id="active-group-bar" class="group-bar" aria-label="Active gift circle details">
+            <div class="group-bar__info">
+              <div class="group-bar__title-row">
+                <h1 id="active-group-name">Gift Circle</h1>
+              </div>
+              <p id="active-group-desc" class="group-bar__desc" hidden></p>
+              <div class="group-bar__meta">
+                <div id="group-members-list" class="members-strip" aria-label="Group members"></div>
+              </div>
+            </div>
+
+            <div class="group-bar__invite">
+              <span class="group-bar__invite-label">Invite Code</span>
+              <div class="invite-box">
+                <code id="group-invite-code" class="invite-box__code">------</code>
+                <button type="button" id="btn-copy-invite" class="btn btn--secondary">Copy code</button>
+              </div>
+            </div>
+          </section>
+
+          <!-- Primary Navigation Tabs (3 Clear Mental Models) -->
+          <nav class="workspace-tabs" role="tablist" aria-label="Wishlist workspace views">
+            <button
+              type="button"
+              id="tab-my-wishlist"
+              class="workspace-tab"
+              role="tab"
+              aria-selected="true"
+              aria-controls="panel-my-wishlist"
+              data-tab="my-wishlist"
+            >
+              <span class="workspace-tab__top">
+                <span class="workspace-tab__label">My Wishlist</span>
+                <span id="badge-my-wishlist" class="tab-badge" aria-label="My wishes count">0</span>
+              </span>
+              <span class="workspace-tab__sub">What I’d love to receive</span>
+            </button>
+
+            <button
+              type="button"
+              id="tab-others-wishlists"
+              class="workspace-tab"
+              role="tab"
+              aria-selected="false"
+              aria-controls="panel-others-wishlists"
+              data-tab="others-wishlists"
+            >
+              <span class="workspace-tab__top">
+                <span class="workspace-tab__label">Group Wishlists</span>
+                <span id="badge-others-available" class="tab-badge" aria-label="Available gifts for others">0 open</span>
+              </span>
+              <span class="workspace-tab__sub">Pick gifts for others</span>
+            </button>
+
+            <button
+              type="button"
+              id="tab-my-buying"
+              class="workspace-tab"
+              role="tab"
+              aria-selected="false"
+              aria-controls="panel-my-buying"
+              data-tab="my-buying"
+            >
+              <span class="workspace-tab__top">
+                <span class="workspace-tab__label">Presents I’m Buying</span>
+                <span id="badge-my-buying" class="tab-badge" aria-label="Presents I am buying count">0</span>
+              </span>
+              <span class="workspace-tab__sub">My shopping list</span>
+            </button>
+          </nav>
+
+          <!-- ================================================================
+               View 1: My Wishlist (#panel-my-wishlist) — Private Surprise Zone
+               ================================================================ -->
+          <section
+            id="panel-my-wishlist"
+            class="tab-panel"
+            role="tabpanel"
+            aria-labelledby="tab-my-wishlist"
+          >
+            <!-- Surprise Shield Banner -->
+            <div id="surprise-shield-banner" class="shield-banner" role="note">
+              <span class="shield-banner__icon" aria-hidden="true">
+                <svg width="20" height="20" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round">
+                  <path d="M12 22s8-4 8-10V5l-8-3-8 3v7c0 6 8 10 8 10z"/>
+                  <path d="m9 12 2 2 4-4"/>
+                </svg>
+              </span>
+              <div class="shield-banner__body">
+                <p class="shield-banner__title">Surprise Shield Active</p>
+                <p class="shield-banner__text">
+                  Others in this group can claim your gifts to avoid duplicates, but buyer status is strictly hidden from you on the server so every gift stays a surprise.
+                </p>
+              </div>
+            </div>
+
+            <!-- URL-First Add Present Composer -->
+            <form id="add-present-form" class="composer-card" novalidate>
+              <div class="composer-card__header">
+                <h2>Add a wish to your list</h2>
+                <p class="composer-card__subtitle">
+                  Paste a product link to auto-fill the name, description, and photo — then review before saving.
+                </p>
+              </div>
+
+              <div class="composer-url-row">
+                <div class="field">
+                  <label for="input-present-url" class="field__label">Product link <span aria-hidden="true">*</span></label>
+                  <input
+                    id="input-present-url"
+                    name="url"
+                    type="url"
+                    class="input"
+                    placeholder="https://example.com/product/ceramic-pour-over-kettle"
+                    required
+                    autocomplete="off"
+                  >
+                </div>
+                <button type="button" id="btn-fetch-url" class="btn btn--secondary">Fetch Details</button>
+              </div>
+
+              <div id="fetch-status" class="fetch-status" aria-live="polite"></div>
+
+              <div class="composer-details">
+                <div class="composer-fields">
+                  <div class="field">
+                    <label for="input-present-name" class="field__label">Present name <span aria-hidden="true">*</span></label>
+                    <input
+                      id="input-present-name"
+                      name="name"
+                      type="text"
+                      class="input"
+                      placeholder="e.g. Ceramic Pour-Over Kettle in Matte Cream"
+                      required
+                      maxlength="200"
+                    >
+                  </div>
+
+                  <div class="field">
+                    <label for="input-present-description" class="field__label">Description (notes, color, or size) <span aria-hidden="true">*</span></label>
+                    <textarea
+                      id="input-present-description"
+                      name="description"
+                      class="textarea"
+                      placeholder="Describe what makes this gift right — preferred size, edition, or color…"
+                      required
+                      maxlength="1000"
+                    ></textarea>
+                  </div>
+
+                  <div class="field">
+                    <label for="input-present-image-url" class="field__label">Image URL (optional)</label>
+                    <input
+                      id="input-present-image-url"
+                      name="image_url"
+                      type="url"
+                      class="input"
+                      placeholder="Auto-filled from store link or paste an image URL"
+                      autocomplete="off"
+                    >
+                  </div>
+                </div>
+
+                <div id="composer-preview" class="composer-preview composer-preview--empty">
+                  <span class="field__label">Preview</span>
+                  <div id="preview-present-image-box" class="composer-preview__box">
+                    <span>Image preview appears here</span>
+                  </div>
+                </div>
+              </div>
+
+              <div class="composer-actions">
+                <button type="button" id="btn-reset-present-form" class="btn btn--ghost">Clear</button>
+                <button type="submit" id="btn-add-present" class="btn btn--primary">Add to My Wishlist</button>
+              </div>
+            </form>
+
+            <!-- My Desired Presents Grid -->
+            <div class="section-head">
+              <h2>My desired presents</h2>
+              <span id="my-wishlist-count" class="section-head__count">0 items</span>
+            </div>
+            <div id="my-wishlist-grid" class="presents-grid" aria-live="polite"></div>
+          </section>
+
+          <!-- ================================================================
+               View 2: Group Wishlists (#panel-others-wishlists) — Coordination
+               ================================================================ -->
+          <section
+            id="panel-others-wishlists"
+            class="tab-panel"
+            role="tabpanel"
+            aria-labelledby="tab-others-wishlists"
+            hidden
+          >
+            <div class="section-head">
+              <h2>Wishlists from your circle</h2>
+              <span id="others-wishlists-summary" class="section-head__count"></span>
+            </div>
+
+            <div id="member-filter-bar" class="filter-bar" role="group" aria-label="Filter wishlists by member"></div>
+
+            <div id="others-wishlists-container" class="recipient-sections" aria-live="polite"></div>
+          </section>
+
+          <!-- ================================================================
+               View 3: Presents I'm Buying (#panel-my-buying) — Shopping List
+               ================================================================ -->
+          <section
+            id="panel-my-buying"
+            class="tab-panel"
+            role="tabpanel"
+            aria-labelledby="tab-my-buying"
+            hidden
+          >
+            <div id="my-buying-summary" class="buying-summary">
+              <p id="my-buying-stats" class="buying-summary__stats">0 gifts committed · 0 purchased</p>
+              <span class="buying-summary__privacy">
+                <svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
+                  <path d="M12 22s8-4 8-10V5l-8-3-8 3v7c0 6 8 10 8 10z"/>
+                </svg>
+                <span>Recipients cannot see any of this list.</span>
+              </span>
+            </div>
+
+            <div id="my-buying-list" class="buying-list" aria-live="polite"></div>
+          </section>
+        </div>
+      </div>
+    </main>
+  </div>
+
+  <!-- ======================================================================
+       Native Accessible Dialog Modals
+       ====================================================================== -->
+
+  <!-- Create Group Modal -->
+  <dialog id="modal-create-group" class="modal" aria-labelledby="modal-create-group-title">
+    <form id="form-create-group" method="dialog">
+      <div class="modal__header">
+        <h2 id="modal-create-group-title">Create a gift circle</h2>
+        <button type="button" class="btn btn--ghost modal__close" data-close-modal="modal-create-group" aria-label="Close dialog">✕</button>
+      </div>
+      <div class="modal__body">
+        <div class="field">
+          <label for="input-group-name" class="field__label">Circle name <span aria-hidden="true">*</span></label>
+          <input
+            id="input-group-name"
+            name="name"
+            type="text"
+            class="input"
+            placeholder="e.g. Family Holidays 2026"
+            required
+            maxlength="100"
+          >
+        </div>
+        <div class="field">
+          <label for="input-group-desc" class="field__label">Description (optional)</label>
+          <textarea
+            id="input-group-desc"
+            name="description"
+            class="textarea"
+            placeholder="Occasion, exchange date, or gift budget note…"
+            maxlength="500"
+          ></textarea>
+        </div>
+      </div>
+      <div class="modal__footer">
+        <button type="button" class="btn btn--secondary" data-close-modal="modal-create-group">Cancel</button>
+        <button type="submit" id="btn-submit-group" class="btn btn--primary">Create Group</button>
+      </div>
+    </form>
+  </dialog>
+
+  <!-- Join Group Modal -->
+  <dialog id="modal-join-group" class="modal" aria-labelledby="modal-join-group-title">
+    <form id="form-join-group" method="dialog">
+      <div class="modal__header">
+        <h2 id="modal-join-group-title">Join a gift circle</h2>
+        <button type="button" class="btn btn--ghost modal__close" data-close-modal="modal-join-group" aria-label="Close dialog">✕</button>
+      </div>
+      <div class="modal__body">
+        <div class="field">
+          <label for="input-invite-code" class="field__label">Invite code <span aria-hidden="true">*</span></label>
+          <input
+            id="input-invite-code"
+            name="invite_code"
+            type="text"
+            class="input"
+            placeholder="Paste the circle invite code"
+            required
+            autocomplete="off"
+          >
+          <span class="field__hint">Ask anyone already in the group to copy and share their invite code.</span>
+        </div>
+      </div>
+      <div class="modal__footer">
+        <button type="button" class="btn btn--secondary" data-close-modal="modal-join-group">Cancel</button>
+        <button type="submit" id="btn-submit-join" class="btn btn--primary">Join Group</button>
+      </div>
+    </form>
+  </dialog>
+
+  <!-- Edit Present Modal -->
+  <dialog id="modal-edit-present" class="modal" aria-labelledby="modal-edit-present-title">
+    <form id="form-edit-present" method="dialog">
+      <div class="modal__header">
+        <h2 id="modal-edit-present-title">Edit wish</h2>
+        <button type="button" class="btn btn--ghost modal__close" data-close-modal="modal-edit-present" aria-label="Close dialog">✕</button>
+      </div>
+      <div class="modal__body">
+        <input type="hidden" id="edit-present-id" name="id">
+
+        <div class="composer-url-row">
+          <div class="field">
+            <label for="edit-present-url" class="field__label">Product link <span aria-hidden="true">*</span></label>
+            <input
+              id="edit-present-url"
+              name="url"
+              type="url"
+              class="input"
+              placeholder="https://example.com/product"
+              required
+              autocomplete="off"
+            >
+          </div>
+          <button type="button" id="btn-edit-fetch-url" class="btn btn--secondary">Fetch Details</button>
+        </div>
+        <div id="edit-fetch-status" class="fetch-status" aria-live="polite"></div>
+
+        <div class="field">
+          <label for="edit-present-name" class="field__label">Present name <span aria-hidden="true">*</span></label>
+          <input
+            id="edit-present-name"
+            name="name"
+            type="text"
+            class="input"
+            required
+            maxlength="200"
+          >
+        </div>
+
+        <div class="field">
+          <label for="edit-present-description" class="field__label">Description (notes, color, or size) <span aria-hidden="true">*</span></label>
+          <textarea
+            id="edit-present-description"
+            name="description"
+            class="textarea"
+            required
+            maxlength="1000"
+          ></textarea>
+        </div>
+
+        <div class="field">
+          <label for="edit-present-image-url" class="field__label">Image URL</label>
+          <input
+            id="edit-present-image-url"
+            name="image_url"
+            type="url"
+            class="input"
+            autocomplete="off"
+          >
+        </div>
+      </div>
+      <div class="modal__footer">
+        <button type="button" class="btn btn--secondary" data-close-modal="modal-edit-present">Cancel</button>
+        <button type="submit" id="btn-save-present" class="btn btn--primary">Save Changes</button>
+      </div>
+    </form>
+  </dialog>
+
+  <!-- Confirm Delete Present Modal -->
+  <dialog id="modal-confirm-delete" class="modal" aria-labelledby="modal-confirm-delete-title">
+    <div class="modal__header">
+      <h2 id="modal-confirm-delete-title">Remove this wish?</h2>
+      <button type="button" class="btn btn--ghost modal__close" data-close-modal="modal-confirm-delete" aria-label="Close dialog">✕</button>
+    </div>
+    <div class="modal__body">
+      <p>
+        Are you sure you want to remove <strong id="confirm-delete-title">this present</strong> from your wishlist? This cannot be undone.
+      </p>
+    </div>
+    <div class="modal__footer">
+      <button type="button" class="btn btn--secondary" data-close-modal="modal-confirm-delete">Keep wish</button>
+      <button type="button" id="btn-confirm-delete" class="btn btn--danger">Remove wish</button>
+    </div>
+  </dialog>
+
+  <!-- Toast Notification Live Region -->
+  <div id="toast-container" class="toast-container" role="status" aria-live="polite" aria-atomic="false"></div>
+
+  <script type="module" src="/js/app.js"></script>
+</body>
+</html>

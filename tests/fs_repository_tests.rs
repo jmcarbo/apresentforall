@@ -1,0 +1,326 @@
+use std::sync::Arc;
+
+use tempfile::TempDir;
+use tokio::sync::Barrier;
+
+use apresentforall::adapters::outbound::fs::group_repo::FileGroupRepository;
+use apresentforall::adapters::outbound::fs::present_repo::FilePresentRepository;
+use apresentforall::adapters::outbound::fs::session_repo::FileSessionRepository;
+use apresentforall::adapters::outbound::fs::user_repo::FileUserRepository;
+use apresentforall::adapters::outbound::system::{SystemClock, UuidIdGenerator};
+use apresentforall::application::group_service::GroupService;
+use apresentforall::application::ports::{
+    Clock, GroupRepository, PresentRepository, SessionRepository, UserRepository,
+};
+use apresentforall::application::present_service::PresentService;
+use apresentforall::domain::entities::{OAuthUserProfile, Session, User};
+use apresentforall::domain::errors::DomainError;
+use apresentforall::domain::ids::{GroupId, PresentId, SessionId, UserId};
+
+fn make_user(id: &str, name: &str) -> User {
+    let now = SystemClock.now();
+    User {
+        id: UserId::new(id),
+        google_sub: format!("sub-{id}"),
+        email: format!("{id}@example.com"),
+        name: name.to_owned(),
+        avatar_url: Some(format!("https://avatars.example.com/{id}.png")),
+        created_at: now,
+        updated_at: now,
+    }
+}
+
+#[tokio::test]
+async fn plain_file_storage_persists_human_readable_json_and_reloads_across_restarts() {
+    let temp = TempDir::new().unwrap();
+    let data_dir = temp.path().to_path_buf();
+
+    // First "process" writes entities
+    {
+        let user_repo = Arc::new(FileUserRepository::new(&data_dir).unwrap());
+        let group_repo = Arc::new(FileGroupRepository::new(&data_dir).unwrap());
+        let present_repo = Arc::new(FilePresentRepository::new(&data_dir).unwrap());
+        let session_repo = Arc::new(FileSessionRepository::new(&data_dir).unwrap());
+        let id_gen = Arc::new(UuidIdGenerator);
+        let clock = Arc::new(SystemClock);
+
+        let alice = make_user("usr_alice", "Alice");
+        user_repo.save(&alice).await.unwrap();
+
+        let session = Session {
+            id: SessionId::new("sess_abc123"),
+            user_id: alice.id.clone(),
+            created_at: clock.now(),
+            expires_at: clock.now() + chrono::Duration::days(7),
+        };
+        session_repo.save(&session).await.unwrap();
+
+        let group_svc = GroupService::new(
+            group_repo.clone(),
+            user_repo.clone(),
+            id_gen.clone(),
+            clock.clone(),
+        );
+        let group = group_svc
+            .create_group(
+                &alice.id,
+                "Holiday Exchange",
+                Some("Secret gifts for winter 2026"),
+            )
+            .await
+            .unwrap();
+        assert_eq!(group.description, "Secret gifts for winter 2026");
+
+        let present_svc = PresentService::new(
+            group_repo,
+            present_repo,
+            user_repo,
+            id_gen,
+            clock,
+        );
+        let present = present_svc
+            .add_present(
+                &alice.id,
+                &group.id,
+                "Ceramic Mug",
+                "Handmade stoneware mug",
+                "https://shop.example.com/mug",
+                None,
+            )
+            .await
+            .unwrap();
+
+        // Verify plain-file layout and pretty-printed human-readable JSON with no leftover temp files
+        let user_file = data_dir.join("users").join("usr_alice.json");
+        let group_file = data_dir.join("groups").join(format!("{}.json", group.id));
+        let present_file = data_dir
+            .join("presents")
+            .join(format!("{}.json", present.id));
+        let session_file = data_dir.join("sessions").join("sess_abc123.json");
+
+        for path in [&user_file, &group_file, &present_file, &session_file] {
+            assert!(path.exists(), "expected file at {}", path.display());
+            let content = std::fs::read_to_string(path).unwrap();
+            assert!(
+                content.contains('\n') && content.contains("  \""),
+                "expected pretty-printed JSON in {}",
+                path.display()
+            );
+            #[cfg(unix)]
+            {
+                use std::os::unix::fs::PermissionsExt;
+                let mode = std::fs::metadata(path).unwrap().permissions().mode() & 0o777;
+                assert_eq!(mode, 0o600, "expected 0600 on {}", path.display());
+            }
+        }
+
+        for sub in ["users", "groups", "presents", "sessions"] {
+            let sub_path = data_dir.join(sub);
+            #[cfg(unix)]
+            {
+                use std::os::unix::fs::PermissionsExt;
+                let mode = std::fs::metadata(&sub_path).unwrap().permissions().mode() & 0o777;
+                assert_eq!(mode, 0o700, "expected 0700 on {}", sub_path.display());
+            }
+            for entry in std::fs::read_dir(&sub_path).unwrap() {
+                let name = entry.unwrap().file_name().to_string_lossy().into_owned();
+                assert!(!name.starts_with(".tmp-"), "found leftover temp file {name}");
+            }
+        }
+    }
+
+    // Second "process" opens fresh repositories from the same DATA_DIR
+    {
+        let user_repo = FileUserRepository::new(&data_dir).unwrap();
+        let group_repo = FileGroupRepository::new(&data_dir).unwrap();
+        let present_repo = FilePresentRepository::new(&data_dir).unwrap();
+        let session_repo = FileSessionRepository::new(&data_dir).unwrap();
+
+        let alice = user_repo
+            .find_by_google_sub("sub-usr_alice")
+            .await
+            .unwrap()
+            .expect("alice reloaded");
+        assert_eq!(alice.name, "Alice");
+
+        let session = session_repo
+            .find_by_id(&SessionId::new("sess_abc123"))
+            .await
+            .unwrap()
+            .expect("session reloaded");
+        assert_eq!(session.user_id, alice.id);
+
+        let groups = group_repo.list_for_user(&alice.id).await.unwrap();
+        assert_eq!(groups.len(), 1);
+        assert_eq!(groups[0].name, "Holiday Exchange");
+        assert_eq!(groups[0].description, "Secret gifts for winter 2026");
+
+        let presents = present_repo.list_by_group(&groups[0].id).await.unwrap();
+        assert_eq!(presents.len(), 1);
+        assert_eq!(presents[0].name, "Ceramic Mug");
+
+        // Path traversal guard check
+        assert!(
+            user_repo
+                .find_by_id(&UserId::new("../../etc/passwd"))
+                .await
+                .unwrap()
+                .is_none()
+        );
+        assert!(
+            group_repo
+                .find_by_id(&GroupId::new("../users/usr_alice"))
+                .await
+                .unwrap()
+                .is_none()
+        );
+        assert!(
+            present_repo
+                .find_by_id(&PresentId::new("../users/usr_alice"))
+                .await
+                .unwrap()
+                .is_none()
+        );
+    }
+}
+
+#[tokio::test]
+async fn concurrent_double_claim_race_allows_exactly_one_winner_out_of_20_tasks() {
+    let temp = TempDir::new().unwrap();
+    let user_repo = Arc::new(FileUserRepository::new(temp.path()).unwrap());
+    let group_repo = Arc::new(FileGroupRepository::new(temp.path()).unwrap());
+    let present_repo = Arc::new(FilePresentRepository::new(temp.path()).unwrap());
+    let id_gen = Arc::new(UuidIdGenerator);
+    let clock = Arc::new(SystemClock);
+
+    let group_svc = GroupService::new(
+        group_repo.clone(),
+        user_repo.clone(),
+        id_gen.clone(),
+        clock.clone(),
+    );
+    let present_svc = Arc::new(PresentService::new(
+        group_repo.clone(),
+        present_repo.clone(),
+        user_repo.clone(),
+        id_gen,
+        clock,
+    ));
+
+    // Create recipient Alice + group
+    let alice = make_user("usr_alice", "Alice");
+    user_repo.save(&alice).await.unwrap();
+    let group = group_svc
+        .create_group(&alice.id, "Big Family", None)
+        .await
+        .unwrap();
+
+    // Add 20 buyers to the group
+    let mut buyers = Vec::new();
+    for i in 0..20 {
+        let buyer = make_user(&format!("usr_buyer_{i:02}"), &format!("Buyer {i:02}"));
+        user_repo.save(&buyer).await.unwrap();
+        group_svc
+            .join_group(&buyer.id, group.invite_code.as_str())
+            .await
+            .unwrap();
+        buyers.push(buyer);
+    }
+
+    // Alice adds one hot-demand present
+    let present = present_svc
+        .add_present(
+            &alice.id,
+            &group.id,
+            "Limited Edition Vinyl",
+            "Signed pressing",
+            "https://vinyl.example.com/signed",
+            None,
+        )
+        .await
+        .unwrap();
+
+    // Synchronize all 20 buyers to hammer `claim_present` simultaneously
+    let barrier = Arc::new(Barrier::new(20));
+    let mut handles = Vec::with_capacity(20);
+    for buyer in buyers {
+        let svc = present_svc.clone();
+        let gid = group.id.clone();
+        let pid = present.id.clone();
+        let b = barrier.clone();
+        handles.push(tokio::spawn(async move {
+            b.wait().await;
+            let res = svc.claim_present(&buyer.id, &gid, &pid).await;
+            (buyer.id, res)
+        }));
+    }
+
+    let mut winners = Vec::new();
+    let mut already_claimed_count = 0usize;
+    for handle in handles {
+        let (buyer_id, result) = handle.await.unwrap();
+        match result {
+            Ok(view) => {
+                assert_eq!(view.claimed_by_id.as_ref(), Some(&buyer_id));
+                assert!(view.claimed_by_me);
+                winners.push(buyer_id);
+            }
+            Err(DomainError::AlreadyClaimed) => {
+                already_claimed_count += 1;
+            }
+            Err(other) => panic!("unexpected error during concurrent claim: {other:?}"),
+        }
+    }
+
+    assert_eq!(winners.len(), 1, "exactly one buyer must win the race");
+    assert_eq!(already_claimed_count, 19, "19 buyers must get AlreadyClaimed");
+
+    // Confirm on-disk state matches the single winner
+    let persisted = present_repo
+        .find_by_id(&present.id)
+        .await
+        .unwrap()
+        .expect("present exists on disk");
+    assert_eq!(persisted.claimed_by.as_ref(), Some(&winners[0]));
+}
+
+#[tokio::test]
+async fn concurrent_upsert_by_google_sub_never_creates_duplicate_users() {
+    let temp = TempDir::new().unwrap();
+    let user_repo = Arc::new(FileUserRepository::new(temp.path()).unwrap());
+    let barrier = Arc::new(Barrier::new(10));
+    let now = SystemClock.now();
+
+    let mut handles = Vec::with_capacity(10);
+    for i in 0..10 {
+        let repo = user_repo.clone();
+        let b = barrier.clone();
+        handles.push(tokio::spawn(async move {
+            b.wait().await;
+            let profile = OAuthUserProfile {
+                google_sub: "sub-concurrent-user".to_owned(),
+                email: "same@example.com".to_owned(),
+                name: format!("User Attempt {i}"),
+                avatar_url: None,
+            };
+            repo.upsert_by_google_sub(&profile, UserId::new(format!("usr_race_{i}")), now)
+                .await
+                .unwrap()
+        }));
+    }
+
+    let mut ids = std::collections::HashSet::new();
+    for handle in handles {
+        let user = handle.await.unwrap();
+        ids.insert(user.id);
+    }
+
+    assert_eq!(ids.len(), 1, "all concurrent upserts must resolve to a single UserId");
+
+    let user_files: Vec<_> = std::fs::read_dir(temp.path().join("users"))
+        .unwrap()
+        .filter_map(Result::ok)
+        .filter(|e| e.file_name().to_string_lossy().ends_with(".json"))
+        .collect();
+    assert_eq!(user_files.len(), 1, "exactly one user file must exist on disk");
+}

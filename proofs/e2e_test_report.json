@@ -1,0 +1,87 @@
+{
+  "checks": [
+    {
+      "name": "1. Unauthenticated Landing Page",
+      "status": "PASS",
+      "detail": "Hero illustration naturalWidth>0, Google Sign-In visible, 0 errors, 0 overflow"
+    },
+    {
+      "name": "2. Alice Google OAuth2 + PKCE Sign-In",
+      "status": "PASS",
+      "detail": "Signed in as Alice Rivera; PKCE S256 verified (1x)"
+    },
+    {
+      "name": "3. Group Creation",
+      "status": "PASS",
+      "detail": "Created 'Winter Holiday Circle' with description rendered in group bar (id=grp_14453661c548462eb3df87932c7f4216, invite=GIFT-5AHQ-UZ3B)"
+    },
+    {
+      "name": "4. URL Auto-Extraction + Edit + Delete + Surprise Shield",
+      "status": "PASS",
+      "detail": "Auto-extracted OG+JSON-LD, OG-only, and HTML-fallback presents; edited #2; deleted #3; Surprise Shield visible"
+    },
+    {
+      "name": "5. Bob OAuth2 Join + JSON-LD Wish + Claim + Buying List",
+      "status": "PASS",
+      "detail": "Bob joined via invite code, added JSON-LD keyboard, claimed Alice's Pour-Over, verified in Buying List"
+    },
+    {
+      "name": "6. Carol Coordination + Anti-Double-Buying (UI + API 409)",
+      "status": "PASS",
+      "detail": "Carol saw 'Claimed by Bob Chen' (disabled), direct API claim returned HTTP 409 Conflict, Carol claimed #2, Bob saw 'Claimed by Carol Patel'"
+    },
+    {
+      "name": "7. Strict Recipient Blindness (API + DOM + Oracle Resistance)",
+      "status": "PASS",
+      "detail": "0 forbidden keys in /my-wishlist JSON; 0 buyer text in DOM; self-claim on claimed & unclaimed both returned identical HTTP 403 {'error': 'self_action_forbidden', 'message': 'Recipients cannot claim, unclaim, or mark their own presents as purchased'}"
+    },
+    {
+      "name": "8. Buying List Purchase + Unclaim + Re-Claim Flow",
+      "status": "PASS",
+      "detail": "Bob marked #1 Purchased (Alice still blind); Carol unclaimed #2; Bob saw #2 Available and claimed it"
+    },
+    {
+      "name": "9. Plain-File Persistence & Full Server Restart",
+      "status": "PASS",
+      "detail": "Verified human-readable JSON in users/groups/presents/sessions; restarted Rust PID 36175->36631; sessions, group description, claims, purchases & blindness intact"
+    },
+    {
+      "name": "10. Responsive (1440x900 & 390x844) + Keyboard A11y + Zero Errors",
+      "status": "PASS",
+      "detail": "Zero horizontal overflow, zero broken images, zero console/page errors, Arrow/Home tab navigation verified"
+    }
+  ],
+  "screenshots": [
+    "/home/antigravity/jmcarbo/apresentforall/proofs/screenshots/01_desktop_landing.png",
+    "/home/antigravity/jmcarbo/apresentforall/proofs/screenshots/02_desktop_google_oauth_chooser.png",
+    "/home/antigravity/jmcarbo/apresentforall/proofs/screenshots/03_desktop_create_group_modal.png",
+    "/home/antigravity/jmcarbo/apresentforall/proofs/screenshots/04_desktop_alice_my_wishlist.png",
+    "/home/antigravity/jmcarbo/apresentforall/proofs/screenshots/05_desktop_join_group_modal.png",
+    "/home/antigravity/jmcarbo/apresentforall/proofs/screenshots/06_desktop_bob_my_buying.png",
+    "/home/antigravity/jmcarbo/apresentforall/proofs/screenshots/07_desktop_carol_group_wishlists.png",
+    "/home/antigravity/jmcarbo/apresentforall/proofs/screenshots/08_mobile_landing.png",
+    "/home/antigravity/jmcarbo/apresentforall/proofs/screenshots/09_mobile_my_wishlist.png",
+    "/home/antigravity/jmcarbo/apresentforall/proofs/screenshots/10_mobile_group_wishlists.png",
+    "/home/antigravity/jmcarbo/apresentforall/proofs/screenshots/11_mobile_my_buying.png"
+  ],
+  "data_files": {
+    "users": [
+      "usr_0d894b77a603494ca76eebd26fd7d5a0.json",
+      "usr_3101f56cfaa14f3c9207404d1a126020.json",
+      "usr_a8f92e979206484b9b5f7a3afaeea9a4.json"
+    ],
+    "groups": [
+      "grp_14453661c548462eb3df87932c7f4216.json"
+    ],
+    "presents": [
+      "prs_030dbdce84f14732a47c79deee6e066b.json",
+      "prs_9f1f38ffbeb0423092364647e1a81b1e.json",
+      "prs_e2c563eb10e1498e97ef60e8ba7d2796.json"
+    ],
+    "sessions": [
+      "8lV-Xl9kXeu1Hfpj1xuLa5IzgR4ned-22UAoiXMYKoc.json",
+      "XTe2yImifWsCC0ze3wyTyvfpaITzF4UmdU3Adsiqzf4.json",
+      "bdqlvgdBwEISdYN5uv1fOGzM61B-oVTSzfWwXURIJ4w.json"
+    ]
+  }
+}

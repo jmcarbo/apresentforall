@@ -1,0 +1,120 @@
+pub mod csrf;
+pub mod dto;
+pub mod error;
+pub mod extractors;
+pub mod handlers;
+
+use std::path::PathBuf;
+use std::sync::Arc;
+
+use axum::http::header::{HeaderName, HeaderValue};
+use axum::middleware;
+use axum::routing::{get, post, put};
+use axum::{Json, Router};
+use tower_http::services::{ServeDir, ServeFile};
+use tower_http::set_header::SetResponseHeaderLayer;
+use tower_http::trace::TraceLayer;
+
+use crate::adapters::inbound::http::csrf::{OriginTuple, csrf_protect};
+use crate::adapters::inbound::http::error::ApiErrorBody;
+use crate::adapters::inbound::http::handlers::{auth, groups, health, presents};
+use crate::application::auth_service::AuthService;
+use crate::application::group_service::GroupService;
+use crate::application::metadata_service::MetadataService;
+use crate::application::present_service::PresentService;
+
+const CONTENT_SECURITY_POLICY: &str = "default-src 'self'; script-src 'self'; style-src 'self' https://fonts.googleapis.com; font-src 'self' https://fonts.gstatic.com; img-src 'self' https: http: data:; connect-src 'self'; object-src 'none'; frame-ancestors 'none'; base-uri 'self'; form-action 'self'";
+
+#[derive(Clone)]
+pub struct AppState {
+    pub auth_service: Arc<AuthService>,
+    pub group_service: Arc<GroupService>,
+    pub present_service: Arc<PresentService>,
+    pub metadata_service: Arc<MetadataService>,
+    pub cookie_secure: bool,
+    pub allowed_origin: Option<OriginTuple>,
+}
+
+pub fn build_router(state: AppState, static_dir: PathBuf) -> Router {
+    let api_routes = Router::new()
+        .route("/health", get(health::health))
+        .route("/me", get(auth::me))
+        .route("/groups", get(groups::list_groups).post(groups::create_group))
+        .route("/groups/join", post(groups::join_group))
+        .route("/groups/{group_id}", get(groups::get_group))
+        .route("/presents/extract-url", post(presents::extract_url))
+        .route(
+            "/groups/{group_id}/my-wishlist",
+            get(presents::get_my_wishlist),
+        )
+        .route("/groups/{group_id}/presents", post(presents::add_present))
+        .route(
+            "/groups/{group_id}/presents/{present_id}",
+            put(presents::edit_present).delete(presents::delete_present),
+        )
+        .route(
+            "/groups/{group_id}/others-wishlists",
+            get(presents::get_others_wishlists),
+        )
+        .route("/groups/{group_id}/my-buying", get(presents::get_my_buying))
+        .route(
+            "/groups/{group_id}/presents/{present_id}/claim",
+            post(presents::claim_present).delete(presents::unclaim_present),
+        )
+        .route(
+            "/groups/{group_id}/presents/{present_id}/purchase",
+            post(presents::mark_purchased),
+        )
+        .fallback(api_not_found)
+        .layer(middleware::from_fn_with_state(state.clone(), csrf_protect))
+        .layer(SetResponseHeaderLayer::overriding(
+            HeaderName::from_static("cache-control"),
+            HeaderValue::from_static("no-store"),
+        ));
+
+    let auth_routes = Router::new()
+        .route("/google", get(auth::google_login))
+        .route("/google/callback", get(auth::google_callback))
+        .route("/logout", post(auth::logout))
+        .layer(middleware::from_fn_with_state(state.clone(), csrf_protect))
+        .layer(SetResponseHeaderLayer::overriding(
+            HeaderName::from_static("cache-control"),
+            HeaderValue::from_static("no-store"),
+        ));
+
+    let index_file = static_dir.join("index.html");
+    let static_service = ServeDir::new(static_dir).fallback(ServeFile::new(index_file));
+
+    Router::new()
+        .nest("/api", api_routes)
+        .nest("/auth", auth_routes)
+        .fallback_service(static_service)
+        .with_state(state)
+        .layer(TraceLayer::new_for_http())
+        .layer(SetResponseHeaderLayer::overriding(
+            HeaderName::from_static("x-content-type-options"),
+            HeaderValue::from_static("nosniff"),
+        ))
+        .layer(SetResponseHeaderLayer::overriding(
+            HeaderName::from_static("x-frame-options"),
+            HeaderValue::from_static("DENY"),
+        ))
+        .layer(SetResponseHeaderLayer::overriding(
+            HeaderName::from_static("referrer-policy"),
+            HeaderValue::from_static("strict-origin-when-cross-origin"),
+        ))
+        .layer(SetResponseHeaderLayer::overriding(
+            HeaderName::from_static("content-security-policy"),
+            HeaderValue::from_static(CONTENT_SECURITY_POLICY),
+        ))
+}
+
+async fn api_not_found() -> (axum::http::StatusCode, Json<ApiErrorBody>) {
+    (
+        axum::http::StatusCode::NOT_FOUND,
+        Json(ApiErrorBody {
+            error: "not_found",
+            message: "API endpoint not found".to_owned(),
+        }),
+    )
+}

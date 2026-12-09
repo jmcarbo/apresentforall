@@ -1,0 +1,104 @@
+use std::path::PathBuf;
+
+use async_trait::async_trait;
+use tokio::sync::RwLock;
+
+use crate::adapters::outbound::fs::storage::{
+    atomic_write_json, delete_file, ensure_dir, entity_file_path, list_json_files, read_json,
+};
+use crate::application::ports::{PresentMutator, PresentRepository};
+use crate::domain::entities::Present;
+use crate::domain::errors::DomainError;
+use crate::domain::ids::{GroupId, PresentId};
+
+/// Plain-file JSON repository for presents with strict write-lock serialization
+/// on `mutate_present`, preventing concurrent double-claim races.
+pub struct FilePresentRepository {
+    dir: PathBuf,
+    lock: RwLock<()>,
+}
+
+impl FilePresentRepository {
+    pub fn new(data_dir: impl Into<PathBuf>) -> Result<Self, DomainError> {
+        let dir = data_dir.into().join("presents");
+        ensure_dir(&dir)?;
+        Ok(Self {
+            dir,
+            lock: RwLock::new(()),
+        })
+    }
+}
+
+#[async_trait]
+impl PresentRepository for FilePresentRepository {
+    async fn find_by_id(&self, id: &PresentId) -> Result<Option<Present>, DomainError> {
+        if !id.is_valid() {
+            return Ok(None);
+        }
+        let _guard = self.lock.read().await;
+        let path = entity_file_path(&self.dir, id.as_str())?;
+        tokio::task::spawn_blocking(move || read_json::<Present>(&path))
+            .await
+            .map_err(|e| DomainError::StorageError(format!("task join error: {e}")))?
+    }
+
+    async fn list_by_group(&self, group_id: &GroupId) -> Result<Vec<Present>, DomainError> {
+        let _guard = self.lock.read().await;
+        let dir = self.dir.clone();
+        let target_group = group_id.clone();
+        tokio::task::spawn_blocking(move || {
+            let all = list_json_files::<Present>(&dir)?;
+            Ok(all
+                .into_iter()
+                .filter(|p| p.group_id == target_group)
+                .collect())
+        })
+        .await
+        .map_err(|e| DomainError::StorageError(format!("task join error: {e}")))?
+    }
+
+    async fn create(&self, present: &Present) -> Result<(), DomainError> {
+        if !present.id.is_valid() {
+            return Err(DomainError::ValidationError(
+                "invalid present id".to_owned(),
+            ));
+        }
+        let _guard = self.lock.write().await;
+        let path = entity_file_path(&self.dir, present.id.as_str())?;
+        let cloned = present.clone();
+        tokio::task::spawn_blocking(move || atomic_write_json(&path, &cloned))
+            .await
+            .map_err(|e| DomainError::StorageError(format!("task join error: {e}")))?
+    }
+
+    async fn mutate_present(
+        &self,
+        id: &PresentId,
+        mutate: PresentMutator,
+    ) -> Result<Present, DomainError> {
+        if !id.is_valid() {
+            return Err(DomainError::NotFound);
+        }
+        let _guard = self.lock.write().await;
+        let path = entity_file_path(&self.dir, id.as_str())?;
+        tokio::task::spawn_blocking(move || {
+            let mut present = read_json::<Present>(&path)?.ok_or(DomainError::NotFound)?;
+            mutate(&mut present)?;
+            atomic_write_json(&path, &present)?;
+            Ok(present)
+        })
+        .await
+        .map_err(|e| DomainError::StorageError(format!("task join error: {e}")))?
+    }
+
+    async fn delete(&self, id: &PresentId) -> Result<(), DomainError> {
+        if !id.is_valid() {
+            return Ok(());
+        }
+        let _guard = self.lock.write().await;
+        let path = entity_file_path(&self.dir, id.as_str())?;
+        tokio::task::spawn_blocking(move || delete_file(&path))
+            .await
+            .map_err(|e| DomainError::StorageError(format!("task join error: {e}")))?
+    }
+}
