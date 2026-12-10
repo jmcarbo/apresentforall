@@ -58,6 +58,8 @@ macro_rules! define_id {
 define_id!(UserId);
 define_id!(GroupId);
 define_id!(PresentId);
+define_id!(ManagedPersonId);
+define_id!(SubgroupId);
 define_id!(SessionId);
 define_id!(InviteCode);
 

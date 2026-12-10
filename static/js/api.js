@@ -113,10 +113,14 @@ export function listGroups() {
   return request('/api/groups', { method: 'GET' });
 }
 
-export function createGroup({ name, description }) {
+export function createGroup({ name, description, currency }) {
   return request('/api/groups', {
     method: 'POST',
-    json: { name, description: description || '' },
+    json: {
+      name,
+      description: description || '',
+      currency: currency || 'EUR',
+    },
   });
 }
 
@@ -132,6 +136,99 @@ export function getGroup(groupId) {
 }
 
 /* ==========================================================================
+   Members, Non-Login People (Children) & Subgroups (Families)
+   ========================================================================== */
+
+export function updateMemberEmail(groupId, userId, email) {
+  return request(
+    `/api/groups/${encodeURIComponent(groupId)}/members/${encodeURIComponent(userId)}/email`,
+    {
+      method: 'PUT',
+      json: { email: email ? String(email).trim() : null },
+    }
+  );
+}
+
+export function createManagedPerson(groupId, payload) {
+  return request(`/api/groups/${encodeURIComponent(groupId)}/managed-persons`, {
+    method: 'POST',
+    json: {
+      name: payload.name,
+      email: payload.email ? String(payload.email).trim() : null,
+      notes: payload.notes ? String(payload.notes).trim() : '',
+      subgroup_id: payload.subgroup_id || null,
+    },
+  });
+}
+
+export function updateManagedPerson(groupId, personId, payload) {
+  return request(
+    `/api/groups/${encodeURIComponent(groupId)}/managed-persons/${encodeURIComponent(personId)}`,
+    {
+      method: 'PUT',
+      json: {
+        name: payload.name,
+        email: payload.email ? String(payload.email).trim() : null,
+        notes: payload.notes ? String(payload.notes).trim() : '',
+        subgroup_id: payload.subgroup_id || null,
+      },
+    }
+  );
+}
+
+export function deleteManagedPerson(groupId, personId) {
+  return request(
+    `/api/groups/${encodeURIComponent(groupId)}/managed-persons/${encodeURIComponent(personId)}`,
+    {
+      method: 'DELETE',
+    }
+  );
+}
+
+export function createSubgroup(groupId, payload) {
+  return request(`/api/groups/${encodeURIComponent(groupId)}/subgroups`, {
+    method: 'POST',
+    json: {
+      name: payload.name,
+      description: payload.description || '',
+    },
+  });
+}
+
+export function updateSubgroup(groupId, subgroupId, payload) {
+  return request(
+    `/api/groups/${encodeURIComponent(groupId)}/subgroups/${encodeURIComponent(subgroupId)}`,
+    {
+      method: 'PUT',
+      json: {
+        name: payload.name,
+        description: payload.description || '',
+      },
+    }
+  );
+}
+
+export function deleteSubgroup(groupId, subgroupId) {
+  return request(
+    `/api/groups/${encodeURIComponent(groupId)}/subgroups/${encodeURIComponent(subgroupId)}`,
+    {
+      method: 'DELETE',
+    }
+  );
+}
+
+export function assignSubgroup(groupId, { target_kind, target_id, subgroup_id }) {
+  return request(`/api/groups/${encodeURIComponent(groupId)}/subgroups/assign`, {
+    method: 'PUT',
+    json: {
+      target_kind,
+      target_id,
+      subgroup_id: subgroup_id || null,
+    },
+  });
+}
+
+/* ==========================================================================
    URL Metadata Extraction
    ========================================================================== */
 
@@ -143,7 +240,7 @@ export function extractUrlMetadata(url) {
 }
 
 /* ==========================================================================
-   My Wishlist (Private Surprise Zone)
+   My Wishlist & Presents CRUD
    ========================================================================== */
 
 export function getMyWishlist(groupId) {
@@ -153,14 +250,22 @@ export function getMyWishlist(groupId) {
 }
 
 export function createPresent(groupId, payload) {
+  const body = {
+    name: payload.name,
+    description: payload.description || '',
+    url: payload.url || '',
+    image_url: payload.image_url || '',
+    price_cents: payload.price_cents ?? null,
+  };
+  if (payload.target_kind) {
+    body.target_kind = payload.target_kind;
+  }
+  if (payload.target_id) {
+    body.target_id = payload.target_id;
+  }
   return request(`/api/groups/${encodeURIComponent(groupId)}/presents`, {
     method: 'POST',
-    json: {
-      name: payload.name,
-      description: payload.description || '',
-      url: payload.url || '',
-      image_url: payload.image_url || '',
-    },
+    json: body,
   });
 }
 
@@ -174,6 +279,7 @@ export function updatePresent(groupId, presentId, payload) {
         description: payload.description || '',
         url: payload.url || '',
         image_url: payload.image_url || '',
+        price_cents: payload.price_cents ?? null,
       },
     }
   );
@@ -189,7 +295,7 @@ export function deletePresent(groupId, presentId) {
 }
 
 /* ==========================================================================
-   Group Wishlists & Buyer Coordination
+   Group Wishlists, Buyer Coordination & Private Budgets
    ========================================================================== */
 
 export function getOthersWishlists(groupId) {
@@ -201,6 +307,22 @@ export function getOthersWishlists(groupId) {
 export function getMyBuying(groupId) {
   return request(`/api/groups/${encodeURIComponent(groupId)}/my-buying`, {
     method: 'GET',
+  });
+}
+
+export function getMyBudget(groupId) {
+  return request(`/api/groups/${encodeURIComponent(groupId)}/my-budget`, {
+    method: 'GET',
+  });
+}
+
+export function updateMyBudget(groupId, { total_budget_cents, subgroup_budgets }) {
+  return request(`/api/groups/${encodeURIComponent(groupId)}/my-budget`, {
+    method: 'PUT',
+    json: {
+      total_budget_cents: total_budget_cents ?? null,
+      subgroup_budgets: subgroup_budgets || {},
+    },
   });
 }
 
@@ -239,4 +361,3 @@ export function setPurchaseStatus(groupId, presentId, purchased) {
 export function getFlyDeployInfo() {
   return request('/api/deploy/fly-info', { method: 'GET', suppressUnauthorized: true });
 }
-

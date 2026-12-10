@@ -13,19 +13,37 @@ import {
   setActiveTab,
   setSelectedMemberId,
   setGroupWorkspaceData,
+  getActiveCurrency,
+  getMembers,
+  getManagedPersons,
+  getSubgroups,
+  getTotalPeopleCount,
+  getMySubgroup,
+  getVisibleOtherSubgroups,
   getAvailableOthersCount,
   getTotalOthersPresentsCount,
   getBuyingCounts,
   findMyPresentById,
+  findSubgroupBudget,
 } from './state.js';
 import {
   el,
+  currencySymbol,
+  formatCents,
+  centsToInputValue,
+  parsePriceToCents,
   sanitizeHttpUrl,
   populateAvatar,
   buildMyWishlistCard,
   buildMemberFilterPills,
+  buildSubgroupWishlistSection,
+  buildManagedPersonWishlistSection,
   buildRecipientSection,
+  buildBudgetTotalSummary,
+  buildBudgetSubgroupsGrid,
   buildBuyingItemRow,
+  buildSubgroupCard,
+  buildPeopleList,
   buildMembersStrip,
   buildEmptyState,
   showToast,
@@ -57,6 +75,7 @@ const dom = {
   workspaceView: document.getElementById('workspace-view'),
 
   activeGroupName: document.getElementById('active-group-name'),
+  activeGroupCurrency: document.getElementById('active-group-currency'),
   activeGroupDesc: document.getElementById('active-group-desc'),
   groupMembersList: document.getElementById('group-members-list'),
   groupInviteCode: document.getElementById('group-invite-code'),
@@ -66,10 +85,12 @@ const dom = {
   badgeMyWishlist: document.getElementById('badge-my-wishlist'),
   badgeOthersAvailable: document.getElementById('badge-others-available'),
   badgeMyBuying: document.getElementById('badge-my-buying'),
+  badgePeopleFamilies: document.getElementById('badge-people-families'),
 
   panelMyWishlist: document.getElementById('panel-my-wishlist'),
   panelOthersWishlists: document.getElementById('panel-others-wishlists'),
   panelMyBuying: document.getElementById('panel-my-buying'),
+  panelPeopleFamilies: document.getElementById('panel-people-families'),
 
   addPresentForm: document.getElementById('add-present-form'),
   inputPresentUrl: document.getElementById('input-present-url'),
@@ -77,6 +98,11 @@ const dom = {
   fetchStatus: document.getElementById('fetch-status'),
   inputPresentName: document.getElementById('input-present-name'),
   inputPresentDescription: document.getElementById('input-present-description'),
+  composerMetaRow: document.getElementById('composer-meta-row'),
+  composerCurrencyPrefix: document.getElementById('composer-currency-prefix'),
+  inputPresentPrice: document.getElementById('input-present-price'),
+  fieldPresentTarget: document.getElementById('field-present-target'),
+  selectPresentTarget: document.getElementById('select-present-target'),
   inputPresentImageUrl: document.getElementById('input-present-image-url'),
   composerPreview: document.getElementById('composer-preview'),
   previewPresentImageBox: document.getElementById('preview-present-image-box'),
@@ -85,17 +111,32 @@ const dom = {
 
   myWishlistCount: document.getElementById('my-wishlist-count'),
   myWishlistGrid: document.getElementById('my-wishlist-grid'),
+  mySubgroupWishlistSection: document.getElementById('my-subgroup-wishlist-section'),
+  mySubgroupWishlistTitle: document.getElementById('my-subgroup-wishlist-title'),
+  mySubgroupWishlistCount: document.getElementById('my-subgroup-wishlist-count'),
+  mySubgroupWishlistGrid: document.getElementById('my-subgroup-wishlist-grid'),
 
   othersSummary: document.getElementById('others-wishlists-summary'),
   memberFilterBar: document.getElementById('member-filter-bar'),
   othersContainer: document.getElementById('others-wishlists-container'),
 
+  btnEditBudgets: document.getElementById('btn-edit-budgets'),
+  budgetTotalSummary: document.getElementById('budget-total-summary'),
+  budgetSubgroupsGrid: document.getElementById('budget-subgroups-grid'),
   myBuyingStats: document.getElementById('my-buying-stats'),
   myBuyingList: document.getElementById('my-buying-list'),
+
+  btnNewSubgroup: document.getElementById('btn-new-subgroup'),
+  subgroupsCount: document.getElementById('subgroups-count'),
+  subgroupsGrid: document.getElementById('subgroups-grid'),
+  btnAddManagedPerson: document.getElementById('btn-add-managed-person'),
+  peopleCount: document.getElementById('people-count'),
+  peopleList: document.getElementById('people-list'),
 
   modalCreateGroup: document.getElementById('modal-create-group'),
   formCreateGroup: document.getElementById('form-create-group'),
   inputGroupName: document.getElementById('input-group-name'),
+  selectGroupCurrency: document.getElementById('select-group-currency'),
   inputGroupDesc: document.getElementById('input-group-desc'),
   btnSubmitGroup: document.getElementById('btn-submit-group'),
 
@@ -112,11 +153,64 @@ const dom = {
   editFetchStatus: document.getElementById('edit-fetch-status'),
   editPresentName: document.getElementById('edit-present-name'),
   editPresentDescription: document.getElementById('edit-present-description'),
+  editCurrencyPrefix: document.getElementById('edit-currency-prefix'),
+  inputEditPrice: document.getElementById('input-edit-price'),
   editPresentImageUrl: document.getElementById('edit-present-image-url'),
   btnSavePresent: document.getElementById('btn-save-present'),
 
+  modalAddTargetPresent: document.getElementById('modal-add-target-present'),
+  formAddTargetPresent: document.getElementById('form-add-target-present'),
+  modalAddTargetPresentTitle: document.getElementById('modal-add-target-present-title'),
+  modalAddTargetPresentSubtitle: document.getElementById('modal-add-target-present-subtitle'),
+  targetPresentKind: document.getElementById('target-present-kind'),
+  targetPresentId: document.getElementById('target-present-id'),
+  inputTargetPresentUrl: document.getElementById('input-target-present-url'),
+  btnTargetFetchUrl: document.getElementById('btn-target-fetch-url'),
+  targetFetchStatus: document.getElementById('target-fetch-status'),
+  inputTargetPresentName: document.getElementById('input-target-present-name'),
+  inputTargetPresentDescription: document.getElementById('input-target-present-description'),
+  targetCurrencyPrefix: document.getElementById('target-currency-prefix'),
+  inputTargetPresentPrice: document.getElementById('input-target-present-price'),
+  inputTargetPresentImageUrl: document.getElementById('input-target-present-image-url'),
+  btnSubmitTargetPresent: document.getElementById('btn-submit-target-present'),
+
+  modalEditBudgets: document.getElementById('modal-edit-budgets'),
+  formEditBudgets: document.getElementById('form-edit-budgets'),
+  budgetTotalCurrencyPrefix: document.getElementById('budget-total-currency-prefix'),
+  inputTotalBudget: document.getElementById('input-total-budget'),
+  editSubgroupBudgetsList: document.getElementById('edit-subgroup-budgets-list'),
+  btnSaveBudgets: document.getElementById('btn-save-budgets'),
+
+  modalSubgroup: document.getElementById('modal-subgroup'),
+  formSubgroup: document.getElementById('form-subgroup'),
+  modalSubgroupTitle: document.getElementById('modal-subgroup-title'),
+  subgroupId: document.getElementById('subgroup-id'),
+  inputSubgroupName: document.getElementById('input-subgroup-name'),
+  inputSubgroupDesc: document.getElementById('input-subgroup-desc'),
+  btnSaveSubgroup: document.getElementById('btn-save-subgroup'),
+
+  modalManagedPerson: document.getElementById('modal-managed-person'),
+  formManagedPerson: document.getElementById('form-managed-person'),
+  modalManagedPersonTitle: document.getElementById('modal-managed-person-title'),
+  personId: document.getElementById('person-id'),
+  inputPersonName: document.getElementById('input-person-name'),
+  inputPersonEmail: document.getElementById('input-person-email'),
+  inputPersonNotes: document.getElementById('input-person-notes'),
+  selectPersonSubgroup: document.getElementById('select-person-subgroup'),
+  btnSavePerson: document.getElementById('btn-save-person'),
+
+  modalMemberEmail: document.getElementById('modal-member-email'),
+  formMemberEmail: document.getElementById('form-member-email'),
+  memberEmailUserId: document.getElementById('member-email-user-id'),
+  memberEmailContext: document.getElementById('member-email-context'),
+  inputMemberContactEmail: document.getElementById('input-member-contact-email'),
+  btnSaveMemberEmail: document.getElementById('btn-save-member-email'),
+
   modalConfirmDelete: document.getElementById('modal-confirm-delete'),
+  modalConfirmDeleteTitle: document.getElementById('modal-confirm-delete-title'),
+  confirmDeleteMessage: document.getElementById('confirm-delete-message'),
   confirmDeleteTitle: document.getElementById('confirm-delete-title'),
+  btnCancelDelete: document.getElementById('btn-cancel-delete'),
   btnConfirmDelete: document.getElementById('btn-confirm-delete'),
 
   btnDeployFly: document.getElementById('btn-deploy-fly'),
@@ -138,7 +232,9 @@ const dom = {
 
 let lastExtractSeq = 0;
 let lastEditExtractSeq = 0;
+let lastTargetExtractSeq = 0;
 let lastAutoFetchedUrl = '';
+let lastTargetAutoFetchedUrl = '';
 let workspaceLoadSeq = 0;
 
 /* ==========================================================================
@@ -150,6 +246,7 @@ function notify(message, type = 'info') {
 }
 
 function setFetchStatus(container, mode, message) {
+  if (!container) return;
   container.replaceChildren();
   container.className = 'fetch-status';
   if (!message) return;
@@ -283,13 +380,17 @@ function setupModals() {
     dom.modalCreateGroup,
     dom.modalJoinGroup,
     dom.modalEditPresent,
+    dom.modalAddTargetPresent,
+    dom.modalEditBudgets,
+    dom.modalSubgroup,
+    dom.modalManagedPerson,
+    dom.modalMemberEmail,
     dom.modalConfirmDelete,
     dom.modalDeployFly,
   ];
 
   for (const dialog of dialogs) {
     if (!dialog) continue;
-    // Close on backdrop click
     dialog.addEventListener('click', (event) => {
       if (event.target === dialog) {
         closeModal(dialog);
@@ -339,6 +440,19 @@ function renderUserProfile() {
   populateAvatar(dom.userAvatar, displayName, state.user.avatar_url);
 }
 
+function syncCurrencyUI() {
+  const currency = getActiveCurrency();
+  const sym = currencySymbol(currency);
+
+  if (dom.activeGroupCurrency) {
+    dom.activeGroupCurrency.textContent = `${currency} · ${sym}`;
+  }
+  if (dom.composerCurrencyPrefix) dom.composerCurrencyPrefix.textContent = sym;
+  if (dom.editCurrencyPrefix) dom.editCurrencyPrefix.textContent = sym;
+  if (dom.targetCurrencyPrefix) dom.targetCurrencyPrefix.textContent = sym;
+  if (dom.budgetTotalCurrencyPrefix) dom.budgetTotalCurrencyPrefix.textContent = sym;
+}
+
 function renderGroupSwitcher() {
   dom.groupSelect.replaceChildren();
 
@@ -365,6 +479,7 @@ function renderActiveGroupBar() {
   if (!group) return;
 
   dom.activeGroupName.textContent = group.name || 'Gift Circle';
+  syncCurrencyUI();
 
   const description = (detail?.description ?? summary?.description ?? '').trim();
   if (description) {
@@ -378,9 +493,10 @@ function renderActiveGroupBar() {
   dom.groupInviteCode.textContent = group.invite_code || '------';
 
   dom.groupMembersList.replaceChildren();
-  const members = Array.isArray(detail?.members) ? detail.members : [];
-  if (members.length > 0) {
-    dom.groupMembersList.appendChild(buildMembersStrip(members, state.user?.id));
+  const members = getMembers();
+  const managed = getManagedPersons();
+  if (members.length > 0 || managed.length > 0) {
+    dom.groupMembersList.appendChild(buildMembersStrip(members, state.user?.id, managed));
   } else if (typeof group.member_count === 'number') {
     dom.groupMembersList.appendChild(
       el('span', {
@@ -394,10 +510,15 @@ function renderActiveGroupBar() {
 function renderTabNavigation() {
   const availableOthers = getAvailableOthersCount();
   const { total: myBuyingTotal } = getBuyingCounts();
+  const myTotalWishes = state.myWishlist.length + state.mySubgroupWishlist.length;
+  const totalPeople = getTotalPeopleCount();
 
-  dom.badgeMyWishlist.textContent = String(state.myWishlist.length);
+  dom.badgeMyWishlist.textContent = String(myTotalWishes);
   dom.badgeOthersAvailable.textContent = `${availableOthers} open`;
   dom.badgeMyBuying.textContent = String(myBuyingTotal);
+  if (dom.badgePeopleFamilies) {
+    dom.badgePeopleFamilies.textContent = String(totalPeople);
+  }
 
   for (const tabBtn of dom.tabs) {
     const isSelected = tabBtn.dataset.tab === state.activeTab;
@@ -408,9 +529,40 @@ function renderTabNavigation() {
   dom.panelMyWishlist.hidden = state.activeTab !== 'my-wishlist';
   dom.panelOthersWishlists.hidden = state.activeTab !== 'others-wishlists';
   dom.panelMyBuying.hidden = state.activeTab !== 'my-buying';
+  if (dom.panelPeopleFamilies) {
+    dom.panelPeopleFamilies.hidden = state.activeTab !== 'people-families';
+  }
+}
+
+function renderComposerTargetSelector() {
+  if (!dom.selectPresentTarget) return;
+  const prevVal = dom.selectPresentTarget.value || 'self';
+  const mySg = getMySubgroup();
+
+  dom.selectPresentTarget.replaceChildren();
+  dom.selectPresentTarget.appendChild(el('option', { value: 'self', text: 'Myself' }));
+
+  if (mySg && mySg.id) {
+    const sgVal = `subgroup:${mySg.id}`;
+    dom.selectPresentTarget.appendChild(
+      el('option', { value: sgVal, text: `My family: ${mySg.name}` })
+    );
+    if (prevVal === sgVal) {
+      dom.selectPresentTarget.value = sgVal;
+    }
+    if (dom.fieldPresentTarget) dom.fieldPresentTarget.hidden = false;
+    if (dom.composerMetaRow) dom.composerMetaRow.classList.remove('composer-meta-row--single');
+  } else {
+    dom.selectPresentTarget.value = 'self';
+    if (dom.fieldPresentTarget) dom.fieldPresentTarget.hidden = true;
+    if (dom.composerMetaRow) dom.composerMetaRow.classList.add('composer-meta-row--single');
+  }
 }
 
 function renderMyWishlist() {
+  const currency = getActiveCurrency();
+  renderComposerTargetSelector();
+
   const count = state.myWishlist.length;
   dom.myWishlistCount.textContent = `${count} ${count === 1 ? 'item' : 'items'}`;
   dom.myWishlistGrid.replaceChildren();
@@ -424,16 +576,40 @@ function renderMyWishlist() {
         text: 'Paste a product link above or type something you would love to receive. Your circle will coordinate privately behind the Surprise Shield.',
       })
     );
-    return;
+  } else {
+    dom.myWishlistGrid.className = 'presents-grid';
+    for (const present of state.myWishlist) {
+      dom.myWishlistGrid.appendChild(buildMyWishlistCard(present, currency));
+    }
   }
 
-  dom.myWishlistGrid.className = 'presents-grid';
-  for (const present of state.myWishlist) {
-    dom.myWishlistGrid.appendChild(buildMyWishlistCard(present));
+  // Strictly Surprise-Shielded Shared Subgroup Wishes
+  const mySg = getMySubgroup();
+  const sgPresents = state.mySubgroupWishlist;
+  if (dom.mySubgroupWishlistSection && mySg && sgPresents.length > 0) {
+    dom.mySubgroupWishlistSection.hidden = false;
+    if (dom.mySubgroupWishlistTitle) {
+      dom.mySubgroupWishlistTitle.textContent = `Shared wishes for ${mySg.name}`;
+    }
+    if (dom.mySubgroupWishlistCount) {
+      dom.mySubgroupWishlistCount.textContent = `${sgPresents.length} ${sgPresents.length === 1 ? 'item' : 'items'}`;
+    }
+    dom.mySubgroupWishlistGrid.replaceChildren();
+    for (const present of sgPresents) {
+      dom.mySubgroupWishlistGrid.appendChild(buildMyWishlistCard(present, currency));
+    }
+  } else if (dom.mySubgroupWishlistSection) {
+    dom.mySubgroupWishlistSection.hidden = true;
+    if (dom.mySubgroupWishlistGrid) {
+      dom.mySubgroupWishlistGrid.replaceChildren();
+    }
   }
 }
 
 function renderOthersWishlists() {
+  const currency = getActiveCurrency();
+  const subgroups = getVisibleOtherSubgroups();
+  const managedPersons = state.othersManagedPersons;
   const members = state.othersWishlists;
   const available = getAvailableOthersCount();
   const total = getTotalOthersPresentsCount();
@@ -446,12 +622,12 @@ function renderOthersWishlists() {
   dom.memberFilterBar.replaceChildren();
   dom.othersContainer.replaceChildren();
 
-  if (members.length === 0) {
+  if (subgroups.length === 0 && managedPersons.length === 0 && members.length === 0) {
     dom.othersContainer.appendChild(
       buildEmptyState({
         icon: 'users',
-        title: 'Invite your circle to join',
-        text: 'Once family or friends join with your invite code, their wishlists will appear right here so everyone can coordinate without duplicate gifts.',
+        title: 'Invite your circle or add family members',
+        text: 'Once family or friends join with your invite code — or once you add children or families in People & Families — their wishlists will appear right here.',
         actionLabel: 'Copy invite code',
         actionName: 'copy-invite',
       })
@@ -459,21 +635,88 @@ function renderOthersWishlists() {
     return;
   }
 
-  dom.memberFilterBar.appendChild(buildMemberFilterPills(members, state.selectedMemberId));
+  dom.memberFilterBar.appendChild(
+    buildMemberFilterPills({ subgroups, managedPersons, members }, state.selectedMemberId)
+  );
 
-  const visibleMembers =
-    state.selectedMemberId === 'all'
-      ? members
-      : members.filter((entry) => String(entry.user?.id) === String(state.selectedMemberId));
+  const filter = state.selectedMemberId || 'all';
+  let visibleSubgroups = subgroups;
+  let visibleManaged = managedPersons;
+  let visibleMembers = members;
 
+  if (filter.startsWith('subgroup:')) {
+    const sgId = filter.slice('subgroup:'.length);
+    visibleSubgroups = subgroups.filter((e) => String((e.subgroup || e)?.id) === sgId);
+    visibleManaged = managedPersons.filter(
+      (e) => String((e.person || e)?.subgroup_id ?? '') === sgId
+    );
+    visibleMembers = members.filter((e) => String(e.user?.subgroup_id ?? '') === sgId);
+  } else if (filter.startsWith('person:')) {
+    const pId = filter.slice('person:'.length);
+    visibleSubgroups = [];
+    visibleManaged = managedPersons.filter((e) => String((e.person || e)?.id) === pId);
+    visibleMembers = [];
+  } else if (filter !== 'all') {
+    visibleSubgroups = [];
+    visibleManaged = [];
+    visibleMembers = members.filter((e) => String(e.user?.id) === String(filter));
+  }
+
+  // 1. Shared Family / Subgroup Gifts (for other subgroups — never show private budgets here)
+  for (const entry of visibleSubgroups) {
+    dom.othersContainer.appendChild(
+      buildSubgroupWishlistSection(entry, state.busyPresentIds, currency)
+    );
+  }
+
+  // 2. People Without Login (Children & Relatives)
+  for (const entry of visibleManaged) {
+    dom.othersContainer.appendChild(
+      buildManagedPersonWishlistSection(entry, state.busyPresentIds, currency)
+    );
+  }
+
+  // 3. Signed-In Members
+  const subgroupMap = new Map(getSubgroups().map((s) => [String(s.id), s.name]));
   for (const entry of visibleMembers) {
-    dom.othersContainer.appendChild(buildRecipientSection(entry, state.busyPresentIds));
+    const sgId = entry.user?.subgroup_id ? String(entry.user.subgroup_id) : null;
+    const sgName = entry.user?.subgroup_name || (sgId ? subgroupMap.get(sgId) || null : null);
+    dom.othersContainer.appendChild(
+      buildRecipientSection(entry, state.busyPresentIds, currency, sgName)
+    );
   }
 }
 
 function renderMyBuying() {
-  const { total, purchased } = getBuyingCounts();
-  dom.myBuyingStats.textContent = `${total} ${total === 1 ? 'gift' : 'gifts'} committed · ${purchased} purchased`;
+  const currency = getActiveCurrency();
+  const budget = state.myBudget;
+  const subgroupEntries = Array.isArray(budget?.subgroups) ? budget.subgroups : [];
+  const hasAnyBudgetCap =
+    (typeof budget?.total_budget_cents === 'number' && Number.isFinite(budget.total_budget_cents)) ||
+    subgroupEntries.some(
+      (s) => typeof s.budget_cents === 'number' && Number.isFinite(s.budget_cents)
+    );
+
+  if (dom.btnEditBudgets) {
+    dom.btnEditBudgets.hidden = !hasAnyBudgetCap;
+    dom.btnEditBudgets.textContent = 'Edit Budgets';
+  }
+
+  // Private Budget Overview Card
+  if (dom.budgetTotalSummary) {
+    dom.budgetTotalSummary.replaceChildren(buildBudgetTotalSummary(budget, currency));
+  }
+  if (dom.budgetSubgroupsGrid) {
+    const gridFrag = buildBudgetSubgroupsGrid(budget, getSubgroups(), currency);
+    dom.budgetSubgroupsGrid.replaceChildren(gridFrag);
+    dom.budgetSubgroupsGrid.hidden = dom.budgetSubgroupsGrid.childNodes.length === 0;
+  }
+
+  // Shopping Checklist Summary
+  const { total, purchased, committedCents, pricedCount } = getBuyingCounts();
+  const baseStats = `${total} ${total === 1 ? 'gift' : 'gifts'} committed · ${purchased} purchased`;
+  dom.myBuyingStats.textContent =
+    pricedCount > 0 ? `${baseStats} · ${formatCents(committedCents, currency)} priced` : baseStats;
 
   dom.myBuyingList.replaceChildren();
 
@@ -482,7 +725,7 @@ function renderMyBuying() {
       buildEmptyState({
         icon: 'bag',
         title: 'Your shopping list is empty',
-        text: 'Browse Group Wishlists and click "I\'ll buy this" on any available present to reserve it and track your gift shopping here.',
+        text: 'Browse Group Wishlists and click "I\'ll buy this" on any available present to reserve it and track your spending here.',
         actionLabel: 'Browse Group Wishlists',
         actionName: 'go-others-tab',
       })
@@ -490,11 +733,59 @@ function renderMyBuying() {
     return;
   }
 
-  // Sort unpurchased gifts first, then purchased gifts
-  const sorted = [...state.myBuying].sort((a, b) => Number(Boolean(a.purchased)) - Number(Boolean(b.purchased)));
+  const sorted = [...state.myBuying].sort(
+    (a, b) => Number(Boolean(a.purchased)) - Number(Boolean(b.purchased))
+  );
   for (const item of sorted) {
-    dom.myBuyingList.appendChild(buildBuyingItemRow(item, state.busyPresentIds.has(String(item.id))));
+    dom.myBuyingList.appendChild(
+      buildBuyingItemRow(item, state.busyPresentIds.has(String(item.id)), currency)
+    );
   }
+}
+
+function renderPeopleAndFamilies() {
+  if (!dom.subgroupsGrid || !dom.peopleList) return;
+
+  const subgroups = getSubgroups();
+  const members = getMembers();
+  const managedPersons = getManagedPersons();
+
+  if (dom.subgroupsCount) {
+    dom.subgroupsCount.textContent = `${subgroups.length} ${subgroups.length === 1 ? 'family' : 'families'}`;
+  }
+  if (dom.peopleCount) {
+    const totalPeople = members.length + managedPersons.length;
+    dom.peopleCount.textContent = `${totalPeople} ${totalPeople === 1 ? 'person' : 'people'}`;
+  }
+
+  dom.subgroupsGrid.replaceChildren();
+  if (subgroups.length === 0) {
+    dom.subgroupsGrid.className = '';
+    dom.subgroupsGrid.appendChild(
+      buildEmptyState({
+        icon: 'home',
+        title: 'No families or subgroups yet',
+        text: 'Group people into households (like “The Chen Family”) so you can add shared household wishes and set per-family private budgets.',
+        actionLabel: '+ New Family / Subgroup',
+        actionName: 'open-new-subgroup',
+      })
+    );
+  } else {
+    dom.subgroupsGrid.className = 'subgroups-grid';
+    for (const sg of subgroups) {
+      const sgMembers = members.filter((m) => String(m.subgroup_id ?? '') === String(sg.id));
+      const sgPersons = managedPersons.filter((p) => String(p.subgroup_id ?? '') === String(sg.id));
+      dom.subgroupsGrid.appendChild(buildSubgroupCard(sg, sgMembers, sgPersons));
+    }
+  }
+
+  const mySg = getMySubgroup();
+  dom.peopleList.replaceChildren(
+    buildPeopleList(members, managedPersons, subgroups, state.user?.id, {
+      mySubgroupId: mySg?.id || null,
+      createdByUserId: state.activeGroupDetail?.created_by || null,
+    })
+  );
 }
 
 function renderWorkspace() {
@@ -514,6 +805,7 @@ function renderWorkspace() {
   renderMyWishlist();
   renderOthersWishlists();
   renderMyBuying();
+  renderPeopleAndFamilies();
 }
 
 /* ==========================================================================
@@ -530,11 +822,12 @@ async function loadActiveGroupWorkspace() {
   const seq = ++workspaceLoadSeq;
 
   try {
-    const [groupRes, myWishlistRes, othersRes, buyingRes] = await Promise.all([
+    const [groupRes, myWishlistRes, othersRes, buyingRes, budgetRes] = await Promise.all([
       api.getGroup(groupId),
       api.getMyWishlist(groupId),
       api.getOthersWishlists(groupId),
       api.getMyBuying(groupId),
+      api.getMyBudget(groupId).catch(() => null),
     ]);
 
     if (seq !== workspaceLoadSeq) return;
@@ -542,8 +835,13 @@ async function loadActiveGroupWorkspace() {
     setGroupWorkspaceData({
       group: groupRes?.group || null,
       myWishlist: myWishlistRes?.presents || [],
+      mySubgroupWishlist: myWishlistRes?.subgroup_presents || [],
+      mySubgroup: myWishlistRes?.my_subgroup || null,
       othersWishlists: othersRes?.members || [],
+      othersManagedPersons: othersRes?.managed_persons || [],
+      othersSubgroups: othersRes?.subgroups || [],
       myBuying: buyingRes?.presents || [],
+      myBudget: budgetRes?.budget || budgetRes || null,
     });
 
     renderWorkspace();
@@ -557,19 +855,37 @@ async function refreshCoordinationData() {
   const groupId = state.activeGroupId;
   if (!groupId) return;
 
-  const [othersRes, buyingRes] = await Promise.all([
+  const [othersRes, buyingRes, budgetRes] = await Promise.all([
     api.getOthersWishlists(groupId),
     api.getMyBuying(groupId),
+    api.getMyBudget(groupId).catch(() => null),
   ]);
 
   setGroupWorkspaceData({
     othersWishlists: othersRes?.members || [],
+    othersManagedPersons: othersRes?.managed_persons || [],
+    othersSubgroups: othersRes?.subgroups || [],
     myBuying: buyingRes?.presents || [],
+    myBudget: budgetRes?.budget || budgetRes || null,
   });
 
   renderTabNavigation();
   renderOthersWishlists();
   renderMyBuying();
+}
+
+async function refreshMyWishlistData() {
+  const groupId = state.activeGroupId;
+  if (!groupId) return;
+
+  const myRes = await api.getMyWishlist(groupId);
+  setGroupWorkspaceData({
+    myWishlist: myRes?.presents || [],
+    mySubgroupWishlist: myRes?.subgroup_presents || [],
+    mySubgroup: myRes?.my_subgroup || null,
+  });
+  renderTabNavigation();
+  renderMyWishlist();
 }
 
 async function loadGroupsAndWorkspace() {
@@ -888,6 +1204,7 @@ async function handleCreateGroupSubmit(event) {
   event.preventDefault();
   const name = dom.inputGroupName.value.trim();
   const description = dom.inputGroupDesc.value.trim();
+  const currency = dom.selectGroupCurrency?.value || 'EUR';
 
   if (!name) {
     dom.inputGroupName.focus();
@@ -911,7 +1228,7 @@ async function handleCreateGroupSubmit(event) {
   dom.btnSubmitGroup.textContent = 'Creating…';
 
   try {
-    const res = await api.createGroup({ name, description });
+    const res = await api.createGroup({ name, description, currency });
     const created = res?.group;
     closeModal(dom.modalCreateGroup);
     dom.formCreateGroup.reset();
@@ -1001,6 +1318,15 @@ async function handleExtractUrl(rawUrl, { isAuto = false } = {}) {
       dom.inputPresentDescription.value = meta.description;
       filledAny = true;
     }
+    if (
+      typeof meta?.price_cents === 'number' &&
+      Number.isFinite(meta.price_cents) &&
+      dom.inputPresentPrice &&
+      (!isAuto || !dom.inputPresentPrice.value.trim())
+    ) {
+      dom.inputPresentPrice.value = centsToInputValue(meta.price_cents);
+      filledAny = true;
+    }
     if (meta?.image_url && sanitizeHttpUrl(meta.image_url)) {
       dom.inputPresentImageUrl.value = meta.image_url;
       updateComposerImagePreview(meta.image_url);
@@ -1045,6 +1371,9 @@ async function handleEditExtractUrl() {
 
     if (meta?.name) dom.editPresentName.value = meta.name;
     if (meta?.description) dom.editPresentDescription.value = meta.description;
+    if (typeof meta?.price_cents === 'number' && Number.isFinite(meta.price_cents) && dom.inputEditPrice) {
+      dom.inputEditPrice.value = centsToInputValue(meta.price_cents);
+    }
     if (meta?.image_url && sanitizeHttpUrl(meta.image_url)) {
       dom.editPresentImageUrl.value = meta.image_url;
     }
@@ -1059,11 +1388,72 @@ async function handleEditExtractUrl() {
   }
 }
 
+async function handleTargetExtractUrl(rawUrl, { isAuto = false } = {}) {
+  const safeUrl = sanitizeHttpUrl(rawUrl);
+  if (!safeUrl) {
+    if (!isAuto) {
+      setFetchStatus(dom.targetFetchStatus, 'error', 'Enter a valid http:// or https:// link first.');
+      dom.inputTargetPresentUrl?.focus();
+    }
+    return;
+  }
+
+  if (isAuto && safeUrl === lastTargetAutoFetchedUrl) {
+    return;
+  }
+  lastTargetAutoFetchedUrl = safeUrl;
+
+  const seq = ++lastTargetExtractSeq;
+  if (dom.btnTargetFetchUrl) dom.btnTargetFetchUrl.disabled = true;
+  setFetchStatus(dom.targetFetchStatus, 'loading', 'Fetching product details…');
+
+  try {
+    const meta = await api.extractUrlMetadata(safeUrl);
+    if (seq !== lastTargetExtractSeq) return;
+
+    let filledAny = false;
+    if (meta?.name && (!isAuto || !dom.inputTargetPresentName.value.trim())) {
+      dom.inputTargetPresentName.value = meta.name;
+      filledAny = true;
+    }
+    if (meta?.description && (!isAuto || !dom.inputTargetPresentDescription.value.trim())) {
+      dom.inputTargetPresentDescription.value = meta.description;
+      filledAny = true;
+    }
+    if (
+      typeof meta?.price_cents === 'number' &&
+      Number.isFinite(meta.price_cents) &&
+      (!isAuto || !dom.inputTargetPresentPrice.value.trim())
+    ) {
+      dom.inputTargetPresentPrice.value = centsToInputValue(meta.price_cents);
+      filledAny = true;
+    }
+    if (meta?.image_url && sanitizeHttpUrl(meta.image_url)) {
+      dom.inputTargetPresentImageUrl.value = meta.image_url;
+      filledAny = true;
+    }
+
+    if (filledAny) {
+      setFetchStatus(dom.targetFetchStatus, 'success', 'Details auto-filled from link.');
+    } else {
+      setFetchStatus(dom.targetFetchStatus, 'error', 'Link reached, but no details found — fill them in below.');
+    }
+  } catch (err) {
+    if (seq !== lastTargetExtractSeq) return;
+    setFetchStatus(dom.targetFetchStatus, 'error', err.message || 'Could not extract details from link.');
+  } finally {
+    if (seq === lastTargetExtractSeq && dom.btnTargetFetchUrl) {
+      dom.btnTargetFetchUrl.disabled = false;
+    }
+  }
+}
+
 function resetPresentComposer() {
   dom.addPresentForm.reset();
   lastAutoFetchedUrl = '';
   setFetchStatus(dom.fetchStatus, '', '');
   updateComposerImagePreview('');
+  renderComposerTargetSelector();
 }
 
 async function handleAddPresentSubmit(event) {
@@ -1074,6 +1464,7 @@ async function handleAddPresentSubmit(event) {
   const description = dom.inputPresentDescription.value.trim();
   const rawUrl = dom.inputPresentUrl.value.trim();
   const rawImageUrl = dom.inputPresentImageUrl.value.trim();
+  const priceParsed = parsePriceToCents(dom.inputPresentPrice?.value);
 
   if (!rawUrl) {
     dom.inputPresentUrl.focus();
@@ -1100,6 +1491,12 @@ async function handleAddPresentSubmit(event) {
     return;
   }
 
+  if (!priceParsed.ok) {
+    dom.inputPresentPrice?.focus();
+    notify(priceParsed.error, 'error');
+    return;
+  }
+
   const image_url = rawImageUrl ? sanitizeHttpUrl(rawImageUrl) : '';
   if (rawImageUrl && !image_url) {
     dom.inputPresentImageUrl.focus();
@@ -1107,19 +1504,35 @@ async function handleAddPresentSubmit(event) {
     return;
   }
 
+  const payload = {
+    name,
+    description,
+    url,
+    image_url,
+    price_cents: priceParsed.value,
+  };
+
+  const targetVal = dom.selectPresentTarget?.value || 'self';
+  let addedForFamily = false;
+  if (targetVal.startsWith('subgroup:')) {
+    payload.target_kind = 'subgroup';
+    payload.target_id = targetVal.slice('subgroup:'.length);
+    addedForFamily = true;
+  }
+
   dom.btnAddPresent.disabled = true;
   dom.btnAddPresent.textContent = 'Adding…';
 
   try {
-    await api.createPresent(state.activeGroupId, { name, description, url, image_url });
+    await api.createPresent(state.activeGroupId, payload);
     resetPresentComposer();
-
-    const myRes = await api.getMyWishlist(state.activeGroupId);
-    setGroupWorkspaceData({ myWishlist: myRes?.presents || [] });
-    renderTabNavigation();
-    renderMyWishlist();
-
-    notify(`Added "${name}" to your wishlist.`, 'success');
+    await refreshMyWishlistData();
+    notify(
+      addedForFamily
+        ? `Added "${name}" to your shared family wishlist.`
+        : `Added "${name}" to your wishlist.`,
+      'success'
+    );
   } catch (err) {
     notify(err.message || 'Could not add wish.', 'error');
   } finally {
@@ -1136,7 +1549,11 @@ function openEditPresentModal(presentId) {
   dom.editPresentUrl.value = present.url || '';
   dom.editPresentName.value = present.name || '';
   dom.editPresentDescription.value = present.description || '';
+  if (dom.inputEditPrice) {
+    dom.inputEditPrice.value = centsToInputValue(present.price_cents);
+  }
   dom.editPresentImageUrl.value = present.image_url || '';
+  syncCurrencyUI();
   setFetchStatus(dom.editFetchStatus, '', '');
   openModal(dom.modalEditPresent);
   dom.editPresentName.focus();
@@ -1151,6 +1568,7 @@ async function handleEditPresentSubmit(event) {
   const description = dom.editPresentDescription.value.trim();
   const rawUrl = dom.editPresentUrl.value.trim();
   const rawImageUrl = dom.editPresentImageUrl.value.trim();
+  const priceParsed = parsePriceToCents(dom.inputEditPrice?.value);
 
   if (!rawUrl) {
     dom.editPresentUrl.focus();
@@ -1177,6 +1595,12 @@ async function handleEditPresentSubmit(event) {
     return;
   }
 
+  if (!priceParsed.ok) {
+    dom.inputEditPrice?.focus();
+    notify(priceParsed.error, 'error');
+    return;
+  }
+
   const image_url = rawImageUrl ? sanitizeHttpUrl(rawImageUrl) : '';
   if (rawImageUrl && !image_url) {
     dom.editPresentImageUrl.focus();
@@ -1188,13 +1612,15 @@ async function handleEditPresentSubmit(event) {
   dom.btnSavePresent.textContent = 'Saving…';
 
   try {
-    await api.updatePresent(state.activeGroupId, presentId, { name, description, url, image_url });
+    await api.updatePresent(state.activeGroupId, presentId, {
+      name,
+      description,
+      url,
+      image_url,
+      price_cents: priceParsed.value,
+    });
     closeModal(dom.modalEditPresent);
-
-    const myRes = await api.getMyWishlist(state.activeGroupId);
-    setGroupWorkspaceData({ myWishlist: myRes?.presents || [] });
-    renderMyWishlist();
-
+    await refreshMyWishlistData();
     notify(`Updated "${name}".`, 'success');
   } catch (err) {
     notify(err.message || 'Could not save changes.', 'error');
@@ -1204,39 +1630,530 @@ async function handleEditPresentSubmit(event) {
   }
 }
 
+/* ==========================================================================
+   Add Gift for Non-Login Person (Child) or Family / Subgroup Modal
+   ========================================================================== */
+
+function openAddTargetPresentModal({ targetKind, targetId, targetName }) {
+  if (!dom.modalAddTargetPresent) return;
+  dom.formAddTargetPresent.reset();
+  lastTargetAutoFetchedUrl = '';
+  setFetchStatus(dom.targetFetchStatus, '', '');
+  syncCurrencyUI();
+
+  dom.targetPresentKind.value = targetKind;
+  dom.targetPresentId.value = String(targetId);
+
+  if (targetKind === 'subgroup') {
+    dom.modalAddTargetPresentTitle.textContent = `Add shared gift for ${targetName}`;
+    dom.modalAddTargetPresentSubtitle.textContent =
+      'Paste a store link to add a shared family gift that others in the circle can claim.';
+  } else {
+    dom.modalAddTargetPresentTitle.textContent = `Add gift for ${targetName}`;
+    dom.modalAddTargetPresentSubtitle.textContent =
+      'Everyone in the circle can coordinate claims for this gift so nobody buys a duplicate.';
+  }
+
+  openModal(dom.modalAddTargetPresent);
+  dom.inputTargetPresentUrl.focus();
+}
+
+async function handleAddTargetPresentSubmit(event) {
+  event.preventDefault();
+  if (!state.activeGroupId) return;
+
+  const target_kind = dom.targetPresentKind.value;
+  const target_id = dom.targetPresentId.value;
+  const name = dom.inputTargetPresentName.value.trim();
+  const description = dom.inputTargetPresentDescription.value.trim();
+  const rawUrl = dom.inputTargetPresentUrl.value.trim();
+  const rawImageUrl = dom.inputTargetPresentImageUrl.value.trim();
+  const priceParsed = parsePriceToCents(dom.inputTargetPresentPrice?.value);
+
+  if (!rawUrl) {
+    dom.inputTargetPresentUrl.focus();
+    notify('Please include a product link.', 'error');
+    return;
+  }
+
+  const url = sanitizeHttpUrl(rawUrl);
+  if (!url) {
+    dom.inputTargetPresentUrl.focus();
+    notify('Product link must start with https:// or http://.', 'error');
+    return;
+  }
+
+  if (!name) {
+    dom.inputTargetPresentName.focus();
+    notify('Please enter a present name.', 'error');
+    return;
+  }
+
+  if (!description) {
+    dom.inputTargetPresentDescription.focus();
+    notify('Please add a short description.', 'error');
+    return;
+  }
+
+  if (!priceParsed.ok) {
+    dom.inputTargetPresentPrice.focus();
+    notify(priceParsed.error, 'error');
+    return;
+  }
+
+  const image_url = rawImageUrl ? sanitizeHttpUrl(rawImageUrl) : '';
+  if (rawImageUrl && !image_url) {
+    dom.inputTargetPresentImageUrl.focus();
+    notify('Image URL must start with https:// or http://.', 'error');
+    return;
+  }
+
+  dom.btnSubmitTargetPresent.disabled = true;
+  dom.btnSubmitTargetPresent.textContent = 'Adding…';
+
+  try {
+    await api.createPresent(state.activeGroupId, {
+      name,
+      description,
+      url,
+      image_url,
+      price_cents: priceParsed.value,
+      target_kind,
+      target_id,
+    });
+    closeModal(dom.modalAddTargetPresent);
+    await loadActiveGroupWorkspace();
+    notify(`Added "${name}".`, 'success');
+  } catch (err) {
+    notify(err.message || 'Could not add gift.', 'error');
+  } finally {
+    dom.btnSubmitTargetPresent.disabled = false;
+    dom.btnSubmitTargetPresent.textContent = 'Add Gift';
+  }
+}
+
+/* ==========================================================================
+   Unified Confirmation Modal (Present, Subgroup, or Managed Person)
+   ========================================================================== */
+
+function configureConfirmDeleteModal({ heading, bodyPrefix, strongText, bodySuffix, cancelLabel, confirmLabel, action }) {
+  state.pendingConfirmAction = action;
+  if (dom.modalConfirmDeleteTitle) dom.modalConfirmDeleteTitle.textContent = heading;
+
+  if (dom.confirmDeleteMessage) {
+    dom.confirmDeleteMessage.replaceChildren(
+      document.createTextNode(bodyPrefix),
+      el('strong', { id: 'confirm-delete-title', text: strongText }),
+      document.createTextNode(bodySuffix)
+    );
+    dom.confirmDeleteTitle = document.getElementById('confirm-delete-title');
+  } else if (dom.confirmDeleteTitle) {
+    dom.confirmDeleteTitle.textContent = strongText;
+  }
+
+  if (dom.btnCancelDelete) dom.btnCancelDelete.textContent = cancelLabel;
+  if (dom.btnConfirmDelete) dom.btnConfirmDelete.textContent = confirmLabel;
+
+  openModal(dom.modalConfirmDelete);
+  dom.btnConfirmDelete.focus();
+}
+
 function openDeleteConfirmModal(presentId) {
   const present = findMyPresentById(presentId);
   if (!present) return;
 
   state.pendingDeletePresent = present;
-  dom.confirmDeleteTitle.textContent = present.name || 'this present';
-  openModal(dom.modalConfirmDelete);
-  dom.btnConfirmDelete.focus();
+  configureConfirmDeleteModal({
+    heading: 'Remove this wish?',
+    bodyPrefix: 'Are you sure you want to remove ',
+    strongText: present.name || 'this present',
+    bodySuffix: ' from your wishlist? This cannot be undone.',
+    cancelLabel: 'Keep wish',
+    confirmLabel: 'Remove wish',
+    action: { type: 'present', item: present },
+  });
+}
+
+function openDeleteSubgroupConfirmModal(subgroupId) {
+  const sg = getSubgroups().find((s) => String(s.id) === String(subgroupId));
+  if (!sg) return;
+
+  configureConfirmDeleteModal({
+    heading: 'Delete this family / subgroup?',
+    bodyPrefix: 'Are you sure you want to delete ',
+    strongText: sg.name || 'this family',
+    bodySuffix: '? Assigned people will remain in the circle as individuals.',
+    cancelLabel: 'Keep family',
+    confirmLabel: 'Delete family',
+    action: { type: 'subgroup', item: sg },
+  });
+}
+
+function openDeleteManagedPersonConfirmModal(personId) {
+  const person = getManagedPersons().find((p) => String(p.id) === String(personId));
+  if (!person) return;
+
+  configureConfirmDeleteModal({
+    heading: 'Remove this person?',
+    bodyPrefix: 'Are you sure you want to remove ',
+    strongText: person.name || 'this person',
+    bodySuffix: ' and their wishlist from this circle? This cannot be undone.',
+    cancelLabel: 'Keep person',
+    confirmLabel: 'Remove person',
+    action: { type: 'managed_person', item: person },
+  });
 }
 
 async function handleConfirmDelete() {
-  const present = state.pendingDeletePresent;
-  if (!present || !state.activeGroupId) return;
+  const pending = state.pendingConfirmAction;
+  if (!pending || !state.activeGroupId) return;
 
+  const originalLabel = dom.btnConfirmDelete.textContent || 'Remove';
   dom.btnConfirmDelete.disabled = true;
   dom.btnConfirmDelete.textContent = 'Removing…';
 
   try {
-    await api.deletePresent(state.activeGroupId, present.id);
-    state.pendingDeletePresent = null;
-    closeModal(dom.modalConfirmDelete);
-
-    const myRes = await api.getMyWishlist(state.activeGroupId);
-    setGroupWorkspaceData({ myWishlist: myRes?.presents || [] });
-    renderTabNavigation();
-    renderMyWishlist();
-
-    notify(`Removed "${present.name}" from your wishlist.`, 'info');
+    if (pending.type === 'present') {
+      await api.deletePresent(state.activeGroupId, pending.item.id);
+      state.pendingDeletePresent = null;
+      state.pendingConfirmAction = null;
+      closeModal(dom.modalConfirmDelete);
+      await refreshMyWishlistData();
+      notify(`Removed "${pending.item.name}" from your wishlist.`, 'info');
+    } else if (pending.type === 'subgroup') {
+      await api.deleteSubgroup(state.activeGroupId, pending.item.id);
+      state.pendingConfirmAction = null;
+      closeModal(dom.modalConfirmDelete);
+      await loadActiveGroupWorkspace();
+      notify(`Deleted family "${pending.item.name}".`, 'info');
+    } else if (pending.type === 'managed_person') {
+      await api.deleteManagedPerson(state.activeGroupId, pending.item.id);
+      state.pendingConfirmAction = null;
+      closeModal(dom.modalConfirmDelete);
+      await loadActiveGroupWorkspace();
+      notify(`Removed "${pending.item.name}" from this circle.`, 'info');
+    }
   } catch (err) {
-    notify(err.message || 'Could not remove wish.', 'error');
+    notify(err.message || 'Could not complete removal.', 'error');
   } finally {
     dom.btnConfirmDelete.disabled = false;
-    dom.btnConfirmDelete.textContent = 'Remove wish';
+    dom.btnConfirmDelete.textContent = originalLabel;
+  }
+}
+
+/* ==========================================================================
+   User Actions: Private Gift Budgets
+   ========================================================================== */
+
+function openEditBudgetsModal() {
+  if (!dom.modalEditBudgets) return;
+  syncCurrencyUI();
+
+  const currency = getActiveCurrency();
+  const sym = currencySymbol(currency);
+  const budget = state.myBudget;
+  const subgroups = getSubgroups();
+
+  dom.inputTotalBudget.value = centsToInputValue(budget?.total_budget_cents);
+
+  dom.editSubgroupBudgetsList.replaceChildren();
+  if (subgroups.length === 0) {
+    dom.editSubgroupBudgetsList.appendChild(
+      el('p', {
+        className: 'field__hint',
+        text: 'Create families or subgroups in the People & Families tab to set per-family budgets.',
+      })
+    );
+  } else {
+    for (const sg of subgroups) {
+      const existing = findSubgroupBudget(sg.id);
+      const inputId = `input-subgroup-budget-${sg.id}`;
+      const field = el(
+        'div',
+        { className: 'field' },
+        el('label', { for: inputId, className: 'field__label', text: `${sg.name} budget (optional)` }),
+        el(
+          'div',
+          { className: 'input-currency' },
+          el('span', { className: 'input-currency__symbol', 'aria-hidden': 'true', text: sym }),
+          el('input', {
+            id: inputId,
+            type: 'text',
+            inputmode: 'decimal',
+            className: 'input input-currency__field',
+            placeholder: 'e.g. 150.00',
+            autocomplete: 'off',
+            value: centsToInputValue(existing?.budget_cents),
+            dataset: { subgroupBudgetId: String(sg.id) },
+          })
+        )
+      );
+      dom.editSubgroupBudgetsList.appendChild(field);
+    }
+  }
+
+  openModal(dom.modalEditBudgets);
+  dom.inputTotalBudget.focus();
+}
+
+async function handleSaveBudgetsSubmit(event) {
+  event.preventDefault();
+  if (!state.activeGroupId) return;
+
+  const totalParsed = parsePriceToCents(dom.inputTotalBudget.value);
+  if (!totalParsed.ok) {
+    dom.inputTotalBudget.focus();
+    notify(`Total budget: ${totalParsed.error}`, 'error');
+    return;
+  }
+
+  const subgroup_budgets = {};
+  const sgInputs = dom.editSubgroupBudgetsList.querySelectorAll('[data-subgroup-budget-id]');
+  for (const input of sgInputs) {
+    const sgId = input.dataset.subgroupBudgetId;
+    const parsed = parsePriceToCents(input.value);
+    if (!parsed.ok) {
+      input.focus();
+      notify(`Family budget: ${parsed.error}`, 'error');
+      return;
+    }
+    if (parsed.value !== null) {
+      subgroup_budgets[sgId] = parsed.value;
+    }
+  }
+
+  dom.btnSaveBudgets.disabled = true;
+  dom.btnSaveBudgets.textContent = 'Saving…';
+
+  try {
+    const res = await api.updateMyBudget(state.activeGroupId, {
+      total_budget_cents: totalParsed.value,
+      subgroup_budgets,
+    });
+    setGroupWorkspaceData({ myBudget: res?.budget || res || null });
+    closeModal(dom.modalEditBudgets);
+    renderMyBuying();
+    renderOthersWishlists();
+    notify('Your private budgets have been saved.', 'success');
+  } catch (err) {
+    notify(err.message || 'Could not save budgets.', 'error');
+  } finally {
+    dom.btnSaveBudgets.disabled = false;
+    dom.btnSaveBudgets.textContent = 'Save Budgets';
+  }
+}
+
+/* ==========================================================================
+   User Actions: People & Families (Subgroups, Managed Persons, Contact Emails)
+   ========================================================================== */
+
+function openSubgroupModal(subgroupId = null) {
+  if (!dom.modalSubgroup) return;
+  dom.formSubgroup.reset();
+
+  if (subgroupId) {
+    const sg = getSubgroups().find((s) => String(s.id) === String(subgroupId));
+    if (!sg) return;
+    dom.modalSubgroupTitle.textContent = 'Edit family / subgroup';
+    dom.subgroupId.value = String(sg.id);
+    dom.inputSubgroupName.value = sg.name || '';
+    dom.inputSubgroupDesc.value = sg.description || '';
+    dom.btnSaveSubgroup.textContent = 'Save Changes';
+  } else {
+    dom.modalSubgroupTitle.textContent = 'New family / subgroup';
+    dom.subgroupId.value = '';
+    dom.btnSaveSubgroup.textContent = 'Create Family';
+  }
+
+  openModal(dom.modalSubgroup);
+  dom.inputSubgroupName.focus();
+}
+
+async function handleSubgroupSubmit(event) {
+  event.preventDefault();
+  if (!state.activeGroupId) return;
+
+  const id = dom.subgroupId.value.trim();
+  const name = dom.inputSubgroupName.value.trim();
+  const description = dom.inputSubgroupDesc.value.trim();
+
+  if (!name) {
+    dom.inputSubgroupName.focus();
+    notify('Please enter a name for this family or subgroup.', 'error');
+    return;
+  }
+
+  dom.btnSaveSubgroup.disabled = true;
+  const origLabel = dom.btnSaveSubgroup.textContent;
+  dom.btnSaveSubgroup.textContent = 'Saving…';
+
+  try {
+    if (id) {
+      await api.updateSubgroup(state.activeGroupId, id, { name, description });
+      notify(`Updated family "${name}".`, 'success');
+    } else {
+      await api.createSubgroup(state.activeGroupId, { name, description });
+      notify(`Created family "${name}".`, 'success');
+    }
+    closeModal(dom.modalSubgroup);
+    await loadActiveGroupWorkspace();
+  } catch (err) {
+    notify(err.message || 'Could not save family.', 'error');
+  } finally {
+    dom.btnSaveSubgroup.disabled = false;
+    dom.btnSaveSubgroup.textContent = origLabel;
+  }
+}
+
+function populatePersonSubgroupSelect(selectedId = '') {
+  if (!dom.selectPersonSubgroup) return;
+  dom.selectPersonSubgroup.replaceChildren();
+  dom.selectPersonSubgroup.appendChild(
+    el('option', { value: '', text: 'No family / Individual', selected: !selectedId })
+  );
+  for (const sg of getSubgroups()) {
+    dom.selectPersonSubgroup.appendChild(
+      el('option', {
+        value: String(sg.id),
+        text: sg.name,
+        selected: Boolean(selectedId && String(selectedId) === String(sg.id)),
+      })
+    );
+  }
+}
+
+function openManagedPersonModal(personId = null) {
+  if (!dom.modalManagedPerson) return;
+  dom.formManagedPerson.reset();
+
+  if (personId) {
+    const person = getManagedPersons().find((p) => String(p.id) === String(personId));
+    if (!person) return;
+    dom.modalManagedPersonTitle.textContent = `Edit ${person.name}`;
+    dom.personId.value = String(person.id);
+    dom.inputPersonName.value = person.name || '';
+    dom.inputPersonEmail.value = person.email || '';
+    dom.inputPersonNotes.value = person.notes || '';
+    populatePersonSubgroupSelect(person.subgroup_id || '');
+    dom.btnSavePerson.textContent = 'Save Changes';
+  } else {
+    dom.modalManagedPersonTitle.textContent = 'Add person without login';
+    dom.personId.value = '';
+    populatePersonSubgroupSelect('');
+    dom.btnSavePerson.textContent = 'Add Person';
+  }
+
+  openModal(dom.modalManagedPerson);
+  dom.inputPersonName.focus();
+}
+
+async function handleManagedPersonSubmit(event) {
+  event.preventDefault();
+  if (!state.activeGroupId) return;
+
+  const id = dom.personId.value.trim();
+  const name = dom.inputPersonName.value.trim();
+  const email = dom.inputPersonEmail.value.trim();
+  const notes = dom.inputPersonNotes.value.trim();
+  const subgroup_id = dom.selectPersonSubgroup.value || null;
+
+  if (!name) {
+    dom.inputPersonName.focus();
+    notify('Please enter a name.', 'error');
+    return;
+  }
+
+  if (email && !/^[^\s@]+@[^\s@]+\.[^\s@]+$/.test(email)) {
+    dom.inputPersonEmail.focus();
+    notify('Please enter a valid email address, or leave it blank.', 'error');
+    return;
+  }
+
+  dom.btnSavePerson.disabled = true;
+  const origLabel = dom.btnSavePerson.textContent;
+  dom.btnSavePerson.textContent = 'Saving…';
+
+  try {
+    if (id) {
+      await api.updateManagedPerson(state.activeGroupId, id, { name, email, notes, subgroup_id });
+      notify(`Updated "${name}".`, 'success');
+    } else {
+      await api.createManagedPerson(state.activeGroupId, { name, email, notes, subgroup_id });
+      notify(`Added "${name}" to this circle.`, 'success');
+    }
+    closeModal(dom.modalManagedPerson);
+    await loadActiveGroupWorkspace();
+  } catch (err) {
+    notify(err.message || 'Could not save person.', 'error');
+  } finally {
+    dom.btnSavePerson.disabled = false;
+    dom.btnSavePerson.textContent = origLabel;
+  }
+}
+
+function openMemberEmailModal(userId) {
+  if (!dom.modalMemberEmail) return;
+  const member = getMembers().find((m) => String(m.id) === String(userId));
+  if (!member) return;
+
+  dom.formMemberEmail.reset();
+  dom.memberEmailUserId.value = String(member.id);
+  dom.inputMemberContactEmail.value = member.contact_email || '';
+  if (dom.memberEmailContext) {
+    dom.memberEmailContext.textContent = member.email
+      ? `Editing optional contact email for ${member.name} (Google: ${member.email}).`
+      : `Editing optional contact email for ${member.name}.`;
+  }
+
+  openModal(dom.modalMemberEmail);
+  dom.inputMemberContactEmail.focus();
+}
+
+async function handleMemberEmailSubmit(event) {
+  event.preventDefault();
+  if (!state.activeGroupId) return;
+
+  const userId = dom.memberEmailUserId.value.trim();
+  const email = dom.inputMemberContactEmail.value.trim();
+
+  if (email && !/^[^\s@]+@[^\s@]+\.[^\s@]+$/.test(email)) {
+    dom.inputMemberContactEmail.focus();
+    notify('Please enter a valid email address, or leave blank to clear.', 'error');
+    return;
+  }
+
+  dom.btnSaveMemberEmail.disabled = true;
+  dom.btnSaveMemberEmail.textContent = 'Saving…';
+
+  try {
+    await api.updateMemberEmail(state.activeGroupId, userId, email || null);
+    closeModal(dom.modalMemberEmail);
+    await loadActiveGroupWorkspace();
+    notify(email ? 'Contact email updated.' : 'Contact email cleared.', 'success');
+  } catch (err) {
+    notify(err.message || 'Could not update contact email.', 'error');
+  } finally {
+    dom.btnSaveMemberEmail.disabled = false;
+    dom.btnSaveMemberEmail.textContent = 'Save Email';
+  }
+}
+
+async function handleAssignSubgroup(selectEl) {
+  if (!state.activeGroupId || !selectEl) return;
+  const target_kind = selectEl.dataset.targetKind;
+  const target_id = selectEl.dataset.targetId;
+  const subgroup_id = selectEl.value || null;
+
+  selectEl.disabled = true;
+  try {
+    await api.assignSubgroup(state.activeGroupId, { target_kind, target_id, subgroup_id });
+    await loadActiveGroupWorkspace();
+    notify(subgroup_id ? 'Family assignment updated.' : 'Moved to Individual / No family.', 'success');
+  } catch (err) {
+    notify(err.message || 'Could not update family assignment.', 'error');
+    await loadActiveGroupWorkspace().catch(() => {});
+  } finally {
+    selectEl.disabled = false;
   }
 }
 
@@ -1255,9 +2172,28 @@ async function handleClaimPresent(presentId) {
   try {
     await api.claimPresent(state.activeGroupId, presentId);
     await refreshCoordinationData();
-    notify("Reserved! Added to your 'Presents I'm Buying' list.", 'success');
+
+    const currency = getActiveCurrency();
+    const claimed = state.myBuying.find((p) => String(p.id) === key);
+    const sgId =
+      claimed?.target_kind === 'subgroup' ? claimed.target_id : claimed?.subgroup_id;
+    const sgBudget = sgId ? findSubgroupBudget(sgId) : null;
+
+    if (sgBudget && typeof sgBudget.budget_cents === 'number') {
+      const label = sgBudget.subgroup_name || 'Family budget';
+      notify(
+        `Claimed! ${label}: ${formatCents(sgBudget.committed_cents || 0, currency)} / ${formatCents(sgBudget.budget_cents, currency)}`,
+        'success'
+      );
+    } else if (state.myBudget && typeof state.myBudget.total_budget_cents === 'number') {
+      notify(
+        `Claimed! Total budget: ${formatCents(state.myBudget.total_committed_cents || 0, currency)} / ${formatCents(state.myBudget.total_budget_cents, currency)}`,
+        'success'
+      );
+    } else {
+      notify("Reserved! Added to your 'Shopping & Budgets' list.", 'success');
+    }
   } catch (err) {
-    // Refresh in case another group member claimed it simultaneously
     await refreshCoordinationData().catch(() => {});
     notify(err.message || 'Could not claim this present.', 'error');
   } finally {
@@ -1327,6 +2263,7 @@ function bindEvents() {
 
   const openCreateGroup = () => {
     dom.formCreateGroup.reset();
+    if (dom.selectGroupCurrency) dom.selectGroupCurrency.value = 'EUR';
     openModal(dom.modalCreateGroup);
     dom.inputGroupName.focus();
   };
@@ -1410,10 +2347,55 @@ function bindEvents() {
   dom.btnResetPresentForm.addEventListener('click', resetPresentComposer);
   dom.addPresentForm.addEventListener('submit', handleAddPresentSubmit);
 
-  // Edit & Delete modals
+  // Edit Present & Delete Confirm modals
   dom.btnEditFetchUrl.addEventListener('click', handleEditExtractUrl);
   dom.formEditPresent.addEventListener('submit', handleEditPresentSubmit);
   dom.btnConfirmDelete.addEventListener('click', handleConfirmDelete);
+
+  // Add Gift for Specific Child / Family Modal
+  if (dom.btnTargetFetchUrl) {
+    dom.btnTargetFetchUrl.addEventListener('click', () => {
+      handleTargetExtractUrl(dom.inputTargetPresentUrl.value, { isAuto: false });
+    });
+  }
+  if (dom.inputTargetPresentUrl) {
+    dom.inputTargetPresentUrl.addEventListener('paste', (event) => {
+      const pasted = event.clipboardData?.getData('text') || '';
+      if (sanitizeHttpUrl(pasted)) {
+        window.setTimeout(() => {
+          handleTargetExtractUrl(dom.inputTargetPresentUrl.value || pasted, { isAuto: true });
+        }, 30);
+      }
+    });
+  }
+  if (dom.formAddTargetPresent) {
+    dom.formAddTargetPresent.addEventListener('submit', handleAddTargetPresentSubmit);
+  }
+
+  // Private Budgets Modal
+  if (dom.btnEditBudgets) {
+    dom.btnEditBudgets.addEventListener('click', openEditBudgetsModal);
+  }
+  if (dom.formEditBudgets) {
+    dom.formEditBudgets.addEventListener('submit', handleSaveBudgetsSubmit);
+  }
+
+  // People & Families Management Buttons & Modals
+  if (dom.btnNewSubgroup) {
+    dom.btnNewSubgroup.addEventListener('click', () => openSubgroupModal(null));
+  }
+  if (dom.formSubgroup) {
+    dom.formSubgroup.addEventListener('submit', handleSubgroupSubmit);
+  }
+  if (dom.btnAddManagedPerson) {
+    dom.btnAddManagedPerson.addEventListener('click', () => openManagedPersonModal(null));
+  }
+  if (dom.formManagedPerson) {
+    dom.formManagedPerson.addEventListener('submit', handleManagedPersonSubmit);
+  }
+  if (dom.formMemberEmail) {
+    dom.formMemberEmail.addEventListener('submit', handleMemberEmailSubmit);
+  }
 
   // Deploy to Fly.io modal & live configuration generator
   if (dom.btnDeployFly) {
@@ -1458,10 +2440,13 @@ function bindEvents() {
     });
   }
 
-  // Delegated actions across panels (My Wishlist, Group Wishlists, My Buying)
+  // Delegated click actions across all 4 workspace panels
   dom.workspaceView.addEventListener('click', (event) => {
     const actionEl = event.target.closest('[data-action]');
     if (!actionEl) return;
+
+    // Ignore select elements on click (handled by change listener)
+    if (actionEl.tagName === 'SELECT') return;
 
     const action = actionEl.dataset.action;
     const presentId = actionEl.dataset.presentId;
@@ -1493,9 +2478,44 @@ function bindEvents() {
         setActiveTab('others-wishlists');
         renderTabNavigation();
         break;
+      case 'open-edit-budgets':
+        openEditBudgetsModal();
+        break;
+      case 'open-new-subgroup':
+        openSubgroupModal(null);
+        break;
+      case 'edit-subgroup':
+        openSubgroupModal(actionEl.dataset.subgroupId);
+        break;
+      case 'delete-subgroup':
+        openDeleteSubgroupConfirmModal(actionEl.dataset.subgroupId);
+        break;
+      case 'edit-managed-person':
+        openManagedPersonModal(actionEl.dataset.personId);
+        break;
+      case 'delete-managed-person':
+        openDeleteManagedPersonConfirmModal(actionEl.dataset.personId);
+        break;
+      case 'edit-member-email':
+        openMemberEmailModal(actionEl.dataset.userId);
+        break;
+      case 'add-for-target':
+        openAddTargetPresentModal({
+          targetKind: actionEl.dataset.targetKind,
+          targetId: actionEl.dataset.targetId,
+          targetName: actionEl.dataset.targetName || 'Recipient',
+        });
+        break;
       default:
         break;
     }
+  });
+
+  // Delegated change actions (1-click Family / Subgroup assignment dropdowns)
+  dom.workspaceView.addEventListener('change', (event) => {
+    const selectEl = event.target.closest('select[data-action="assign-subgroup"]');
+    if (!selectEl) return;
+    handleAssignSubgroup(selectEl);
   });
 }
 

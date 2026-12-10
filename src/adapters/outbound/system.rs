@@ -5,7 +5,9 @@ use rand::Rng;
 use uuid::Uuid;
 
 use crate::application::ports::{Clock, IdGenerator};
-use crate::domain::ids::{GroupId, InviteCode, PresentId, SessionId, UserId};
+use crate::domain::ids::{
+    GroupId, InviteCode, ManagedPersonId, PresentId, SessionId, SubgroupId, UserId,
+};
 
 /// Unambiguous uppercase alphanumeric alphabet (omits 0, O, 1, I) for human-friendly invite codes.
 const INVITE_ALPHABET: &[u8] = b"ABCDEFGHJKLMNPQRSTUVWXYZ23456789";
@@ -24,6 +26,14 @@ impl IdGenerator for UuidIdGenerator {
 
     fn next_present_id(&self) -> PresentId {
         PresentId::new(format!("prs_{}", Uuid::new_v4().simple()))
+    }
+
+    fn next_managed_person_id(&self) -> ManagedPersonId {
+        ManagedPersonId::new(format!("mp_{}", Uuid::new_v4().simple()))
+    }
+
+    fn next_subgroup_id(&self) -> SubgroupId {
+        SubgroupId::new(format!("sg_{}", Uuid::new_v4().simple()))
     }
 
     fn next_session_id(&self) -> SessionId {

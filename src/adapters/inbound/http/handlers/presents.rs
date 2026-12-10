@@ -4,9 +4,9 @@ use axum::http::StatusCode;
 
 use crate::adapters::inbound::http::AppState;
 use crate::adapters::inbound::http::dto::{
-    BuyingListResponse, BuyingPresentDto, ExtractUrlRequest, ExtractUrlResponse, GroupPresentDto,
-    GroupPresentResponse, MarkPurchasedRequest, MemberWishlistDto, OthersWishlistsResponse,
-    RecipientPresentDto, RecipientPresentResponse, RecipientWishlistResponse, UpsertPresentRequest,
+    BuyingListResponse, ExtractUrlRequest, ExtractUrlResponse, GroupPresentDto,
+    GroupPresentResponse, MarkPurchasedRequest, OthersWishlistsResponse, RecipientPresentDto,
+    RecipientPresentResponse, RecipientWishlistResponse, UpsertPresentRequest,
 };
 use crate::adapters::inbound::http::error::ApiError;
 use crate::adapters::inbound::http::extractors::AuthenticatedUser;
@@ -29,13 +29,11 @@ pub async fn get_my_wishlist(
     AuthenticatedUser(user): AuthenticatedUser,
     Path(group_id): Path<String>,
 ) -> Result<Json<RecipientWishlistResponse>, ApiError> {
-    let presents = state
+    let wishlist = state
         .present_service
         .get_my_wishlist(&user.id, &GroupId::new(group_id))
         .await?;
-    Ok(Json(RecipientWishlistResponse {
-        presents: presents.into_iter().map(RecipientPresentDto::from).collect(),
-    }))
+    Ok(Json(RecipientWishlistResponse::from(wishlist)))
 }
 
 pub async fn add_present(
@@ -44,6 +42,8 @@ pub async fn add_present(
     Path(group_id): Path<String>,
     Json(payload): Json<UpsertPresentRequest>,
 ) -> Result<(StatusCode, Json<RecipientPresentResponse>), ApiError> {
+    let price_cents = payload.resolve_price_cents()?;
+    let target = payload.resolve_target()?;
     let present = state
         .present_service
         .add_present(
@@ -53,6 +53,8 @@ pub async fn add_present(
             &payload.description,
             &payload.url,
             payload.image_url.as_deref(),
+            price_cents,
+            target,
         )
         .await?;
     Ok((
@@ -69,6 +71,7 @@ pub async fn edit_present(
     Path((group_id, present_id)): Path<(String, String)>,
     Json(payload): Json<UpsertPresentRequest>,
 ) -> Result<Json<RecipientPresentResponse>, ApiError> {
+    let price_cents = payload.resolve_price_cents()?;
     let present = state
         .present_service
         .edit_present(
@@ -79,6 +82,7 @@ pub async fn edit_present(
             &payload.description,
             &payload.url,
             payload.image_url.as_deref(),
+            price_cents,
         )
         .await?;
     Ok(Json(RecipientPresentResponse {
@@ -107,13 +111,11 @@ pub async fn get_others_wishlists(
     AuthenticatedUser(user): AuthenticatedUser,
     Path(group_id): Path<String>,
 ) -> Result<Json<OthersWishlistsResponse>, ApiError> {
-    let members = state
+    let wishlists = state
         .present_service
         .get_others_wishlists(&user.id, &GroupId::new(group_id))
         .await?;
-    Ok(Json(OthersWishlistsResponse {
-        members: members.into_iter().map(MemberWishlistDto::from).collect(),
-    }))
+    Ok(Json(OthersWishlistsResponse::from(wishlists)))
 }
 
 pub async fn get_my_buying(
@@ -121,13 +123,11 @@ pub async fn get_my_buying(
     AuthenticatedUser(user): AuthenticatedUser,
     Path(group_id): Path<String>,
 ) -> Result<Json<BuyingListResponse>, ApiError> {
-    let presents = state
+    let buying = state
         .present_service
         .get_my_buying(&user.id, &GroupId::new(group_id))
         .await?;
-    Ok(Json(BuyingListResponse {
-        presents: presents.into_iter().map(BuyingPresentDto::from).collect(),
-    }))
+    Ok(Json(BuyingListResponse::from(buying)))
 }
 
 pub async fn claim_present(

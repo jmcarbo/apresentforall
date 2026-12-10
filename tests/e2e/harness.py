@@ -32,13 +32,14 @@ def find_free_port() -> int:
 
 
 def ensure_rust_binary() -> Path:
-    """Return path to the compiled Rust server binary, building if needed."""
+    """Return path to the newest compiled Rust server binary, building if needed."""
     debug_bin = REPO_ROOT / "target" / "debug" / "apresentforall"
     release_bin = REPO_ROOT / "target" / "release" / "apresentforall"
-    if release_bin.is_file() and os.access(release_bin, os.X_OK):
-        return release_bin
-    if debug_bin.is_file() and os.access(debug_bin, os.X_OK):
-        return debug_bin
+    candidates = [
+        b for b in (debug_bin, release_bin) if b.is_file() and os.access(b, os.X_OK)
+    ]
+    if candidates:
+        return max(candidates, key=lambda p: p.stat().st_mtime)
 
     subprocess.run(
         ["cargo", "build"],
@@ -225,6 +226,32 @@ def assert_no_horizontal_overflow(page: Page, context_name: str = "") -> None:
 
 
 def assert_all_visible_images_loaded(page: Page, context_name: str = "") -> None:
+    # Trigger loading for any below-the-fold loading="lazy" images, then restore scroll
+    page.evaluate(
+        """() => {
+            const imgs = Array.from(document.querySelectorAll('img[loading="lazy"]'));
+            for (const img of imgs) {
+                const style = window.getComputedStyle(img);
+                const rect = img.getBoundingClientRect();
+                if (!img.hidden && style.display !== 'none' && style.visibility !== 'hidden' && rect.width > 0 && rect.height > 0 && !img.complete) {
+                    img.loading = 'eager';
+                }
+            }
+        }"""
+    )
+    page.wait_for_function(
+        """() => {
+            const imgs = Array.from(document.querySelectorAll('img'));
+            return imgs
+                .filter(img => {
+                    const style = window.getComputedStyle(img);
+                    const rect = img.getBoundingClientRect();
+                    return !img.hidden && style.display !== 'none' && style.visibility !== 'hidden' && rect.width > 0 && rect.height > 0;
+                })
+                .every(img => img.complete && img.naturalWidth > 0);
+        }""",
+        timeout=5000,
+    )
     broken = page.evaluate(
         """() => {
             const imgs = Array.from(document.querySelectorAll('img'));

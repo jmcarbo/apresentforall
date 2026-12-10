@@ -55,7 +55,7 @@
             <p class="auth-hero__eyebrow">Thoughtful Gift Coordination</p>
             <h1 class="auth-hero__title">Give thoughtfully. Keep the surprise.</h1>
             <p class="auth-hero__lead">
-              Share what you wish for. Coordinate with your circle so no two people buy the same gift — while keeping every recipient blissfully surprised.
+              Share what you wish for, organize families and kids, and set private gift budgets — so no two people buy the same gift while every recipient stays blissfully surprised.
             </p>
 
             <div class="auth-hero__cta">
@@ -79,8 +79,8 @@
                     <path d="M14 11a5 5 0 0 0-7.54-.54l-3 3a5 5 0 0 0 7.07 7.07l1.71-1.71"/>
                   </svg>
                 </span>
-                <h2 class="auth-principle__title">URL Auto-Fill</h2>
-                <p class="auth-principle__desc">Paste any store link to automatically gather the title, description, and photo.</p>
+                <h2 class="auth-principle__title">URL Auto-Fill &amp; Prices</h2>
+                <p class="auth-principle__desc">Paste any store link to automatically gather the title, photo, and price.</p>
               </div>
 
               <div class="auth-principle">
@@ -91,7 +91,7 @@
                   </svg>
                 </span>
                 <h2 class="auth-principle__title">Blind Surprise Shield</h2>
-                <p class="auth-principle__desc">Who claimed your wishes is strictly hidden on the server so surprises stay intact.</p>
+                <p class="auth-principle__desc">Claims and your private budgets stay strictly hidden on the server.</p>
               </div>
 
               <div class="auth-principle">
@@ -103,8 +103,8 @@
                     <path d="M16 3.13a4 4 0 0 1 0 7.75"/>
                   </svg>
                 </span>
-                <h2 class="auth-principle__title">Zero Duplicate Gifts</h2>
-                <p class="auth-principle__desc">Everyone else in the circle sees what is already claimed and who is buying it.</p>
+                <h2 class="auth-principle__title">Families, Kids &amp; Budgets</h2>
+                <p class="auth-principle__desc">Include children without login, share family gifts, and track private budgets.</p>
               </div>
             </div>
           </div>
@@ -137,7 +137,7 @@
                 </div>
               </div>
               <div class="hero-frame__caption">
-                <span>One wishlist per person. One clear shopping list for everyone else.</span>
+                <span>One wishlist per person or family. One clear shopping &amp; budget plan for you.</span>
               </div>
             </div>
           </aside>
@@ -222,7 +222,7 @@
               </div>
               <h2>Create your first gift circle</h2>
               <p class="onboarding-card__text">
-                Give your group a name like “Family Holidays 2026” or “College Friends” and get a shareable invite code instantly.
+                Give your group a name like “Family Holidays 2026” or “College Friends”, pick a currency, and get a shareable invite code instantly.
               </p>
               <button type="button" id="btn-empty-create-group" class="btn btn--primary btn--full">Create a Group</button>
             </article>
@@ -251,6 +251,7 @@
             <div class="group-bar__info">
               <div class="group-bar__title-row">
                 <h1 id="active-group-name">Gift Circle</h1>
+                <span id="active-group-currency" class="currency-pill" aria-label="Circle currency">EUR · €</span>
               </div>
               <p id="active-group-desc" class="group-bar__desc" hidden></p>
               <div class="group-bar__meta">
@@ -267,7 +268,7 @@
             </div>
           </section>
 
-          <!-- Primary Navigation Tabs (3 Clear Mental Models) -->
+          <!-- Primary Navigation Tabs (4 Self-Explanatory Views) -->
           <nav class="workspace-tabs" role="tablist" aria-label="Wishlist workspace views">
             <button
               type="button"
@@ -298,7 +299,7 @@
                 <span class="workspace-tab__label">Group Wishlists</span>
                 <span id="badge-others-available" class="tab-badge" aria-label="Available gifts for others">0 open</span>
               </span>
-              <span class="workspace-tab__sub">Pick gifts for others</span>
+              <span class="workspace-tab__sub">Gifts for others, kids &amp; families</span>
             </button>
 
             <button
@@ -311,10 +312,26 @@
               data-tab="my-buying"
             >
               <span class="workspace-tab__top">
-                <span class="workspace-tab__label">Presents I’m Buying</span>
+                <span class="workspace-tab__label">Shopping &amp; Budgets</span>
                 <span id="badge-my-buying" class="tab-badge" aria-label="Presents I am buying count">0</span>
               </span>
-              <span class="workspace-tab__sub">My shopping list</span>
+              <span class="workspace-tab__sub">My list &amp; private budgets</span>
+            </button>
+
+            <button
+              type="button"
+              id="tab-people-families"
+              class="workspace-tab"
+              role="tab"
+              aria-selected="false"
+              aria-controls="panel-people-families"
+              data-tab="people-families"
+            >
+              <span class="workspace-tab__top">
+                <span class="workspace-tab__label">People &amp; Families</span>
+                <span id="badge-people-families" class="tab-badge" aria-label="People in this circle">0</span>
+              </span>
+              <span class="workspace-tab__sub">Members, children, emails &amp; subgroups</span>
             </button>
           </nav>
 
@@ -348,7 +365,7 @@
               <div class="composer-card__header">
                 <h2>Add a wish to your list</h2>
                 <p class="composer-card__subtitle">
-                  Paste a product link to auto-fill the name, description, and photo — then review before saving.
+                  Paste a product link to auto-fill the name, description, photo, and price — then review before saving.
                 </p>
               </div>
 
@@ -393,8 +410,33 @@
                       class="textarea"
                       placeholder="Describe what makes this gift right — preferred size, edition, or color…"
                       required
-                      maxlength="1000"
+                      maxlength="2000"
                     ></textarea>
+                  </div>
+
+                  <div id="composer-meta-row" class="composer-meta-row composer-meta-row--single">
+                    <div class="field">
+                      <label for="input-present-price" class="field__label">Price (optional)</label>
+                      <div class="input-currency">
+                        <span id="composer-currency-prefix" class="input-currency__symbol" aria-hidden="true">€</span>
+                        <input
+                          id="input-present-price"
+                          name="price"
+                          type="text"
+                          inputmode="decimal"
+                          class="input input-currency__field"
+                          placeholder="49.99"
+                          autocomplete="off"
+                        >
+                      </div>
+                    </div>
+
+                    <div id="field-present-target" class="field" hidden>
+                      <label for="select-present-target" class="field__label">Who is this wish for?</label>
+                      <select id="select-present-target" name="target" class="select">
+                        <option value="self">Myself</option>
+                      </select>
+                    </div>
                   </div>
 
                   <div class="field">
@@ -430,6 +472,24 @@
               <span id="my-wishlist-count" class="section-head__count">0 items</span>
             </div>
             <div id="my-wishlist-grid" class="presents-grid" aria-live="polite"></div>
+
+            <!-- Shared Subgroup Wishes Section (Strictly Surprise-Shielded) -->
+            <div id="my-subgroup-wishlist-section" class="subgroup-wishlist-section" hidden>
+              <div class="section-head">
+                <div class="section-head__title-group">
+                  <h2 id="my-subgroup-wishlist-title">Shared wishes for your family</h2>
+                  <span class="shield-pill">
+                    <svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
+                      <path d="M12 22s8-4 8-10V5l-8-3-8 3v7c0 6 8 10 8 10z"/>
+                      <path d="m9 12 2 2 4-4"/>
+                    </svg>
+                    <span>Surprise Shield Active</span>
+                  </span>
+                </div>
+                <span id="my-subgroup-wishlist-count" class="section-head__count">0 items</span>
+              </div>
+              <div id="my-subgroup-wishlist-grid" class="presents-grid" aria-live="polite"></div>
+            </div>
           </section>
 
           <!-- ================================================================
@@ -447,13 +507,13 @@
               <span id="others-wishlists-summary" class="section-head__count"></span>
             </div>
 
-            <div id="member-filter-bar" class="filter-bar" role="group" aria-label="Filter wishlists by member"></div>
+            <div id="member-filter-bar" class="filter-bar" role="group" aria-label="Filter wishlists by family or person"></div>
 
             <div id="others-wishlists-container" class="recipient-sections" aria-live="polite"></div>
           </section>
 
           <!-- ================================================================
-               View 3: Presents I'm Buying (#panel-my-buying) — Shopping List
+               View 3: Shopping & Budgets (#panel-my-buying) — Private Plan
                ================================================================ -->
           <section
             id="panel-my-buying"
@@ -462,6 +522,26 @@
             aria-labelledby="tab-my-buying"
             hidden
           >
+            <!-- Private Gift Budgets Overview Card -->
+            <section id="budget-overview-card" class="budget-card" aria-labelledby="budget-overview-title">
+              <div class="budget-card__header">
+                <div class="budget-card__title-group">
+                  <h2 id="budget-overview-title">Private Gift Budgets</h2>
+                  <span class="shield-pill">
+                    <svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
+                      <path d="M12 22s8-4 8-10V5l-8-3-8 3v7c0 6 8 10 8 10z"/>
+                    </svg>
+                    <span>Private — only you can see your budgets</span>
+                  </span>
+                </div>
+                <button type="button" id="btn-edit-budgets" class="btn btn--secondary">Set Budgets</button>
+              </div>
+
+              <div id="budget-total-summary" class="budget-total" aria-live="polite"></div>
+              <div id="budget-subgroups-grid" class="budget-subgroups-grid" aria-live="polite"></div>
+            </section>
+
+            <!-- Shopping List Header & Summary -->
             <div id="my-buying-summary" class="buying-summary">
               <p id="my-buying-stats" class="buying-summary__stats">0 gifts committed · 0 purchased</p>
               <span class="buying-summary__privacy">
@@ -473,6 +553,47 @@
             </div>
 
             <div id="my-buying-list" class="buying-list" aria-live="polite"></div>
+          </section>
+
+          <!-- ================================================================
+               View 4: People & Families (#panel-people-families)
+               ================================================================ -->
+          <section
+            id="panel-people-families"
+            class="tab-panel"
+            role="tabpanel"
+            aria-labelledby="tab-people-families"
+            hidden
+          >
+            <div class="people-intro" role="note">
+              <p class="people-intro__text">
+                Organize your circle into families or households for shared wishes and per-family budgets, add children or relatives who don’t sign in, and keep optional contact emails handy.
+              </p>
+            </div>
+
+            <!-- Section 1: Families & Subgroups -->
+            <section id="subgroups-section" class="management-section" aria-labelledby="subgroups-section-title">
+              <div class="section-head">
+                <div class="section-head__title-group">
+                  <h2 id="subgroups-section-title">Families &amp; Subgroups</h2>
+                  <span id="subgroups-count" class="section-head__count">0 families</span>
+                </div>
+                <button type="button" id="btn-new-subgroup" class="btn btn--primary">+ New Family / Subgroup</button>
+              </div>
+              <div id="subgroups-grid" class="subgroups-grid" aria-live="polite"></div>
+            </section>
+
+            <!-- Section 2: People in This Circle -->
+            <section id="people-section" class="management-section" aria-labelledby="people-section-title">
+              <div class="section-head">
+                <div class="section-head__title-group">
+                  <h2 id="people-section-title">People in This Circle</h2>
+                  <span id="people-count" class="section-head__count">0 people</span>
+                </div>
+                <button type="button" id="btn-add-managed-person" class="btn btn--secondary">+ Add Person (No Login)</button>
+              </div>
+              <div id="people-list" class="people-groups" aria-live="polite"></div>
+            </section>
           </section>
         </div>
       </div>
@@ -504,12 +625,21 @@
           >
         </div>
         <div class="field">
+          <label for="select-group-currency" class="field__label">Currency</label>
+          <select id="select-group-currency" name="currency" class="select">
+            <option value="EUR" selected>EUR (€) — Euro</option>
+            <option value="USD">USD ($) — US Dollar</option>
+            <option value="GBP">GBP (£) — British Pound</option>
+          </select>
+          <span class="field__hint">Used for gift prices and private budgets in this circle.</span>
+        </div>
+        <div class="field">
           <label for="input-group-desc" class="field__label">Description (optional)</label>
           <textarea
             id="input-group-desc"
             name="description"
             class="textarea"
-            placeholder="Occasion, exchange date, or gift budget note…"
+            placeholder="Occasion, exchange date, or gift note…"
             maxlength="500"
           ></textarea>
         </div>
@@ -596,8 +726,24 @@
             name="description"
             class="textarea"
             required
-            maxlength="1000"
+            maxlength="2000"
           ></textarea>
+        </div>
+
+        <div class="field">
+          <label for="input-edit-price" class="field__label">Price (optional)</label>
+          <div class="input-currency">
+            <span id="edit-currency-prefix" class="input-currency__symbol" aria-hidden="true">€</span>
+            <input
+              id="input-edit-price"
+              name="price"
+              type="text"
+              inputmode="decimal"
+              class="input input-currency__field"
+              placeholder="49.99"
+              autocomplete="off"
+            >
+          </div>
         </div>
 
         <div class="field">
@@ -618,19 +764,292 @@
     </form>
   </dialog>
 
-  <!-- Confirm Delete Present Modal -->
+  <!-- Add Gift for Specific Person (No Login) or Family / Subgroup Modal -->
+  <dialog id="modal-add-target-present" class="modal" aria-labelledby="modal-add-target-present-title">
+    <form id="form-add-target-present" method="dialog">
+      <div class="modal__header modal__header--top">
+        <div class="modal__title-group">
+          <h2 id="modal-add-target-present-title">Add a gift</h2>
+          <p id="modal-add-target-present-subtitle" class="modal__subtitle">
+            Paste a product link to auto-fill details, then review before adding.
+          </p>
+        </div>
+        <button type="button" class="btn btn--ghost modal__close" data-close-modal="modal-add-target-present" aria-label="Close dialog">✕</button>
+      </div>
+      <div class="modal__body">
+        <input type="hidden" id="target-present-kind" name="target_kind">
+        <input type="hidden" id="target-present-id" name="target_id">
+
+        <div class="composer-url-row">
+          <div class="field">
+            <label for="input-target-present-url" class="field__label">Product link <span aria-hidden="true">*</span></label>
+            <input
+              id="input-target-present-url"
+              name="url"
+              type="url"
+              class="input"
+              placeholder="https://example.com/product"
+              required
+              autocomplete="off"
+            >
+          </div>
+          <button type="button" id="btn-target-fetch-url" class="btn btn--secondary">Fetch Details</button>
+        </div>
+        <div id="target-fetch-status" class="fetch-status" aria-live="polite"></div>
+
+        <div class="field">
+          <label for="input-target-present-name" class="field__label">Present name <span aria-hidden="true">*</span></label>
+          <input
+            id="input-target-present-name"
+            name="name"
+            type="text"
+            class="input"
+            placeholder="e.g. Wooden Train Set or Board Game"
+            required
+            maxlength="200"
+          >
+        </div>
+
+        <div class="field">
+          <label for="input-target-present-description" class="field__label">Description (notes, color, or size) <span aria-hidden="true">*</span></label>
+          <textarea
+            id="input-target-present-description"
+            name="description"
+            class="textarea"
+            placeholder="Preferred size, edition, or helpful gift notes…"
+            required
+            maxlength="2000"
+          ></textarea>
+        </div>
+
+        <div class="field">
+          <label for="input-target-present-price" class="field__label">Price (optional)</label>
+          <div class="input-currency">
+            <span id="target-currency-prefix" class="input-currency__symbol" aria-hidden="true">€</span>
+            <input
+              id="input-target-present-price"
+              name="price"
+              type="text"
+              inputmode="decimal"
+              class="input input-currency__field"
+              placeholder="34.99"
+              autocomplete="off"
+            >
+          </div>
+        </div>
+
+        <div class="field">
+          <label for="input-target-present-image-url" class="field__label">Image URL (optional)</label>
+          <input
+            id="input-target-present-image-url"
+            name="image_url"
+            type="url"
+            class="input"
+            placeholder="Auto-filled from store link or paste an image URL"
+            autocomplete="off"
+          >
+        </div>
+      </div>
+      <div class="modal__footer">
+        <button type="button" class="btn btn--secondary" data-close-modal="modal-add-target-present">Cancel</button>
+        <button type="submit" id="btn-submit-target-present" class="btn btn--primary">Add Gift</button>
+      </div>
+    </form>
+  </dialog>
+
+  <!-- Edit Private Budgets Modal -->
+  <dialog id="modal-edit-budgets" class="modal" aria-labelledby="modal-edit-budgets-title">
+    <form id="form-edit-budgets" method="dialog">
+      <div class="modal__header modal__header--top">
+        <div class="modal__title-group">
+          <h2 id="modal-edit-budgets-title">Your private gift budgets</h2>
+          <p class="modal__subtitle">
+            Only you can see these numbers. Leave any field blank for no cap.
+          </p>
+        </div>
+        <button type="button" class="btn btn--ghost modal__close" data-close-modal="modal-edit-budgets" aria-label="Close dialog">✕</button>
+      </div>
+      <div class="modal__body">
+        <div class="field">
+          <label for="input-total-budget" class="field__label">Total group budget (optional)</label>
+          <div class="input-currency">
+            <span id="budget-total-currency-prefix" class="input-currency__symbol" aria-hidden="true">€</span>
+            <input
+              id="input-total-budget"
+              name="total_budget"
+              type="text"
+              inputmode="decimal"
+              class="input input-currency__field"
+              placeholder="e.g. 300.00"
+              autocomplete="off"
+            >
+          </div>
+          <span class="field__hint">Tracks your total committed and purchased gifts across this whole circle.</span>
+        </div>
+
+        <div class="budget-modal-divider">
+          <h3 class="budget-modal-divider__title">Per-family / subgroup budgets</h3>
+          <p class="field__hint">Optional caps for each household or subgroup in this circle.</p>
+        </div>
+
+        <div id="edit-subgroup-budgets-list" class="budget-modal-fields"></div>
+      </div>
+      <div class="modal__footer">
+        <button type="button" class="btn btn--secondary" data-close-modal="modal-edit-budgets">Cancel</button>
+        <button type="submit" id="btn-save-budgets" class="btn btn--primary">Save Budgets</button>
+      </div>
+    </form>
+  </dialog>
+
+  <!-- Create / Edit Subgroup (Family) Modal -->
+  <dialog id="modal-subgroup" class="modal" aria-labelledby="modal-subgroup-title">
+    <form id="form-subgroup" method="dialog">
+      <div class="modal__header">
+        <h2 id="modal-subgroup-title">New family / subgroup</h2>
+        <button type="button" class="btn btn--ghost modal__close" data-close-modal="modal-subgroup" aria-label="Close dialog">✕</button>
+      </div>
+      <div class="modal__body">
+        <input type="hidden" id="subgroup-id" name="id">
+        <div class="field">
+          <label for="input-subgroup-name" class="field__label">Family or subgroup name <span aria-hidden="true">*</span></label>
+          <input
+            id="input-subgroup-name"
+            name="name"
+            type="text"
+            class="input"
+            placeholder="e.g. The Chen Family"
+            required
+            maxlength="100"
+          >
+        </div>
+        <div class="field">
+          <label for="input-subgroup-desc" class="field__label">Description (optional)</label>
+          <textarea
+            id="input-subgroup-desc"
+            name="description"
+            class="textarea"
+            placeholder="Household note, shared gift ideas, or members…"
+            maxlength="500"
+          ></textarea>
+        </div>
+      </div>
+      <div class="modal__footer">
+        <button type="button" class="btn btn--secondary" data-close-modal="modal-subgroup">Cancel</button>
+        <button type="submit" id="btn-save-subgroup" class="btn btn--primary">Save Family</button>
+      </div>
+    </form>
+  </dialog>
+
+  <!-- Create / Edit Managed Person (No Login — e.g. Child) Modal -->
+  <dialog id="modal-managed-person" class="modal" aria-labelledby="modal-managed-person-title">
+    <form id="form-managed-person" method="dialog">
+      <div class="modal__header modal__header--top">
+        <div class="modal__title-group">
+          <h2 id="modal-managed-person-title">Add person without login</h2>
+          <p class="modal__subtitle">
+            Great for children or relatives who won’t sign in — everyone in the circle can add and coordinate their gifts.
+          </p>
+        </div>
+        <button type="button" class="btn btn--ghost modal__close" data-close-modal="modal-managed-person" aria-label="Close dialog">✕</button>
+      </div>
+      <div class="modal__body">
+        <input type="hidden" id="person-id" name="id">
+        <div class="field">
+          <label for="input-person-name" class="field__label">Name <span aria-hidden="true">*</span></label>
+          <input
+            id="input-person-name"
+            name="name"
+            type="text"
+            class="input"
+            placeholder="e.g. Leo Rivera"
+            required
+            maxlength="100"
+          >
+        </div>
+        <div class="field">
+          <label for="input-person-email" class="field__label">Email (optional)</label>
+          <input
+            id="input-person-email"
+            name="email"
+            type="email"
+            class="input"
+            placeholder="e.g. parent@example.com (leave blank if none)"
+            maxlength="254"
+          >
+          <span class="field__hint">Optional — not needed for children. Never used to log in or send emails.</span>
+        </div>
+        <div class="field">
+          <label for="input-person-notes" class="field__label">Age or notes (optional)</label>
+          <input
+            id="input-person-notes"
+            name="notes"
+            type="text"
+            class="input"
+            placeholder="e.g. Age 6 · loves Lego, dinosaurs &amp; picture books"
+            maxlength="300"
+          >
+        </div>
+        <div class="field">
+          <label for="select-person-subgroup" class="field__label">Family / subgroup (optional)</label>
+          <select id="select-person-subgroup" name="subgroup_id" class="select">
+            <option value="">No family / Individual</option>
+          </select>
+        </div>
+      </div>
+      <div class="modal__footer">
+        <button type="button" class="btn btn--secondary" data-close-modal="modal-managed-person">Cancel</button>
+        <button type="submit" id="btn-save-person" class="btn btn--primary">Save Person</button>
+      </div>
+    </form>
+  </dialog>
+
+  <!-- Edit Member Optional Contact Email Modal -->
+  <dialog id="modal-member-email" class="modal" aria-labelledby="modal-member-email-title">
+    <form id="form-member-email" method="dialog">
+      <div class="modal__header modal__header--top">
+        <div class="modal__title-group">
+          <h2 id="modal-member-email-title">Edit contact email</h2>
+          <p id="member-email-context" class="modal__subtitle">
+            Optional contact email shown to this gift circle.
+          </p>
+        </div>
+        <button type="button" class="btn btn--ghost modal__close" data-close-modal="modal-member-email" aria-label="Close dialog">✕</button>
+      </div>
+      <div class="modal__body">
+        <input type="hidden" id="member-email-user-id" name="user_id">
+        <div class="field">
+          <label for="input-member-contact-email" class="field__label">Contact email (optional)</label>
+          <input
+            id="input-member-contact-email"
+            name="email"
+            type="email"
+            class="input"
+            placeholder="e.g. preferred@example.com"
+            maxlength="254"
+          >
+          <span class="field__hint">Leave blank to clear the optional contact email.</span>
+        </div>
+      </div>
+      <div class="modal__footer">
+        <button type="button" class="btn btn--secondary" data-close-modal="modal-member-email">Cancel</button>
+        <button type="submit" id="btn-save-member-email" class="btn btn--primary">Save Email</button>
+      </div>
+    </form>
+  </dialog>
+
+  <!-- Confirm Delete Modal (Present, Family/Subgroup, or Non-Login Person) -->
   <dialog id="modal-confirm-delete" class="modal" aria-labelledby="modal-confirm-delete-title">
     <div class="modal__header">
       <h2 id="modal-confirm-delete-title">Remove this wish?</h2>
       <button type="button" class="btn btn--ghost modal__close" data-close-modal="modal-confirm-delete" aria-label="Close dialog">✕</button>
     </div>
     <div class="modal__body">
-      <p>
+      <p id="confirm-delete-message">
         Are you sure you want to remove <strong id="confirm-delete-title">this present</strong> from your wishlist? This cannot be undone.
       </p>
     </div>
     <div class="modal__footer">
-      <button type="button" class="btn btn--secondary" data-close-modal="modal-confirm-delete">Keep wish</button>
+      <button type="button" id="btn-cancel-delete" class="btn btn--secondary" data-close-modal="modal-confirm-delete">Keep wish</button>
       <button type="button" id="btn-confirm-delete" class="btn btn--danger">Remove wish</button>
     </div>
   </dialog>

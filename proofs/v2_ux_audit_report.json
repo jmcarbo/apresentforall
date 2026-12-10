@@ -1,0 +1,159 @@
+{
+  "budget_metrics": {
+    "total_budget_cents": 22000,
+    "total_committed_cents": 16550,
+    "total_purchased_cents": 6800,
+    "total_remaining_cents": 5450,
+    "rivera_budget_cents": 15000,
+    "rivera_committed_cents": 16550,
+    "rivera_remaining_cents": -1550,
+    "alice_total_budget_cents": null,
+    "dual_segment_verified": true
+  },
+  "privacy_proof": {
+    "alice_personal_sample": {
+      "id": "prs_6c67f96edc3f4a83b9fec24ae9a15856",
+      "group_id": "grp_bcc0f6529a694067a2a18cfb47049c03",
+      "recipient_id": "usr_a35d54a5dbcc4d1ca729d63fbecc7b79",
+      "target_kind": "account_user",
+      "target_id": "usr_a35d54a5dbcc4d1ca729d63fbecc7b79",
+      "target_name": "Alice Rivera",
+      "name": "Woven Merino Wool Throw Blanket",
+      "description": "Soft herringbone-woven 100% Australian merino wool throw in forest sage and oatmeal cream with hand-twisted fringe.",
+      "url": "http://127.0.0.1:34299/products/merino-throw-blanket",
+      "image_url": "http://127.0.0.1:34299/images/merino-throw-blanket.png",
+      "price_cents": 9500,
+      "created_at": "2026-12-10T03:33:19.692376418Z",
+      "updated_at": "2026-12-10T03:33:19.692376418Z"
+    },
+    "alice_subgroup_sample": {
+      "id": "prs_cf332e1f2cae43f19a184e9bf72cab02",
+      "group_id": "grp_bcc0f6529a694067a2a18cfb47049c03",
+      "recipient_id": "usr_a35d54a5dbcc4d1ca729d63fbecc7b79",
+      "target_kind": "subgroup",
+      "target_id": "sg_15b7119ae2f748cc8fe52f2e54453b99",
+      "target_name": "The Rivera Household",
+      "name": "Fireside Family Board Game Trio",
+      "description": "Three clothbound cooperative tabletop games for ages 6 to 99 with solid wooden meeples and illustrated linen boards.",
+      "url": "http://127.0.0.1:34299/products/board-game-bundle",
+      "image_url": "http://127.0.0.1:34299/images/board-game-bundle.png",
+      "price_cents": 5500,
+      "created_at": "2026-12-10T03:33:28.468919883Z",
+      "updated_at": "2026-12-10T03:33:28.468919883Z"
+    },
+    "alice_forbidden_keys_count": 0,
+    "alice_subgroup_claim_status": 403,
+    "alice_subgroup_claim_error": "self_action_forbidden",
+    "alice_assign_oracle_status": 403,
+    "alice_assign_oracle_error": "self_action_forbidden",
+    "bob_join_claimed_subgroup_status": 409,
+    "carol_dup_claim_status": 409,
+    "alice_budget_total": null
+  },
+  "contrast_checks": [
+    {
+      "label": "Budget: Over budget (Crimson)",
+      "selector": "#budget-subgroups-grid .status-badge--over-budget",
+      "sample_text": "Over budget",
+      "fg_hex": "#A62626",
+      "bg_hex": "#FDECEC",
+      "contrast_ratio": 6.28,
+      "wcag_grade": "AA",
+      "wcag_pass": true,
+      "font_size_px": 12
+    },
+    {
+      "label": "Budget: Near limit (Amber)",
+      "selector": "#budget-total-summary .status-badge--near-limit",
+      "sample_text": "Near limit \u00b7 \u20ac19.50 remaining",
+      "fg_hex": "#8A4B08",
+      "bg_hex": "#FDF3E3",
+      "contrast_ratio": 6.18,
+      "wcag_grade": "AA",
+      "wcag_pass": true,
+      "font_size_px": 12
+    },
+    {
+      "label": "Budget: On track (Sage)",
+      "selector": "#budget-total-summary .status-badge--on-track",
+      "sample_text": "On track \u00b7 \u20ac54.50 remaining",
+      "fg_hex": "#246342",
+      "bg_hex": "#EAF4EE",
+      "contrast_ratio": 6.35,
+      "wcag_grade": "AA",
+      "wcag_pass": true,
+      "font_size_px": 12
+    },
+    {
+      "label": "Surprise Shield (Indigo)",
+      "selector": "#surprise-shield-banner .shield-banner__title",
+      "sample_text": "Surprise Shield Active",
+      "fg_hex": "#2C436E",
+      "bg_hex": "#EEF2F8",
+      "contrast_ratio": 8.75,
+      "wcag_grade": "AAA",
+      "wcag_pass": true,
+      "font_size_px": 14
+    },
+    {
+      "label": "Gift Price Pill (Tabular)",
+      "selector": "#my-buying-list .price-badge",
+      "sample_text": "\u20ac42.50",
+      "fg_hex": "#1E1B18",
+      "bg_hex": "#F3EDE3",
+      "contrast_ratio": 14.72,
+      "wcag_grade": "AAA",
+      "wcag_pass": true,
+      "font_size_px": 12
+    },
+    {
+      "label": "Non-Login Managed Badge",
+      "selector": ".recipient-badge--nologin",
+      "sample_text": "No login \u00b7 managed",
+      "fg_hex": "#8A4B08",
+      "bg_hex": "#FDF3E3",
+      "contrast_ratio": 6.18,
+      "wcag_grade": "AA",
+      "wcag_pass": true,
+      "font_size_px": 12
+    },
+    {
+      "label": "Family / Subgroup Badge",
+      "selector": ".recipient-badge--family",
+      "sample_text": "Shared family gifts",
+      "fg_hex": "#B8421B",
+      "bg_hex": "#FCEEE9",
+      "contrast_ratio": 4.84,
+      "wcag_grade": "AA",
+      "wcag_pass": true,
+      "font_size_px": 12
+    },
+    {
+      "label": "Primary CTA (Terracotta)",
+      "selector": "#btn-new-group",
+      "sample_text": "+ New Group",
+      "fg_hex": "#FFFFFF",
+      "bg_hex": "#B8421B",
+      "contrast_ratio": 5.48,
+      "wcag_grade": "AA",
+      "wcag_pass": true,
+      "font_size_px": 14
+    }
+  ],
+  "fitts_law": {
+    "desktop_total": 84,
+    "desktop_passing": 84,
+    "desktop_min_height_px": 44,
+    "mobile_total": 84,
+    "mobile_passing": 84,
+    "mobile_min_height_px": 44,
+    "mobile_tabs_min_height_px": 52
+  },
+  "responsive": {
+    "desktop_max_overflow_px": 0,
+    "mobile_max_overflow_px": 0,
+    "mobile_tab_bar_height_px": 130,
+    "zero_budget_pills_on_group_wishlists": true,
+    "dual_segment_verified": true
+  }
+}

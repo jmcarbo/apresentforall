@@ -26,7 +26,12 @@ async fn spawn_mock_store() -> String {
                             "@type": "Product",
                             "name": "Artisan Cast Iron Skillet",
                             "description": "Pre-seasoned 12-inch skillet built to last generations.",
-                            "image": "/assets/skillet.webp"
+                            "image": "/assets/skillet.webp",
+                            "offers": {
+                              "@type": "Offer",
+                              "price": "89.95",
+                              "priceCurrency": "EUR"
+                            }
                           }
                         </script>
                       </head>
@@ -46,6 +51,8 @@ async fn spawn_mock_store() -> String {
                         <meta property="og:description" content="Over-ear ANC headphones with 40h battery life." />
                         <meta property="og:image" content="https://cdn.example.com/headphones.jpg" />
                         <meta property="og:site_name" content="AudioWorld" />
+                        <meta property="product:price:amount" content="249,50" />
+                        <meta property="product:price:currency" content="USD" />
                       </head>
                       <body></body>
                     </html>"#,
@@ -107,6 +114,8 @@ async fn scraper_extracts_jsonld_opengraph_meta_redirect_and_slug_fallback() {
         Some(format!("{base}/assets/skillet.webp").as_str())
     );
     assert_eq!(meta.site_name.as_deref(), Some("MockStore"));
+    assert_eq!(meta.price_cents, Some(8_995));
+    assert_eq!(meta.currency.as_deref(), Some("EUR"));
 
     // OpenGraph via redirect
     let redirect_url = Url::parse(&format!("{base}/redirect-to-og")).unwrap();
@@ -121,6 +130,8 @@ async fn scraper_extracts_jsonld_opengraph_meta_redirect_and_slug_fallback() {
         Some("https://cdn.example.com/headphones.jpg")
     );
     assert_eq!(og.site_name.as_deref(), Some("AudioWorld"));
+    assert_eq!(og.price_cents, Some(24_950));
+    assert_eq!(og.currency.as_deref(), Some("USD"));
 
     // Standard <title> + <meta name="description">
     let meta_url = Url::parse(&format!("{base}/meta-fallback")).unwrap();

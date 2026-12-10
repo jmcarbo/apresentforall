@@ -331,10 +331,10 @@
   color: var(--color-ink-muted);
 }
 
-/* --- Primary Navigation Tabs --- */
+/* --- Primary Navigation Tabs (4 Self-Explanatory Views) --- */
 .workspace-tabs {
   display: grid;
-  grid-template-columns: repeat(3, minmax(0, 1fr));
+  grid-template-columns: repeat(4, minmax(0, 1fr));
   gap: var(--space-2);
   padding: var(--space-2);
   background: var(--color-surface-subtle);
@@ -383,9 +383,39 @@
   gap: var(--space-4);
 }
 
+.budget-subgroups-grid {
+  display: grid;
+  grid-template-columns: repeat(auto-fill, minmax(260px, 1fr));
+  gap: var(--space-4);
+}
+
+.management-section {
+  display: flex;
+  flex-direction: column;
+  gap: var(--space-4);
+}
+
+.subgroups-grid {
+  display: grid;
+  grid-template-columns: repeat(auto-fill, minmax(340px, 1fr));
+  gap: var(--space-4);
+}
+
+.people-groups {
+  display: flex;
+  flex-direction: column;
+  gap: var(--space-5);
+}
+
 /* ==========================================================================
    Responsive Breakpoints (1024px, 768px, 480px)
    ========================================================================== */
+
+@media (max-width: 1024px) {
+  .workspace-tabs {
+    grid-template-columns: repeat(2, minmax(0, 1fr));
+  }
+}
 
 @media (max-width: 960px) {
   .auth-hero {
@@ -464,15 +494,13 @@
     border-top: 1px solid var(--color-border);
   }
 
-  .workspace-tabs {
-    grid-template-columns: 1fr;
-  }
-
   .onboarding-grid {
     grid-template-columns: 1fr;
   }
 
-  .presents-grid {
+  .presents-grid,
+  .budget-subgroups-grid,
+  .subgroups-grid {
     grid-template-columns: 1fr;
   }
 

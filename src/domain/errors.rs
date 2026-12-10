@@ -23,6 +23,9 @@ pub enum DomainError {
     #[error("resource not found")]
     NotFound,
 
+    #[error("conflict: {0}")]
+    Conflict(String),
+
     #[error("validation error: {0}")]
     ValidationError(String),
 

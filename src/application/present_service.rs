@@ -2,25 +2,27 @@ use std::collections::HashMap;
 use std::sync::Arc;
 
 use crate::application::ports::{
-    Clock, GroupRepository, IdGenerator, PresentRepository, UserRepository,
+    Clock, GroupLock, GroupRepository, IdGenerator, PresentRepository, UserRepository,
 };
-use crate::domain::entities::{Group, Present, User};
+use crate::domain::entities::{Group, Present, RecipientTarget, User};
 use crate::domain::errors::DomainError;
-use crate::domain::ids::{GroupId, PresentId, UserId};
+use crate::domain::ids::{GroupId, ManagedPersonId, PresentId, SubgroupId, UserId};
 use crate::domain::rules::{
     apply_claim, apply_edit_present, apply_mark_purchased, apply_unclaim,
-    ensure_group_present_limit, project_for_buyer, project_for_group_member, project_for_recipient,
+    build_managed_person_view, build_subgroup_view, can_manage_present, ensure_group_present_limit,
+    is_present_recipient, project_for_buyer, project_for_group_member, project_for_recipient,
     validate_present_input,
 };
 use crate::domain::views::{
-    BuyingPresentView, GroupPresentView, MemberSummaryView, MemberWishlistView,
-    RecipientPresentView,
+    GroupPresentView, ManagedPersonWishlistView, MemberSummaryView, MemberWishlistView,
+    MyBuyingView, MyWishlistView, OthersWishlistsView, RecipientPresentView, SubgroupWishlistView,
 };
 
 pub struct PresentService {
     groups: Arc<dyn GroupRepository>,
     presents: Arc<dyn PresentRepository>,
     users: Arc<dyn UserRepository>,
+    group_lock: Arc<dyn GroupLock>,
     id_gen: Arc<dyn IdGenerator>,
     clock: Arc<dyn Clock>,
 }
@@ -30,6 +32,7 @@ impl PresentService {
         groups: Arc<dyn GroupRepository>,
         presents: Arc<dyn PresentRepository>,
         users: Arc<dyn UserRepository>,
+        group_lock: Arc<dyn GroupLock>,
         id_gen: Arc<dyn IdGenerator>,
         clock: Arc<dyn Clock>,
     ) -> Self {
@@ -37,11 +40,13 @@ impl PresentService {
             groups,
             presents,
             users,
+            group_lock,
             id_gen,
             clock,
         }
     }
 
+    #[allow(clippy::too_many_arguments)]
     pub async fn add_present(
         &self,
         actor: &UserId,
@@ -50,21 +55,50 @@ impl PresentService {
         description: &str,
         url: &str,
         image_url: Option<&str>,
+        price_cents: Option<u64>,
+        target: Option<RecipientTarget>,
     ) -> Result<RecipientPresentView, DomainError> {
+        let input = validate_present_input(name, description, url, image_url, price_cents)?;
+        let _group_guard = self.group_lock.lock(group_id).await;
         let group = self.require_group_membership(actor, group_id).await?;
-        let input = validate_present_input(name, description, url, image_url)?;
+
+        let resolved_target = match target {
+            None => RecipientTarget::AccountUser(actor.clone()),
+            Some(RecipientTarget::AccountUser(uid)) => {
+                if &uid != actor {
+                    return Err(DomainError::Forbidden);
+                }
+                RecipientTarget::AccountUser(uid)
+            }
+            Some(RecipientTarget::ManagedPerson(mp_id)) => {
+                if group.find_managed_person(&mp_id).is_none() {
+                    return Err(DomainError::NotFound);
+                }
+                RecipientTarget::ManagedPerson(mp_id)
+            }
+            Some(RecipientTarget::Subgroup(sg_id)) => {
+                if group.find_subgroup(&sg_id).is_none() {
+                    return Err(DomainError::NotFound);
+                }
+                RecipientTarget::Subgroup(sg_id)
+            }
+        };
+
         let existing_presents = self.presents.list_by_group(group_id).await?;
         ensure_group_present_limit(existing_presents.len())?;
         let now = self.clock.now();
 
         let present = Present {
             id: self.id_gen.next_present_id(),
-            group_id: group.id,
+            group_id: group.id.clone(),
             recipient_id: actor.clone(),
+            recipient_target: Some(resolved_target),
+            created_by: Some(actor.clone()),
             name: input.name,
             description: input.description,
             url: input.url,
             image_url: input.image_url,
+            price_cents: input.price_cents,
             claimed_by: None,
             claimed_at: None,
             purchased: false,
@@ -73,7 +107,9 @@ impl PresentService {
         };
 
         self.presents.create(&present).await?;
-        project_for_recipient(&present, actor)
+        let users_map = self.load_group_users_map(&group).await?;
+        let target_name = resolve_target_name(&present, &group, &users_map);
+        project_for_recipient(&present, actor, &group, target_name)
     }
 
     #[allow(clippy::too_many_arguments)]
@@ -86,23 +122,28 @@ impl PresentService {
         description: &str,
         url: &str,
         image_url: Option<&str>,
+        price_cents: Option<u64>,
     ) -> Result<RecipientPresentView, DomainError> {
+        let input = validate_present_input(name, description, url, image_url, price_cents)?;
+        let _group_guard = self.group_lock.lock(group_id).await;
         let group = self.require_group_membership(actor, group_id).await?;
-        let input = validate_present_input(name, description, url, image_url)?;
         let now = self.clock.now();
         let actor_owned = actor.clone();
+        let group_for_mutation = group.clone();
 
         let updated = self
             .presents
             .mutate_present(
                 present_id,
                 Box::new(move |present| {
-                    apply_edit_present(present, &actor_owned, &group, input, now)
+                    apply_edit_present(present, &actor_owned, &group_for_mutation, input, now)
                 }),
             )
             .await?;
 
-        project_for_recipient(&updated, actor)
+        let users_map = self.load_group_users_map(&group).await?;
+        let target_name = resolve_target_name(&updated, &group, &users_map);
+        project_for_recipient(&updated, actor, &group, target_name)
     }
 
     pub async fn delete_present(
@@ -111,6 +152,7 @@ impl PresentService {
         group_id: &GroupId,
         present_id: &PresentId,
     ) -> Result<(), DomainError> {
+        let _group_guard = self.group_lock.lock(group_id).await;
         let group = self.require_group_membership(actor, group_id).await?;
         let present = self
             .presents
@@ -121,52 +163,106 @@ impl PresentService {
         if present.group_id != group.id {
             return Err(DomainError::NotFound);
         }
-        if &present.recipient_id != actor {
+        if !can_manage_present(&present, actor, &group) {
             return Err(DomainError::Forbidden);
         }
 
         self.presents.delete(present_id).await
     }
 
-    /// Returns the authenticated user's own wishlist in this group.
+    /// Returns the authenticated user's own wishlist and (if in a subgroup) their subgroup's
+    /// shared wishlist in this group.
     /// Strictly uses `RecipientPresentView` so buyer/claim/purchase info is NEVER exposed.
     pub async fn get_my_wishlist(
         &self,
         actor: &UserId,
         group_id: &GroupId,
-    ) -> Result<Vec<RecipientPresentView>, DomainError> {
-        let _group = self.require_group_membership(actor, group_id).await?;
-        let mut presents = self.presents.list_by_group(group_id).await?;
-        presents.retain(|p| &p.recipient_id == actor);
-        presents.sort_by_key(|p| std::cmp::Reverse(p.created_at));
-
-        presents
-            .iter()
-            .map(|p| project_for_recipient(p, actor))
-            .collect()
-    }
-
-    /// Returns wishlists of all OTHER members in the group (never including `actor`),
-    /// with full buyer/claim visibility so members avoid buying duplicate gifts.
-    pub async fn get_others_wishlists(
-        &self,
-        actor: &UserId,
-        group_id: &GroupId,
-    ) -> Result<Vec<MemberWishlistView>, DomainError> {
+    ) -> Result<MyWishlistView, DomainError> {
         let group = self.require_group_membership(actor, group_id).await?;
         let users_map = self.load_group_users_map(&group).await?;
         let all_presents = self.presents.list_by_group(group_id).await?;
 
-        let mut presents_by_recipient: HashMap<UserId, Vec<Present>> = HashMap::new();
+        let my_sg_id = group.user_subgroup_id(actor).cloned();
+        let my_subgroup = my_sg_id
+            .as_ref()
+            .and_then(|sg_id| group.find_subgroup(sg_id))
+            .map(|sg| build_subgroup_view(sg, &group));
+
+        let mut own_presents = Vec::new();
+        let mut subgroup_presents = Vec::new();
+
         for present in all_presents {
-            if &present.recipient_id != actor {
-                presents_by_recipient
-                    .entry(present.recipient_id.clone())
-                    .or_default()
-                    .push(present);
+            match present.effective_target() {
+                RecipientTarget::AccountUser(ref uid) if uid == actor => {
+                    own_presents.push(present);
+                }
+                RecipientTarget::Subgroup(ref sg_id) if my_sg_id.as_ref() == Some(sg_id) => {
+                    subgroup_presents.push(present);
+                }
+                _ => {}
             }
         }
 
+        own_presents.sort_by_key(|p| std::cmp::Reverse(p.created_at));
+        subgroup_presents.sort_by_key(|p| std::cmp::Reverse(p.created_at));
+
+        let projected_own = own_presents
+            .iter()
+            .map(|p| {
+                let target_name = resolve_target_name(p, &group, &users_map);
+                project_for_recipient(p, actor, &group, target_name)
+            })
+            .collect::<Result<Vec<_>, _>>()?;
+
+        let projected_subgroup = subgroup_presents
+            .iter()
+            .map(|p| {
+                let target_name = resolve_target_name(p, &group, &users_map);
+                project_for_recipient(p, actor, &group, target_name)
+            })
+            .collect::<Result<Vec<_>, _>>()?;
+
+        Ok(MyWishlistView {
+            currency: group.currency,
+            presents: projected_own,
+            subgroup_presents: projected_subgroup,
+            my_subgroup,
+        })
+    }
+
+    /// Returns wishlists of all OTHER members, ALL non-login managed people, and all OTHER
+    /// subgroups (never including `actor` or `actor`'s own subgroup), with full buyer/claim
+    /// visibility so members avoid buying duplicate gifts.
+    pub async fn get_others_wishlists(
+        &self,
+        actor: &UserId,
+        group_id: &GroupId,
+    ) -> Result<OthersWishlistsView, DomainError> {
+        let group = self.require_group_membership(actor, group_id).await?;
+        let users_map = self.load_group_users_map(&group).await?;
+        let all_presents = self.presents.list_by_group(group_id).await?;
+        let actor_subgroup_id = group.user_subgroup_id(actor);
+
+        let mut presents_by_user: HashMap<UserId, Vec<Present>> = HashMap::new();
+        let mut presents_by_person: HashMap<ManagedPersonId, Vec<Present>> = HashMap::new();
+        let mut presents_by_subgroup: HashMap<SubgroupId, Vec<Present>> = HashMap::new();
+
+        for present in all_presents {
+            match present.effective_target() {
+                RecipientTarget::AccountUser(uid) if &uid != actor => {
+                    presents_by_user.entry(uid).or_default().push(present);
+                }
+                RecipientTarget::ManagedPerson(mp_id) => {
+                    presents_by_person.entry(mp_id).or_default().push(present);
+                }
+                RecipientTarget::Subgroup(sg_id) if actor_subgroup_id != Some(&sg_id) => {
+                    presents_by_subgroup.entry(sg_id).or_default().push(present);
+                }
+                _ => {}
+            }
+        }
+
+        // 1. Other account members
         let mut other_members: Vec<&User> = group
             .member_ids
             .iter()
@@ -175,37 +271,76 @@ impl PresentService {
             .collect();
         other_members.sort_by_key(|u| u.name.to_lowercase());
 
-        let mut result = Vec::with_capacity(other_members.len());
+        let mut members = Vec::with_capacity(other_members.len());
         for member in other_members {
-            let mut member_presents = presents_by_recipient
-                .remove(&member.id)
-                .unwrap_or_default();
+            let mut member_presents = presents_by_user.remove(&member.id).unwrap_or_default();
             member_presents.sort_by_key(|p| std::cmp::Reverse(p.created_at));
 
-            let mut projected = Vec::with_capacity(member_presents.len());
-            for present in &member_presents {
-                let claimed_by_name = present
-                    .claimed_by
-                    .as_ref()
-                    .and_then(|uid| users_map.get(uid))
-                    .map(|u| u.name.clone());
+            let projected = project_group_present_list(
+                &member_presents,
+                actor,
+                &group,
+                &member.name,
+                &users_map,
+            )?;
 
-                projected.push(project_for_group_member(
-                    present,
-                    actor,
-                    &group,
-                    member.name.clone(),
-                    claimed_by_name,
-                )?);
-            }
-
-            result.push(MemberWishlistView {
-                user: MemberSummaryView::from(member),
+            members.push(MemberWishlistView {
+                user: MemberSummaryView::from_user_in_group(member, &group),
                 presents: projected,
             });
         }
 
-        Ok(result)
+        // 2. Managed (non-login) people — visible to all group members!
+        let mut sorted_persons = group.managed_persons.iter().collect::<Vec<_>>();
+        sorted_persons.sort_by_key(|mp| mp.name.to_lowercase());
+
+        let mut managed_persons = Vec::with_capacity(sorted_persons.len());
+        for person in sorted_persons {
+            let mut person_presents = presents_by_person.remove(&person.id).unwrap_or_default();
+            person_presents.sort_by_key(|p| std::cmp::Reverse(p.created_at));
+
+            let projected = project_group_present_list(
+                &person_presents,
+                actor,
+                &group,
+                &person.name,
+                &users_map,
+            )?;
+
+            managed_persons.push(ManagedPersonWishlistView {
+                person: build_managed_person_view(person, &group),
+                presents: projected,
+            });
+        }
+
+        // 3. Other subgroups (strictly excluding actor's own subgroup -> Surprise Shield!)
+        let mut other_subgroups = group
+            .subgroups
+            .iter()
+            .filter(|sg| actor_subgroup_id != Some(&sg.id))
+            .collect::<Vec<_>>();
+        other_subgroups.sort_by_key(|sg| sg.name.to_lowercase());
+
+        let mut subgroups = Vec::with_capacity(other_subgroups.len());
+        for sg in other_subgroups {
+            let mut sg_presents = presents_by_subgroup.remove(&sg.id).unwrap_or_default();
+            sg_presents.sort_by_key(|p| std::cmp::Reverse(p.created_at));
+
+            let projected =
+                project_group_present_list(&sg_presents, actor, &group, &sg.name, &users_map)?;
+
+            subgroups.push(SubgroupWishlistView {
+                subgroup: build_subgroup_view(sg, &group),
+                presents: projected,
+            });
+        }
+
+        Ok(OthersWishlistsView {
+            currency: group.currency,
+            members,
+            managed_persons,
+            subgroups,
+        })
     }
 
     /// Returns all presents in this group currently claimed by `actor`.
@@ -213,44 +348,53 @@ impl PresentService {
         &self,
         actor: &UserId,
         group_id: &GroupId,
-    ) -> Result<Vec<BuyingPresentView>, DomainError> {
+    ) -> Result<MyBuyingView, DomainError> {
         let group = self.require_group_membership(actor, group_id).await?;
         let users_map = self.load_group_users_map(&group).await?;
         let all_presents = self.presents.list_by_group(group_id).await?;
 
         let mut mine: Vec<Present> = all_presents
             .into_iter()
-            .filter(|p| p.claimed_by.as_ref() == Some(actor) && &p.recipient_id != actor)
+            .filter(|p| {
+                p.claimed_by.as_ref() == Some(actor) && !is_present_recipient(p, actor, &group)
+            })
             .collect();
         mine.sort_by_key(|p| std::cmp::Reverse(p.claimed_at));
 
         let mut views = Vec::with_capacity(mine.len());
         for present in &mine {
-            let recipient = users_map.get(&present.recipient_id);
-            let recipient_name = recipient
-                .map(|u| u.name.clone())
-                .unwrap_or_else(|| "Unknown".to_owned());
-            let recipient_avatar = recipient.and_then(|u| u.avatar_url.clone());
+            let target_name = resolve_target_name(present, &group, &users_map);
+            let recipient_avatar = match present.effective_target() {
+                RecipientTarget::AccountUser(uid) => {
+                    users_map.get(&uid).and_then(|u| u.avatar_url.clone())
+                }
+                RecipientTarget::ManagedPerson(_) | RecipientTarget::Subgroup(_) => None,
+            };
 
             views.push(project_for_buyer(
                 present,
                 actor,
                 &group,
-                recipient_name,
+                target_name,
                 recipient_avatar,
             )?);
         }
 
-        Ok(views)
+        Ok(MyBuyingView {
+            currency: group.currency,
+            presents: views,
+        })
     }
 
-    /// Atomically claims a present for `actor`. Concurrent claims are serialized at the repository.
+    /// Atomically claims a present for `actor`. Concurrent claims and subgroup reassignments
+    /// are serialized per-group via `GroupLock` and at the repository level.
     pub async fn claim_present(
         &self,
         actor: &UserId,
         group_id: &GroupId,
         present_id: &PresentId,
     ) -> Result<GroupPresentView, DomainError> {
+        let _group_guard = self.group_lock.lock(group_id).await;
         let group = self.require_group_membership(actor, group_id).await?;
         let now = self.clock.now();
         let actor_owned = actor.clone();
@@ -277,6 +421,7 @@ impl PresentService {
         group_id: &GroupId,
         present_id: &PresentId,
     ) -> Result<GroupPresentView, DomainError> {
+        let _group_guard = self.group_lock.lock(group_id).await;
         let group = self.require_group_membership(actor, group_id).await?;
         let actor_owned = actor.clone();
         let group_for_mutation = group.clone();
@@ -301,6 +446,7 @@ impl PresentService {
         present_id: &PresentId,
         purchased: bool,
     ) -> Result<GroupPresentView, DomainError> {
+        let _group_guard = self.group_lock.lock(group_id).await;
         let group = self.require_group_membership(actor, group_id).await?;
         let actor_owned = actor.clone();
         let group_for_mutation = group.clone();
@@ -352,16 +498,60 @@ impl PresentService {
         group: &Group,
     ) -> Result<GroupPresentView, DomainError> {
         let users_map = self.load_group_users_map(group).await?;
-        let recipient_name = users_map
-            .get(&present.recipient_id)
-            .map(|u| u.name.clone())
-            .unwrap_or_else(|| "Unknown".to_owned());
+        let target_name = resolve_target_name(present, group, &users_map);
         let claimed_by_name = present
             .claimed_by
             .as_ref()
             .and_then(|uid| users_map.get(uid))
             .map(|u| u.name.clone());
 
-        project_for_group_member(present, actor, group, recipient_name, claimed_by_name)
+        project_for_group_member(present, actor, group, target_name, claimed_by_name)
     }
+}
+
+fn resolve_target_name(
+    present: &Present,
+    group: &Group,
+    users_map: &HashMap<UserId, User>,
+) -> String {
+    match present.effective_target() {
+        RecipientTarget::AccountUser(uid) => users_map
+            .get(&uid)
+            .map(|u| u.name.clone())
+            .unwrap_or_else(|| "Unknown".to_owned()),
+        RecipientTarget::ManagedPerson(mp_id) => group
+            .find_managed_person(&mp_id)
+            .map(|mp| mp.name.clone())
+            .unwrap_or_else(|| "Unknown".to_owned()),
+        RecipientTarget::Subgroup(sg_id) => group
+            .find_subgroup(&sg_id)
+            .map(|sg| sg.name.clone())
+            .unwrap_or_else(|| "Unknown".to_owned()),
+    }
+}
+
+fn project_group_present_list(
+    presents: &[Present],
+    actor: &UserId,
+    group: &Group,
+    target_name: &str,
+    users_map: &HashMap<UserId, User>,
+) -> Result<Vec<GroupPresentView>, DomainError> {
+    let mut projected = Vec::with_capacity(presents.len());
+    for present in presents {
+        let claimed_by_name = present
+            .claimed_by
+            .as_ref()
+            .and_then(|uid| users_map.get(uid))
+            .map(|u| u.name.clone());
+
+        projected.push(project_for_group_member(
+            present,
+            actor,
+            group,
+            target_name.to_owned(),
+            claimed_by_name,
+        )?);
+    }
+    Ok(projected)
 }
