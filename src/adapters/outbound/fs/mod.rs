@@ -1,4 +1,5 @@
 pub mod budget_repo;
+pub mod consent_repo;
 pub mod group_lock;
 pub mod group_repo;
 pub mod oauth_state_repo;

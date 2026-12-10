@@ -1,0 +1,284 @@
+/**
+ * 6-Locale Internationalization & RTL Engine — A Present For All
+ * Supports: en, es, ca, fr, de, ar (true dir="rtl")
+ */
+
+import en from './locales/en.js';
+import es from './locales/es.js';
+import ca from './locales/ca.js';
+import fr from './locales/fr.js';
+import de from './locales/de.js';
+import ar from './locales/ar.js';
+
+const LOCALE_META = Object.freeze([
+  Object.freeze({ code: 'en', nativeName: 'English', dir: 'ltr', intlTag: 'en-US' }),
+  Object.freeze({ code: 'es', nativeName: 'Español', dir: 'ltr', intlTag: 'es-ES' }),
+  Object.freeze({ code: 'ca', nativeName: 'Català', dir: 'ltr', intlTag: 'ca-ES' }),
+  Object.freeze({ code: 'fr', nativeName: 'Français', dir: 'ltr', intlTag: 'fr-FR' }),
+  Object.freeze({ code: 'de', nativeName: 'Deutsch', dir: 'ltr', intlTag: 'de-DE' }),
+  Object.freeze({ code: 'ar', nativeName: 'العربية', dir: 'rtl', intlTag: 'ar-EG' }),
+]);
+
+const DICTIONARIES = Object.freeze({ en, es, ca, fr, de, ar });
+
+const CURRENCY_FALLBACK_SYMBOLS = Object.freeze({
+  EUR: '€',
+  USD: '$',
+  GBP: '£',
+});
+
+let currentLocale = 'en';
+let announcerFn = null;
+const changeListeners = new Set();
+
+/**
+ * Normalize a raw language tag (e.g. "es-MX", "ar") to a supported 2-letter locale or null.
+ * @param {string | null | undefined} raw
+ * @returns {string | null}
+ */
+export function normalizeLocale(raw) {
+  if (typeof raw !== 'string') return null;
+  const trimmed = raw.trim().toLowerCase();
+  if (!trimmed) return null;
+  const base = trimmed.split(/[-_]/)[0];
+  return Object.hasOwn(DICTIONARIES, base) ? base : null;
+}
+
+/**
+ * Return metadata list of all supported locales.
+ * @returns {ReadonlyArray<{ code: string, nativeName: string, dir: 'ltr' | 'rtl', intlTag: string }>}
+ */
+export function getSupportedLocales() {
+  return LOCALE_META;
+}
+
+/**
+ * Return current active 2-letter locale code.
+ * @returns {string}
+ */
+export function getLocale() {
+  return currentLocale;
+}
+
+/**
+ * Return current locale metadata entry.
+ * @returns {{ code: string, nativeName: string, dir: 'ltr' | 'rtl', intlTag: string }}
+ */
+export function getLocaleMeta(code = currentLocale) {
+  return LOCALE_META.find((item) => item.code === code) || LOCALE_META[0];
+}
+
+/**
+ * True when active locale uses right-to-left writing direction.
+ * @returns {boolean}
+ */
+export function isRtl() {
+  return getLocaleMeta(currentLocale).dir === 'rtl';
+}
+
+/**
+ * Register a screen-reader live-region announcer callback.
+ * @param {((message: string) => void) | null} fn
+ */
+export function setAnnouncer(fn) {
+  announcerFn = typeof fn === 'function' ? fn : null;
+}
+
+/**
+ * Subscribe to locale changes. Returns an unsubscribe function.
+ * @param {(locale: string) => void} listener
+ * @returns {() => void}
+ */
+export function onLocaleChange(listener) {
+  if (typeof listener === 'function') {
+    changeListeners.add(listener);
+  }
+  return () => changeListeners.delete(listener);
+}
+
+/**
+ * Detect initial locale from optional consented saved value or navigator.languages.
+ * @param {string | null | undefined} savedLocale
+ * @returns {string}
+ */
+export function detectInitialLocale(savedLocale = null) {
+  const fromSaved = normalizeLocale(savedLocale);
+  if (fromSaved) return fromSaved;
+
+  if (typeof navigator !== 'undefined') {
+    const candidates = Array.isArray(navigator.languages) && navigator.languages.length > 0
+      ? navigator.languages
+      : [navigator.language];
+    for (const lang of candidates) {
+      const match = normalizeLocale(lang);
+      if (match) return match;
+    }
+  }
+  return 'en';
+}
+
+/**
+ * Translate a key with optional {placeholder} interpolation.
+ * @param {string} key
+ * @param {Record<string, string | number>} [params]
+ * @returns {string}
+ */
+export function t(key, params = null) {
+  const dict = DICTIONARIES[currentLocale] || DICTIONARIES.en;
+  let template = Object.hasOwn(dict, key)
+    ? dict[key]
+    : Object.hasOwn(DICTIONARIES.en, key)
+      ? DICTIONARIES.en[key]
+      : key;
+
+  if (params && typeof params === 'object') {
+    template = template.replace(/\{([A-Za-z0-9_]+)\}/g, (match, token) =>
+      Object.hasOwn(params, token) && params[token] !== undefined && params[token] !== null
+        ? String(params[token])
+        : match
+    );
+  }
+  return template;
+}
+
+/**
+ * Format integer cents into a localized currency string.
+ * In English ("en"), formats EUR as "€68.00", USD as "$68.00", GBP as "£68.00".
+ * @param {number | null | undefined} cents
+ * @param {string} [currency]
+ * @returns {string | null}
+ */
+export function formatCurrency(cents, currency = 'EUR') {
+  if (typeof cents !== 'number' || !Number.isFinite(cents)) return null;
+  const code = typeof currency === 'string' && currency.trim()
+    ? currency.trim().toUpperCase()
+    : 'EUR';
+  const amount = cents / 100;
+  const meta = getLocaleMeta(currentLocale);
+
+  try {
+    return new Intl.NumberFormat(meta.intlTag, {
+      style: 'currency',
+      currency: code,
+      minimumFractionDigits: 2,
+      maximumFractionDigits: 2,
+    }).format(amount);
+  } catch {
+    const sym = Object.hasOwn(CURRENCY_FALLBACK_SYMBOLS, code)
+      ? CURRENCY_FALLBACK_SYMBOLS[code]
+      : `${code} `;
+    const absFormatted = Math.abs(amount).toFixed(2);
+    return cents < 0 ? `-${sym}${absFormatted}` : `${sym}${absFormatted}`;
+  }
+}
+
+/**
+ * Format an ISO date/timestamp string into a localized readable date.
+ * @param {string | Date | null | undefined} iso
+ * @returns {string}
+ */
+export function formatDate(iso) {
+  if (!iso) return '';
+  const date = iso instanceof Date ? iso : new Date(iso);
+  if (Number.isNaN(date.getTime())) return String(iso);
+  const meta = getLocaleMeta(currentLocale);
+  try {
+    return new Intl.DateTimeFormat(meta.intlTag, {
+      year: 'numeric',
+      month: 'short',
+      day: 'numeric',
+    }).format(date);
+  } catch {
+    return date.toISOString().slice(0, 10);
+  }
+}
+
+/**
+ * Apply translations to all annotated DOM elements, <html lang dir>, <title>, and <meta description>.
+ * @param {ParentNode} [root]
+ */
+export function applyDomTranslations(root = document) {
+  if (typeof document === 'undefined') return;
+  const meta = getLocaleMeta(currentLocale);
+
+  document.documentElement.lang = meta.code;
+  document.documentElement.dir = meta.dir;
+  document.title = t('meta.title');
+
+  const descMeta = document.querySelector('meta[name="description"]');
+  if (descMeta) {
+    descMeta.setAttribute('content', t('meta.description'));
+  }
+
+  for (const node of root.querySelectorAll('[data-i18n]')) {
+    const key = node.getAttribute('data-i18n');
+    if (key) {
+      node.textContent = t(key);
+    }
+  }
+
+  for (const node of root.querySelectorAll('[data-i18n-placeholder]')) {
+    const key = node.getAttribute('data-i18n-placeholder');
+    if (key) {
+      node.setAttribute('placeholder', t(key));
+    }
+  }
+
+  for (const node of root.querySelectorAll('[data-i18n-aria-label]')) {
+    const key = node.getAttribute('data-i18n-aria-label');
+    if (key) {
+      node.setAttribute('aria-label', t(key));
+    }
+  }
+
+  for (const node of root.querySelectorAll('[data-i18n-title]')) {
+    const key = node.getAttribute('data-i18n-title');
+    if (key) {
+      node.setAttribute('title', t(key));
+    }
+  }
+
+  for (const node of root.querySelectorAll('[data-i18n-alt]')) {
+    const key = node.getAttribute('data-i18n-alt');
+    if (key) {
+      node.setAttribute('alt', t(key));
+    }
+  }
+
+  for (const select of document.querySelectorAll('[data-locale-select]')) {
+    if (select.value !== meta.code) {
+      select.value = meta.code;
+    }
+  }
+}
+
+/**
+ * Switch the active locale, update DOM attributes & static strings, and notify listeners.
+ * @param {string} code
+ * @param {{ announce?: boolean, notifyListeners?: boolean }} [options]
+ * @returns {string}
+ */
+export function setLocale(code, { announce = true, notifyListeners = true } = {}) {
+  const normalized = normalizeLocale(code) || 'en';
+  const changed = normalized !== currentLocale;
+  currentLocale = normalized;
+
+  applyDomTranslations();
+
+  if (notifyListeners) {
+    for (const listener of changeListeners) {
+      try {
+        listener(currentLocale);
+      } catch {
+        // Isolate listener errors
+      }
+    }
+  }
+
+  if (announce && changed && typeof announcerFn === 'function') {
+    const meta = getLocaleMeta(currentLocale);
+    announcerFn(t('sr.locale_changed', { language: meta.nativeName }));
+  }
+
+  return currentLocale;
+}

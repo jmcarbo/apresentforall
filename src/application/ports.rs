@@ -3,8 +3,8 @@ use chrono::{DateTime, Utc};
 use url::Url;
 
 use crate::domain::entities::{
-    BudgetPlan, ExtractedPresentMetadata, Group, OAuthPendingState, OAuthUserProfile, Present,
-    RecipientTarget, Session, User,
+    BudgetPlan, ConsentRecord, ExtractedPresentMetadata, Group, OAuthPendingState,
+    OAuthUserProfile, Present, RecipientTarget, Session, User,
 };
 use crate::domain::errors::DomainError;
 use crate::domain::ids::{
@@ -28,6 +28,7 @@ pub trait UserRepository: Send + Sync {
         new_user_id: UserId,
         now: DateTime<Utc>,
     ) -> Result<User, DomainError>;
+    async fn delete(&self, id: &UserId) -> Result<(), DomainError>;
 }
 
 #[async_trait]
@@ -41,6 +42,7 @@ pub trait GroupRepository: Send + Sync {
         id: &GroupId,
         mutate: GroupMutator,
     ) -> Result<Group, DomainError>;
+    async fn delete(&self, id: &GroupId) -> Result<(), DomainError>;
 }
 
 #[async_trait]
@@ -63,6 +65,23 @@ pub trait PresentRepository: Send + Sync {
         group_id: &GroupId,
         target: &RecipientTarget,
     ) -> Result<usize, DomainError>;
+    /// Releases all active claims held by `user_id` in `group_id` (`claimed_by = None`,
+    /// `claimed_at = None`, `purchased = false`) WITHOUT modifying `updated_at`, returning
+    /// the number of presents released.
+    async fn release_claims_by_user(
+        &self,
+        group_id: &GroupId,
+        user_id: &UserId,
+    ) -> Result<usize, DomainError>;
+    /// Deletes all presents belonging to `group_id` and returns the count removed.
+    async fn delete_by_group(&self, group_id: &GroupId) -> Result<usize, DomainError>;
+    /// Scrubs `created_by` (and placeholder `recipient_id` on `ManagedPerson`/`Subgroup`
+    /// presents) matching `user_id` in `group_id` WITHOUT modifying `updated_at`.
+    async fn scrub_creator_in_group(
+        &self,
+        group_id: &GroupId,
+        user_id: &UserId,
+    ) -> Result<usize, DomainError>;
 }
 
 #[async_trait]
@@ -80,6 +99,9 @@ pub trait BudgetRepository: Send + Sync {
         group_id: &GroupId,
         subgroup_id: &SubgroupId,
     ) -> Result<usize, DomainError>;
+    async fn list_by_user(&self, user_id: &UserId) -> Result<Vec<BudgetPlan>, DomainError>;
+    async fn delete_by_user(&self, user_id: &UserId) -> Result<usize, DomainError>;
+    async fn delete_by_group(&self, group_id: &GroupId) -> Result<usize, DomainError>;
 }
 
 /// Opaque RAII guard returned by `GroupLock::lock`.
@@ -108,8 +130,27 @@ pub trait SessionRepository: Send + Sync {
     async fn find_by_id(&self, id: &SessionId) -> Result<Option<Session>, DomainError>;
     async fn save(&self, session: &Session) -> Result<(), DomainError>;
     async fn delete(&self, id: &SessionId) -> Result<(), DomainError>;
+    /// Lists all persisted sessions belonging to `user_id`.
+    async fn list_by_user(&self, user_id: &UserId) -> Result<Vec<Session>, DomainError>;
     /// Deletes all persisted sessions whose `expires_at <= now` and returns the count removed.
     async fn prune_expired(&self, now: DateTime<Utc>) -> Result<usize, DomainError>;
+    /// Deletes all persisted sessions belonging to `user_id` and returns the count removed.
+    async fn delete_by_user(&self, user_id: &UserId) -> Result<usize, DomainError>;
+}
+
+#[async_trait]
+pub trait ConsentRepository: Send + Sync {
+    async fn find_by_user(&self, user_id: &UserId) -> Result<Option<ConsentRecord>, DomainError>;
+    async fn save(&self, record: &ConsentRecord) -> Result<(), DomainError>;
+    /// Deletes the persisted consent record for `user_id` and returns the count removed (0 or 1).
+    async fn delete_by_user(&self, user_id: &UserId) -> Result<usize, DomainError>;
+    /// Deletes persisted consent records older than `max_age_days` relative to `now`
+    /// and returns the count removed.
+    async fn prune_expired(
+        &self,
+        now: DateTime<Utc>,
+        max_age_days: i64,
+    ) -> Result<usize, DomainError>;
 }
 
 #[async_trait]

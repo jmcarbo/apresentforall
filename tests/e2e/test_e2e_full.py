@@ -75,6 +75,18 @@ def find_forbidden_keys(obj: Any, path: str = "$") -> list[str]:
     return hits
 
 
+def accept_cookies_if_visible(page: Page) -> None:
+    """Opt into functional preferences & external store previews when the consent banner is visible."""
+    banner = page.locator("#cookie-banner")
+    if banner.is_visible():
+        with page.expect_response(
+            lambda r: r.url.endswith("/api/compliance/consent") and r.status == 200,
+            timeout=10000,
+        ):
+            page.click("#btn-cookie-accept")
+        banner.wait_for(state="hidden", timeout=10000)
+
+
 def fetch_and_add_present(
     page: Page,
     product_url: str,
@@ -197,6 +209,7 @@ def run_e2e_suite() -> dict[str, Any]:
                 timeout=10000,
             )
             page_alice.wait_for_selector("#btn-deploy-fly", state="visible", timeout=10000)
+            accept_cookies_if_visible(page_alice)
             deploy_btn_box = page_alice.locator("#btn-deploy-fly").bounding_box()
             assert deploy_btn_box is not None and deploy_btn_box["height"] >= 44, (
                 f"Expected #btn-deploy-fly height >= 44px (Fitts's Law), got {deploy_btn_box}"
@@ -405,6 +418,7 @@ def run_e2e_suite() -> dict[str, Any]:
             err_bob = PageErrorTracker(page_bob, "bob-desktop")
 
             sign_in_via_google_oauth(page_bob, rust_server.base_url, "bob", "Bob Chen")
+            accept_cookies_if_visible(page_bob)
             assert oauth_server.state.stats["pkce_verified"] == 2
 
             page_bob.click("#btn-empty-join-group")
@@ -465,6 +479,7 @@ def run_e2e_suite() -> dict[str, Any]:
             err_carol = PageErrorTracker(page_carol, "carol-desktop")
 
             sign_in_via_google_oauth(page_carol, rust_server.base_url, "carol", "Carol Patel")
+            accept_cookies_if_visible(page_carol)
             assert oauth_server.state.stats["pkce_verified"] == 3
 
             page_carol.click("#btn-empty-join-group")
@@ -1168,6 +1183,7 @@ def run_e2e_suite() -> dict[str, Any]:
             page_mobile.goto(rust_server.base_url, wait_until="networkidle")
             page_mobile.wait_for_selector("#btn-google-signin", state="visible", timeout=10000)
             page_mobile.wait_for_selector("#btn-deploy-fly", state="visible", timeout=10000)
+            accept_cookies_if_visible(page_mobile)
             mobile_deploy_box = page_mobile.locator("#btn-deploy-fly").bounding_box()
             assert mobile_deploy_box is not None and mobile_deploy_box["height"] >= 44
             assert_no_horizontal_overflow(page_mobile, "mobile-landing")

@@ -114,6 +114,8 @@ pub async fn add_managed_person(
             payload.email.as_deref(),
             payload.notes.as_deref(),
             sg_id.as_ref(),
+            payload.is_minor,
+            payload.guardian_confirmed,
         )
         .await?;
     Ok((
@@ -147,6 +149,8 @@ pub async fn update_managed_person(
             payload.email.as_deref(),
             payload.notes.as_deref(),
             sg_id.as_ref(),
+            payload.is_minor,
+            payload.guardian_confirmed,
         )
         .await?;
     Ok(Json(GroupResponse {

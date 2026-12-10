@@ -1,0 +1,149 @@
+{
+  "plates": {
+    "plate_1": "/home/antigravity/jmcarbo/apresentforall/proofs/pr3_proof_1_cookies_gpc_media_gating.png",
+    "plate_2": "/home/antigravity/jmcarbo/apresentforall/proofs/pr3_proof_2_i18n_6locales_arabic_rtl.png",
+    "plate_3": "/home/antigravity/jmcarbo/apresentforall/proofs/pr3_proof_3_gdpr_coppa_legal.png",
+    "plate_4": "/home/antigravity/jmcarbo/apresentforall/proofs/pr3_proof_4_accessibility_eaa_wcag.png"
+  },
+  "metrics": {
+    "i18n_parity": {
+      "en": {
+        "count": 550,
+        "missing": 0,
+        "extra": 0
+      },
+      "es": {
+        "count": 550,
+        "missing": 0,
+        "extra": 0
+      },
+      "ca": {
+        "count": 550,
+        "missing": 0,
+        "extra": 0
+      },
+      "fr": {
+        "count": 550,
+        "missing": 0,
+        "extra": 0
+      },
+      "de": {
+        "count": 550,
+        "missing": 0,
+        "extra": 0
+      },
+      "ar": {
+        "count": 550,
+        "missing": 0,
+        "extra": 0
+      }
+    },
+    "cookies_gpc": {
+      "third_party_requests_before_consent": 0,
+      "reject_height_px": 44,
+      "accept_height_px": 44,
+      "gpc_banner_auto_suppressed": true,
+      "store_requests_while_media_off": 0,
+      "consent_audit_file": "usr_60db565d1f304f718d360241ba9e6596.json"
+    },
+    "locale_samples": {
+      "es": {
+        "dir": "ltr",
+        "tab": "Mi Lista",
+        "price": "95,00 €"
+      },
+      "ca": {
+        "dir": "ltr",
+        "tab": "La Meva Llista",
+        "price": "95,00 €"
+      },
+      "fr": {
+        "dir": "ltr",
+        "tab": "Ma Liste",
+        "price": "95,00 €"
+      },
+      "de": {
+        "dir": "ltr",
+        "tab": "Meine Liste",
+        "price": "95,00 €"
+      },
+      "en": {
+        "dir": "ltr",
+        "tab": "My Wishlist",
+        "price": "€95.00"
+      },
+      "ar": {
+        "dir": "rtl",
+        "tab": "قائمتي",
+        "price": "‏٩٥٫٠٠ €",
+        "price_display_latin": "95.00 € (RTL)"
+      }
+    },
+    "gdpr": {
+      "export_wishes_count": 3,
+      "group_memberships_count": 1,
+      "active_sessions_count": 1,
+      "forbidden_buyer_keys_in_export": 0,
+      "art17_erased_summary": {
+        "released_claims": 2,
+        "deleted_presents": 0,
+        "removed_from_groups": 1,
+        "deleted_budgets": 0,
+        "deleted_sessions": 1,
+        "deleted_consents": 1
+      }
+    },
+    "wcag_contrast": {
+      "desktop_header_height_px": 72,
+      "standard": {
+        "ink": {
+          "label": "Standard Ink",
+          "selector": "#active-group-name",
+          "fg_hex": "#1E1B18",
+          "bg_hex": "#FFFFFF",
+          "ratio": 17.14,
+          "grade": "AAA",
+          "pass": true
+        },
+        "cta": {
+          "label": "Standard Primary CTA",
+          "selector": "#btn-new-group",
+          "fg_hex": "#FFFFFF",
+          "bg_hex": "#B8421B",
+          "ratio": 5.48,
+          "grade": "AA",
+          "pass": true
+        }
+      },
+      "high_contrast": {
+        "ink": {
+          "label": "High Contrast Ink",
+          "selector": "#active-group-name",
+          "fg_hex": "#000000",
+          "bg_hex": "#FFFFFF",
+          "ratio": 21.0,
+          "grade": "AAA",
+          "pass": true
+        },
+        "cta": {
+          "label": "High Contrast Primary CTA",
+          "selector": "#btn-new-group",
+          "fg_hex": "#FFFFFF",
+          "bg_hex": "#7A2104",
+          "ratio": 10.26,
+          "grade": "AAA",
+          "pass": true
+        },
+        "shield": {
+          "label": "High Contrast Shield",
+          "selector": "#surprise-shield-banner .shield-banner__title",
+          "fg_hex": "#003366",
+          "bg_hex": "#EDF4FC",
+          "ratio": 11.38,
+          "grade": "AAA",
+          "pass": true
+        }
+      }
+    }
+  }
+}

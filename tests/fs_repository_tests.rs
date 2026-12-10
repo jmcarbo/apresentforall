@@ -7,6 +7,7 @@ use tokio::sync::Barrier;
 use std::collections::BTreeMap;
 
 use apresentforall::adapters::outbound::fs::budget_repo::FileBudgetRepository;
+use apresentforall::adapters::outbound::fs::consent_repo::FileConsentRepository;
 use apresentforall::adapters::outbound::fs::group_lock::InMemoryGroupLock;
 use apresentforall::adapters::outbound::fs::group_repo::FileGroupRepository;
 use apresentforall::adapters::outbound::fs::present_repo::FilePresentRepository;
@@ -16,16 +17,19 @@ use apresentforall::adapters::outbound::fs::user_repo::FileUserRepository;
 use apresentforall::adapters::outbound::system::{SystemClock, UuidIdGenerator};
 use apresentforall::application::group_service::GroupService;
 use apresentforall::application::ports::{
-    BudgetRepository, Clock, GroupRepository, PresentRepository, SessionRepository, UserRepository,
+    BudgetRepository, Clock, ConsentRepository, GroupRepository, PresentRepository,
+    SessionRepository, UserRepository,
 };
 use apresentforall::application::present_service::PresentService;
 use apresentforall::domain::entities::{
-    BudgetPlan, Group, OAuthUserProfile, Present, RecipientTarget, Session,
-    SubgroupAssignmentTarget, User,
+    BudgetPlan, ConsentRecord, Group, ManagedPerson, OAuthUserProfile, Present, RecipientTarget,
+    Session, SubgroupAssignmentTarget, User,
 };
 use apresentforall::domain::errors::DomainError;
 use apresentforall::domain::ids::{GroupId, PresentId, SessionId, SubgroupId, UserId};
-use apresentforall::domain::rules::{MAX_GROUPS_PER_USER, is_present_recipient};
+use apresentforall::domain::rules::{
+    CONSENT_TTL_DAYS, MAX_GROUPS_PER_USER, POLICY_VERSION, is_present_recipient,
+};
 
 fn make_user(id: &str, name: &str) -> User {
     let now = SystemClock.now();
@@ -785,4 +789,342 @@ fn legacy_group_and_present_json_deserialize_with_backward_compatible_defaults()
         present.effective_target(),
         RecipientTarget::AccountUser(UserId::new("usr_alice"))
     );
+
+    let legacy_managed_person_json = r#"{
+      "id": "mp_legacy",
+      "name": "Grandma Rosa",
+      "email": "rosa@example.com",
+      "notes": "Loves gardening",
+      "subgroup_id": null,
+      "created_by": "usr_alice",
+      "created_at": "2026-01-01T00:00:00Z"
+    }"#;
+    let person: ManagedPerson = serde_json::from_str(legacy_managed_person_json).unwrap();
+    assert!(!person.is_minor);
+    assert!(!person.guardian_confirmed);
+    assert_eq!(person.email.as_deref(), Some("rosa@example.com"));
+}
+
+#[tokio::test]
+async fn consent_repo_persists_atomically_reloads_deletes_and_sweeps_stale_temps() {
+    let temp = TempDir::new().unwrap();
+    let data_dir = temp.path().to_path_buf();
+    let alice = UserId::new("usr_alice");
+    let now = SystemClock.now();
+
+    {
+        let repo = FileConsentRepository::new(&data_dir).unwrap();
+        assert!(repo.find_by_user(&alice).await.unwrap().is_none());
+
+        let record = ConsentRecord {
+            user_id: Some(alice.clone()),
+            policy_version: POLICY_VERSION.to_owned(),
+            essential: true,
+            preferences: true,
+            external_media: false,
+            gpc_honored: false,
+            locale: "es".to_owned(),
+            recorded_at: now,
+        };
+        repo.save(&record).await.unwrap();
+
+        let consent_file = data_dir.join("consents").join("usr_alice.json");
+        assert!(consent_file.exists());
+        #[cfg(unix)]
+        {
+            use std::os::unix::fs::PermissionsExt;
+            let mode = std::fs::metadata(&consent_file).unwrap().permissions().mode() & 0o777;
+            assert_eq!(mode, 0o600);
+        }
+    }
+
+    // Reload from fresh repo + path traversal guard + delete_by_user
+    {
+        let repo = FileConsentRepository::new(&data_dir).unwrap();
+        let loaded = repo
+            .find_by_user(&alice)
+            .await
+            .unwrap()
+            .expect("consent persisted");
+        assert_eq!(loaded.locale, "es");
+        assert!(loaded.essential);
+        assert!(loaded.preferences);
+        assert!(!loaded.external_media);
+
+        assert!(
+            repo.find_by_user(&UserId::new("../../etc/passwd"))
+                .await
+                .unwrap()
+                .is_none()
+        );
+
+        assert_eq!(repo.delete_by_user(&alice).await.unwrap(), 1);
+        assert_eq!(repo.delete_by_user(&alice).await.unwrap(), 0);
+        assert!(repo.find_by_user(&alice).await.unwrap().is_none());
+    }
+
+    // Verify cleanup_stale_temp_files also cleans stale .tmp-* files in consents/
+    let stale_tmp = data_dir.join("consents").join(".tmp-stale-consent.json");
+    std::fs::write(&stale_tmp, "partial").unwrap();
+    let old_mtime = SystemTime::now() - Duration::from_secs(3600);
+    std::fs::OpenOptions::new()
+        .write(true)
+        .open(&stale_tmp)
+        .unwrap()
+        .set_modified(old_mtime)
+        .unwrap();
+
+    let removed = cleanup_stale_temp_files(&data_dir, Duration::from_secs(600)).unwrap();
+    assert_eq!(removed, 1);
+    assert!(!stale_tmp.exists());
+}
+
+#[tokio::test]
+async fn session_and_budget_and_present_erasure_primitives_work_cleanly() {
+    let temp = TempDir::new().unwrap();
+    let data_dir = temp.path().to_path_buf();
+    let now = SystemClock.now();
+    let alice = UserId::new("usr_alice");
+    let bob = UserId::new("usr_bob");
+
+    // 1. SessionRepository::delete_by_user
+    let session_repo = FileSessionRepository::new(&data_dir).unwrap();
+    for (sid, uid) in [
+        ("sess_a1", &alice),
+        ("sess_a2", &alice),
+        ("sess_b1", &bob),
+    ] {
+        session_repo
+            .save(&Session {
+                id: SessionId::new(sid),
+                user_id: uid.clone(),
+                created_at: now,
+                expires_at: now + chrono::Duration::days(7),
+            })
+            .await
+            .unwrap();
+    }
+    assert_eq!(session_repo.delete_by_user(&alice).await.unwrap(), 2);
+    assert!(session_repo.find_by_id(&SessionId::new("sess_a1")).await.unwrap().is_none());
+    assert!(session_repo.find_by_id(&SessionId::new("sess_a2")).await.unwrap().is_none());
+    assert!(session_repo.find_by_id(&SessionId::new("sess_b1")).await.unwrap().is_some());
+
+    // 2. BudgetRepository::list_by_user and delete_by_user across multiple groups
+    let budget_repo = FileBudgetRepository::new(&data_dir).unwrap();
+    let g1 = GroupId::new("grp_1");
+    let g2 = GroupId::new("grp_2");
+    for (gid, uid, cap) in [(&g1, &alice, 10_000), (&g2, &alice, 20_000), (&g1, &bob, 30_000)] {
+        budget_repo
+            .save(&BudgetPlan {
+                group_id: gid.clone(),
+                user_id: uid.clone(),
+                total_budget_cents: Some(cap),
+                subgroup_budgets: BTreeMap::new(),
+                updated_at: now,
+            })
+            .await
+            .unwrap();
+    }
+    let alice_budgets = budget_repo.list_by_user(&alice).await.unwrap();
+    assert_eq!(alice_budgets.len(), 2);
+    assert_eq!(budget_repo.delete_by_user(&alice).await.unwrap(), 2);
+    assert!(budget_repo.list_by_user(&alice).await.unwrap().is_empty());
+    assert_eq!(budget_repo.list_by_user(&bob).await.unwrap().len(), 1);
+
+    // 3. PresentRepository::release_claims_by_user preserves updated_at
+    let present_repo = FilePresentRepository::new(&data_dir).unwrap();
+    let original_updated = now - chrono::Duration::hours(5);
+    let claimed_by_alice = Present {
+        id: PresentId::new("prs_claimed_alice"),
+        group_id: g1.clone(),
+        recipient_id: bob.clone(),
+        recipient_target: Some(RecipientTarget::AccountUser(bob.clone())),
+        created_by: Some(bob.clone()),
+        name: "Board Game".to_owned(),
+        description: "Strategy game".to_owned(),
+        url: "https://shop.example.com/game".to_owned(),
+        image_url: None,
+        price_cents: Some(4_500),
+        claimed_by: Some(alice.clone()),
+        claimed_at: Some(now),
+        purchased: true,
+        created_at: original_updated,
+        updated_at: original_updated,
+    };
+    let claimed_by_bob = Present {
+        id: PresentId::new("prs_claimed_bob"),
+        group_id: g1.clone(),
+        recipient_id: alice.clone(),
+        recipient_target: Some(RecipientTarget::AccountUser(alice.clone())),
+        created_by: Some(alice.clone()),
+        name: "Tea Kettle".to_owned(),
+        description: "Gooseneck kettle".to_owned(),
+        url: "https://shop.example.com/kettle".to_owned(),
+        image_url: None,
+        price_cents: Some(6_000),
+        claimed_by: Some(bob.clone()),
+        claimed_at: Some(now),
+        purchased: false,
+        created_at: original_updated,
+        updated_at: original_updated,
+    };
+    present_repo.create(&claimed_by_alice).await.unwrap();
+    present_repo.create(&claimed_by_bob).await.unwrap();
+
+    let released = present_repo.release_claims_by_user(&g1, &alice).await.unwrap();
+    assert_eq!(released, 1);
+
+    let after_alice_claim = present_repo
+        .find_by_id(&claimed_by_alice.id)
+        .await
+        .unwrap()
+        .unwrap();
+    assert_eq!(after_alice_claim.claimed_by, None);
+    assert_eq!(after_alice_claim.claimed_at, None);
+    assert!(!after_alice_claim.purchased);
+    assert_eq!(
+        after_alice_claim.updated_at, original_updated,
+        "releasing a claim MUST NOT alter updated_at"
+    );
+
+    let after_bob_claim = present_repo
+        .find_by_id(&claimed_by_bob.id)
+        .await
+        .unwrap()
+        .unwrap();
+    assert_eq!(after_bob_claim.claimed_by.as_ref(), Some(&bob));
+}
+
+#[tokio::test]
+async fn consent_prune_expired_and_session_list_and_creator_scrub_work_cleanly() {
+    let temp = TempDir::new().unwrap();
+    let data_dir = temp.path().to_path_buf();
+    let now = SystemClock.now();
+    let alice = UserId::new("usr_alice");
+    let bob = UserId::new("usr_bob");
+    let carol = UserId::new("usr_carol");
+
+    // 1. ConsentRepository::prune_expired honors 180-day CNIL TTL and skips corrupt files
+    let consent_repo = FileConsentRepository::new(&data_dir).unwrap();
+    let fresh = ConsentRecord {
+        user_id: Some(alice.clone()),
+        policy_version: POLICY_VERSION.to_owned(),
+        essential: true,
+        preferences: true,
+        external_media: false,
+        gpc_honored: false,
+        locale: "en".to_owned(),
+        recorded_at: now - chrono::Duration::days(10),
+    };
+    let expired_exact = ConsentRecord {
+        user_id: Some(bob.clone()),
+        recorded_at: now - chrono::Duration::days(CONSENT_TTL_DAYS),
+        ..fresh.clone()
+    };
+    let expired_old = ConsentRecord {
+        user_id: Some(carol.clone()),
+        recorded_at: now - chrono::Duration::days(CONSENT_TTL_DAYS + 30),
+        ..fresh.clone()
+    };
+    consent_repo.save(&fresh).await.unwrap();
+    consent_repo.save(&expired_exact).await.unwrap();
+    consent_repo.save(&expired_old).await.unwrap();
+    std::fs::write(data_dir.join("consents").join("corrupt.json"), "{bad").unwrap();
+
+    let pruned = consent_repo
+        .prune_expired(now, CONSENT_TTL_DAYS)
+        .await
+        .unwrap();
+    assert_eq!(pruned, 2);
+    assert!(consent_repo.find_by_user(&alice).await.unwrap().is_some());
+    assert!(consent_repo.find_by_user(&bob).await.unwrap().is_none());
+    assert!(consent_repo.find_by_user(&carol).await.unwrap().is_none());
+
+    // 2. SessionRepository::list_by_user returns only target user's sessions sorted newest first
+    let session_repo = FileSessionRepository::new(&data_dir).unwrap();
+    session_repo
+        .save(&Session {
+            id: SessionId::new("sess_a_old"),
+            user_id: alice.clone(),
+            created_at: now - chrono::Duration::hours(2),
+            expires_at: now + chrono::Duration::days(14),
+        })
+        .await
+        .unwrap();
+    session_repo
+        .save(&Session {
+            id: SessionId::new("sess_a_new"),
+            user_id: alice.clone(),
+            created_at: now - chrono::Duration::minutes(5),
+            expires_at: now + chrono::Duration::days(14),
+        })
+        .await
+        .unwrap();
+    session_repo
+        .save(&Session {
+            id: SessionId::new("sess_bob"),
+            user_id: bob.clone(),
+            created_at: now,
+            expires_at: now + chrono::Duration::days(14),
+        })
+        .await
+        .unwrap();
+    let alice_sessions = session_repo.list_by_user(&alice).await.unwrap();
+    assert_eq!(alice_sessions.len(), 2);
+    assert_eq!(alice_sessions[0].id.as_str(), "sess_a_new");
+    assert_eq!(alice_sessions[1].id.as_str(), "sess_a_old");
+
+    // 3. PresentRepository::scrub_creator_in_group preserves updated_at & scrubs placeholder recipient_id
+    let present_repo = FilePresentRepository::new(&data_dir).unwrap();
+    let gid = GroupId::new("grp_scrub");
+    let orig_updated = now - chrono::Duration::hours(3);
+    let sg_present = Present {
+        id: PresentId::new("prs_sg_1"),
+        group_id: gid.clone(),
+        recipient_id: alice.clone(),
+        recipient_target: Some(RecipientTarget::Subgroup(SubgroupId::new("sg_1"))),
+        created_by: Some(alice.clone()),
+        name: "Shared Blender".to_owned(),
+        description: "Kitchen blender".to_owned(),
+        url: "https://shop.example.com/blender".to_owned(),
+        image_url: None,
+        price_cents: Some(8_000),
+        claimed_by: None,
+        claimed_at: None,
+        purchased: false,
+        created_at: orig_updated,
+        updated_at: orig_updated,
+    };
+    present_repo.create(&sg_present).await.unwrap();
+
+    let scrubbed = present_repo
+        .scrub_creator_in_group(&gid, &alice)
+        .await
+        .unwrap();
+    assert_eq!(scrubbed, 1);
+    let after = present_repo
+        .find_by_id(&sg_present.id)
+        .await
+        .unwrap()
+        .unwrap();
+    assert_eq!(after.created_by, None);
+    assert_ne!(after.recipient_id, alice);
+    assert_eq!(after.updated_at, orig_updated);
+
+    // 4. PresentRepository::delete_by_group + BudgetRepository::delete_by_group
+    let budget_repo = FileBudgetRepository::new(&data_dir).unwrap();
+    budget_repo
+        .save(&BudgetPlan {
+            group_id: gid.clone(),
+            user_id: alice.clone(),
+            total_budget_cents: Some(15_000),
+            subgroup_budgets: BTreeMap::new(),
+            updated_at: now,
+        })
+        .await
+        .unwrap();
+    assert_eq!(present_repo.delete_by_group(&gid).await.unwrap(), 1);
+    assert_eq!(budget_repo.delete_by_group(&gid).await.unwrap(), 1);
+    assert!(present_repo.list_by_group(&gid).await.unwrap().is_empty());
+    assert!(budget_repo.list_by_user(&alice).await.unwrap().is_empty());
 }

@@ -1,9 +1,19 @@
 /**
  * Application Controller — A Present For All
- * Connects REST API, state store, and XSS-safe DOM components.
+ * Connects REST API, consent-gated state store, 6-locale i18n/RTL engine,
+ * compliance modals, WCAG AAA accessibility controls, and XSS-safe DOM builders.
  */
 
 import * as api from './api.js';
+import {
+  t,
+  setLocale,
+  getLocale,
+  isRtl,
+  detectInitialLocale,
+  onLocaleChange,
+  setAnnouncer,
+} from './i18n/index.js';
 import {
   state,
   resetState,
@@ -13,6 +23,12 @@ import {
   setActiveTab,
   setSelectedMemberId,
   setGroupWorkspaceData,
+  setComplianceInfo,
+  setConsent,
+  hydrateConsentedPreferences,
+  saveLocalePreference,
+  setA11ySettings,
+  resetA11ySettings,
   getActiveCurrency,
   getMembers,
   getManagedPersons,
@@ -33,6 +49,7 @@ import {
   centsToInputValue,
   parsePriceToCents,
   sanitizeHttpUrl,
+  canLoadImageUrl,
   populateAvatar,
   buildMyWishlistCard,
   buildMemberFilterPills,
@@ -55,9 +72,18 @@ import {
 
 const dom = {
   skipLink: document.getElementById('skip-link'),
+  a11yAnnouncer: document.getElementById('a11y-announcer'),
+  a11yAlertAnnouncer: document.getElementById('a11y-alert-announcer'),
+  mainContent: document.getElementById('main-content'),
+  appMainContent: document.getElementById('app-main-content'),
   bootView: document.getElementById('boot-view'),
   authView: document.getElementById('auth-view'),
   appView: document.getElementById('app-view'),
+
+  selectLocaleAuth: document.getElementById('select-locale-auth'),
+  selectLocaleApp: document.getElementById('select-locale-app'),
+  btnA11yAuth: document.getElementById('btn-a11y-auth'),
+  btnA11yApp: document.getElementById('btn-a11y-app'),
 
   heroImg: document.getElementById('hero-gifts-img'),
   heroFallback: document.getElementById('hero-gifts-fallback'),
@@ -81,7 +107,7 @@ const dom = {
   groupInviteCode: document.getElementById('group-invite-code'),
   btnCopyInvite: document.getElementById('btn-copy-invite'),
 
-  tabs: Array.from(document.querySelectorAll('[role="tab"]')),
+  tabs: Array.from(document.querySelectorAll('.workspace-tabs [role="tab"]')),
   badgeMyWishlist: document.getElementById('badge-my-wishlist'),
   badgeOthersAvailable: document.getElementById('badge-others-available'),
   badgeMyBuying: document.getElementById('badge-my-buying'),
@@ -133,6 +159,56 @@ const dom = {
   peopleCount: document.getElementById('people-count'),
   peopleList: document.getElementById('people-list'),
 
+  // Cookie Banner & Preferences Modal
+  cookieBanner: document.getElementById('cookie-banner'),
+  gpcBadge: document.getElementById('gpc-badge'),
+  gpcFooterBadgeAuth: document.getElementById('gpc-footer-badge-auth'),
+  gpcFooterBadge: document.getElementById('gpc-footer-badge'),
+  btnCookieReject: document.getElementById('btn-cookie-reject'),
+  btnCookieAccept: document.getElementById('btn-cookie-accept'),
+  btnCookieCustomize: document.getElementById('btn-cookie-customize'),
+  modalCookiePrefs: document.getElementById('modal-cookie-prefs'),
+  formCookiePrefs: document.getElementById('form-cookie-prefs'),
+  cookiePrefsGpcBadge: document.getElementById('cookie-prefs-gpc-badge'),
+  toggleConsentPreferences: document.getElementById('toggle-consent-preferences'),
+  toggleConsentExternalMedia: document.getElementById('toggle-consent-external-media'),
+  btnCookiePrefsReject: document.getElementById('btn-cookie-prefs-reject'),
+  btnCookiePrefsAccept: document.getElementById('btn-cookie-prefs-accept'),
+  btnSaveCookiePrefs: document.getElementById('btn-save-cookie-prefs'),
+
+  // Legal Disclosures Modal
+  modalLegal: document.getElementById('modal-legal'),
+  legalTabs: Array.from(document.querySelectorAll('#modal-legal [role="tab"]')),
+  legalPanels: {
+    privacy: document.getElementById('legal-panel-privacy'),
+    terms: document.getElementById('legal-panel-terms'),
+    impressum: document.getElementById('legal-panel-impressum'),
+    accessibility: document.getElementById('legal-panel-accessibility'),
+  },
+  legalOperatorUnconfiguredPrivacy: document.getElementById('legal-operator-unconfigured-privacy'),
+  legalOperatorUnconfiguredImpressum: document.getElementById('legal-operator-unconfigured-impressum'),
+  legalCookieTbody: document.getElementById('legal-cookie-tbody'),
+  legalOperatorDl: document.getElementById('legal-operator-dl'),
+
+  // Privacy & My Data Center Modal
+  modalPrivacyCenter: document.getElementById('modal-privacy-center'),
+  privacyStatusPrefs: document.getElementById('privacy-status-prefs'),
+  privacyStatusMedia: document.getElementById('privacy-status-media'),
+  privacyCenterGpcBadge: document.getElementById('privacy-center-gpc-badge'),
+  btnPrivacyOpenCookies: document.getElementById('btn-privacy-open-cookies'),
+  btnExportMyData: document.getElementById('btn-export-my-data'),
+  inputDeleteAccountConfirm: document.getElementById('input-delete-account-confirm'),
+  btnDeleteMyAccount: document.getElementById('btn-delete-my-account'),
+
+  // Accessibility Modal
+  modalA11y: document.getElementById('modal-a11y'),
+  toggleA11yContrast: document.getElementById('toggle-a11y-contrast'),
+  selectA11yFontScale: document.getElementById('select-a11y-font-scale'),
+  toggleA11yMotion: document.getElementById('toggle-a11y-motion'),
+  toggleA11yReading: document.getElementById('toggle-a11y-reading'),
+  btnA11yReset: document.getElementById('btn-a11y-reset'),
+
+  // Core Modals
   modalCreateGroup: document.getElementById('modal-create-group'),
   formCreateGroup: document.getElementById('form-create-group'),
   inputGroupName: document.getElementById('input-group-name'),
@@ -194,7 +270,11 @@ const dom = {
   modalManagedPersonTitle: document.getElementById('modal-managed-person-title'),
   personId: document.getElementById('person-id'),
   inputPersonName: document.getElementById('input-person-name'),
+  inputPersonIsMinor: document.getElementById('input-person-is-minor'),
+  minorGuardianWrap: document.getElementById('minor-guardian-wrap'),
+  inputPersonGuardianConfirmed: document.getElementById('input-person-guardian-confirmed'),
   inputPersonEmail: document.getElementById('input-person-email'),
+  personEmailHint: document.getElementById('person-email-hint'),
   inputPersonNotes: document.getElementById('input-person-notes'),
   selectPersonSubgroup: document.getElementById('select-person-subgroup'),
   btnSavePerson: document.getElementById('btn-save-person'),
@@ -236,13 +316,42 @@ let lastTargetExtractSeq = 0;
 let lastAutoFetchedUrl = '';
 let lastTargetAutoFetchedUrl = '';
 let workspaceLoadSeq = 0;
+let activeLegalTab = 'privacy';
+
+const modalReturnFocus = new WeakMap();
 
 /* ==========================================================================
-   Toast & Status Helpers
+   Screen-Reader Live Announcer, Toasts & Status Helpers
    ========================================================================== */
+
+let announcerTimer = null;
+let alertAnnouncerTimer = null;
+
+function announce(message) {
+  if (!dom.a11yAnnouncer || !message) return;
+  dom.a11yAnnouncer.textContent = '';
+  if (announcerTimer) window.clearTimeout(announcerTimer);
+  announcerTimer = window.setTimeout(() => {
+    dom.a11yAnnouncer.textContent = String(message);
+  }, 40);
+}
+
+function announceAssertive(message) {
+  if (!dom.a11yAlertAnnouncer || !message) return;
+  dom.a11yAlertAnnouncer.textContent = '';
+  if (alertAnnouncerTimer) window.clearTimeout(alertAnnouncerTimer);
+  alertAnnouncerTimer = window.setTimeout(() => {
+    dom.a11yAlertAnnouncer.textContent = String(message);
+  }, 40);
+}
+
+setAnnouncer(announce);
 
 function notify(message, type = 'info') {
   showToast(dom.toastContainer, message, type);
+  if (type === 'error' && message) {
+    announceAssertive(message);
+  }
 }
 
 function setFetchStatus(container, mode, message) {
@@ -261,31 +370,33 @@ function setFetchStatus(container, mode, message) {
   }
 }
 
-const AUTH_ERROR_MESSAGES = Object.freeze({
-  oauth_denied: 'Google sign-in was cancelled. You can try again whenever you are ready.',
-  access_denied: 'Google sign-in was cancelled. You can try again whenever you are ready.',
-  oauth_failed: 'Could not complete Google sign-in. Please try again.',
-  oauth_state_mismatch: 'Your sign-in session expired before completion. Please try signing in again.',
-  invalid_state: 'Your sign-in session expired before completion. Please try signing in again.',
-  session_expired: 'Your session expired. Please sign in again.',
-  missing_code: 'Google sign-in did not return an authorization code. Please try again.',
-  email_unverified: 'Your Google account email must be verified to sign in.',
-  provider_error: 'Google sign-in is temporarily unavailable. Please try again in a moment.',
-  oauth_not_configured: 'Google sign-in is not configured on this server yet.',
+const AUTH_ERROR_KEYS = Object.freeze({
+  oauth_denied: 'auth.error.oauth_denied',
+  access_denied: 'auth.error.oauth_denied',
+  oauth_failed: 'auth.error.oauth_failed',
+  oauth_state_mismatch: 'auth.error.oauth_state_mismatch',
+  invalid_state: 'auth.error.oauth_state_mismatch',
+  session_expired: 'auth.error.session_expired',
+  missing_code: 'auth.error.missing_code',
+  email_unverified: 'auth.error.email_unverified',
+  provider_error: 'auth.error.provider_error',
+  oauth_not_configured: 'auth.error.oauth_not_configured',
 });
 
 function mapAuthError(rawCode) {
   if (typeof rawCode !== 'string') {
-    return 'Sign-in could not be completed. Please try again.';
+    return t('auth.error.generic');
   }
   const normalized = rawCode.trim().toLowerCase();
-  return Object.hasOwn(AUTH_ERROR_MESSAGES, normalized)
-    ? AUTH_ERROR_MESSAGES[normalized]
-    : 'Sign-in could not be completed. Please try again.';
+  const key = Object.hasOwn(AUTH_ERROR_KEYS, normalized)
+    ? AUTH_ERROR_KEYS[normalized]
+    : 'auth.error.generic';
+  return t(key);
 }
 
 function updateComposerImagePreview(rawUrl) {
   const box = dom.previewPresentImageBox;
+  if (!box) return;
   box.replaceChildren();
   box.className = 'composer-preview__box';
 
@@ -294,7 +405,21 @@ function updateComposerImagePreview(rawUrl) {
     if (dom.composerPreview) {
       dom.composerPreview.classList.add('composer-preview--empty');
     }
-    box.appendChild(el('span', { text: 'Image preview appears here' }));
+    box.appendChild(el('span', { text: t('composer.preview_placeholder') }));
+    return;
+  }
+
+  if (!canLoadImageUrl(safeUrl)) {
+    if (dom.composerPreview) {
+      dom.composerPreview.classList.remove('composer-preview--empty');
+    }
+    box.appendChild(
+      el('span', {
+        className: 'present-card__monogram-privacy',
+        title: t('media.preview_hidden_hint'),
+        text: t('media.preview_hidden'),
+      })
+    );
     return;
   }
 
@@ -305,14 +430,14 @@ function updateComposerImagePreview(rawUrl) {
   const img = el('img', {
     className: 'composer-preview__img',
     src: safeUrl,
-    alt: 'Selected gift preview',
+    alt: t('composer.preview_alt'),
     referrerpolicy: 'no-referrer',
   });
   img.addEventListener('error', () => {
     if (dom.composerPreview) {
       dom.composerPreview.classList.add('composer-preview--empty');
     }
-    box.replaceChildren(el('span', { text: 'Could not load image preview' }));
+    box.replaceChildren(el('span', { text: t('composer.preview_error') }));
     box.className = 'composer-preview__box';
   });
   box.appendChild(img);
@@ -350,11 +475,35 @@ function setupHeroIllustrationFallback() {
 }
 
 /* ==========================================================================
-   Modal Helpers
+   Accessible Modal Focus Trap & Restoration
    ========================================================================== */
 
-function openModal(dialog) {
+const FOCUSABLE_SELECTOR = [
+  'a[href]',
+  'button:not(:disabled)',
+  'input:not(:disabled):not([type="hidden"])',
+  'select:not(:disabled)',
+  'textarea:not(:disabled)',
+  '[tabindex]:not([tabindex="-1"])',
+].join(', ');
+
+function getVisibleFocusableElements(container) {
+  if (!container) return [];
+  return Array.from(container.querySelectorAll(FOCUSABLE_SELECTOR)).filter(
+    (node) => !node.hidden && !node.closest('[hidden]') && node.offsetParent !== null
+  );
+}
+
+function openModal(dialog, { returnFocusTo = null } = {}) {
   if (!dialog) return;
+  if (returnFocusTo instanceof HTMLElement && !dialog.contains(returnFocusTo)) {
+    modalReturnFocus.set(dialog, returnFocusTo);
+  } else {
+    const activeEl = document.activeElement;
+    if (activeEl instanceof HTMLElement && !dialog.contains(activeEl)) {
+      modalReturnFocus.set(dialog, activeEl);
+    }
+  }
   if (typeof dialog.showModal === 'function') {
     if (!dialog.open) {
       dialog.showModal();
@@ -372,11 +521,45 @@ function closeModal(dialog) {
     }
   } else {
     dialog.removeAttribute('open');
+    restoreModalFocus(dialog);
   }
+}
+
+function restoreModalFocus(dialog) {
+  const prev = modalReturnFocus.get(dialog);
+  modalReturnFocus.delete(dialog);
+  window.setTimeout(() => {
+    if (document.querySelector('dialog[open]')) return;
+    if (
+      prev instanceof HTMLElement &&
+      prev.isConnected &&
+      !prev.disabled &&
+      prev.offsetParent !== null
+    ) {
+      try {
+        prev.focus();
+        return;
+      } catch {
+        // Fall through to main landmark
+      }
+    }
+    const fallbackMain = !dom.appView?.hidden ? dom.appMainContent : dom.mainContent;
+    if (fallbackMain instanceof HTMLElement && fallbackMain.isConnected) {
+      try {
+        fallbackMain.focus();
+      } catch {
+        // Ignore non-focusable element errors
+      }
+    }
+  }, 0);
 }
 
 function setupModals() {
   const dialogs = [
+    dom.modalCookiePrefs,
+    dom.modalLegal,
+    dom.modalPrivacyCenter,
+    dom.modalA11y,
     dom.modalCreateGroup,
     dom.modalJoinGroup,
     dom.modalEditPresent,
@@ -391,10 +574,36 @@ function setupModals() {
 
   for (const dialog of dialogs) {
     if (!dialog) continue;
+
+    // Backdrop click dismissal
     dialog.addEventListener('click', (event) => {
       if (event.target === dialog) {
         closeModal(dialog);
       }
+    });
+
+    // Strict Tab / Shift+Tab focus trap inside open dialog
+    dialog.addEventListener('keydown', (event) => {
+      if (event.key !== 'Tab') return;
+      const focusables = getVisibleFocusableElements(dialog);
+      if (focusables.length === 0) return;
+
+      const first = focusables[0];
+      const last = focusables[focusables.length - 1];
+      if (event.shiftKey) {
+        if (document.activeElement === first || !dialog.contains(document.activeElement)) {
+          event.preventDefault();
+          last.focus();
+        }
+      } else if (document.activeElement === last || !dialog.contains(document.activeElement)) {
+        event.preventDefault();
+        first.focus();
+      }
+    });
+
+    // Restore focus whenever dialog closes (Escape, Cancel, Submit, Backdrop)
+    dialog.addEventListener('close', () => {
+      restoreModalFocus(dialog);
     });
   }
 
@@ -405,6 +614,602 @@ function setupModals() {
     const target = modalId ? document.getElementById(modalId) : null;
     closeModal(target);
   });
+}
+
+/* ==========================================================================
+   Accessibility Settings Controller (WCAG 2.1 AA/AAA + EAA)
+   ========================================================================== */
+
+function osPrefersMoreContrast() {
+  return Boolean(
+    typeof window !== 'undefined' &&
+      typeof window.matchMedia === 'function' &&
+      window.matchMedia('(prefers-contrast: more)').matches
+  );
+}
+
+function applyA11yToDom() {
+  const root = document.documentElement;
+  const { contrast, fontScale, motion, reading } = state.a11y;
+
+  if (contrast === 'high') {
+    root.dataset.contrast = 'high';
+  } else if (contrast === 'standard') {
+    root.dataset.contrast = 'standard';
+  } else {
+    delete root.dataset.contrast;
+  }
+
+  if (fontScale === '115' || fontScale === '130') {
+    root.dataset.fontScale = fontScale;
+  } else {
+    delete root.dataset.fontScale;
+  }
+
+  if (motion === 'reduced') {
+    root.dataset.motion = 'reduced';
+  } else {
+    delete root.dataset.motion;
+  }
+
+  if (reading === 'enhanced') {
+    root.dataset.reading = 'enhanced';
+  } else {
+    delete root.dataset.reading;
+  }
+
+  const effectiveHighContrast =
+    contrast === 'high' || (contrast === 'default' && osPrefersMoreContrast());
+  if (dom.toggleA11yContrast) dom.toggleA11yContrast.checked = effectiveHighContrast;
+  if (dom.selectA11yFontScale) dom.selectA11yFontScale.value = fontScale;
+  if (dom.toggleA11yMotion) dom.toggleA11yMotion.checked = motion === 'reduced';
+  if (dom.toggleA11yReading) dom.toggleA11yReading.checked = reading === 'enhanced';
+}
+
+function openA11yModal() {
+  if (!dom.modalA11y) return;
+  applyA11yToDom();
+  openModal(dom.modalA11y);
+  if (dom.toggleA11yContrast) {
+    dom.toggleA11yContrast.focus();
+  }
+}
+
+/* ==========================================================================
+   Compliance, Cookie Banner, Legal Disclosures & Privacy Center
+   ========================================================================== */
+
+const COMPLIANCE_DEFAULTS = Object.freeze({
+  policy_version: '2026-12-01',
+  operator_configured: true,
+  hosting_region: null,
+  operator: {
+    name: 'A Present For All (Self-Hosted Instance)',
+    address: 'Configured by instance operator (LEGAL_OPERATOR_ADDRESS)',
+    contact_email: 'privacy@example.invalid',
+    dpo_email: 'dpo@example.invalid',
+    jurisdiction: 'EU / UK / US / CA (Multi-Jurisdiction Privacy Baseline)',
+  },
+  cookies: [
+    {
+      name: 'apfa_session',
+      category: 'essential',
+      purpose: 'Maintains your authenticated login session.',
+      retention: '14 days',
+    },
+    {
+      name: 'apfa_oauth_state',
+      category: 'essential',
+      purpose: 'Protects Google OAuth 2.0 PKCE login against CSRF attacks.',
+      retention: '10 minutes',
+    },
+    {
+      name: 'apfa_consent',
+      category: 'essential',
+      purpose: 'Remembers your privacy, cookie, and locale consent choices.',
+      retention: '180 days',
+    },
+  ],
+});
+
+function encodeBase64UrlNoPad(text) {
+  const bytes = new TextEncoder().encode(text);
+  let binary = '';
+  for (let i = 0; i < bytes.length; i += 1) {
+    binary += String.fromCharCode(bytes[i]);
+  }
+  return btoa(binary).replace(/\+/g, '-').replace(/\//g, '_').replace(/=+$/g, '');
+}
+
+function decodeBase64UrlNoPad(encoded) {
+  const normalized = String(encoded).trim().replace(/-/g, '+').replace(/_/g, '/');
+  const padLen = (4 - (normalized.length % 4)) % 4;
+  const padded = normalized + '='.repeat(padLen);
+  const binary = atob(padded);
+  const bytes = new Uint8Array(binary.length);
+  for (let i = 0; i < binary.length; i += 1) {
+    bytes[i] = binary.charCodeAt(i);
+  }
+  return new TextDecoder().decode(bytes);
+}
+
+function readConsentCookieFallback() {
+  try {
+    const raw = document.cookie || '';
+    const pair = raw
+      .split(';')
+      .map((s) => s.trim())
+      .find((s) => s.startsWith('apfa_consent='));
+    if (!pair) return null;
+    const rawVal = pair.slice('apfa_consent='.length).trim();
+    if (!rawVal) return null;
+
+    let parsed = null;
+    try {
+      parsed = JSON.parse(decodeBase64UrlNoPad(rawVal));
+    } catch {
+      parsed = JSON.parse(decodeURIComponent(rawVal));
+    }
+
+    if (parsed && typeof parsed === 'object') {
+      return {
+        saved: true,
+        preferences: Boolean(parsed.preferences),
+        external_media: Boolean(parsed.external_media),
+        gpc_honored: Boolean(parsed.gpc_honored),
+        policy_version: parsed.policy_version || '2026-12-01',
+        updated_at: parsed.updated_at || parsed.recorded_at || null,
+      };
+    }
+  } catch {
+    // Cookie may be malformed or unavailable
+  }
+  return null;
+}
+
+function writeConsentCookieFallback({
+  preferences,
+  external_media,
+  policy_version,
+  locale,
+  gpc_honored = false,
+}) {
+  try {
+    const payload = JSON.stringify({
+      essential: true,
+      preferences: Boolean(preferences),
+      external_media: Boolean(external_media),
+      locale: locale || getLocale(),
+      gpc_honored: Boolean(gpc_honored),
+      policy_version: policy_version || '2026-12-01',
+      recorded_at: new Date().toISOString(),
+    });
+    const encoded = encodeBase64UrlNoPad(payload);
+    const secure = window.location.protocol === 'https:' ? '; Secure' : '';
+    document.cookie = `apfa_consent=${encoded}; Path=/; Max-Age=15552000; SameSite=Lax${secure}`;
+  } catch {
+    // Ignore restricted cookie environments
+  }
+}
+
+function renderCookieBannerAndBadges() {
+  const { saved, gpc_detected } = state.consent;
+
+  if (dom.gpcBadge) {
+    dom.gpcBadge.hidden = !gpc_detected;
+  }
+  if (dom.gpcFooterBadgeAuth) {
+    dom.gpcFooterBadgeAuth.hidden = !gpc_detected;
+  }
+  if (dom.gpcFooterBadge) {
+    dom.gpcFooterBadge.hidden = !gpc_detected;
+  }
+  if (dom.cookiePrefsGpcBadge) {
+    dom.cookiePrefsGpcBadge.hidden = !gpc_detected;
+  }
+  if (dom.privacyCenterGpcBadge) {
+    dom.privacyCenterGpcBadge.hidden = !gpc_detected;
+  }
+
+  // Per CCPA 11 CCR § 7025: suppress upsell cookie banner when GPC is active (opt-out honored automatically)
+  const hideBanner = Boolean(saved || gpc_detected);
+  if (dom.cookieBanner) {
+    dom.cookieBanner.hidden = hideBanner;
+    document.body.classList.toggle('has-cookie-banner', !hideBanner);
+  }
+}
+
+function syncCookiePrefsModalControls() {
+  if (dom.toggleConsentPreferences) {
+    dom.toggleConsentPreferences.checked = Boolean(state.consent.preferences);
+  }
+  if (dom.toggleConsentExternalMedia) {
+    dom.toggleConsentExternalMedia.checked = Boolean(state.consent.external_media);
+  }
+  renderCookieBannerAndBadges();
+}
+
+function renderPrivacyCenterStatus() {
+  if (dom.privacyStatusPrefs) {
+    const on = Boolean(state.consent.preferences);
+    dom.privacyStatusPrefs.textContent = on
+      ? t('privacy_center.pref_status_on')
+      : t('privacy_center.pref_status_off');
+    dom.privacyStatusPrefs.className = `status-badge ${on ? 'status-badge--available' : 'status-badge--neutral'}`;
+  }
+  if (dom.privacyStatusMedia) {
+    const on = Boolean(state.consent.external_media);
+    dom.privacyStatusMedia.textContent = on
+      ? t('privacy_center.media_status_on')
+      : t('privacy_center.media_status_off');
+    dom.privacyStatusMedia.className = `status-badge ${on ? 'status-badge--available' : 'status-badge--neutral'}`;
+  }
+  if (dom.privacyCenterGpcBadge) {
+    dom.privacyCenterGpcBadge.hidden = !state.consent.gpc_detected;
+  }
+}
+
+function localizeCookieRow(item) {
+  const name = String(item?.name || '').trim();
+  switch (name) {
+    case 'apfa_session':
+      return {
+        name,
+        category: t('legal.cookie.cat_essential'),
+        purpose: t('legal.cookie.session_purpose'),
+        retention: t('legal.cookie.session_retention'),
+      };
+    case 'apfa_oauth_state':
+      return {
+        name,
+        category: t('legal.cookie.cat_essential'),
+        purpose: t('legal.cookie.oauth_purpose'),
+        retention: t('legal.cookie.oauth_retention'),
+      };
+    case 'apfa_consent':
+      return {
+        name,
+        category: t('legal.cookie.cat_essential'),
+        purpose: t('legal.cookie.consent_purpose'),
+        retention: t('legal.cookie.consent_retention'),
+      };
+    case 'localStorage (apfa_*)':
+      return {
+        name,
+        category: t('legal.cookie.cat_preferences'),
+        purpose: t('legal.cookie.localstorage_purpose'),
+        retention: t('legal.cookie.localstorage_retention'),
+      };
+    default: {
+      const rawCat = String(item?.category || '').toLowerCase();
+      const category =
+        rawCat === 'essential'
+          ? t('legal.cookie.cat_essential')
+          : rawCat === 'preferences'
+            ? t('legal.cookie.cat_preferences')
+            : item?.category || '';
+      return {
+        name,
+        category,
+        purpose: item?.purpose || '',
+        retention: item?.retention || item?.duration || item?.max_age || '',
+      };
+    }
+  }
+}
+
+function renderLegalModalDynamicContent() {
+  const info = state.complianceInfo || COMPLIANCE_DEFAULTS;
+  const operator = info.operator || COMPLIANCE_DEFAULTS.operator;
+  const policyVersion =
+    info.policy_version || state.consent.policy_version || COMPLIANCE_DEFAULTS.policy_version;
+  const hostingRegion = info.hosting_region || operator.hosting_region || null;
+  const showUnconfiguredNotice = info.operator_configured === false;
+
+  if (dom.legalOperatorUnconfiguredPrivacy) {
+    dom.legalOperatorUnconfiguredPrivacy.hidden = !showUnconfiguredNotice;
+  }
+  if (dom.legalOperatorUnconfiguredImpressum) {
+    dom.legalOperatorUnconfiguredImpressum.hidden = !showUnconfiguredNotice;
+  }
+
+  const rawCookies =
+    Array.isArray(info.cookies) && info.cookies.length > 0
+      ? [...info.cookies]
+      : [...COMPLIANCE_DEFAULTS.cookies];
+  const hasLocalStorageRow = rawCookies.some(
+    (c) => typeof c?.name === 'string' && c.name.toLowerCase().includes('localstorage')
+  );
+  if (!hasLocalStorageRow) {
+    rawCookies.push({ name: 'localStorage (apfa_*)' });
+  }
+
+  if (dom.legalOperatorDl) {
+    dom.legalOperatorDl.replaceChildren();
+    const rows = [
+      [t('legal.operator_label'), operator.name || COMPLIANCE_DEFAULTS.operator.name],
+      [t('legal.address_label'), operator.address || COMPLIANCE_DEFAULTS.operator.address],
+      [t('legal.contact_label'), operator.contact_email || COMPLIANCE_DEFAULTS.operator.contact_email],
+      [t('legal.dpo_label'), operator.dpo_email || operator.contact_email || COMPLIANCE_DEFAULTS.operator.dpo_email],
+      [t('legal.jurisdiction_label'), operator.jurisdiction || COMPLIANCE_DEFAULTS.operator.jurisdiction],
+    ];
+    if (hostingRegion) {
+      rows.push([t('legal.hosting_region_label'), String(hostingRegion)]);
+    }
+    rows.push([t('legal.version_label'), policyVersion]);
+
+    for (const [label, value] of rows) {
+      dom.legalOperatorDl.appendChild(el('dt', { text: label }));
+      dom.legalOperatorDl.appendChild(el('dd', { text: String(value) }));
+    }
+  }
+
+  if (dom.legalCookieTbody) {
+    dom.legalCookieTbody.replaceChildren();
+    for (const rawItem of rawCookies) {
+      if (!rawItem || typeof rawItem !== 'object') continue;
+      const item = localizeCookieRow(rawItem);
+      const tr = el(
+        'tr',
+        {},
+        el('td', {}, el('code', { text: item.name })),
+        el('td', { text: item.category }),
+        el('td', { text: item.purpose }),
+        el('td', { text: item.retention })
+      );
+      dom.legalCookieTbody.appendChild(tr);
+    }
+  }
+}
+
+function selectLegalTab(tabName) {
+  const valid = ['privacy', 'terms', 'impressum', 'accessibility'].includes(tabName)
+    ? tabName
+    : 'privacy';
+  activeLegalTab = valid;
+
+  for (const btn of dom.legalTabs) {
+    const isSelected = btn.dataset.legalPanel === valid;
+    btn.setAttribute('aria-selected', isSelected ? 'true' : 'false');
+    btn.tabIndex = isSelected ? 0 : -1;
+  }
+
+  for (const [key, panel] of Object.entries(dom.legalPanels)) {
+    if (panel) {
+      panel.hidden = key !== valid;
+    }
+  }
+}
+
+function openLegalModal(tabName = 'privacy') {
+  if (!dom.modalLegal) return;
+  renderLegalModalDynamicContent();
+  selectLegalTab(tabName);
+  openModal(dom.modalLegal);
+  const activeTabBtn = dom.legalTabs.find((b) => b.dataset.legalPanel === activeLegalTab);
+  if (activeTabBtn) activeTabBtn.focus();
+}
+
+function openCookiePrefsModal({ returnFocusTo = null } = {}) {
+  if (!dom.modalCookiePrefs) return;
+  syncCookiePrefsModalControls();
+  openModal(dom.modalCookiePrefs, { returnFocusTo });
+  if (dom.toggleConsentPreferences) {
+    dom.toggleConsentPreferences.focus();
+  }
+}
+
+function openPrivacyCenterModal() {
+  if (!dom.modalPrivacyCenter) return;
+  renderPrivacyCenterStatus();
+  if (dom.inputDeleteAccountConfirm) {
+    dom.inputDeleteAccountConfirm.value = '';
+  }
+  if (dom.btnDeleteMyAccount) {
+    dom.btnDeleteMyAccount.disabled = true;
+  }
+  openModal(dom.modalPrivacyCenter);
+  if (dom.btnExportMyData) {
+    dom.btnExportMyData.focus();
+  }
+}
+
+async function applyConsentUpdate({ preferences, external_media, explicit_user_choice = true }) {
+  const policyVersion =
+    state.complianceInfo?.policy_version || state.consent.policy_version || '2026-12-01';
+
+  let serverConsent = null;
+  try {
+    const res = await api.saveComplianceConsent({
+      preferences: Boolean(preferences),
+      external_media: Boolean(external_media),
+      policy_version: policyVersion,
+      locale: getLocale(),
+      explicit_user_choice: Boolean(explicit_user_choice),
+    });
+    serverConsent = res?.consent || res || null;
+  } catch (err) {
+    if (err.status && err.status >= 400 && err.status !== 404) {
+      notify(err.message || t('auth.connect_error'), 'error');
+      return;
+    }
+    // Endpoint unavailable (e.g. offline preview) — store Base64URL consent cookie fallback
+    writeConsentCookieFallback({
+      preferences,
+      external_media,
+      policy_version: policyVersion,
+      locale: getLocale(),
+      gpc_honored: state.consent.gpc_detected,
+    });
+  }
+
+  const effectivePrefs =
+    serverConsent?.preferences !== undefined
+      ? Boolean(serverConsent.preferences)
+      : Boolean(preferences);
+  const effectiveMedia =
+    serverConsent?.external_media !== undefined
+      ? Boolean(serverConsent.external_media)
+      : Boolean(external_media);
+
+  setConsent(
+    {
+      loaded: true,
+      saved: true,
+      preferences: effectivePrefs,
+      external_media: effectiveMedia,
+      gpc_detected: Boolean(
+        serverConsent?.gpc_honored || serverConsent?.gpc_detected || state.consent.gpc_detected
+      ),
+      policy_version: serverConsent?.policy_version || policyVersion,
+      updated_at: serverConsent?.updated_at || serverConsent?.recorded_at || new Date().toISOString(),
+    },
+    { currentLocale: getLocale() }
+  );
+
+  renderCookieBannerAndBadges();
+  renderPrivacyCenterStatus();
+
+  // Immediately re-render media/images across the workspace and composer!
+  if (state.user) {
+    renderUserProfile();
+    renderWorkspace();
+    if (dom.inputPresentImageUrl) {
+      updateComposerImagePreview(dom.inputPresentImageUrl.value);
+    }
+  }
+
+  closeModal(dom.modalCookiePrefs);
+  announce(t('sr.consent_updated'));
+
+  // Always derive confirmation toast from actual effective/server-returned consent state
+  const resolvedToastKey =
+    effectivePrefs && effectiveMedia
+      ? 'cookie.accepted_toast'
+      : !effectivePrefs && !effectiveMedia
+        ? 'cookie.rejected_toast'
+        : 'cookie.saved_toast';
+  notify(t(resolvedToastKey), 'success');
+}
+
+async function loadComplianceAndConsent() {
+  const browserGpc = Boolean(typeof navigator !== 'undefined' && navigator.globalPrivacyControl === true);
+
+  const [info, consentRes] = await Promise.all([
+    api.getComplianceInfo().catch(() => null),
+    api.getComplianceConsent().catch(() => null),
+  ]);
+
+  if (info && typeof info === 'object') {
+    setComplianceInfo(info);
+  }
+
+  const serverConsent =
+    consentRes?.consent && typeof consentRes.consent === 'object'
+      ? consentRes.consent
+      : info?.consent && typeof info.consent === 'object'
+        ? info.consent
+        : null;
+  const fallbackCookie = !serverConsent ? readConsentCookieFallback() : null;
+  const gpcDetected = Boolean(
+    info?.gpc_detected ||
+      consentRes?.gpc_detected ||
+      serverConsent?.gpc_honored ||
+      fallbackCookie?.gpc_honored ||
+      browserGpc
+  );
+
+  let saved = false;
+  let preferences = false;
+  let external_media = false;
+  let updated_at = null;
+
+  if (serverConsent) {
+    saved =
+      serverConsent.saved !== undefined
+        ? Boolean(serverConsent.saved)
+        : Boolean(serverConsent.updated_at || serverConsent.recorded_at || serverConsent.decided);
+    preferences = saved ? Boolean(serverConsent.preferences) : false;
+    external_media = saved ? Boolean(serverConsent.external_media) : false;
+    updated_at = serverConsent.updated_at || serverConsent.recorded_at || null;
+  } else if (fallbackCookie) {
+    saved = Boolean(fallbackCookie.saved);
+    preferences = Boolean(fallbackCookie.preferences);
+    external_media = Boolean(fallbackCookie.external_media);
+    updated_at = fallbackCookie.updated_at || null;
+  } else if (gpcDetected) {
+    // Automatically honor GPC opt-out with zero upsell banner
+    saved = false;
+    preferences = false;
+    external_media = false;
+  }
+
+  setConsent({
+    loaded: true,
+    saved,
+    preferences,
+    external_media,
+    gpc_detected: gpcDetected,
+    policy_version: info?.policy_version || serverConsent?.policy_version || '2026-12-01',
+    updated_at,
+  });
+
+  // Hydrate optional preferences ONLY if user granted preferences consent
+  const hydrated = hydrateConsentedPreferences();
+  const initialLocale = detectInitialLocale(hydrated.locale);
+  setLocale(initialLocale, { announce: false, notifyListeners: false });
+  applyA11yToDom();
+  renderCookieBannerAndBadges();
+  renderLegalModalDynamicContent();
+  renderPrivacyCenterStatus();
+}
+
+async function handleExportMyData() {
+  if (!dom.btnExportMyData) return;
+  dom.btnExportMyData.disabled = true;
+  dom.btnExportMyData.textContent = t('privacy_center.exporting');
+
+  try {
+    const data = await api.exportMyData();
+    const blob = new Blob([JSON.stringify(data, null, 2)], { type: 'application/json' });
+    const url = URL.createObjectURL(blob);
+    const link = document.createElement('a');
+    link.href = url;
+    link.download = 'apresentforall-my-data.json';
+    document.body.appendChild(link);
+    link.click();
+    link.remove();
+    window.setTimeout(() => URL.revokeObjectURL(url), 1000);
+    notify(t('privacy_center.export_success'), 'success');
+  } catch (err) {
+    notify(err.message || t('privacy_center.export_error'), 'error');
+  } finally {
+    dom.btnExportMyData.disabled = false;
+    dom.btnExportMyData.textContent = t('privacy_center.export_btn');
+  }
+}
+
+async function handleDeleteMyAccount() {
+  if (!dom.inputDeleteAccountConfirm || !dom.btnDeleteMyAccount) return;
+  if (dom.inputDeleteAccountConfirm.value.trim() !== 'DELETE') return;
+
+  dom.btnDeleteMyAccount.disabled = true;
+  dom.btnDeleteMyAccount.textContent = t('privacy_center.deleting');
+
+  try {
+    await api.deleteMyAccount('DELETE');
+    closeModal(dom.modalPrivacyCenter);
+    resetState({ clearAllStorage: true });
+    applyA11yToDom();
+    showAuthView();
+    renderCookieBannerAndBadges();
+    notify(t('privacy_center.delete_success'), 'info');
+  } catch (err) {
+    notify(err.message || t('privacy_center.delete_error'), 'error');
+    dom.btnDeleteMyAccount.disabled = dom.inputDeleteAccountConfirm.value.trim() !== 'DELETE';
+  } finally {
+    dom.btnDeleteMyAccount.textContent = t('privacy_center.delete_btn');
+  }
 }
 
 /* ==========================================================================
@@ -435,7 +1240,7 @@ function showAppView() {
 
 function renderUserProfile() {
   if (!state.user) return;
-  const displayName = state.user.name || state.user.email || 'Member';
+  const displayName = state.user.name || state.user.email || t('app.member_fallback');
   dom.userName.textContent = displayName;
   populateAvatar(dom.userAvatar, displayName, state.user.avatar_url);
 }
@@ -458,7 +1263,7 @@ function renderGroupSwitcher() {
 
   if (state.groups.length === 0) {
     dom.groupSelect.disabled = true;
-    dom.groupSelect.appendChild(el('option', { value: '', text: 'No circles yet' }));
+    dom.groupSelect.appendChild(el('option', { value: '', text: t('app.no_circles_option') }));
     return;
   }
 
@@ -478,7 +1283,7 @@ function renderActiveGroupBar() {
   const group = detail || summary;
   if (!group) return;
 
-  dom.activeGroupName.textContent = group.name || 'Gift Circle';
+  dom.activeGroupName.textContent = group.name || t('group_bar.default_name');
   syncCurrencyUI();
 
   const description = (detail?.description ?? summary?.description ?? '').trim();
@@ -501,9 +1306,26 @@ function renderActiveGroupBar() {
     dom.groupMembersList.appendChild(
       el('span', {
         className: 'member-chip',
-        text: `${group.member_count} ${group.member_count === 1 ? 'member' : 'members'}`,
+        text: t(group.member_count === 1 ? 'group_bar.member_one' : 'group_bar.member_other', {
+          count: group.member_count,
+        }),
       })
     );
+  }
+}
+
+function getTabDisplayLabel(tabKey) {
+  switch (tabKey) {
+    case 'my-wishlist':
+      return t('tabs.my_wishlist.label');
+    case 'others-wishlists':
+      return t('tabs.others.label');
+    case 'my-buying':
+      return t('tabs.buying.label');
+    case 'people-families':
+      return t('tabs.people.label');
+    default:
+      return tabKey;
   }
 }
 
@@ -514,7 +1336,7 @@ function renderTabNavigation() {
   const totalPeople = getTotalPeopleCount();
 
   dom.badgeMyWishlist.textContent = String(myTotalWishes);
-  dom.badgeOthersAvailable.textContent = `${availableOthers} open`;
+  dom.badgeOthersAvailable.textContent = t('tabs.others.open_badge', { count: availableOthers });
   dom.badgeMyBuying.textContent = String(myBuyingTotal);
   if (dom.badgePeopleFamilies) {
     dom.badgePeopleFamilies.textContent = String(totalPeople);
@@ -540,12 +1362,12 @@ function renderComposerTargetSelector() {
   const mySg = getMySubgroup();
 
   dom.selectPresentTarget.replaceChildren();
-  dom.selectPresentTarget.appendChild(el('option', { value: 'self', text: 'Myself' }));
+  dom.selectPresentTarget.appendChild(el('option', { value: 'self', text: t('composer.target_self') }));
 
   if (mySg && mySg.id) {
     const sgVal = `subgroup:${mySg.id}`;
     dom.selectPresentTarget.appendChild(
-      el('option', { value: sgVal, text: `My family: ${mySg.name}` })
+      el('option', { value: sgVal, text: t('composer.target_family', { name: mySg.name }) })
     );
     if (prevVal === sgVal) {
       dom.selectPresentTarget.value = sgVal;
@@ -564,7 +1386,9 @@ function renderMyWishlist() {
   renderComposerTargetSelector();
 
   const count = state.myWishlist.length;
-  dom.myWishlistCount.textContent = `${count} ${count === 1 ? 'item' : 'items'}`;
+  dom.myWishlistCount.textContent = t(count === 1 ? 'my_wishlist.count_one' : 'my_wishlist.count_other', {
+    count,
+  });
   dom.myWishlistGrid.replaceChildren();
 
   if (count === 0) {
@@ -572,8 +1396,8 @@ function renderMyWishlist() {
     dom.myWishlistGrid.appendChild(
       buildEmptyState({
         icon: 'gift',
-        title: 'Your wishlist is waiting for its first wish',
-        text: 'Paste a product link above or type something you would love to receive. Your circle will coordinate privately behind the Surprise Shield.',
+        title: t('my_wishlist.empty_title'),
+        text: t('my_wishlist.empty_text'),
       })
     );
   } else {
@@ -589,10 +1413,13 @@ function renderMyWishlist() {
   if (dom.mySubgroupWishlistSection && mySg && sgPresents.length > 0) {
     dom.mySubgroupWishlistSection.hidden = false;
     if (dom.mySubgroupWishlistTitle) {
-      dom.mySubgroupWishlistTitle.textContent = `Shared wishes for ${mySg.name}`;
+      dom.mySubgroupWishlistTitle.textContent = t('my_wishlist.shared_heading', { name: mySg.name });
     }
     if (dom.mySubgroupWishlistCount) {
-      dom.mySubgroupWishlistCount.textContent = `${sgPresents.length} ${sgPresents.length === 1 ? 'item' : 'items'}`;
+      dom.mySubgroupWishlistCount.textContent = t(
+        sgPresents.length === 1 ? 'my_wishlist.count_one' : 'my_wishlist.count_other',
+        { count: sgPresents.length }
+      );
     }
     dom.mySubgroupWishlistGrid.replaceChildren();
     for (const present of sgPresents) {
@@ -617,7 +1444,7 @@ function renderOthersWishlists() {
   dom.othersSummary.textContent =
     total === 0
       ? ''
-      : `${available} available · ${total} total ${total === 1 ? 'wish' : 'wishes'}`;
+      : t(total === 1 ? 'others.summary_one' : 'others.summary_other', { available, total });
 
   dom.memberFilterBar.replaceChildren();
   dom.othersContainer.replaceChildren();
@@ -626,9 +1453,9 @@ function renderOthersWishlists() {
     dom.othersContainer.appendChild(
       buildEmptyState({
         icon: 'users',
-        title: 'Invite your circle or add family members',
-        text: 'Once family or friends join with your invite code — or once you add children or families in People & Families — their wishlists will appear right here.',
-        actionLabel: 'Copy invite code',
+        title: t('others.empty_title'),
+        text: t('others.empty_text'),
+        actionLabel: t('group_bar.copy_code'),
         actionName: 'copy-invite',
       })
     );
@@ -662,21 +1489,18 @@ function renderOthersWishlists() {
     visibleMembers = members.filter((e) => String(e.user?.id) === String(filter));
   }
 
-  // 1. Shared Family / Subgroup Gifts (for other subgroups — never show private budgets here)
   for (const entry of visibleSubgroups) {
     dom.othersContainer.appendChild(
       buildSubgroupWishlistSection(entry, state.busyPresentIds, currency)
     );
   }
 
-  // 2. People Without Login (Children & Relatives)
   for (const entry of visibleManaged) {
     dom.othersContainer.appendChild(
       buildManagedPersonWishlistSection(entry, state.busyPresentIds, currency)
     );
   }
 
-  // 3. Signed-In Members
   const subgroupMap = new Map(getSubgroups().map((s) => [String(s.id), s.name]));
   for (const entry of visibleMembers) {
     const sgId = entry.user?.subgroup_id ? String(entry.user.subgroup_id) : null;
@@ -699,10 +1523,9 @@ function renderMyBuying() {
 
   if (dom.btnEditBudgets) {
     dom.btnEditBudgets.hidden = !hasAnyBudgetCap;
-    dom.btnEditBudgets.textContent = 'Edit Budgets';
+    dom.btnEditBudgets.textContent = t('budget.edit_btn');
   }
 
-  // Private Budget Overview Card
   if (dom.budgetTotalSummary) {
     dom.budgetTotalSummary.replaceChildren(buildBudgetTotalSummary(budget, currency));
   }
@@ -712,11 +1535,15 @@ function renderMyBuying() {
     dom.budgetSubgroupsGrid.hidden = dom.budgetSubgroupsGrid.childNodes.length === 0;
   }
 
-  // Shopping Checklist Summary
   const { total, purchased, committedCents, pricedCount } = getBuyingCounts();
-  const baseStats = `${total} ${total === 1 ? 'gift' : 'gifts'} committed · ${purchased} purchased`;
+  const baseStats = t(total === 1 ? 'buying.stats_one' : 'buying.stats_other', {
+    total,
+    purchased,
+  });
   dom.myBuyingStats.textContent =
-    pricedCount > 0 ? `${baseStats} · ${formatCents(committedCents, currency)} priced` : baseStats;
+    pricedCount > 0
+      ? t('buying.stats_priced', { base: baseStats, amount: formatCents(committedCents, currency) })
+      : baseStats;
 
   dom.myBuyingList.replaceChildren();
 
@@ -724,9 +1551,9 @@ function renderMyBuying() {
     dom.myBuyingList.appendChild(
       buildEmptyState({
         icon: 'bag',
-        title: 'Your shopping list is empty',
-        text: 'Browse Group Wishlists and click "I\'ll buy this" on any available present to reserve it and track your spending here.',
-        actionLabel: 'Browse Group Wishlists',
+        title: t('buying.empty_title'),
+        text: t('buying.empty_text'),
+        actionLabel: t('buying.empty_cta'),
         actionName: 'go-others-tab',
       })
     );
@@ -751,11 +1578,17 @@ function renderPeopleAndFamilies() {
   const managedPersons = getManagedPersons();
 
   if (dom.subgroupsCount) {
-    dom.subgroupsCount.textContent = `${subgroups.length} ${subgroups.length === 1 ? 'family' : 'families'}`;
+    dom.subgroupsCount.textContent = t(
+      subgroups.length === 1 ? 'people.families_count_one' : 'people.families_count_other',
+      { count: subgroups.length }
+    );
   }
   if (dom.peopleCount) {
     const totalPeople = members.length + managedPersons.length;
-    dom.peopleCount.textContent = `${totalPeople} ${totalPeople === 1 ? 'person' : 'people'}`;
+    dom.peopleCount.textContent = t(
+      totalPeople === 1 ? 'people.people_count_one' : 'people.people_count_other',
+      { count: totalPeople }
+    );
   }
 
   dom.subgroupsGrid.replaceChildren();
@@ -764,9 +1597,9 @@ function renderPeopleAndFamilies() {
     dom.subgroupsGrid.appendChild(
       buildEmptyState({
         icon: 'home',
-        title: 'No families or subgroups yet',
-        text: 'Group people into households (like “The Chen Family”) so you can add shared household wishes and set per-family private budgets.',
-        actionLabel: '+ New Family / Subgroup',
+        title: t('people.families_empty_title'),
+        text: t('people.families_empty_text'),
+        actionLabel: t('people.new_family_btn'),
         actionName: 'open-new-subgroup',
       })
     );
@@ -847,7 +1680,7 @@ async function loadActiveGroupWorkspace() {
     renderWorkspace();
   } catch (err) {
     if (seq !== workspaceLoadSeq) return;
-    notify(err.message || 'Could not load group wishlists.', 'error');
+    notify(err.message || t('toast.group_load_error'), 'error');
   }
 }
 
@@ -926,7 +1759,7 @@ async function copyWithButtonFeedback(button, defaultLabel, text, successMessage
     if (button) {
       const existingTimer = copyFeedbackTimers.get(button);
       if (existingTimer) window.clearTimeout(existingTimer);
-      button.textContent = 'Copied ✓';
+      button.textContent = t('group_bar.copied');
       const timer = window.setTimeout(() => {
         button.textContent = defaultLabel;
         copyFeedbackTimers.delete(button);
@@ -1088,9 +1921,7 @@ function updateFlyDeployPreviews() {
     dom.inputFlyAppName.setAttribute('aria-invalid', 'true');
     if (dom.flyAppNameError) {
       dom.flyAppNameError.textContent =
-        rawApp.length < 3
-          ? 'Use 3–63 lowercase letters, numbers, or hyphens.'
-          : 'Use lowercase letters, numbers, and hyphens only; start and end with a letter or number.';
+        rawApp.length < 3 ? t('modal.fly.err_short') : t('modal.fly.err_chars');
       dom.flyAppNameError.hidden = false;
     }
     const previewApp = flyDeployState.lastValidAppName || FLY_DEPLOY_DEFAULTS.default_app_name;
@@ -1193,10 +2024,10 @@ async function handleCopyInviteCode() {
 
   await copyWithButtonFeedback(
     dom.btnCopyInvite,
-    'Copy code',
+    t('group_bar.copy_code'),
     code,
-    `Invite code "${code}" copied to clipboard.`,
-    `Invite code: ${code}`
+    t('group_bar.copy_success', { code }),
+    t('group_bar.copy_fallback', { code })
   );
 }
 
@@ -1208,24 +2039,24 @@ async function handleCreateGroupSubmit(event) {
 
   if (!name) {
     dom.inputGroupName.focus();
-    notify('Please give your gift circle a name.', 'error');
+    notify(t('toast.group_name_required'), 'error');
     return;
   }
 
   if (name.length > 100) {
     dom.inputGroupName.focus();
-    notify('Circle name must be 100 characters or fewer.', 'error');
+    notify(t('toast.group_name_max'), 'error');
     return;
   }
 
   if (description.length > 500) {
     dom.inputGroupDesc.focus();
-    notify('Circle description must be 500 characters or fewer.', 'error');
+    notify(t('toast.group_desc_max'), 'error');
     return;
   }
 
   dom.btnSubmitGroup.disabled = true;
-  dom.btnSubmitGroup.textContent = 'Creating…';
+  dom.btnSubmitGroup.textContent = t('modal.create_group.submitting');
 
   try {
     const res = await api.createGroup({ name, description, currency });
@@ -1239,12 +2070,12 @@ async function handleCreateGroupSubmit(event) {
       setActiveGroupId(created.id);
     }
     await loadActiveGroupWorkspace();
-    notify(`Created "${created?.name || name}". Share the invite code with your circle!`, 'success');
+    notify(t('toast.group_created', { name: created?.name || name }), 'success');
   } catch (err) {
-    notify(err.message || 'Could not create group.', 'error');
+    notify(err.message || t('toast.group_create_error'), 'error');
   } finally {
     dom.btnSubmitGroup.disabled = false;
-    dom.btnSubmitGroup.textContent = 'Create Group';
+    dom.btnSubmitGroup.textContent = t('modal.create_group.submit');
   }
 }
 
@@ -1254,12 +2085,12 @@ async function handleJoinGroupSubmit(event) {
 
   if (!inviteCode) {
     dom.inputInviteCode.focus();
-    notify('Please enter an invite code.', 'error');
+    notify(t('toast.invite_required'), 'error');
     return;
   }
 
   dom.btnSubmitJoin.disabled = true;
-  dom.btnSubmitJoin.textContent = 'Joining…';
+  dom.btnSubmitJoin.textContent = t('modal.join_group.submitting');
 
   try {
     const res = await api.joinGroup(inviteCode);
@@ -1273,12 +2104,12 @@ async function handleJoinGroupSubmit(event) {
       setActiveGroupId(joined.id);
     }
     await loadActiveGroupWorkspace();
-    notify(`Joined "${joined?.name || 'gift circle'}"!`, 'success');
+    notify(t('toast.group_joined', { name: joined?.name || t('group_bar.default_name') }), 'success');
   } catch (err) {
-    notify(err.message || 'Invalid or expired invite code.', 'error');
+    notify(err.message || t('toast.group_join_error'), 'error');
   } finally {
     dom.btnSubmitJoin.disabled = false;
-    dom.btnSubmitJoin.textContent = 'Join Group';
+    dom.btnSubmitJoin.textContent = t('modal.join_group.submit');
   }
 }
 
@@ -1290,7 +2121,7 @@ async function handleExtractUrl(rawUrl, { isAuto = false } = {}) {
   const safeUrl = sanitizeHttpUrl(rawUrl);
   if (!safeUrl) {
     if (!isAuto) {
-      setFetchStatus(dom.fetchStatus, 'error', 'Enter a valid link starting with https:// or http://.');
+      setFetchStatus(dom.fetchStatus, 'error', t('toast.url_invalid'));
       dom.inputPresentUrl.focus();
     }
     return;
@@ -1303,7 +2134,7 @@ async function handleExtractUrl(rawUrl, { isAuto = false } = {}) {
 
   const seq = ++lastExtractSeq;
   dom.btnFetchUrl.disabled = true;
-  setFetchStatus(dom.fetchStatus, 'loading', 'Fetching product details from link…');
+  setFetchStatus(dom.fetchStatus, 'loading', t('toast.url_fetching'));
 
   try {
     const meta = await api.extractUrlMetadata(safeUrl);
@@ -1334,18 +2165,14 @@ async function handleExtractUrl(rawUrl, { isAuto = false } = {}) {
     }
 
     if (filledAny) {
-      const source = meta.site_name ? ` from ${meta.site_name}` : '';
-      setFetchStatus(dom.fetchStatus, 'success', `Details auto-filled${source}. Review or edit before saving.`);
+      const source = meta.site_name ? t('toast.url_filled_from', { site: meta.site_name }) : '';
+      setFetchStatus(dom.fetchStatus, 'success', t('toast.url_filled', { source }));
     } else {
-      setFetchStatus(dom.fetchStatus, 'error', 'Link reached, but no product details were found — you can type them below.');
+      setFetchStatus(dom.fetchStatus, 'error', t('toast.url_no_details'));
     }
   } catch (err) {
     if (seq !== lastExtractSeq) return;
-    setFetchStatus(
-      dom.fetchStatus,
-      'error',
-      err.message || 'Could not fetch details from that link — feel free to fill them in manually.'
-    );
+    setFetchStatus(dom.fetchStatus, 'error', err.message || t('toast.url_fetch_error'));
   } finally {
     if (seq === lastExtractSeq) {
       dom.btnFetchUrl.disabled = false;
@@ -1356,14 +2183,14 @@ async function handleExtractUrl(rawUrl, { isAuto = false } = {}) {
 async function handleEditExtractUrl() {
   const safeUrl = sanitizeHttpUrl(dom.editPresentUrl.value);
   if (!safeUrl) {
-    setFetchStatus(dom.editFetchStatus, 'error', 'Enter a valid http:// or https:// link first.');
+    setFetchStatus(dom.editFetchStatus, 'error', t('toast.url_invalid'));
     dom.editPresentUrl.focus();
     return;
   }
 
   const seq = ++lastEditExtractSeq;
   dom.btnEditFetchUrl.disabled = true;
-  setFetchStatus(dom.editFetchStatus, 'loading', 'Fetching product details…');
+  setFetchStatus(dom.editFetchStatus, 'loading', t('toast.url_fetching_short'));
 
   try {
     const meta = await api.extractUrlMetadata(safeUrl);
@@ -1377,10 +2204,10 @@ async function handleEditExtractUrl() {
     if (meta?.image_url && sanitizeHttpUrl(meta.image_url)) {
       dom.editPresentImageUrl.value = meta.image_url;
     }
-    setFetchStatus(dom.editFetchStatus, 'success', 'Details updated from link.');
+    setFetchStatus(dom.editFetchStatus, 'success', t('toast.url_updated'));
   } catch (err) {
     if (seq !== lastEditExtractSeq) return;
-    setFetchStatus(dom.editFetchStatus, 'error', err.message || 'Could not extract details from link.');
+    setFetchStatus(dom.editFetchStatus, 'error', err.message || t('toast.url_extract_error'));
   } finally {
     if (seq === lastEditExtractSeq) {
       dom.btnEditFetchUrl.disabled = false;
@@ -1392,7 +2219,7 @@ async function handleTargetExtractUrl(rawUrl, { isAuto = false } = {}) {
   const safeUrl = sanitizeHttpUrl(rawUrl);
   if (!safeUrl) {
     if (!isAuto) {
-      setFetchStatus(dom.targetFetchStatus, 'error', 'Enter a valid http:// or https:// link first.');
+      setFetchStatus(dom.targetFetchStatus, 'error', t('toast.url_invalid'));
       dom.inputTargetPresentUrl?.focus();
     }
     return;
@@ -1405,7 +2232,7 @@ async function handleTargetExtractUrl(rawUrl, { isAuto = false } = {}) {
 
   const seq = ++lastTargetExtractSeq;
   if (dom.btnTargetFetchUrl) dom.btnTargetFetchUrl.disabled = true;
-  setFetchStatus(dom.targetFetchStatus, 'loading', 'Fetching product details…');
+  setFetchStatus(dom.targetFetchStatus, 'loading', t('toast.url_fetching_short'));
 
   try {
     const meta = await api.extractUrlMetadata(safeUrl);
@@ -1434,13 +2261,13 @@ async function handleTargetExtractUrl(rawUrl, { isAuto = false } = {}) {
     }
 
     if (filledAny) {
-      setFetchStatus(dom.targetFetchStatus, 'success', 'Details auto-filled from link.');
+      setFetchStatus(dom.targetFetchStatus, 'success', t('toast.url_filled_short'));
     } else {
-      setFetchStatus(dom.targetFetchStatus, 'error', 'Link reached, but no details found — fill them in below.');
+      setFetchStatus(dom.targetFetchStatus, 'error', t('toast.url_no_details'));
     }
   } catch (err) {
     if (seq !== lastTargetExtractSeq) return;
-    setFetchStatus(dom.targetFetchStatus, 'error', err.message || 'Could not extract details from link.');
+    setFetchStatus(dom.targetFetchStatus, 'error', err.message || t('toast.url_extract_error'));
   } finally {
     if (seq === lastTargetExtractSeq && dom.btnTargetFetchUrl) {
       dom.btnTargetFetchUrl.disabled = false;
@@ -1468,26 +2295,26 @@ async function handleAddPresentSubmit(event) {
 
   if (!rawUrl) {
     dom.inputPresentUrl.focus();
-    notify('Please include a product link where your circle can find this present.', 'error');
+    notify(t('toast.present_url_required'), 'error');
     return;
   }
 
   const url = sanitizeHttpUrl(rawUrl);
   if (!url) {
     dom.inputPresentUrl.focus();
-    notify('Product link must be a valid URL starting with https:// or http://.', 'error');
+    notify(t('toast.present_url_invalid'), 'error');
     return;
   }
 
   if (!name) {
     dom.inputPresentName.focus();
-    notify('Please enter a name for your wish.', 'error');
+    notify(t('toast.present_name_required'), 'error');
     return;
   }
 
   if (!description) {
     dom.inputPresentDescription.focus();
-    notify('Please add a short description (color, size, edition, or notes).', 'error');
+    notify(t('toast.present_desc_required'), 'error');
     return;
   }
 
@@ -1500,7 +2327,7 @@ async function handleAddPresentSubmit(event) {
   const image_url = rawImageUrl ? sanitizeHttpUrl(rawImageUrl) : '';
   if (rawImageUrl && !image_url) {
     dom.inputPresentImageUrl.focus();
-    notify('Image URL must start with https:// or http://.', 'error');
+    notify(t('toast.image_url_invalid'), 'error');
     return;
   }
 
@@ -1521,23 +2348,21 @@ async function handleAddPresentSubmit(event) {
   }
 
   dom.btnAddPresent.disabled = true;
-  dom.btnAddPresent.textContent = 'Adding…';
+  dom.btnAddPresent.textContent = t('composer.submitting');
 
   try {
     await api.createPresent(state.activeGroupId, payload);
     resetPresentComposer();
     await refreshMyWishlistData();
     notify(
-      addedForFamily
-        ? `Added "${name}" to your shared family wishlist.`
-        : `Added "${name}" to your wishlist.`,
+      t(addedForFamily ? 'toast.present_added_family' : 'toast.present_added', { name }),
       'success'
     );
   } catch (err) {
-    notify(err.message || 'Could not add wish.', 'error');
+    notify(err.message || t('toast.present_add_error'), 'error');
   } finally {
     dom.btnAddPresent.disabled = false;
-    dom.btnAddPresent.textContent = 'Add to My Wishlist';
+    dom.btnAddPresent.textContent = t('composer.submit');
   }
 }
 
@@ -1572,26 +2397,26 @@ async function handleEditPresentSubmit(event) {
 
   if (!rawUrl) {
     dom.editPresentUrl.focus();
-    notify('Product link is required.', 'error');
+    notify(t('toast.present_url_required'), 'error');
     return;
   }
 
   const url = sanitizeHttpUrl(rawUrl);
   if (!url) {
     dom.editPresentUrl.focus();
-    notify('Product link must be a valid URL starting with https:// or http://.', 'error');
+    notify(t('toast.present_url_invalid'), 'error');
     return;
   }
 
   if (!name) {
     dom.editPresentName.focus();
-    notify('Present name is required.', 'error');
+    notify(t('toast.present_name_required'), 'error');
     return;
   }
 
   if (!description) {
     dom.editPresentDescription.focus();
-    notify('Description is required.', 'error');
+    notify(t('toast.present_desc_required'), 'error');
     return;
   }
 
@@ -1604,12 +2429,12 @@ async function handleEditPresentSubmit(event) {
   const image_url = rawImageUrl ? sanitizeHttpUrl(rawImageUrl) : '';
   if (rawImageUrl && !image_url) {
     dom.editPresentImageUrl.focus();
-    notify('Image URL must start with https:// or http://.', 'error');
+    notify(t('toast.image_url_invalid'), 'error');
     return;
   }
 
   dom.btnSavePresent.disabled = true;
-  dom.btnSavePresent.textContent = 'Saving…';
+  dom.btnSavePresent.textContent = t('modal.saving');
 
   try {
     await api.updatePresent(state.activeGroupId, presentId, {
@@ -1621,12 +2446,12 @@ async function handleEditPresentSubmit(event) {
     });
     closeModal(dom.modalEditPresent);
     await refreshMyWishlistData();
-    notify(`Updated "${name}".`, 'success');
+    notify(t('toast.present_updated', { name }), 'success');
   } catch (err) {
-    notify(err.message || 'Could not save changes.', 'error');
+    notify(err.message || t('toast.present_save_error'), 'error');
   } finally {
     dom.btnSavePresent.disabled = false;
-    dom.btnSavePresent.textContent = 'Save Changes';
+    dom.btnSavePresent.textContent = t('modal.save_changes');
   }
 }
 
@@ -1645,13 +2470,15 @@ function openAddTargetPresentModal({ targetKind, targetId, targetName }) {
   dom.targetPresentId.value = String(targetId);
 
   if (targetKind === 'subgroup') {
-    dom.modalAddTargetPresentTitle.textContent = `Add shared gift for ${targetName}`;
-    dom.modalAddTargetPresentSubtitle.textContent =
-      'Paste a store link to add a shared family gift that others in the circle can claim.';
+    dom.modalAddTargetPresentTitle.textContent = t('modal.target_present.family_title', {
+      name: targetName,
+    });
+    dom.modalAddTargetPresentSubtitle.textContent = t('modal.target_present.family_subtitle');
   } else {
-    dom.modalAddTargetPresentTitle.textContent = `Add gift for ${targetName}`;
-    dom.modalAddTargetPresentSubtitle.textContent =
-      'Everyone in the circle can coordinate claims for this gift so nobody buys a duplicate.';
+    dom.modalAddTargetPresentTitle.textContent = t('modal.target_present.person_title', {
+      name: targetName,
+    });
+    dom.modalAddTargetPresentSubtitle.textContent = t('modal.target_present.person_subtitle');
   }
 
   openModal(dom.modalAddTargetPresent);
@@ -1672,26 +2499,26 @@ async function handleAddTargetPresentSubmit(event) {
 
   if (!rawUrl) {
     dom.inputTargetPresentUrl.focus();
-    notify('Please include a product link.', 'error');
+    notify(t('toast.present_url_required'), 'error');
     return;
   }
 
   const url = sanitizeHttpUrl(rawUrl);
   if (!url) {
     dom.inputTargetPresentUrl.focus();
-    notify('Product link must start with https:// or http://.', 'error');
+    notify(t('toast.present_url_invalid'), 'error');
     return;
   }
 
   if (!name) {
     dom.inputTargetPresentName.focus();
-    notify('Please enter a present name.', 'error');
+    notify(t('toast.present_name_required'), 'error');
     return;
   }
 
   if (!description) {
     dom.inputTargetPresentDescription.focus();
-    notify('Please add a short description.', 'error');
+    notify(t('toast.present_desc_required'), 'error');
     return;
   }
 
@@ -1704,12 +2531,12 @@ async function handleAddTargetPresentSubmit(event) {
   const image_url = rawImageUrl ? sanitizeHttpUrl(rawImageUrl) : '';
   if (rawImageUrl && !image_url) {
     dom.inputTargetPresentImageUrl.focus();
-    notify('Image URL must start with https:// or http://.', 'error');
+    notify(t('toast.image_url_invalid'), 'error');
     return;
   }
 
   dom.btnSubmitTargetPresent.disabled = true;
-  dom.btnSubmitTargetPresent.textContent = 'Adding…';
+  dom.btnSubmitTargetPresent.textContent = t('composer.submitting');
 
   try {
     await api.createPresent(state.activeGroupId, {
@@ -1723,12 +2550,12 @@ async function handleAddTargetPresentSubmit(event) {
     });
     closeModal(dom.modalAddTargetPresent);
     await loadActiveGroupWorkspace();
-    notify(`Added "${name}".`, 'success');
+    notify(t('toast.target_added', { name }), 'success');
   } catch (err) {
-    notify(err.message || 'Could not add gift.', 'error');
+    notify(err.message || t('toast.target_add_error'), 'error');
   } finally {
     dom.btnSubmitTargetPresent.disabled = false;
-    dom.btnSubmitTargetPresent.textContent = 'Add Gift';
+    dom.btnSubmitTargetPresent.textContent = t('modal.target_present.submit');
   }
 }
 
@@ -1736,7 +2563,15 @@ async function handleAddTargetPresentSubmit(event) {
    Unified Confirmation Modal (Present, Subgroup, or Managed Person)
    ========================================================================== */
 
-function configureConfirmDeleteModal({ heading, bodyPrefix, strongText, bodySuffix, cancelLabel, confirmLabel, action }) {
+function configureConfirmDeleteModal({
+  heading,
+  bodyPrefix,
+  strongText,
+  bodySuffix,
+  cancelLabel,
+  confirmLabel,
+  action,
+}) {
   state.pendingConfirmAction = action;
   if (dom.modalConfirmDeleteTitle) dom.modalConfirmDeleteTitle.textContent = heading;
 
@@ -1764,12 +2599,12 @@ function openDeleteConfirmModal(presentId) {
 
   state.pendingDeletePresent = present;
   configureConfirmDeleteModal({
-    heading: 'Remove this wish?',
-    bodyPrefix: 'Are you sure you want to remove ',
-    strongText: present.name || 'this present',
-    bodySuffix: ' from your wishlist? This cannot be undone.',
-    cancelLabel: 'Keep wish',
-    confirmLabel: 'Remove wish',
+    heading: t('modal.delete.present_title'),
+    bodyPrefix: t('modal.delete.present_prefix'),
+    strongText: present.name || t('modal.delete.present_fallback'),
+    bodySuffix: t('modal.delete.present_suffix'),
+    cancelLabel: t('modal.delete.present_cancel'),
+    confirmLabel: t('modal.delete.present_confirm'),
     action: { type: 'present', item: present },
   });
 }
@@ -1779,12 +2614,12 @@ function openDeleteSubgroupConfirmModal(subgroupId) {
   if (!sg) return;
 
   configureConfirmDeleteModal({
-    heading: 'Delete this family / subgroup?',
-    bodyPrefix: 'Are you sure you want to delete ',
-    strongText: sg.name || 'this family',
-    bodySuffix: '? Assigned people will remain in the circle as individuals.',
-    cancelLabel: 'Keep family',
-    confirmLabel: 'Delete family',
+    heading: t('modal.delete.family_title'),
+    bodyPrefix: t('modal.delete.family_prefix'),
+    strongText: sg.name || t('modal.delete.family_fallback'),
+    bodySuffix: t('modal.delete.family_suffix'),
+    cancelLabel: t('modal.delete.family_cancel'),
+    confirmLabel: t('modal.delete.family_confirm'),
     action: { type: 'subgroup', item: sg },
   });
 }
@@ -1794,12 +2629,12 @@ function openDeleteManagedPersonConfirmModal(personId) {
   if (!person) return;
 
   configureConfirmDeleteModal({
-    heading: 'Remove this person?',
-    bodyPrefix: 'Are you sure you want to remove ',
-    strongText: person.name || 'this person',
-    bodySuffix: ' and their wishlist from this circle? This cannot be undone.',
-    cancelLabel: 'Keep person',
-    confirmLabel: 'Remove person',
+    heading: t('modal.delete.person_title'),
+    bodyPrefix: t('modal.delete.person_prefix'),
+    strongText: person.name || t('modal.delete.person_fallback'),
+    bodySuffix: t('modal.delete.person_suffix'),
+    cancelLabel: t('modal.delete.person_cancel'),
+    confirmLabel: t('modal.delete.person_confirm'),
     action: { type: 'managed_person', item: person },
   });
 }
@@ -1808,9 +2643,9 @@ async function handleConfirmDelete() {
   const pending = state.pendingConfirmAction;
   if (!pending || !state.activeGroupId) return;
 
-  const originalLabel = dom.btnConfirmDelete.textContent || 'Remove';
+  const originalLabel = dom.btnConfirmDelete.textContent || t('present.delete');
   dom.btnConfirmDelete.disabled = true;
-  dom.btnConfirmDelete.textContent = 'Removing…';
+  dom.btnConfirmDelete.textContent = t('modal.delete.removing');
 
   try {
     if (pending.type === 'present') {
@@ -1819,22 +2654,22 @@ async function handleConfirmDelete() {
       state.pendingConfirmAction = null;
       closeModal(dom.modalConfirmDelete);
       await refreshMyWishlistData();
-      notify(`Removed "${pending.item.name}" from your wishlist.`, 'info');
+      notify(t('toast.present_removed', { name: pending.item.name }), 'info');
     } else if (pending.type === 'subgroup') {
       await api.deleteSubgroup(state.activeGroupId, pending.item.id);
       state.pendingConfirmAction = null;
       closeModal(dom.modalConfirmDelete);
       await loadActiveGroupWorkspace();
-      notify(`Deleted family "${pending.item.name}".`, 'info');
+      notify(t('toast.family_deleted', { name: pending.item.name }), 'info');
     } else if (pending.type === 'managed_person') {
       await api.deleteManagedPerson(state.activeGroupId, pending.item.id);
       state.pendingConfirmAction = null;
       closeModal(dom.modalConfirmDelete);
       await loadActiveGroupWorkspace();
-      notify(`Removed "${pending.item.name}" from this circle.`, 'info');
+      notify(t('toast.person_removed', { name: pending.item.name }), 'info');
     }
   } catch (err) {
-    notify(err.message || 'Could not complete removal.', 'error');
+    notify(err.message || t('toast.remove_error'), 'error');
   } finally {
     dom.btnConfirmDelete.disabled = false;
     dom.btnConfirmDelete.textContent = originalLabel;
@@ -1861,7 +2696,7 @@ function openEditBudgetsModal() {
     dom.editSubgroupBudgetsList.appendChild(
       el('p', {
         className: 'field__hint',
-        text: 'Create families or subgroups in the People & Families tab to set per-family budgets.',
+        text: t('modal.budgets.no_families'),
       })
     );
   } else {
@@ -1871,7 +2706,11 @@ function openEditBudgetsModal() {
       const field = el(
         'div',
         { className: 'field' },
-        el('label', { for: inputId, className: 'field__label', text: `${sg.name} budget (optional)` }),
+        el('label', {
+          for: inputId,
+          className: 'field__label',
+          text: t('modal.budgets.family_field_label', { name: sg.name }),
+        }),
         el(
           'div',
           { className: 'input-currency' },
@@ -1881,7 +2720,7 @@ function openEditBudgetsModal() {
             type: 'text',
             inputmode: 'decimal',
             className: 'input input-currency__field',
-            placeholder: 'e.g. 150.00',
+            placeholder: t('modal.budgets.family_placeholder'),
             autocomplete: 'off',
             value: centsToInputValue(existing?.budget_cents),
             dataset: { subgroupBudgetId: String(sg.id) },
@@ -1903,7 +2742,7 @@ async function handleSaveBudgetsSubmit(event) {
   const totalParsed = parsePriceToCents(dom.inputTotalBudget.value);
   if (!totalParsed.ok) {
     dom.inputTotalBudget.focus();
-    notify(`Total budget: ${totalParsed.error}`, 'error');
+    notify(t('toast.budget_total_error', { error: totalParsed.error }), 'error');
     return;
   }
 
@@ -1914,7 +2753,7 @@ async function handleSaveBudgetsSubmit(event) {
     const parsed = parsePriceToCents(input.value);
     if (!parsed.ok) {
       input.focus();
-      notify(`Family budget: ${parsed.error}`, 'error');
+      notify(t('toast.budget_family_error', { error: parsed.error }), 'error');
       return;
     }
     if (parsed.value !== null) {
@@ -1923,7 +2762,7 @@ async function handleSaveBudgetsSubmit(event) {
   }
 
   dom.btnSaveBudgets.disabled = true;
-  dom.btnSaveBudgets.textContent = 'Saving…';
+  dom.btnSaveBudgets.textContent = t('modal.saving');
 
   try {
     const res = await api.updateMyBudget(state.activeGroupId, {
@@ -1934,17 +2773,17 @@ async function handleSaveBudgetsSubmit(event) {
     closeModal(dom.modalEditBudgets);
     renderMyBuying();
     renderOthersWishlists();
-    notify('Your private budgets have been saved.', 'success');
+    notify(t('toast.budgets_saved'), 'success');
   } catch (err) {
-    notify(err.message || 'Could not save budgets.', 'error');
+    notify(err.message || t('toast.budgets_error'), 'error');
   } finally {
     dom.btnSaveBudgets.disabled = false;
-    dom.btnSaveBudgets.textContent = 'Save Budgets';
+    dom.btnSaveBudgets.textContent = t('modal.budgets.submit');
   }
 }
 
 /* ==========================================================================
-   User Actions: People & Families (Subgroups, Managed Persons, Contact Emails)
+   User Actions: People & Families (Subgroups, Managed Persons + Minor Safeguards)
    ========================================================================== */
 
 function openSubgroupModal(subgroupId = null) {
@@ -1954,15 +2793,15 @@ function openSubgroupModal(subgroupId = null) {
   if (subgroupId) {
     const sg = getSubgroups().find((s) => String(s.id) === String(subgroupId));
     if (!sg) return;
-    dom.modalSubgroupTitle.textContent = 'Edit family / subgroup';
+    dom.modalSubgroupTitle.textContent = t('modal.subgroup.edit_title');
     dom.subgroupId.value = String(sg.id);
     dom.inputSubgroupName.value = sg.name || '';
     dom.inputSubgroupDesc.value = sg.description || '';
-    dom.btnSaveSubgroup.textContent = 'Save Changes';
+    dom.btnSaveSubgroup.textContent = t('modal.save_changes');
   } else {
-    dom.modalSubgroupTitle.textContent = 'New family / subgroup';
+    dom.modalSubgroupTitle.textContent = t('modal.subgroup.new_title');
     dom.subgroupId.value = '';
-    dom.btnSaveSubgroup.textContent = 'Create Family';
+    dom.btnSaveSubgroup.textContent = t('modal.subgroup.create_btn');
   }
 
   openModal(dom.modalSubgroup);
@@ -1979,26 +2818,26 @@ async function handleSubgroupSubmit(event) {
 
   if (!name) {
     dom.inputSubgroupName.focus();
-    notify('Please enter a name for this family or subgroup.', 'error');
+    notify(t('toast.family_name_required'), 'error');
     return;
   }
 
   dom.btnSaveSubgroup.disabled = true;
   const origLabel = dom.btnSaveSubgroup.textContent;
-  dom.btnSaveSubgroup.textContent = 'Saving…';
+  dom.btnSaveSubgroup.textContent = t('modal.saving');
 
   try {
     if (id) {
       await api.updateSubgroup(state.activeGroupId, id, { name, description });
-      notify(`Updated family "${name}".`, 'success');
+      notify(t('toast.family_updated', { name }), 'success');
     } else {
       await api.createSubgroup(state.activeGroupId, { name, description });
-      notify(`Created family "${name}".`, 'success');
+      notify(t('toast.family_created', { name }), 'success');
     }
     closeModal(dom.modalSubgroup);
     await loadActiveGroupWorkspace();
   } catch (err) {
-    notify(err.message || 'Could not save family.', 'error');
+    notify(err.message || t('toast.family_save_error'), 'error');
   } finally {
     dom.btnSaveSubgroup.disabled = false;
     dom.btnSaveSubgroup.textContent = origLabel;
@@ -2009,7 +2848,7 @@ function populatePersonSubgroupSelect(selectedId = '') {
   if (!dom.selectPersonSubgroup) return;
   dom.selectPersonSubgroup.replaceChildren();
   dom.selectPersonSubgroup.appendChild(
-    el('option', { value: '', text: 'No family / Individual', selected: !selectedId })
+    el('option', { value: '', text: t('people.no_family_option'), selected: !selectedId })
   );
   for (const sg of getSubgroups()) {
     dom.selectPersonSubgroup.appendChild(
@@ -2022,6 +2861,34 @@ function populatePersonSubgroupSelect(selectedId = '') {
   }
 }
 
+function syncManagedPersonMinorUI() {
+  const isMinor = Boolean(dom.inputPersonIsMinor?.checked);
+  if (dom.minorGuardianWrap) {
+    dom.minorGuardianWrap.hidden = !isMinor;
+  }
+  if (dom.inputPersonEmail) {
+    if (isMinor) {
+      dom.inputPersonEmail.value = '';
+      dom.inputPersonEmail.disabled = true;
+    } else {
+      dom.inputPersonEmail.disabled = false;
+    }
+  }
+  if (dom.inputPersonGuardianConfirmed) {
+    if (isMinor) {
+      dom.inputPersonGuardianConfirmed.setAttribute('aria-required', 'true');
+    } else {
+      dom.inputPersonGuardianConfirmed.checked = false;
+      dom.inputPersonGuardianConfirmed.removeAttribute('aria-required');
+    }
+  }
+  if (dom.personEmailHint) {
+    dom.personEmailHint.textContent = isMinor
+      ? t('modal.person.email_hint_minor')
+      : t('modal.person.email_hint');
+  }
+}
+
 function openManagedPersonModal(personId = null) {
   if (!dom.modalManagedPerson) return;
   dom.formManagedPerson.reset();
@@ -2029,20 +2896,29 @@ function openManagedPersonModal(personId = null) {
   if (personId) {
     const person = getManagedPersons().find((p) => String(p.id) === String(personId));
     if (!person) return;
-    dom.modalManagedPersonTitle.textContent = `Edit ${person.name}`;
+    dom.modalManagedPersonTitle.textContent = t('modal.person.edit_title', { name: person.name });
     dom.personId.value = String(person.id);
     dom.inputPersonName.value = person.name || '';
     dom.inputPersonEmail.value = person.email || '';
     dom.inputPersonNotes.value = person.notes || '';
+    if (dom.inputPersonIsMinor) {
+      dom.inputPersonIsMinor.checked = Boolean(person.is_minor);
+    }
+    if (dom.inputPersonGuardianConfirmed) {
+      dom.inputPersonGuardianConfirmed.checked = Boolean(person.guardian_confirmed);
+    }
     populatePersonSubgroupSelect(person.subgroup_id || '');
-    dom.btnSavePerson.textContent = 'Save Changes';
+    dom.btnSavePerson.textContent = t('modal.save_changes');
   } else {
-    dom.modalManagedPersonTitle.textContent = 'Add person without login';
+    dom.modalManagedPersonTitle.textContent = t('modal.person.add_title');
     dom.personId.value = '';
+    if (dom.inputPersonIsMinor) dom.inputPersonIsMinor.checked = false;
+    if (dom.inputPersonGuardianConfirmed) dom.inputPersonGuardianConfirmed.checked = false;
     populatePersonSubgroupSelect('');
-    dom.btnSavePerson.textContent = 'Add Person';
+    dom.btnSavePerson.textContent = t('modal.person.add_btn');
   }
 
+  syncManagedPersonMinorUI();
   openModal(dom.modalManagedPerson);
   dom.inputPersonName.focus();
 }
@@ -2053,38 +2929,54 @@ async function handleManagedPersonSubmit(event) {
 
   const id = dom.personId.value.trim();
   const name = dom.inputPersonName.value.trim();
-  const email = dom.inputPersonEmail.value.trim();
+  const is_minor = Boolean(dom.inputPersonIsMinor?.checked);
+  const guardian_confirmed = is_minor && Boolean(dom.inputPersonGuardianConfirmed?.checked);
+  const email = is_minor ? '' : dom.inputPersonEmail.value.trim();
   const notes = dom.inputPersonNotes.value.trim();
   const subgroup_id = dom.selectPersonSubgroup.value || null;
 
   if (!name) {
     dom.inputPersonName.focus();
-    notify('Please enter a name.', 'error');
+    notify(t('toast.person_name_required'), 'error');
+    return;
+  }
+
+  if (is_minor && !guardian_confirmed) {
+    dom.inputPersonGuardianConfirmed?.focus();
+    notify(t('toast.person_guardian_required'), 'error');
     return;
   }
 
   if (email && !/^[^\s@]+@[^\s@]+\.[^\s@]+$/.test(email)) {
     dom.inputPersonEmail.focus();
-    notify('Please enter a valid email address, or leave it blank.', 'error');
+    notify(t('toast.email_invalid'), 'error');
     return;
   }
 
   dom.btnSavePerson.disabled = true;
   const origLabel = dom.btnSavePerson.textContent;
-  dom.btnSavePerson.textContent = 'Saving…';
+  dom.btnSavePerson.textContent = t('modal.saving');
 
   try {
+    const payload = {
+      name,
+      email: is_minor ? null : email,
+      notes,
+      subgroup_id,
+      is_minor,
+      guardian_confirmed,
+    };
     if (id) {
-      await api.updateManagedPerson(state.activeGroupId, id, { name, email, notes, subgroup_id });
-      notify(`Updated "${name}".`, 'success');
+      await api.updateManagedPerson(state.activeGroupId, id, payload);
+      notify(t('toast.person_updated', { name }), 'success');
     } else {
-      await api.createManagedPerson(state.activeGroupId, { name, email, notes, subgroup_id });
-      notify(`Added "${name}" to this circle.`, 'success');
+      await api.createManagedPerson(state.activeGroupId, payload);
+      notify(t('toast.person_added', { name }), 'success');
     }
     closeModal(dom.modalManagedPerson);
     await loadActiveGroupWorkspace();
   } catch (err) {
-    notify(err.message || 'Could not save person.', 'error');
+    notify(err.message || t('toast.person_save_error'), 'error');
   } finally {
     dom.btnSavePerson.disabled = false;
     dom.btnSavePerson.textContent = origLabel;
@@ -2101,8 +2993,8 @@ function openMemberEmailModal(userId) {
   dom.inputMemberContactEmail.value = member.contact_email || '';
   if (dom.memberEmailContext) {
     dom.memberEmailContext.textContent = member.email
-      ? `Editing optional contact email for ${member.name} (Google: ${member.email}).`
-      : `Editing optional contact email for ${member.name}.`;
+      ? t('modal.member_email.context_with_google', { name: member.name, email: member.email })
+      : t('modal.member_email.context_no_google', { name: member.name });
   }
 
   openModal(dom.modalMemberEmail);
@@ -2118,23 +3010,23 @@ async function handleMemberEmailSubmit(event) {
 
   if (email && !/^[^\s@]+@[^\s@]+\.[^\s@]+$/.test(email)) {
     dom.inputMemberContactEmail.focus();
-    notify('Please enter a valid email address, or leave blank to clear.', 'error');
+    notify(t('toast.email_invalid'), 'error');
     return;
   }
 
   dom.btnSaveMemberEmail.disabled = true;
-  dom.btnSaveMemberEmail.textContent = 'Saving…';
+  dom.btnSaveMemberEmail.textContent = t('modal.saving');
 
   try {
     await api.updateMemberEmail(state.activeGroupId, userId, email || null);
     closeModal(dom.modalMemberEmail);
     await loadActiveGroupWorkspace();
-    notify(email ? 'Contact email updated.' : 'Contact email cleared.', 'success');
+    notify(email ? t('toast.contact_email_updated') : t('toast.contact_email_cleared'), 'success');
   } catch (err) {
-    notify(err.message || 'Could not update contact email.', 'error');
+    notify(err.message || t('toast.contact_email_error'), 'error');
   } finally {
     dom.btnSaveMemberEmail.disabled = false;
-    dom.btnSaveMemberEmail.textContent = 'Save Email';
+    dom.btnSaveMemberEmail.textContent = t('modal.member_email.submit');
   }
 }
 
@@ -2148,9 +3040,9 @@ async function handleAssignSubgroup(selectEl) {
   try {
     await api.assignSubgroup(state.activeGroupId, { target_kind, target_id, subgroup_id });
     await loadActiveGroupWorkspace();
-    notify(subgroup_id ? 'Family assignment updated.' : 'Moved to Individual / No family.', 'success');
+    notify(subgroup_id ? t('toast.family_assigned') : t('toast.family_unassigned'), 'success');
   } catch (err) {
-    notify(err.message || 'Could not update family assignment.', 'error');
+    notify(err.message || t('toast.family_assign_error'), 'error');
     await loadActiveGroupWorkspace().catch(() => {});
   } finally {
     selectEl.disabled = false;
@@ -2180,22 +3072,29 @@ async function handleClaimPresent(presentId) {
     const sgBudget = sgId ? findSubgroupBudget(sgId) : null;
 
     if (sgBudget && typeof sgBudget.budget_cents === 'number') {
-      const label = sgBudget.subgroup_name || 'Family budget';
+      const label = sgBudget.subgroup_name || t('people.family_fallback');
       notify(
-        `Claimed! ${label}: ${formatCents(sgBudget.committed_cents || 0, currency)} / ${formatCents(sgBudget.budget_cents, currency)}`,
+        t('toast.claimed_family_budget', {
+          label,
+          committed: formatCents(sgBudget.committed_cents || 0, currency),
+          budget: formatCents(sgBudget.budget_cents, currency),
+        }),
         'success'
       );
     } else if (state.myBudget && typeof state.myBudget.total_budget_cents === 'number') {
       notify(
-        `Claimed! Total budget: ${formatCents(state.myBudget.total_committed_cents || 0, currency)} / ${formatCents(state.myBudget.total_budget_cents, currency)}`,
+        t('toast.claimed_total_budget', {
+          committed: formatCents(state.myBudget.total_committed_cents || 0, currency),
+          budget: formatCents(state.myBudget.total_budget_cents, currency),
+        }),
         'success'
       );
     } else {
-      notify("Reserved! Added to your 'Shopping & Budgets' list.", 'success');
+      notify(t('toast.claimed_default'), 'success');
     }
   } catch (err) {
     await refreshCoordinationData().catch(() => {});
-    notify(err.message || 'Could not claim this present.', 'error');
+    notify(err.message || t('toast.claim_error'), 'error');
   } finally {
     state.busyPresentIds.delete(key);
     renderOthersWishlists();
@@ -2215,10 +3114,10 @@ async function handleUnclaimPresent(presentId) {
   try {
     await api.unclaimPresent(state.activeGroupId, presentId);
     await refreshCoordinationData();
-    notify('Claim released — others in the circle can now buy this gift.', 'info');
+    notify(t('toast.unclaimed'), 'info');
   } catch (err) {
     await refreshCoordinationData().catch(() => {});
-    notify(err.message || 'Could not release claim.', 'error');
+    notify(err.message || t('toast.unclaim_error'), 'error');
   } finally {
     state.busyPresentIds.delete(key);
     renderOthersWishlists();
@@ -2238,9 +3137,9 @@ async function handleTogglePurchase(presentId, currentlyPurchased) {
   try {
     await api.setPurchaseStatus(state.activeGroupId, presentId, nextState);
     await refreshCoordinationData();
-    notify(nextState ? 'Marked as purchased ✓' : 'Marked as not yet purchased.', 'success');
+    notify(nextState ? t('toast.marked_purchased') : t('toast.marked_unpurchased'), 'success');
   } catch (err) {
-    notify(err.message || 'Could not update purchase status.', 'error');
+    notify(err.message || t('toast.purchase_error'), 'error');
   } finally {
     state.busyPresentIds.delete(key);
     renderMyBuying();
@@ -2253,6 +3152,198 @@ async function handleTogglePurchase(presentId, currentlyPurchased) {
    ========================================================================== */
 
 function bindEvents() {
+  // Language switchers (synced across Landing & Authenticated headers)
+  const onLocaleSelectChange = (event) => {
+    const nextCode = event.target.value;
+    const applied = setLocale(nextCode, { announce: true });
+    saveLocalePreference(applied);
+  };
+  if (dom.selectLocaleAuth) dom.selectLocaleAuth.addEventListener('change', onLocaleSelectChange);
+  if (dom.selectLocaleApp) dom.selectLocaleApp.addEventListener('change', onLocaleSelectChange);
+
+  // Re-render all dynamic views whenever locale changes
+  onLocaleChange(() => {
+    renderLegalModalDynamicContent();
+    renderPrivacyCenterStatus();
+    updateFlyDeployPreviews();
+    syncManagedPersonMinorUI();
+    if (dom.inputPresentImageUrl) {
+      updateComposerImagePreview(dom.inputPresentImageUrl.value);
+    }
+    if (state.user) {
+      renderUserProfile();
+      renderWorkspace();
+    }
+  });
+
+  // Global Alt+A shortcut for Accessibility Settings
+  document.addEventListener('keydown', (event) => {
+    if (event.altKey && !event.ctrlKey && !event.metaKey && event.key.toLowerCase() === 'a') {
+      event.preventDefault();
+      openA11yModal();
+    }
+  });
+
+  // Global footer, header & modal trigger actions (Legal tabs, Cookie Settings, Privacy Center, A11y)
+  document.addEventListener('click', (event) => {
+    const legalTrigger = event.target.closest('[data-legal-tab]');
+    if (legalTrigger) {
+      openLegalModal(legalTrigger.getAttribute('data-legal-tab') || 'privacy');
+      return;
+    }
+
+    const actionTrigger = event.target.closest('[data-action]');
+    if (!actionTrigger) return;
+    const action = actionTrigger.dataset.action;
+
+    if (action === 'open-a11y') {
+      openA11yModal();
+    } else if (action === 'open-cookie-prefs') {
+      const chainedReturnFocus = dom.modalPrivacyCenter?.open
+        ? modalReturnFocus.get(dom.modalPrivacyCenter)
+        : null;
+      closeModal(dom.modalPrivacyCenter);
+      openCookiePrefsModal({ returnFocusTo: chainedReturnFocus });
+    } else if (action === 'open-privacy-center') {
+      openPrivacyCenterModal();
+    }
+  });
+
+  // Cookie Banner (CNIL/EDPB Equal-Prominence Controls)
+  if (dom.btnCookieReject) {
+    dom.btnCookieReject.addEventListener('click', () => {
+      applyConsentUpdate({
+        preferences: false,
+        external_media: false,
+        explicit_user_choice: true,
+      });
+    });
+  }
+  if (dom.btnCookieAccept) {
+    dom.btnCookieAccept.addEventListener('click', () => {
+      applyConsentUpdate({
+        preferences: true,
+        external_media: true,
+        explicit_user_choice: true,
+      });
+    });
+  }
+  if (dom.btnCookieCustomize) {
+    dom.btnCookieCustomize.addEventListener('click', () => openCookiePrefsModal());
+  }
+
+  // Cookie Preferences Modal
+  if (dom.btnCookiePrefsReject) {
+    dom.btnCookiePrefsReject.addEventListener('click', () => {
+      applyConsentUpdate({
+        preferences: false,
+        external_media: false,
+        explicit_user_choice: true,
+      });
+    });
+  }
+  if (dom.btnCookiePrefsAccept) {
+    dom.btnCookiePrefsAccept.addEventListener('click', () => {
+      applyConsentUpdate({
+        preferences: true,
+        external_media: true,
+        explicit_user_choice: true,
+      });
+    });
+  }
+  if (dom.formCookiePrefs) {
+    dom.formCookiePrefs.addEventListener('submit', (event) => {
+      event.preventDefault();
+      applyConsentUpdate({
+        preferences: Boolean(dom.toggleConsentPreferences?.checked),
+        external_media: Boolean(dom.toggleConsentExternalMedia?.checked),
+        explicit_user_choice: true,
+      });
+    });
+  }
+
+  // Legal Disclosures Center Tabs (click + RTL-aware keyboard navigation)
+  for (let i = 0; i < dom.legalTabs.length; i += 1) {
+    const tabBtn = dom.legalTabs[i];
+    tabBtn.addEventListener('click', () => {
+      selectLegalTab(tabBtn.dataset.legalPanel);
+    });
+    tabBtn.addEventListener('keydown', (event) => {
+      const rtl = isRtl();
+      const forwardKey = rtl ? 'ArrowLeft' : 'ArrowRight';
+      const backwardKey = rtl ? 'ArrowRight' : 'ArrowLeft';
+      let nextIdx = null;
+      if (event.key === forwardKey) nextIdx = (i + 1) % dom.legalTabs.length;
+      else if (event.key === backwardKey) nextIdx = (i - 1 + dom.legalTabs.length) % dom.legalTabs.length;
+      else if (event.key === 'Home') nextIdx = 0;
+      else if (event.key === 'End') nextIdx = dom.legalTabs.length - 1;
+
+      if (nextIdx !== null) {
+        event.preventDefault();
+        const nextBtn = dom.legalTabs[nextIdx];
+        selectLegalTab(nextBtn.dataset.legalPanel);
+        nextBtn.focus();
+      }
+    });
+  }
+
+  // Privacy & My Data Center (Export + Account Erasure)
+  if (dom.btnExportMyData) {
+    dom.btnExportMyData.addEventListener('click', handleExportMyData);
+  }
+  if (dom.inputDeleteAccountConfirm && dom.btnDeleteMyAccount) {
+    dom.inputDeleteAccountConfirm.addEventListener('input', () => {
+      dom.btnDeleteMyAccount.disabled = dom.inputDeleteAccountConfirm.value.trim() !== 'DELETE';
+    });
+  }
+  if (dom.btnDeleteMyAccount) {
+    dom.btnDeleteMyAccount.addEventListener('click', handleDeleteMyAccount);
+  }
+
+  // Accessibility Modal Controls
+  if (dom.toggleA11yContrast) {
+    dom.toggleA11yContrast.addEventListener('change', () => {
+      const checked = dom.toggleA11yContrast.checked;
+      const nextContrast = checked ? 'high' : osPrefersMoreContrast() ? 'standard' : 'default';
+      setA11ySettings({ contrast: nextContrast });
+      applyA11yToDom();
+      announce(t('sr.a11y_updated'));
+    });
+  }
+  if (dom.selectA11yFontScale) {
+    dom.selectA11yFontScale.addEventListener('change', () => {
+      setA11ySettings({ fontScale: dom.selectA11yFontScale.value });
+      applyA11yToDom();
+      announce(t('sr.a11y_updated'));
+    });
+  }
+  if (dom.toggleA11yMotion) {
+    dom.toggleA11yMotion.addEventListener('change', () => {
+      setA11ySettings({ motion: dom.toggleA11yMotion.checked ? 'reduced' : 'default' });
+      applyA11yToDom();
+      announce(t('sr.a11y_updated'));
+    });
+  }
+  if (dom.toggleA11yReading) {
+    dom.toggleA11yReading.addEventListener('change', () => {
+      setA11ySettings({ reading: dom.toggleA11yReading.checked ? 'enhanced' : 'default' });
+      applyA11yToDom();
+      announce(t('sr.a11y_updated'));
+    });
+  }
+  if (dom.btnA11yReset) {
+    dom.btnA11yReset.addEventListener('click', () => {
+      resetA11ySettings();
+      applyA11yToDom();
+      announce(t('sr.a11y_updated'));
+    });
+  }
+
+  // Minor Safeguard Toggle inside Managed Person Modal
+  if (dom.inputPersonIsMinor) {
+    dom.inputPersonIsMinor.addEventListener('change', syncManagedPersonMinorUI);
+  }
+
   // Group switching & creation/joining
   dom.groupSelect.addEventListener('change', async () => {
     const nextId = dom.groupSelect.value;
@@ -2294,11 +3385,11 @@ function bindEvents() {
       dom.btnLogout.disabled = false;
       resetState();
       showAuthView();
-      notify('You have been signed out.', 'info');
+      notify(t('auth.signed_out'), 'info');
     }
   });
 
-  // Primary navigation tabs (click + WAI-ARIA keyboard arrow support)
+  // Primary navigation tabs (click + WAI-ARIA RTL-aware keyboard arrow support)
   for (let i = 0; i < dom.tabs.length; i += 1) {
     const tabBtn = dom.tabs[i];
     tabBtn.addEventListener('click', () => {
@@ -2306,22 +3397,29 @@ function bindEvents() {
       if (targetTab) {
         setActiveTab(targetTab);
         renderTabNavigation();
+        announce(t('sr.tab_switched', { tab: getTabDisplayLabel(targetTab) }));
       }
     });
 
     tabBtn.addEventListener('keydown', (event) => {
+      const rtl = isRtl();
+      const forwardKey = rtl ? 'ArrowLeft' : 'ArrowRight';
+      const backwardKey = rtl ? 'ArrowRight' : 'ArrowLeft';
       let nextIdx = null;
-      if (event.key === 'ArrowRight') nextIdx = (i + 1) % dom.tabs.length;
-      else if (event.key === 'ArrowLeft') nextIdx = (i - 1 + dom.tabs.length) % dom.tabs.length;
+
+      if (event.key === forwardKey) nextIdx = (i + 1) % dom.tabs.length;
+      else if (event.key === backwardKey) nextIdx = (i - 1 + dom.tabs.length) % dom.tabs.length;
       else if (event.key === 'Home') nextIdx = 0;
       else if (event.key === 'End') nextIdx = dom.tabs.length - 1;
 
       if (nextIdx !== null) {
         event.preventDefault();
         const nextBtn = dom.tabs[nextIdx];
-        setActiveTab(nextBtn.dataset.tab);
+        const targetTab = nextBtn.dataset.tab;
+        setActiveTab(targetTab);
         renderTabNavigation();
         nextBtn.focus();
+        announce(t('sr.tab_switched', { tab: getTabDisplayLabel(targetTab) }));
       }
     });
   }
@@ -2421,9 +3519,9 @@ function bindEvents() {
       const uri = dom.flyRedirectUriPreview?.textContent?.trim() || '';
       copyWithButtonFeedback(
         dom.btnCopyFlyRedirect,
-        'Copy',
+        t('modal.copy'),
         uri,
-        'Google OAuth2 Redirect URI copied to clipboard.'
+        t('modal.fly.copied_redirect')
       );
     });
   }
@@ -2433,9 +3531,9 @@ function bindEvents() {
       const cmd = dom.flyCliPreview?.textContent?.trim() || '';
       copyWithButtonFeedback(
         dom.btnCopyFlyCli,
-        'Copy',
+        t('modal.copy'),
         cmd,
-        'CLI deploy command copied to clipboard.'
+        t('modal.fly.copied_cli')
       );
     });
   }
@@ -2445,7 +3543,6 @@ function bindEvents() {
     const actionEl = event.target.closest('[data-action]');
     if (!actionEl) return;
 
-    // Ignore select elements on click (handled by change listener)
     if (actionEl.tagName === 'SELECT') return;
 
     const action = actionEl.dataset.action;
@@ -2477,6 +3574,7 @@ function bindEvents() {
       case 'go-others-tab':
         setActiveTab('others-wishlists');
         renderTabNavigation();
+        announce(t('sr.tab_switched', { tab: getTabDisplayLabel('others-wishlists') }));
         break;
       case 'open-edit-budgets':
         openEditBudgetsModal();
@@ -2503,7 +3601,7 @@ function bindEvents() {
         openAddTargetPresentModal({
           targetKind: actionEl.dataset.targetKind,
           targetId: actionEl.dataset.targetId,
-          targetName: actionEl.dataset.targetName || 'Recipient',
+          targetName: actionEl.dataset.targetName || t('app.member_fallback'),
         });
         break;
       default:
@@ -2529,10 +3627,11 @@ async function bootstrap() {
   initFlyDeployModal();
   bindEvents();
 
+  api.setErrorTranslator(t);
   api.setUnauthorizedHandler(() => {
     resetState();
     showAuthView();
-    notify('Your session expired. Please sign in again.', 'info');
+    notify(t('auth.error.session_expired'), 'info');
   });
 
   const params = new URLSearchParams(window.location.search);
@@ -2543,6 +3642,9 @@ async function bootstrap() {
     const cleanUrl = window.location.pathname + window.location.hash;
     window.history.replaceState({}, document.title, cleanUrl);
   }
+
+  // Load compliance info, consent state, GPC signal, and consented preferences BEFORE rendering views
+  await loadComplianceAndConsent();
 
   try {
     const me = await api.getMe();
@@ -2572,7 +3674,7 @@ async function bootstrap() {
       }
     } else {
       showAuthView();
-      notify(err.message || 'Unable to connect right now. Please refresh to try again.', 'error');
+      notify(err.message || t('auth.connect_error'), 'error');
     }
   }
 }

@@ -19,8 +19,10 @@ use tower::ServiceExt;
 use url::Url;
 
 use apresentforall::adapters::outbound::oauth::google::GoogleOAuthConfig;
-use apresentforall::build_app;
-use apresentforall::config::{AppConfig, DEFAULT_DEPLOY_REPO_URL};
+use apresentforall::config::{
+    AppConfig, DEFAULT_DEPLOY_REPO_URL, LegalOperatorConfig, POLICY_VERSION,
+};
+use apresentforall::{build_app, build_app_runtime, run_storage_maintenance};
 
 #[derive(Clone)]
 struct MockIdpState {
@@ -306,6 +308,7 @@ async fn full_end_to_end_http_api_privacy_oauth_pkce_and_coordination() {
             client_secret: "test-client-secret".to_owned(),
             redirect_uri: "http://127.0.0.1:3000/auth/google/callback".to_owned(),
         },
+        legal: LegalOperatorConfig::default(),
     };
 
     let app = build_app(&config).unwrap();
@@ -321,6 +324,10 @@ async fn full_end_to_end_http_api_privacy_oauth_pkce_and_coordination() {
         "strict-origin-when-cross-origin"
     );
     assert_eq!(headers.get("cache-control").unwrap(), "no-store");
+    assert_eq!(
+        headers.get("permissions-policy").unwrap(),
+        "camera=(), microphone=(), geolocation=(), interest-cohort=(), browsing-topics=()"
+    );
     let csp = headers
         .get("content-security-policy")
         .unwrap()
@@ -328,7 +335,11 @@ async fn full_end_to_end_http_api_privacy_oauth_pkce_and_coordination() {
         .unwrap();
     assert!(csp.contains("frame-ancestors 'none'"));
     assert!(csp.contains("base-uri 'self'"));
-    assert!(csp.contains("https://fonts.googleapis.com"));
+    assert!(csp.contains("style-src 'self'"));
+    assert!(csp.contains("font-src 'self'"));
+    assert!(!csp.contains("fonts.googleapis.com"));
+    assert!(!csp.contains("fonts.gstatic.com"));
+    // Dev/test mode (allow_private_scrape_urls = true) permits local http: mock images
     assert!(csp.contains("img-src 'self' https: http: data:"));
 
     // 2. Unauthenticated /api/me -> 401
@@ -853,6 +864,7 @@ async fn fly_deploy_info_returns_public_metadata_and_never_leaks_secrets() {
             client_secret: secret_client_secret.to_owned(),
             redirect_uri: "http://127.0.0.1:3000/auth/google/callback".to_owned(),
         },
+        legal: LegalOperatorConfig::default(),
     };
 
     let local_app = build_app(&local_config).unwrap();
@@ -861,6 +873,27 @@ async fn fly_deploy_info_returns_public_metadata_and_never_leaks_secrets() {
     assert_eq!(status, StatusCode::OK);
     assert_eq!(headers.get("cache-control").unwrap(), "no-store");
     assert!(headers.get("strict-transport-security").is_none());
+    assert_eq!(
+        headers.get("permissions-policy").unwrap(),
+        "camera=(), microphone=(), geolocation=(), interest-cohort=(), browsing-topics=()"
+    );
+    // Production mode (allow_private_scrape_urls = false) MUST block plaintext http: images
+    let prod_csp = headers
+        .get("content-security-policy")
+        .unwrap()
+        .to_str()
+        .unwrap();
+    assert!(prod_csp.contains("img-src 'self' https: data:"));
+    assert!(!prod_csp.contains(" http:"));
+
+    // Default placeholder legal config reports operator_configured = false and hosting_region = null
+    let (info_status, _, default_info_body) =
+        send_json(&local_app, Method::GET, "/api/compliance/info", None, None).await;
+    assert_eq!(info_status, StatusCode::OK);
+    let default_info: Value = serde_json::from_str(&default_info_body).unwrap();
+    assert_eq!(default_info["operator_configured"], false);
+    assert_eq!(default_info["operator"]["operator_configured"], false);
+    assert!(default_info["hosting_region"].is_null());
 
     // Secret non-leakage invariant
     assert!(
@@ -923,6 +956,7 @@ async fn fly_deploy_info_returns_public_metadata_and_never_leaks_secrets() {
             client_secret: String::new(),
             redirect_uri: "https://family-gifts-prod.fly.dev/auth/google/callback".to_owned(),
         },
+        legal: LegalOperatorConfig::default(),
     };
 
     let fly_app = build_app(&fly_config).unwrap();
@@ -976,6 +1010,7 @@ async fn prices_budgets_optional_emails_children_and_subgroups_end_to_end() {
             client_secret: "test-client-secret".to_owned(),
             redirect_uri: "http://127.0.0.1:3000/auth/google/callback".to_owned(),
         },
+        legal: LegalOperatorConfig::default(),
     };
 
     let app = build_app(&config).unwrap();
@@ -1739,4 +1774,970 @@ async fn prices_budgets_optional_emails_children_and_subgroups_end_to_end() {
     let buying_json: Value = serde_json::from_str(&buying_after).unwrap();
     assert_eq!(buying_json["currency"], "USD");
     assert_eq!(buying_json["presents"].as_array().unwrap().len(), 2);
+}
+
+#[tokio::test]
+async fn compliance_info_gpc_consent_minor_safeguards_gdpr_export_and_erasure_end_to_end() {
+    let temp_data = TempDir::new().unwrap();
+    let temp_static = TempDir::new().unwrap();
+    std::fs::write(
+        temp_static.path().join("index.html"),
+        "<!doctype html><html><body>APFA SPA</body></html>",
+    )
+    .unwrap();
+
+    let (idp_base, idp_state) = spawn_mock_google_idp().await;
+
+    let config = AppConfig {
+        host: "127.0.0.1".to_owned(),
+        port: 0,
+        data_dir: temp_data.path().to_path_buf(),
+        static_dir: temp_static.path().to_path_buf(),
+        allow_private_scrape_urls: true,
+        fly_app_name: Some("test-gifts".to_owned()),
+        fly_region: Some("mad".to_owned()),
+        cookie_secure: false,
+        deploy_repo_url: DEFAULT_DEPLOY_REPO_URL.to_owned(),
+        google_oauth: GoogleOAuthConfig {
+            auth_url: format!("{idp_base}/authorize"),
+            token_url: format!("{idp_base}/token"),
+            userinfo_url: format!("{idp_base}/userinfo"),
+            client_id: "test-client-id".to_owned(),
+            client_secret: "test-client-secret".to_owned(),
+            redirect_uri: "http://127.0.0.1:3000/auth/google/callback".to_owned(),
+        },
+        legal: LegalOperatorConfig {
+            operator_name: "Test Gift Circle Association".to_owned(),
+            operator_address: "Carrer de la Pau 10, Barcelona, Spain".to_owned(),
+            contact_email: "privacy@testcircle.example".to_owned(),
+            dpo_email: Some("dpo@testcircle.example".to_owned()),
+            jurisdiction: "EU/EEA (GDPR)".to_owned(),
+        },
+    };
+
+    let app = build_app(&config).unwrap();
+
+    // 1. GET /api/compliance/info with Sec-GPC: 1 and Accept-Language: es-ES,es;q=0.9
+    let info_resp = app
+        .clone()
+        .oneshot(
+            Request::builder()
+                .method(Method::GET)
+                .uri("/api/compliance/info")
+                .header("sec-gpc", "1")
+                .header(header::ACCEPT_LANGUAGE, "es-ES,es;q=0.9,en;q=0.8")
+                .body(Body::empty())
+                .unwrap(),
+        )
+        .await
+        .unwrap();
+    assert_eq!(info_resp.status(), StatusCode::OK);
+    let vary = info_resp
+        .headers()
+        .get(header::VARY)
+        .unwrap()
+        .to_str()
+        .unwrap();
+    assert!(vary.contains("Accept-Language"));
+    assert!(vary.contains("Sec-GPC"));
+    let info_body = info_resp.into_body().collect().await.unwrap().to_bytes();
+    let info_json: Value = serde_json::from_slice(&info_body).unwrap();
+    assert_eq!(info_json["policy_version"], POLICY_VERSION);
+    assert_eq!(info_json["suggested_locale"], "es");
+    assert_eq!(info_json["gpc_detected"], true);
+    assert_eq!(info_json["supported_locales"], json!(["en", "es", "ca", "fr", "de", "ar"]));
+    assert_eq!(info_json["operator"]["name"], "Test Gift Circle Association");
+    assert_eq!(
+        info_json["operator"]["address"],
+        "Carrer de la Pau 10, Barcelona, Spain"
+    );
+    assert_eq!(info_json["operator"]["contact_email"], "privacy@testcircle.example");
+    assert_eq!(info_json["operator"]["dpo_email"], "dpo@testcircle.example");
+    assert_eq!(info_json["operator"]["jurisdiction"], "EU/EEA (GDPR)");
+    assert_eq!(info_json["hosting_region"], "mad");
+    assert_eq!(info_json["operator"]["hosting_region"], "mad");
+    assert_eq!(info_json["operator_configured"], true);
+    assert_eq!(info_json["operator"]["operator_configured"], true);
+    let cookies = info_json["cookies"].as_array().unwrap();
+    assert_eq!(cookies.len(), 3);
+
+    // 2. Unauthenticated visitor consent: CSRF protected, honors Sec-GPC, sets apfa_consent cookie
+    let csrf_fail_resp = app
+        .clone()
+        .oneshot(
+            Request::builder()
+                .method(Method::POST)
+                .uri("/api/compliance/consent")
+                .header(header::CONTENT_TYPE, "application/json")
+                .body(Body::from(
+                    json!({"preferences": true, "external_media": true}).to_string(),
+                ))
+                .unwrap(),
+        )
+        .await
+        .unwrap();
+    assert_eq!(csrf_fail_resp.status(), StatusCode::FORBIDDEN);
+
+    let visitor_gpc_resp = app
+        .clone()
+        .oneshot(
+            Request::builder()
+                .method(Method::POST)
+                .uri("/api/compliance/consent")
+                .header("x-requested-with", "fetch")
+                .header("sec-gpc", "1")
+                .header(header::CONTENT_TYPE, "application/json")
+                .body(Body::from(
+                    json!({
+                        "preferences": true,
+                        "external_media": true,
+                        "locale": "ca-ES"
+                    })
+                    .to_string(),
+                ))
+                .unwrap(),
+        )
+        .await
+        .unwrap();
+    assert_eq!(visitor_gpc_resp.status(), StatusCode::OK);
+    let set_cookie_raw = visitor_gpc_resp
+        .headers()
+        .get(header::SET_COOKIE)
+        .unwrap()
+        .to_str()
+        .unwrap()
+        .to_owned();
+    assert!(set_cookie_raw.contains("apfa_consent="));
+    assert!(set_cookie_raw.contains("SameSite=Lax"));
+    assert!(set_cookie_raw.contains("Max-Age=15552000"));
+    let visitor_consent_cookie =
+        extract_cookie_value(visitor_gpc_resp.headers(), "apfa_consent").expect("consent cookie");
+    let visitor_gpc_body = visitor_gpc_resp
+        .into_body()
+        .collect()
+        .await
+        .unwrap()
+        .to_bytes();
+    let visitor_gpc_json: Value = serde_json::from_slice(&visitor_gpc_body).unwrap();
+    assert_eq!(visitor_gpc_json["consent"]["essential"], true);
+    assert_eq!(visitor_gpc_json["consent"]["preferences"], false);
+    assert_eq!(visitor_gpc_json["consent"]["external_media"], false);
+    assert_eq!(visitor_gpc_json["consent"]["gpc_honored"], true);
+    assert_eq!(visitor_gpc_json["consent"]["locale"], "ca");
+
+    // GET /api/compliance/consent reads visitor cookie back
+    let visitor_get_resp = app
+        .clone()
+        .oneshot(
+            Request::builder()
+                .method(Method::GET)
+                .uri("/api/compliance/consent")
+                .header("sec-gpc", "1")
+                .header(header::COOKIE, format!("apfa_consent={visitor_consent_cookie}"))
+                .body(Body::empty())
+                .unwrap(),
+        )
+        .await
+        .unwrap();
+    assert_eq!(visitor_get_resp.status(), StatusCode::OK);
+    let visitor_get_json: Value = serde_json::from_slice(
+        &visitor_get_resp.into_body().collect().await.unwrap().to_bytes(),
+    )
+    .unwrap();
+    assert_eq!(visitor_get_json["gpc_detected"], true);
+    assert_eq!(visitor_get_json["consent"]["locale"], "ca");
+    assert_eq!(visitor_get_json["consent"]["gpc_honored"], true);
+
+    // 2b. Expired (>180 days) and stale policy_version visitor cookies MUST yield consent: null
+    let stale_policy_cookie = URL_SAFE_NO_PAD.encode(
+        json!({
+            "policy_version": "2020-01-01",
+            "essential": true,
+            "preferences": true,
+            "external_media": false,
+            "gpc_honored": false,
+            "locale": "en",
+            "recorded_at": chrono::Utc::now().to_rfc3339()
+        })
+        .to_string(),
+    );
+    let stale_cookie_resp = app
+        .clone()
+        .oneshot(
+            Request::builder()
+                .method(Method::GET)
+                .uri("/api/compliance/consent")
+                .header(header::COOKIE, format!("apfa_consent={stale_policy_cookie}"))
+                .body(Body::empty())
+                .unwrap(),
+        )
+        .await
+        .unwrap();
+    assert_eq!(stale_cookie_resp.status(), StatusCode::OK);
+    let stale_cookie_json: Value = serde_json::from_slice(
+        &stale_cookie_resp
+            .into_body()
+            .collect()
+            .await
+            .unwrap()
+            .to_bytes(),
+    )
+    .unwrap();
+    assert!(
+        stale_cookie_json["consent"].is_null(),
+        "stale policy_version cookie must return consent: null"
+    );
+
+    let expired_cookie = URL_SAFE_NO_PAD.encode(
+        json!({
+            "policy_version": POLICY_VERSION,
+            "essential": true,
+            "preferences": true,
+            "external_media": false,
+            "gpc_honored": false,
+            "locale": "en",
+            "recorded_at": (chrono::Utc::now() - chrono::Duration::days(181)).to_rfc3339()
+        })
+        .to_string(),
+    );
+    let expired_cookie_resp = app
+        .clone()
+        .oneshot(
+            Request::builder()
+                .method(Method::GET)
+                .uri("/api/compliance/consent")
+                .header(header::COOKIE, format!("apfa_consent={expired_cookie}"))
+                .body(Body::empty())
+                .unwrap(),
+        )
+        .await
+        .unwrap();
+    assert_eq!(expired_cookie_resp.status(), StatusCode::OK);
+    let expired_cookie_json: Value = serde_json::from_slice(
+        &expired_cookie_resp
+            .into_body()
+            .collect()
+            .await
+            .unwrap()
+            .to_bytes(),
+    )
+    .unwrap();
+    assert!(
+        expired_cookie_json["consent"].is_null(),
+        "consent cookie older than 180 days must return consent: null"
+    );
+
+    // 3. Log in Alice, Bob, and Carol
+    let alice_sess = login_user(&app, &idp_state, "alice").await;
+    let bob_sess = login_user(&app, &idp_state, "bob").await;
+    let carol_sess = login_user(&app, &idp_state, "carol").await;
+
+    let (_, _, alice_me_body) =
+        send_json(&app, Method::GET, "/api/me", Some(&alice_sess), None).await;
+    let alice_id = serde_json::from_str::<Value>(&alice_me_body).unwrap()["id"]
+        .as_str()
+        .unwrap()
+        .to_owned();
+    let (_, _, bob_me_body) =
+        send_json(&app, Method::GET, "/api/me", Some(&bob_sess), None).await;
+    let bob_id = serde_json::from_str::<Value>(&bob_me_body).unwrap()["id"]
+        .as_str()
+        .unwrap()
+        .to_owned();
+
+    // Authenticated consent persists to data/consents/<alice_id>.json
+    let (status, _, auth_consent_body) = send_json(
+        &app,
+        Method::POST,
+        "/api/compliance/consent",
+        Some(&alice_sess),
+        Some(json!({
+            "preferences": true,
+            "external_media": true,
+            "locale": "es",
+            "explicit_user_choice": true
+        })),
+    )
+    .await;
+    assert_eq!(status, StatusCode::OK);
+    let auth_consent_json: Value = serde_json::from_str(&auth_consent_body).unwrap();
+    assert_eq!(auth_consent_json["consent"]["preferences"], true);
+    assert_eq!(auth_consent_json["consent"]["external_media"], true);
+    assert_eq!(auth_consent_json["consent"]["locale"], "es");
+
+    let alice_consent_file = temp_data
+        .path()
+        .join("consents")
+        .join(format!("{alice_id}.json"));
+    assert!(alice_consent_file.exists());
+
+    // Authenticated GET /api/compliance/consent reads directly from FileConsentRepository (no apfa_consent cookie sent)
+    let (status, _, get_auth_consent_body) = send_json(
+        &app,
+        Method::GET,
+        "/api/compliance/consent",
+        Some(&alice_sess),
+        None,
+    )
+    .await;
+    assert_eq!(status, StatusCode::OK);
+    let get_auth_consent_json: Value = serde_json::from_str(&get_auth_consent_body).unwrap();
+    assert_eq!(get_auth_consent_json["consent"]["preferences"], true);
+    assert_eq!(get_auth_consent_json["consent"]["locale"], "es");
+
+    // 4. Create group, join Bob & Carol, create subgroup for Alice
+    let (status, _, grp_body) = send_json(
+        &app,
+        Method::POST,
+        "/api/groups",
+        Some(&alice_sess),
+        Some(json!({"name": "Compliance Family", "currency": "EUR"})),
+    )
+    .await;
+    assert_eq!(status, StatusCode::CREATED);
+    let grp_json: Value = serde_json::from_str(&grp_body).unwrap();
+    let group_id = grp_json["group"]["id"].as_str().unwrap().to_owned();
+    let invite_code = grp_json["group"]["invite_code"].as_str().unwrap().to_owned();
+
+    let (status, _, _) = send_json(
+        &app,
+        Method::POST,
+        "/api/groups/join",
+        Some(&bob_sess),
+        Some(json!({"invite_code": invite_code})),
+    )
+    .await;
+    assert_eq!(status, StatusCode::OK);
+    let (status, _, _) = send_json(
+        &app,
+        Method::POST,
+        "/api/groups/join",
+        Some(&carol_sess),
+        Some(json!({"invite_code": invite_code})),
+    )
+    .await;
+    assert_eq!(status, StatusCode::OK);
+
+    // 5. COPPA / GDPR Art. 8 Minor Safeguards on managed persons
+    // 5a. Minor without guardian confirmation -> 400
+    let (status, _, err_body) = send_json(
+        &app,
+        Method::POST,
+        &format!("/api/groups/{group_id}/managed-persons"),
+        Some(&alice_sess),
+        Some(json!({
+            "name": "Little Leo",
+            "is_minor": true,
+            "guardian_confirmed": false
+        })),
+    )
+    .await;
+    assert_eq!(status, StatusCode::BAD_REQUEST, "body: {err_body}");
+
+    // 5b. Minor with email (even with guardian confirmation) -> 400
+    let (status, _, err_body) = send_json(
+        &app,
+        Method::POST,
+        &format!("/api/groups/{group_id}/managed-persons"),
+        Some(&alice_sess),
+        Some(json!({
+            "name": "Little Leo",
+            "email": "leo@example.com",
+            "is_minor": true,
+            "guardian_confirmed": true
+        })),
+    )
+    .await;
+    assert_eq!(status, StatusCode::BAD_REQUEST, "body: {err_body}");
+
+    // 5c. Minor with guardian confirmation and NO email -> 201 Created!
+    let (status, _, mp_body) = send_json(
+        &app,
+        Method::POST,
+        &format!("/api/groups/{group_id}/managed-persons"),
+        Some(&alice_sess),
+        Some(json!({
+            "name": "Little Leo",
+            "notes": "Loves dinosaurs",
+            "is_minor": true,
+            "guardian_confirmed": true
+        })),
+    )
+    .await;
+    assert_eq!(status, StatusCode::CREATED, "body: {mp_body}");
+    let mp_json: Value = serde_json::from_str(&mp_body).unwrap();
+    let leo = &mp_json["group"]["managed_persons"][0];
+    let leo_id = leo["id"].as_str().unwrap().to_owned();
+    assert_eq!(leo["is_minor"], true);
+    assert_eq!(leo["guardian_confirmed"], true);
+    assert!(leo["email"].is_null());
+
+    // 5d. Update minor to add email -> 400
+    let (status, _, _) = send_json(
+        &app,
+        Method::PUT,
+        &format!("/api/groups/{group_id}/managed-persons/{leo_id}"),
+        Some(&alice_sess),
+        Some(json!({
+            "name": "Little Leo",
+            "email": "leo@example.com",
+            "is_minor": true,
+            "guardian_confirmed": true
+        })),
+    )
+    .await;
+    assert_eq!(status, StatusCode::BAD_REQUEST);
+
+    // 6. Set up Alice's subgroup, personal wish, own-subgroup shared wish, Bob's wish claimed by Alice, and Alice's private budget
+    let (status, _, sg_body) = send_json(
+        &app,
+        Method::POST,
+        &format!("/api/groups/{group_id}/subgroups"),
+        Some(&alice_sess),
+        Some(json!({"name": "Alice Household"})),
+    )
+    .await;
+    assert_eq!(status, StatusCode::CREATED);
+    let sg_id = serde_json::from_str::<Value>(&sg_body).unwrap()["group"]["subgroups"][0]["id"]
+        .as_str()
+        .unwrap()
+        .to_owned();
+
+    let (status, _, _) = send_json(
+        &app,
+        Method::PUT,
+        &format!("/api/groups/{group_id}/subgroups/assign"),
+        Some(&alice_sess),
+        Some(json!({
+            "target_kind": "account_user",
+            "target_id": alice_id,
+            "subgroup_id": sg_id
+        })),
+    )
+    .await;
+    assert_eq!(status, StatusCode::OK);
+
+    // Alice sets a custom contact email for this circle (must appear in GDPR export group_memberships!)
+    let (status, _, _) = send_json(
+        &app,
+        Method::PUT,
+        &format!("/api/groups/{group_id}/members/{alice_id}/email"),
+        Some(&alice_sess),
+        Some(json!({"email": "alice-gifts@example.com"})),
+    )
+    .await;
+    assert_eq!(status, StatusCode::OK);
+
+    // Alice personal wish -> claimed & purchased by Bob!
+    let (status, _, alice_wish_body) = send_json(
+        &app,
+        Method::POST,
+        &format!("/api/groups/{group_id}/presents"),
+        Some(&alice_sess),
+        Some(json!({
+            "name": "Secret Telescope",
+            "description": "Stargazing refractor",
+            "url": "https://shop.example.com/telescope",
+            "price_cents": 19_900
+        })),
+    )
+    .await;
+    assert_eq!(status, StatusCode::CREATED);
+    let alice_wish_id = serde_json::from_str::<Value>(&alice_wish_body).unwrap()["present"]["id"]
+        .as_str()
+        .unwrap()
+        .to_owned();
+
+    // Alice own-subgroup shared wish -> claimed & purchased by Bob!
+    let (status, _, sg_wish_body) = send_json(
+        &app,
+        Method::POST,
+        &format!("/api/groups/{group_id}/presents"),
+        Some(&alice_sess),
+        Some(json!({
+            "name": "Household Espresso Grinder",
+            "description": "Shared kitchen wish",
+            "url": "https://shop.example.com/grinder",
+            "price_cents": 15_000,
+            "target_kind": "subgroup",
+            "target_id": sg_id
+        })),
+    )
+    .await;
+    assert_eq!(status, StatusCode::CREATED);
+    let sg_wish_id = serde_json::from_str::<Value>(&sg_wish_body).unwrap()["present"]["id"]
+        .as_str()
+        .unwrap()
+        .to_owned();
+
+    // Bob claims & purchases BOTH of Alice's wishes
+    for pid in [&alice_wish_id, &sg_wish_id] {
+        let (status, _, _) = send_json(
+            &app,
+            Method::POST,
+            &format!("/api/groups/{group_id}/presents/{pid}/claim"),
+            Some(&bob_sess),
+            None,
+        )
+        .await;
+        assert_eq!(status, StatusCode::OK);
+        let (status, _, _) = send_json(
+            &app,
+            Method::POST,
+            &format!("/api/groups/{group_id}/presents/{pid}/purchase"),
+            Some(&bob_sess),
+            Some(json!({"purchased": true})),
+        )
+        .await;
+        assert_eq!(status, StatusCode::OK);
+    }
+
+    // Bob adds a wish; Alice claims & marks it purchased
+    let (status, _, bob_wish_body) = send_json(
+        &app,
+        Method::POST,
+        &format!("/api/groups/{group_id}/presents"),
+        Some(&bob_sess),
+        Some(json!({
+            "name": "Bob's Mechanical Keyboard",
+            "description": "Tactile switches",
+            "url": "https://shop.example.com/keyboard",
+            "price_cents": 12_000
+        })),
+    )
+    .await;
+    assert_eq!(status, StatusCode::CREATED);
+    let bob_wish_id = serde_json::from_str::<Value>(&bob_wish_body).unwrap()["present"]["id"]
+        .as_str()
+        .unwrap()
+        .to_owned();
+
+    let (status, _, _) = send_json(
+        &app,
+        Method::POST,
+        &format!("/api/groups/{group_id}/presents/{bob_wish_id}/claim"),
+        Some(&alice_sess),
+        None,
+    )
+    .await;
+    assert_eq!(status, StatusCode::OK);
+    let (status, _, _) = send_json(
+        &app,
+        Method::POST,
+        &format!("/api/groups/{group_id}/presents/{bob_wish_id}/purchase"),
+        Some(&alice_sess),
+        Some(json!({"purchased": true})),
+    )
+    .await;
+    assert_eq!(status, StatusCode::OK);
+
+    // Alice saves a private budget
+    let (status, _, _) = send_json(
+        &app,
+        Method::PUT,
+        &format!("/api/groups/{group_id}/my-budget"),
+        Some(&alice_sess),
+        Some(json!({
+            "total_budget_cents": 30_000,
+            "subgroup_budgets": {}
+        })),
+    )
+    .await;
+    assert_eq!(status, StatusCode::OK);
+
+    // 7. GET /api/me/data-export (GDPR Art. 15 & 20 + Art. 15(4) Surprise Shield!)
+    let (status, _, _) = send_json(&app, Method::GET, "/api/me/data-export", None, None).await;
+    assert_eq!(status, StatusCode::UNAUTHORIZED);
+
+    let (status, export_headers, export_body) = send_json(
+        &app,
+        Method::GET,
+        "/api/me/data-export",
+        Some(&alice_sess),
+        None,
+    )
+    .await;
+    assert_eq!(status, StatusCode::OK);
+    assert_eq!(
+        export_headers.get(header::CONTENT_DISPOSITION).unwrap(),
+        "attachment; filename=\"apresentforall-my-data.json\""
+    );
+    assert_eq!(export_headers.get(header::CACHE_CONTROL).unwrap(), "no-store");
+
+    let export_json: Value = serde_json::from_str(&export_body).unwrap();
+    assert_eq!(export_json["policy_version"], POLICY_VERSION);
+    assert_eq!(export_json["profile"]["id"], alice_id);
+    assert_eq!(export_json["profile"]["email"], "alice@example.com");
+    assert_eq!(export_json["consent"]["locale"], "es");
+    assert_eq!(export_json["groups"].as_array().unwrap().len(), 1);
+
+    // MAJOR-1: Enriched group_memberships and safe active_sessions (ZERO raw session token!)
+    let memberships = export_json["group_memberships"].as_array().unwrap();
+    assert_eq!(memberships.len(), 1);
+    assert_eq!(memberships[0]["group_id"], group_id);
+    assert_eq!(memberships[0]["group_name"], "Compliance Family");
+    assert_eq!(memberships[0]["currency"], "EUR");
+    assert_eq!(memberships[0]["my_contact_email"], "alice-gifts@example.com");
+    assert_eq!(memberships[0]["my_subgroup_id"], sg_id);
+    assert_eq!(memberships[0]["my_subgroup_name"], "Alice Household");
+    assert_eq!(memberships[0]["is_creator"], true);
+
+    let active_sessions = export_json["active_sessions"].as_array().unwrap();
+    assert_eq!(active_sessions.len(), 1);
+    assert!(active_sessions[0]["created_at"].is_string());
+    assert!(active_sessions[0]["expires_at"].is_string());
+    assert!(active_sessions[0].get("id").is_none());
+    assert!(active_sessions[0].get("session_id").is_none());
+    assert!(
+        !export_body.contains(&alice_sess),
+        "SECURITY LEAK: raw session bearer token MUST NEVER appear in data export!"
+    );
+
+    assert_eq!(export_json["my_buying_commitments"].as_array().unwrap().len(), 1);
+    assert_eq!(
+        export_json["my_buying_commitments"][0]["id"],
+        bob_wish_id
+    );
+    assert_eq!(export_json["my_private_budgets"].as_array().unwrap().len(), 1);
+    assert_eq!(
+        export_json["my_private_budgets"][0]["total_budget_cents"],
+        30_000
+    );
+    assert_eq!(
+        export_json["managed_persons_created_by_me"]
+            .as_array()
+            .unwrap()
+            .len(),
+        1
+    );
+    assert_eq!(export_json["managed_persons_created_by_me"][0]["id"], leo_id);
+
+    // CRITICAL PRIVACY INVARIANT: Both personal AND own-subgroup wishes MUST be strictly blind!
+    let my_wishes = export_json["my_wishes"].as_array().unwrap();
+    assert_eq!(
+        my_wishes.len(),
+        2,
+        "export must include both personal wish and own-subgroup shared wish"
+    );
+    let my_wishes_serialized = serde_json::to_string(my_wishes).unwrap();
+    for forbidden_key in [
+        "claimed_by",
+        "claimed_by_id",
+        "claimed_by_name",
+        "claimed_by_me",
+        "claimed_at",
+        "is_claimed",
+        "purchased",
+        "is_purchased",
+    ] {
+        for wish in my_wishes {
+            assert!(
+                wish.get(forbidden_key).is_none(),
+                "PRIVACY LEAK: forbidden key '{forbidden_key}' found in data-export my_wishes: {wish}"
+            );
+        }
+    }
+    assert!(
+        !my_wishes_serialized.contains(&bob_id),
+        "PRIVACY LEAK: buyer id '{bob_id}' appeared in my_wishes: {my_wishes_serialized}"
+    );
+    assert!(
+        !my_wishes_serialized.contains("Bob Builder"),
+        "PRIVACY LEAK: buyer name appeared in my_wishes: {my_wishes_serialized}"
+    );
+
+    // 8. DELETE /api/me/account (GDPR Art. 17 right to erasure)
+    // 8a. Unauthenticated -> 401
+    let (status, _, _) = send_json(
+        &app,
+        Method::DELETE,
+        "/api/me/account",
+        None,
+        Some(json!({"confirm": "DELETE"})),
+    )
+    .await;
+    assert_eq!(status, StatusCode::UNAUTHORIZED);
+
+    // 8b. Wrong confirm string -> 400
+    let (status, _, _) = send_json(
+        &app,
+        Method::DELETE,
+        "/api/me/account",
+        Some(&alice_sess),
+        Some(json!({"confirm": "delete"})),
+    )
+    .await;
+    assert_eq!(status, StatusCode::BAD_REQUEST);
+
+    // 8c. Valid confirm: "DELETE" -> 200 OK
+    let (status, erase_headers, erase_body) = send_json(
+        &app,
+        Method::DELETE,
+        "/api/me/account",
+        Some(&alice_sess),
+        Some(json!({"confirm": "DELETE"})),
+    )
+    .await;
+    assert_eq!(status, StatusCode::OK, "body: {erase_body}");
+    let erase_json: Value = serde_json::from_str(&erase_body).unwrap();
+    assert_eq!(erase_json["erased"]["released_claims"], 1);
+    assert_eq!(erase_json["erased"]["deleted_presents"], 1);
+    assert_eq!(erase_json["erased"]["removed_from_groups"], 1);
+    assert_eq!(erase_json["erased"]["deleted_budgets"], 1);
+    assert_eq!(erase_json["erased"]["deleted_sessions"], 1);
+    assert_eq!(erase_json["erased"]["deleted_consents"], 1);
+
+    // Verify both apfa_session and apfa_consent cookies are cleared with Max-Age=0
+    let set_cookies: Vec<&str> = erase_headers
+        .get_all(header::SET_COOKIE)
+        .iter()
+        .filter_map(|v| v.to_str().ok())
+        .collect();
+    assert!(
+        set_cookies
+            .iter()
+            .any(|c| c.starts_with("apfa_session=;") && c.contains("Max-Age=0")),
+        "expected apfa_session clear cookie in {set_cookies:?}"
+    );
+    assert!(
+        set_cookies
+            .iter()
+            .any(|c| c.starts_with("apfa_consent=;") && c.contains("Max-Age=0")),
+        "expected apfa_consent clear cookie in {set_cookies:?}"
+    );
+
+    // Verify files deleted on disk
+    assert!(!temp_data.path().join("users").join(format!("{alice_id}.json")).exists());
+    assert!(!alice_consent_file.exists());
+    assert!(
+        !temp_data
+            .path()
+            .join("budgets")
+            .join(&group_id)
+            .join(format!("{alice_id}.json"))
+            .exists()
+    );
+    assert!(
+        !temp_data
+            .path()
+            .join("presents")
+            .join(format!("{alice_wish_id}.json"))
+            .exists()
+    );
+
+    // Old Alice session cookie now returns 401
+    let (status, _, _) = send_json(&app, Method::GET, "/api/me", Some(&alice_sess), None).await;
+    assert_eq!(status, StatusCode::UNAUTHORIZED);
+
+    // Carol can IMMEDIATELY claim Bob's present (Alice's claim was cleanly released!)
+    let (status, _, carol_claim_body) = send_json(
+        &app,
+        Method::POST,
+        &format!("/api/groups/{group_id}/presents/{bob_wish_id}/claim"),
+        Some(&carol_sess),
+        None,
+    )
+    .await;
+    assert_eq!(status, StatusCode::OK, "body: {carol_claim_body}");
+    let carol_claim_json: Value = serde_json::from_str(&carol_claim_body).unwrap();
+    assert_eq!(carol_claim_json["present"]["claimed_by_me"], true);
+    assert_eq!(carol_claim_json["present"]["purchased"], false);
+
+    // Group detail no longer includes Alice in members
+    let (status, _, grp_after_body) = send_json(
+        &app,
+        Method::GET,
+        &format!("/api/groups/{group_id}"),
+        Some(&bob_sess),
+        None,
+    )
+    .await;
+    assert_eq!(status, StatusCode::OK);
+    let grp_after_json: Value = serde_json::from_str(&grp_after_body).unwrap();
+    let members = grp_after_json["group"]["members"].as_array().unwrap();
+    assert_eq!(members.len(), 2);
+    assert!(!members.iter().any(|m| m["id"] == alice_id));
+
+    // MAJOR-2: Verify organizer/creator ownership transferred away from erased Alice
+    // and ZERO erased Alice UserId remains in the persisted group JSON or surviving subgroup present JSON!
+    assert_eq!(grp_after_json["group"]["created_by"], bob_id);
+    let group_disk_raw =
+        std::fs::read_to_string(temp_data.path().join("groups").join(format!("{group_id}.json")))
+            .unwrap();
+    assert!(
+        !group_disk_raw.contains(&alice_id),
+        "erased UserId '{alice_id}' must not persist in group JSON: {group_disk_raw}"
+    );
+    let sg_present_disk_raw = std::fs::read_to_string(
+        temp_data
+            .path()
+            .join("presents")
+            .join(format!("{sg_wish_id}.json")),
+    )
+    .unwrap();
+    let sg_present_disk: Value = serde_json::from_str(&sg_present_disk_raw).unwrap();
+    assert!(sg_present_disk["created_by"].is_null());
+    assert!(
+        !sg_present_disk_raw.contains(&alice_id),
+        "erased UserId '{alice_id}' must be scrubbed from surviving subgroup present: {sg_present_disk_raw}"
+    );
+
+    // 9. MAJOR-2 (Part B): Last member erasing account garbage-collects empty group, minors, presents, & budgets!
+    let dave_sess = login_user(&app, &idp_state, "dave").await;
+    let (_, _, dave_me_body) =
+        send_json(&app, Method::GET, "/api/me", Some(&dave_sess), None).await;
+    let dave_id = serde_json::from_str::<Value>(&dave_me_body).unwrap()["id"]
+        .as_str()
+        .unwrap()
+        .to_owned();
+
+    let (status, _, solo_grp_body) = send_json(
+        &app,
+        Method::POST,
+        "/api/groups",
+        Some(&dave_sess),
+        Some(json!({"name": "Solo Circle"})),
+    )
+    .await;
+    assert_eq!(status, StatusCode::CREATED);
+    let solo_group_id = serde_json::from_str::<Value>(&solo_grp_body).unwrap()["group"]["id"]
+        .as_str()
+        .unwrap()
+        .to_owned();
+
+    let (status, _, solo_mp_body) = send_json(
+        &app,
+        Method::POST,
+        &format!("/api/groups/{solo_group_id}/managed-persons"),
+        Some(&dave_sess),
+        Some(json!({
+            "name": "Solo Minor",
+            "is_minor": true,
+            "guardian_confirmed": true
+        })),
+    )
+    .await;
+    assert_eq!(status, StatusCode::CREATED);
+    let solo_mp_id =
+        serde_json::from_str::<Value>(&solo_mp_body).unwrap()["group"]["managed_persons"][0]["id"]
+            .as_str()
+            .unwrap()
+            .to_owned();
+
+    let (status, _, solo_pres_body) = send_json(
+        &app,
+        Method::POST,
+        &format!("/api/groups/{solo_group_id}/presents"),
+        Some(&dave_sess),
+        Some(json!({
+            "name": "Minor's Toy Train",
+            "description": "Wooden train set",
+            "url": "https://shop.example.com/train",
+            "target_kind": "managed_person",
+            "target_id": solo_mp_id
+        })),
+    )
+    .await;
+    assert_eq!(status, StatusCode::CREATED);
+    let solo_present_id = serde_json::from_str::<Value>(&solo_pres_body).unwrap()["present"]["id"]
+        .as_str()
+        .unwrap()
+        .to_owned();
+
+    let (status, _, _) = send_json(
+        &app,
+        Method::PUT,
+        &format!("/api/groups/{solo_group_id}/my-budget"),
+        Some(&dave_sess),
+        Some(json!({"total_budget_cents": 10_000, "subgroup_budgets": {}})),
+    )
+    .await;
+    assert_eq!(status, StatusCode::OK);
+
+    // Dave (last member) deletes his account -> entire empty group + minor's present + budget GC'd!
+    let (status, _, dave_erase_body) = send_json(
+        &app,
+        Method::DELETE,
+        "/api/me/account",
+        Some(&dave_sess),
+        Some(json!({"confirm": "DELETE"})),
+    )
+    .await;
+    assert_eq!(status, StatusCode::OK, "body: {dave_erase_body}");
+    let dave_erase_json: Value = serde_json::from_str(&dave_erase_body).unwrap();
+    assert_eq!(dave_erase_json["erased"]["deleted_presents"], 1);
+    assert_eq!(dave_erase_json["erased"]["removed_from_groups"], 1);
+    assert_eq!(dave_erase_json["erased"]["deleted_budgets"], 1);
+    assert!(
+        !temp_data
+            .path()
+            .join("groups")
+            .join(format!("{solo_group_id}.json"))
+            .exists(),
+        "empty group file must be garbage-collected when last member erases account"
+    );
+    assert!(
+        !temp_data
+            .path()
+            .join("presents")
+            .join(format!("{solo_present_id}.json"))
+            .exists(),
+        "managed minor's present in empty group must be garbage-collected"
+    );
+    assert!(
+        !temp_data
+            .path()
+            .join("budgets")
+            .join(&solo_group_id)
+            .join(format!("{dave_id}.json"))
+            .exists()
+    );
+
+    // 10. MAJOR-3: Storage maintenance prunes expired (>180d) consent files on disk
+    let expired_bob_consent = temp_data
+        .path()
+        .join("consents")
+        .join(format!("{bob_id}.json"));
+    std::fs::write(
+        &expired_bob_consent,
+        json!({
+            "user_id": bob_id,
+            "policy_version": POLICY_VERSION,
+            "essential": true,
+            "preferences": true,
+            "external_media": false,
+            "gpc_honored": false,
+            "locale": "en",
+            "recorded_at": (chrono::Utc::now() - chrono::Duration::days(185)).to_rfc3339()
+        })
+        .to_string(),
+    )
+    .unwrap();
+
+    // Before maintenance, GET /api/compliance/consent returns null for Bob's expired consent
+    let (status, _, bob_consent_body) = send_json(
+        &app,
+        Method::GET,
+        "/api/compliance/consent",
+        Some(&bob_sess),
+        None,
+    )
+    .await;
+    assert_eq!(status, StatusCode::OK);
+    assert!(
+        serde_json::from_str::<Value>(&bob_consent_body).unwrap()["consent"].is_null(),
+        "expired persisted consent must return consent: null"
+    );
+
+    // Storage maintenance sweeps Bob's expired consent file off disk
+    let runtime = build_app_runtime(&config).unwrap();
+    let report = run_storage_maintenance(
+        &config.data_dir,
+        &runtime.auth_service,
+        &runtime.compliance_service,
+    )
+    .await
+    .unwrap();
+    assert_eq!(report.expired_consents_pruned, 1);
+    assert!(!expired_bob_consent.exists());
 }

@@ -13,7 +13,7 @@
     {
       "name": "3. Group Creation with EUR Currency",
       "status": "PASS",
-      "detail": "Created 'Winter Holiday Circle' (currency=EUR \u00b7 \u20ac, id=grp_a1e7dea532d449758e47a110d9e07d8e, invite=GIFT-YSGG-KZ53)"
+      "detail": "Created 'Winter Holiday Circle' (currency=EUR \u00b7 \u20ac, id=grp_f6cc56c3036d4663bb24591999e3b6c2, invite=GIFT-NSGK-UNMR)"
     },
     {
       "name": "4. URL Price Auto-Extraction (JSON-LD + OpenGraph + Unpriced) + Edit/Delete",
@@ -48,7 +48,7 @@
     {
       "name": "10. Plain-File Persistence (incl. budgets/*.json) & Full Rust Server Restart",
       "status": "PASS",
-      "detail": "Verified pretty JSON in users/groups/presents/sessions/budgets; restarted PID 113160->114415; prices, budgets, subgroups, kids, emails & Surprise Shield intact"
+      "detail": "Verified pretty JSON in users/groups/presents/sessions/budgets; restarted PID 157863->158769; prices, budgets, subgroups, kids, emails & Surprise Shield intact"
     },
     {
       "name": "11. Responsive (1440x900 & 390x844 Across All 4 Tabs) + Keyboard A11y + Zero Errors",
@@ -75,27 +75,27 @@
   ],
   "data_files": {
     "users": [
-      "usr_6000268d95be4368bf03cafc2ef9ab75.json",
-      "usr_62dac42ebcf644928debd5a8207078c1.json",
-      "usr_b9c5abafdfc941738ba9fa6993001b31.json"
+      "usr_0a7fa9ef7b024b3ca148bef9415f30f9.json",
+      "usr_9ebabc6ff3c5447bbc952342af24aaa3.json",
+      "usr_bd06b8856bfa47c3bd3830386c9eca56.json"
     ],
     "groups": [
-      "grp_a1e7dea532d449758e47a110d9e07d8e.json"
+      "grp_f6cc56c3036d4663bb24591999e3b6c2.json"
     ],
     "presents": [
-      "prs_25db42e6acc94d65b8b97dc52c688295.json",
-      "prs_34d21db288c549af9a1cd2c2183c55dc.json",
-      "prs_8cd2126970c54650a8afcbfd419aa123.json",
-      "prs_a8863dce95ea4dd89802085e928cedf9.json",
-      "prs_f490f765d9484463bf6aad20abfa48b3.json"
+      "prs_1c8236b3a09248caabfdba590eb6d8b5.json",
+      "prs_240e632ca6234b1a827d2a04160ccba8.json",
+      "prs_53b27d15a7ae4824b58e93f7878a2547.json",
+      "prs_af04f9c8406e4586bb087a0ebc004c98.json",
+      "prs_cc40ffaa5b4a4fb385fc258d20a74507.json"
     ],
     "sessions": [
-      "SKJcLNf4adq-5n1ERFAM5km4O_JYDloPN1uQqdnGb00.json",
-      "V6RqoGGZ3xXNryQuEA5NuIM4tx6bX3__HCvjBLJPe9s.json",
-      "e4jGqUPY3vQKJhXkZnXnS1opG056zPlQkZYPdtSbk04.json"
+      "-tKY_oK1LYRR-sZGBQ4z6qfdhQSwxjxoxAiwo7KmNA4.json",
+      "jGm18IoR6H5OfsnHorJSbMngRhx2WpTSpsc0a4Iv0GI.json",
+      "pvp5k080HkIQViq_A8-gn1v-ZivApgiUNH87Bq2lAL4.json"
     ],
     "budgets": [
-      "budgets/grp_a1e7dea532d449758e47a110d9e07d8e/usr_62dac42ebcf644928debd5a8207078c1.json"
+      "budgets/grp_f6cc56c3036d4663bb24591999e3b6c2/usr_9ebabc6ff3c5447bbc952342af24aaa3.json"
     ]
   }
 }

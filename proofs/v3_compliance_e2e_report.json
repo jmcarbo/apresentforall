@@ -1,0 +1,183 @@
+{
+  "checks": [
+    {
+      "name": "1. Zero Third-Party Network Requests Before Consent (LG Muenchen / DSGVO)",
+      "status": "PASS",
+      "detail": "0 non-same-origin requests (22 same-origin assets), CSP & Permissions-Policy headers verified"
+    },
+    {
+      "name": "2. CNIL / EDPB Equal-Prominence Cookie Banner + localStorage & external_media Enforcement",
+      "status": "PASS",
+      "detail": "Reject/Accept=44px equal styles, reload persistence verified, 0 store fetches while OFF, usr_518d1cf6c7494ba4914b10455ff97742.json persisted & thumbnail loaded on opt-in"
+    },
+    {
+      "name": "3. Global Privacy Control (Sec-GPC: 1)",
+      "status": "PASS",
+      "detail": "GET /api/compliance/info gpc_detected=true, #cookie-banner auto-suppressed, #gpc-footer-badge-auth & #cookie-prefs-gpc-badge visible, toggles OFF, server enforces GPC opt-out"
+    },
+    {
+      "name": "4. All 6 Locales (en, es, ca, fr, de, ar) + Native Arabic RTL (dir='rtl')",
+      "status": "PASS",
+      "detail": "550x6 keys (0 missing), Intl currencies verified, Arabic dir=rtl ArrowLeft advances tabs, 0px overflow on Desktop 1440px & Mobile 390px"
+    },
+    {
+      "name": "5. COPPA / GDPR Art. 8 Minor Safeguards (UI + Direct API)",
+      "status": "PASS",
+      "detail": "Email cleared & disabled in UI, guardian attestation shown; API rejected unconfirmed (400) & minor email (400), accepted valid minor (201)"
+    },
+    {
+      "name": "6. Legal Disclosures Center (#modal-legal)",
+      "status": "PASS",
+      "detail": "All 4 tabs verified (Privacy + CCPA never sell or share + Cookie table, Terms, Impressum live operator metadata, Accessibility Statement)"
+    },
+    {
+      "name": "7. GDPR Art. 15/20 Data Export Preserves Surprise Shield",
+      "status": "PASS",
+      "detail": "Content-Disposition verified, 2 wishes + group_memberships + 1 token-free active_sessions exported, 0 forbidden buyer keys, chained modal focus verified"
+    },
+    {
+      "name": "8. GDPR Art. 17 Account Erasure (DELETE /api/me/account)",
+      "status": "PASS",
+      "detail": "User/session/budget/consent files removed, old session=401, 2 claims released & Carol immediately claimed Kettle"
+    },
+    {
+      "name": "9. WCAG 2.1 AA/AAA & EAA Accessibility Suite",
+      "status": "PASS",
+      "detail": "1440px header=72px (single-row), 130% select unclipped, assertive alert OK, Alt+A + Focus Trap + Escape restore verified, High Contrast ink=21.0:1 / CTA=10.26:1 / Shield=11.38:1 AAA, 130%+Reading 0px overflow"
+    }
+  ],
+  "metrics": {
+    "third_party_requests_before_consent": 0,
+    "permissions_policy": "camera=(), microphone=(), geolocation=(), interest-cohort=(), browsing-topics=()",
+    "cookie_banner": {
+      "reject_height": 44,
+      "accept_height": 44,
+      "equal_visual_styles": true,
+      "store_requests_while_media_off": 0,
+      "alice_consent_file": "usr_518d1cf6c7494ba4914b10455ff97742.json",
+      "reload_persistence_verified": true
+    },
+    "i18n_parity": {
+      "en": {
+        "count": 550,
+        "missing": 0,
+        "extra": 0
+      },
+      "es": {
+        "count": 550,
+        "missing": 0,
+        "extra": 0
+      },
+      "ca": {
+        "count": 550,
+        "missing": 0,
+        "extra": 0
+      },
+      "fr": {
+        "count": 550,
+        "missing": 0,
+        "extra": 0
+      },
+      "de": {
+        "count": 550,
+        "missing": 0,
+        "extra": 0
+      },
+      "ar": {
+        "count": 550,
+        "missing": 0,
+        "extra": 0
+      }
+    },
+    "locales_verified": {
+      "en": {
+        "dir": "ltr",
+        "tab_label": "My Wishlist",
+        "price_sample": "€68.00",
+        "legal_title": "Legal & Privacy Disclosures"
+      },
+      "es": {
+        "dir": "ltr",
+        "tab_label": "Mi Lista",
+        "price_sample": "68,00 €",
+        "legal_title": "Información Legal y de Privacidad"
+      },
+      "ca": {
+        "dir": "ltr",
+        "tab_label": "La Meva Llista",
+        "price_sample": "68,00 €",
+        "legal_title": "Informació Legal i de Privadesa"
+      },
+      "fr": {
+        "dir": "ltr",
+        "tab_label": "Ma Liste",
+        "price_sample": "68,00 €",
+        "legal_title": "Mentions Légales & Confidentialité"
+      },
+      "de": {
+        "dir": "ltr",
+        "tab_label": "Meine Liste",
+        "price_sample": "68,00 €",
+        "legal_title": "Rechtliche Hinweise & Datenschutz"
+      },
+      "ar": {
+        "dir": "rtl",
+        "tab_label": "قائمتي",
+        "price_sample": "‏٦٨٫٠٠ €",
+        "legal_title": "الإفصاحات القانونية والخصوصية"
+      }
+    },
+    "gdpr_export": {
+      "content_disposition": "attachment; filename=\"apresentforall-my-data.json\"",
+      "my_wishes_count": 2,
+      "group_memberships_count": 1,
+      "active_sessions_count": 1,
+      "forbidden_keys_in_my_wishes": 0
+    },
+    "gdpr_erasure": {
+      "erased_summary": {
+        "released_claims": 2,
+        "deleted_presents": 0,
+        "removed_from_groups": 1,
+        "deleted_budgets": 1,
+        "deleted_sessions": 1,
+        "deleted_consents": 1
+      },
+      "old_session_status": 401,
+      "carol_reclaimed_after_release": true
+    },
+    "a11y": {
+      "desktop_header_height_px": 72,
+      "font_scale_select_fit": {
+        "label": "130% — Extra Large",
+        "rectWidth": 277,
+        "textWidth": 193,
+        "available": 218,
+        "fits": true
+      },
+      "high_contrast_ratios": {
+        "primary_ink": 21.0,
+        "primary_cta": 10.26,
+        "surprise_shield": 11.38
+      },
+      "announcer_sample": "Accessibility settings updated.",
+      "alert_announcer_sample": "Please include a product link where your circle can find this present.",
+      "semantics": {
+        "visibleMains": 1,
+        "visibleHeaders": 1,
+        "visibleFooters": 1,
+        "headings": [
+          1,
+          2,
+          2,
+          3,
+          2,
+          3
+        ],
+        "skipped": [],
+        "skipHref": "#app-main-content",
+        "activeMainId": "app-main-content"
+      }
+    }
+  }
+}
