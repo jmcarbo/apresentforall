@@ -1,11 +1,13 @@
 """
 Local Boutique Product Store Server for URL Auto-Extraction E2E Tests.
 
-Serves 4 realistic HTML product pages exercising every metadata extraction path:
-  1. /products/ceramic-pour-over   -> OpenGraph + JSON-LD Product + high-res PNG artwork
-  2. /products/merino-throw-blanket -> OpenGraph + high-res PNG artwork
-  3. /products/mechanical-keyboard  -> JSON-LD Product + high-res PNG artwork
-  4. /products/botanical-print-book -> Standard <title> + <meta name="description"> (monogram fallback test)
+Serves 6 realistic HTML product pages exercising every metadata + price extraction path:
+  1. /products/ceramic-pour-over    -> OpenGraph + JSON-LD Product (price 68.00 EUR) + PNG artwork
+  2. /products/merino-throw-blanket -> OpenGraph product:price:amount (price 95.00 EUR) + PNG artwork
+  3. /products/mechanical-keyboard  -> JSON-LD Product (price 145.00 EUR) + PNG artwork
+  4. /products/botanical-print-book -> Standard <title> + <meta name="description">, NO price (monogram & unpriced test)
+  5. /products/wooden-train-set     -> JSON-LD Product (price 42.50 EUR) + wooden toy PNG artwork (child Leo)
+  6. /products/board-game-bundle    -> OpenGraph product:price:amount (price 55.00 EUR) + tabletop PNG artwork (shared family gift)
 
 Also generates crisp warm-editorial PNG illustrations using Pillow (in memory)
 matching A Present For All's Warm Editorial Paper & Craft palette.
@@ -108,11 +110,8 @@ def _make_merino_throw_png() -> bytes:
     draw.ellipse([70, 60, 230, 220], fill="#EAF4EE", outline="#BFE0CD", width=3)
 
     # Folded blanket layers (3 lush stacked folds)
-    # Bottom fold
     draw.rounded_rectangle([170, 300, 620, 420], radius=34, fill="#246342", outline="#1B4D33", width=4)
-    # Middle fold
     draw.rounded_rectangle([195, 220, 635, 336], radius=34, fill="#357A54", outline="#1B4D33", width=4)
-    # Top fold
     draw.rounded_rectangle([175, 138, 605, 252], radius=34, fill="#4A8D67", outline="#246342", width=4)
 
     # Cream woven stripes & herringbone accents on top fold
@@ -158,7 +157,6 @@ def _make_mechanical_keyboard_png() -> bytes:
     # Recessed dark plate
     draw.rounded_rectangle([118, 174, 670, 374], radius=14, fill="#2A2420")
 
-    # Draw 5 rows of tactile keycaps in warm editorial colors (ivory, linen, terracotta Esc/Enter, sage space)
     rows = [
         [("#B8421B", 1), ("#FAF7F2", 1), ("#FAF7F2", 1), ("#FAF7F2", 1), ("#FAF7F2", 1), ("#E6DFD3", 1), ("#E6DFD3", 1), ("#E6DFD3", 1), ("#E6DFD3", 1), ("#FAF7F2", 1), ("#FAF7F2", 1), ("#FAF7F2", 1), ("#2C436E", 1)],
         [("#E6DFD3", 1.3), ("#FAF7F2", 1), ("#FAF7F2", 1), ("#FAF7F2", 1), ("#FAF7F2", 1), ("#FAF7F2", 1), ("#FAF7F2", 1), ("#FAF7F2", 1), ("#FAF7F2", 1), ("#FAF7F2", 1), ("#FAF7F2", 1), ("#FAF7F2", 1), ("#E6DFD3", 1.7)],
@@ -192,6 +190,130 @@ def _make_mechanical_keyboard_png() -> bytes:
     return buf.getvalue()
 
 
+def _make_wooden_train_set_png() -> bytes:
+    """Warm editorial illustration of a Nordic beechwood train set with painted wooden cargo blocks."""
+    w, h = 800, 560
+    img = Image.new("RGB", (w, h), "#F8F3EA")
+    draw = ImageDraw.Draw(img)
+
+    # Soft playroom floor & curved wooden rail backdrop
+    draw.rectangle([0, 396, w, h], fill="#ECE2D3")
+    draw.ellipse([88, 390, 712, 464], fill="#DFD3C0")
+
+    # Warm sky sun & stylized paper clouds
+    draw.ellipse([590, 52, 720, 182], fill="#FDF3E3", outline="#EED0A2", width=3)
+    draw.rounded_rectangle([120, 118, 250, 154], radius=18, fill="#FFFFFF", outline="#E6DFD3", width=2)
+    draw.rounded_rectangle([156, 98, 224, 134], radius=16, fill="#FFFFFF", outline="#E6DFD3", width=2)
+
+    # Beechwood track bar with dovetail notches
+    draw.rounded_rectangle([94, 386, 706, 412], radius=10, fill="#D8B384", outline="#9A7144", width=4)
+    for tx in range(132, 680, 48):
+        draw.line([(tx, 392), (tx, 406)], fill="#B88E5B", width=3)
+
+    # Coupling magnets between locomotive and cars
+    draw.rectangle([344, 344, 382, 358], fill="#59524B")
+    draw.rectangle([534, 344, 568, 358], fill="#59524B")
+
+    # Locomotive (left) — beechwood chassis + terracotta cab + indigo boiler
+    draw.rounded_rectangle([136, 332, 348, 368], radius=8, fill="#E3C193", outline="#9A7144", width=4)
+    # Boiler cylinder
+    draw.rounded_rectangle([156, 250, 266, 336], radius=16, fill="#2C436E", outline="#1F3152", width=4)
+    # Wooden chimney + steam puff
+    draw.rounded_rectangle([176, 200, 210, 254], radius=6, fill="#D8B384", outline="#9A7144", width=4)
+    draw.rounded_rectangle([168, 190, 218, 208], radius=6, fill="#B8421B", outline="#8C3112", width=3)
+    draw.ellipse([186, 146, 222, 180], fill="#FFFFFF", outline="#D4C9B8", width=2)
+    draw.ellipse([214, 126, 258, 166], fill="#FFFFFF", outline="#D4C9B8", width=2)
+    # Cab
+    draw.rounded_rectangle([258, 212, 340, 336], radius=10, fill="#B8421B", outline="#8C3112", width=4)
+    draw.rounded_rectangle([274, 232, 324, 276], radius=6, fill="#FAF7F2", outline="#8C3112", width=3)
+    draw.rounded_rectangle([248, 198, 352, 218], radius=8, fill="#E3C193", outline="#9A7144", width=4)
+
+    # Cargo car #1 (center) — beechwood flatbed carrying sage & amber blocks
+    draw.rounded_rectangle([380, 332, 536, 368], radius=8, fill="#E3C193", outline="#9A7144", width=4)
+    draw.rounded_rectangle([392, 272, 456, 332], radius=8, fill="#246342", outline="#1B4D33", width=4)
+    draw.rounded_rectangle([460, 286, 524, 332], radius=8, fill="#D98A2B", outline="#8A4B08", width=4)
+    draw.polygon([(402, 272), (426, 228), (450, 272)], fill="#B8421B", outline="#8C3112", width=4)
+
+    # Cargo car #2 (right) — sage caboose with birch logs
+    draw.rounded_rectangle([566, 332, 682, 368], radius=8, fill="#E3C193", outline="#9A7144", width=4)
+    draw.rounded_rectangle([578, 266, 670, 332], radius=12, fill="#357A54", outline="#1B4D33", width=4)
+    draw.ellipse([594, 282, 622, 310], fill="#FAF7F2", outline="#1B4D33", width=3)
+    draw.ellipse([628, 282, 656, 310], fill="#FAF7F2", outline="#1B4D33", width=3)
+
+    # Turned wooden wheels with brass hubs
+    for wx in (176, 234, 308, 416, 498, 598, 652):
+        draw.ellipse([wx - 24, 348, wx + 24, 396], fill="#59412C", outline="#3A281A", width=4)
+        draw.ellipse([wx - 11, 361, wx + 11, 383], fill="#E3C193", outline="#9A7144", width=3)
+
+    font_sm = _load_font(20, serif=False)
+    draw.rounded_rectangle([36, 36, 278, 76], radius=20, fill="#FFFFFF", outline="#E6DFD3", width=2)
+    draw.text((54, 45), "NORDIC PLAYROOM", fill="#B8421B", font=font_sm)
+
+    buf = io.BytesIO()
+    img.save(buf, format="PNG")
+    return buf.getvalue()
+
+
+def _make_board_game_bundle_png() -> bytes:
+    """Warm editorial illustration of a stacked trio of linen-bound family board games with dice & meeples."""
+    w, h = 800, 560
+    img = Image.new("RGB", (w, h), "#F5EFE7")
+    draw = ImageDraw.Draw(img)
+
+    # Tabletop surface & warm shadow
+    draw.rectangle([0, 398, w, h], fill="#E7DDD0")
+    draw.ellipse([112, 392, 688, 466], fill="#D8CBB9")
+
+    # Decorative geometric halo
+    draw.ellipse([510, 48, 704, 242], fill="#EEF2F8", outline="#CAD6E8", width=3)
+
+    # Bottom game box (Deep Indigo — "STARLIGHT RAILWAYS")
+    draw.rounded_rectangle([148, 310, 586, 412], radius=14, fill="#2C436E", outline="#1D2E4D", width=4)
+    draw.line([(168, 342), (566, 342)], fill="#4A6494", width=3)
+
+    # Middle game box (Forest Sage — "MEADOW HARVEST")
+    draw.rounded_rectangle([160, 218, 600, 314], radius=14, fill="#246342", outline="#18472F", width=4)
+    draw.line([(180, 248), (580, 248)], fill="#3E825D", width=3)
+
+    # Top game box (Terracotta — "HEARTHSIDE TALES")
+    draw.rounded_rectangle([152, 128, 578, 222], radius=14, fill="#B8421B", outline="#8A2F11", width=4)
+    draw.rounded_rectangle([226, 146, 558, 204], radius=8, fill="#C94E24", outline="#F3CDBF", width=2)
+
+    # Cream ribbon tied neatly along the left side (never intersects lettering!)
+    draw.rectangle([182, 128, 208, 412], fill="#FAF7F2", outline="#D4C9B8", width=2)
+    # Ribbon bow knot at top
+    draw.ellipse([176, 114, 214, 134], fill="#FAF7F2", outline="#D4C9B8", width=2)
+
+    # Box titles cleanly positioned to the right of the ribbon
+    font_box = _load_font(21, serif=True)
+    draw.text((246, 163), "HEARTHSIDE TALES", fill="#FAF7F2", font=font_box)
+    draw.text((246, 260), "MEADOW HARVEST", fill="#FAF7F2", font=font_box)
+    draw.text((238, 356), "STARLIGHT RAILWAYS", fill="#FAF7F2", font=font_box)
+
+    # Wooden ivory dice on the right
+    draw.rounded_rectangle([606, 326, 686, 406], radius=14, fill="#FFFFFF", outline="#C9BCAA", width=4)
+    for px, py in [(628, 348), (664, 348), (646, 366), (628, 384), (664, 384)]:
+        draw.ellipse([px - 6, py - 6, px + 6, py + 6], fill="#1E1B18")
+
+    # Painted wooden family meeples (Terracotta, Sage, Indigo) standing in front
+    for mx, mcol in [(624, "#B8421B"), (674, "#246342"), (718, "#2C436E")]:
+        draw.ellipse([mx - 12, 248, mx + 12, 272], fill=mcol, outline="#1E1B18", width=2)
+        draw.polygon(
+            [(mx - 18, 312), (mx - 11, 274), (mx + 11, 274), (mx + 18, 312)],
+            fill=mcol,
+            outline="#1E1B18",
+            width=2,
+        )
+
+    font_sm = _load_font(20, serif=False)
+    draw.rounded_rectangle([36, 36, 260, 76], radius=20, fill="#FFFFFF", outline="#E6DFD3", width=2)
+    draw.text((54, 45), "FIRESIDE GAMES", fill="#2C436E", font=font_sm)
+
+    buf = io.BytesIO()
+    img.save(buf, format="PNG")
+    return buf.getvalue()
+
+
 PRODUCTS: dict[str, dict[str, Any]] = {
     "ceramic-pour-over": {
         "name": "Handcrafted Ceramic Pour-Over Coffee Set",
@@ -199,7 +321,8 @@ PRODUCTS: dict[str, dict[str, Any]] = {
         "site_name": "Hearth & Kiln",
         "image_path": "/images/ceramic-pour-over.png",
         "mode": "og_and_jsonld",
-        "price": "78.00",
+        "price": "68.00",
+        "currency": "EUR",
     },
     "merino-throw-blanket": {
         "name": "Woven Merino Wool Throw Blanket",
@@ -207,7 +330,8 @@ PRODUCTS: dict[str, dict[str, Any]] = {
         "site_name": "Loom & Meadow",
         "image_path": "/images/merino-throw-blanket.png",
         "mode": "og_only",
-        "price": "124.00",
+        "price": "95.00",
+        "currency": "EUR",
     },
     "mechanical-keyboard": {
         "name": "Walnut Mechanical Keyboard — Tactile",
@@ -215,7 +339,8 @@ PRODUCTS: dict[str, dict[str, Any]] = {
         "site_name": "Keycraft Atelier",
         "image_path": "/images/mechanical-keyboard.png",
         "mode": "jsonld_only",
-        "price": "189.00",
+        "price": "145.00",
+        "currency": "EUR",
     },
     "botanical-print-book": {
         "name": "Field Guide to Pressed Botanicals",
@@ -223,7 +348,26 @@ PRODUCTS: dict[str, dict[str, Any]] = {
         "site_name": "Paperbark Press",
         "image_path": None,
         "mode": "html_standard",
-        "price": "42.00",
+        "price": None,
+        "currency": None,
+    },
+    "wooden-train-set": {
+        "name": "Nordic Beechwood Train Set",
+        "description": "Heirloom 36-piece solid beechwood railway with magnetic locomotive, painted cargo blocks, and curved wooden tracks.",
+        "site_name": "Nordic Playroom",
+        "image_path": "/images/wooden-train-set.png",
+        "mode": "jsonld_only",
+        "price": "42.50",
+        "currency": "EUR",
+    },
+    "board-game-bundle": {
+        "name": "Fireside Family Board Game Trio",
+        "description": "Three clothbound cooperative tabletop games for ages 6 to 99 with solid wooden meeples and illustrated linen boards.",
+        "site_name": "Fireside Games",
+        "image_path": "/images/board-game-bundle.png",
+        "mode": "og_only",
+        "price": "55.00",
+        "currency": "EUR",
     },
 }
 
@@ -235,6 +379,8 @@ def render_product_html(slug: str, product: dict[str, Any], base_url: str) -> st
     img_path = product["image_path"]
     abs_img = f"{base_url}{img_path}" if img_path else None
     mode = product["mode"]
+    price = product.get("price")
+    currency = product.get("currency") or "EUR"
 
     head_bits: list[str] = [
         '<meta charset="UTF-8">',
@@ -247,6 +393,9 @@ def render_product_html(slug: str, product: dict[str, Any], base_url: str) -> st
         head_bits.append(f'<meta property="og:site_name" content="{html.escape(site)}" />')
         if abs_img:
             head_bits.append(f'<meta property="og:image" content="{html.escape(abs_img)}" />')
+        if mode == "og_only" and price:
+            head_bits.append(f'<meta property="product:price:amount" content="{html.escape(price)}" />')
+            head_bits.append(f'<meta property="product:price:currency" content="{html.escape(currency)}" />')
 
     if mode in ("og_and_jsonld", "jsonld_only"):
         ld_obj: dict[str, Any] = {
@@ -254,12 +403,13 @@ def render_product_html(slug: str, product: dict[str, Any], base_url: str) -> st
             "@type": "Product",
             "name": name,
             "description": desc,
-            "offers": {
-                "@type": "Offer",
-                "priceCurrency": "USD",
-                "price": product["price"],
-            },
         }
+        if price:
+            ld_obj["offers"] = {
+                "@type": "Offer",
+                "priceCurrency": currency,
+                "price": price,
+            }
         if img_path:
             ld_obj["image"] = img_path
         head_bits.append(
@@ -274,6 +424,11 @@ def render_product_html(slug: str, product: dict[str, Any], base_url: str) -> st
         if abs_img
         else ""
     )
+    price_html = (
+        f'<p style="font-weight:700; color:#B8421B;">€{html.escape(price)}</p>'
+        if price
+        else '<p style="color:#6E665E;">Price varies by edition</p>'
+    )
 
     return f"""<!DOCTYPE html>
 <html lang="en">
@@ -285,7 +440,7 @@ def render_product_html(slug: str, product: dict[str, Any], base_url: str) -> st
   <h1>{html.escape(name)}</h1>
   {img_tag}
   <p style="font-size:18px; line-height:1.6;">{html.escape(desc)}</p>
-  <p style="font-weight:700; color:#B8421B;">${html.escape(product['price'])}</p>
+  {price_html}
 </body>
 </html>
 """
@@ -303,6 +458,8 @@ class MockStoreServer:
             "/images/ceramic-pour-over.png": _make_ceramic_pour_over_png(),
             "/images/merino-throw-blanket.png": _make_merino_throw_png(),
             "/images/mechanical-keyboard.png": _make_mechanical_keyboard_png(),
+            "/images/wooden-train-set.png": _make_wooden_train_set_png(),
+            "/images/board-game-bundle.png": _make_board_game_bundle_png(),
         }
 
     @property

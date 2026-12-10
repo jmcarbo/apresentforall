@@ -58,6 +58,7 @@ impl IntoResponse for ApiError {
                 "not_found",
                 "Requested resource was not found".to_owned(),
             ),
+            DomainError::Conflict(msg) => (StatusCode::CONFLICT, "conflict", msg),
             DomainError::ValidationError(msg) => (StatusCode::BAD_REQUEST, "validation_error", msg),
             DomainError::ExternalServiceError(msg) => {
                 tracing::warn!(error = %msg, "external service error");

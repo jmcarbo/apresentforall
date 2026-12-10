@@ -1,11 +1,19 @@
+use std::collections::BTreeMap;
+
 use chrono::{DateTime, Utc};
 use serde::{Deserialize, Serialize};
 
 use crate::config::sanitize_deploy_repo_url;
-use crate::domain::entities::{ExtractedPresentMetadata, User};
+use crate::domain::entities::{
+    BudgetStatus, ExtractedPresentMetadata, RecipientTarget, SubgroupAssignmentTarget, User,
+};
+use crate::domain::errors::DomainError;
+use crate::domain::ids::{ManagedPersonId, SubgroupId, UserId};
 use crate::domain::views::{
-    BuyingPresentView, GroupDetailView, GroupPresentView, GroupSummaryView, MemberSummaryView,
-    MemberWishlistView, RecipientPresentView,
+    BudgetBucketView, BudgetSummaryView, BuyingPresentView, GroupDetailView, GroupPresentView,
+    GroupSummaryView, ManagedPersonView, ManagedPersonWishlistView, MemberSummaryView,
+    MemberWishlistView, MyBuyingView, MyWishlistView, OthersWishlistsView, RecipientPresentView,
+    SubgroupView, SubgroupWishlistView, UnassignedSpendView,
 };
 
 #[derive(Debug, Serialize)]
@@ -103,13 +111,85 @@ impl From<User> for UserDto {
     }
 }
 
-impl From<MemberSummaryView> for UserDto {
+#[derive(Debug, Serialize, Deserialize)]
+pub struct MemberSummaryDto {
+    pub id: String,
+    pub email: String,
+    pub name: String,
+    pub avatar_url: Option<String>,
+    pub contact_email: Option<String>,
+    pub subgroup_id: Option<String>,
+}
+
+impl From<MemberSummaryView> for MemberSummaryDto {
     fn from(m: MemberSummaryView) -> Self {
         Self {
             id: m.id.into_string(),
             email: m.email,
             name: m.name,
             avatar_url: m.avatar_url,
+            contact_email: m.contact_email,
+            subgroup_id: m.subgroup_id.map(IntoString::into_string),
+        }
+    }
+}
+
+#[derive(Debug, Serialize)]
+pub struct SubgroupDto {
+    pub id: String,
+    pub name: String,
+    pub description: String,
+    pub member_user_ids: Vec<String>,
+    pub managed_person_ids: Vec<String>,
+    pub created_by: String,
+    pub created_at: DateTime<Utc>,
+}
+
+impl From<SubgroupView> for SubgroupDto {
+    fn from(sg: SubgroupView) -> Self {
+        Self {
+            id: sg.id.into_string(),
+            name: sg.name,
+            description: sg.description,
+            member_user_ids: sg
+                .member_user_ids
+                .into_iter()
+                .map(IntoString::into_string)
+                .collect(),
+            managed_person_ids: sg
+                .managed_person_ids
+                .into_iter()
+                .map(IntoString::into_string)
+                .collect(),
+            created_by: sg.created_by.into_string(),
+            created_at: sg.created_at,
+        }
+    }
+}
+
+#[derive(Debug, Serialize)]
+pub struct ManagedPersonDto {
+    pub id: String,
+    pub name: String,
+    pub email: Option<String>,
+    pub notes: String,
+    pub subgroup_id: Option<String>,
+    pub subgroup_name: Option<String>,
+    pub created_by: String,
+    pub created_at: DateTime<Utc>,
+}
+
+impl From<ManagedPersonView> for ManagedPersonDto {
+    fn from(mp: ManagedPersonView) -> Self {
+        Self {
+            id: mp.id.into_string(),
+            name: mp.name,
+            email: mp.email,
+            notes: mp.notes,
+            subgroup_id: mp.subgroup_id.map(IntoString::into_string),
+            subgroup_name: mp.subgroup_name,
+            created_by: mp.created_by.into_string(),
+            created_at: mp.created_at,
         }
     }
 }
@@ -119,6 +199,8 @@ pub struct CreateGroupRequest {
     pub name: String,
     #[serde(default)]
     pub description: Option<String>,
+    #[serde(default)]
+    pub currency: Option<String>,
 }
 
 #[derive(Debug, Deserialize)]
@@ -126,14 +208,72 @@ pub struct JoinGroupRequest {
     pub invite_code: String,
 }
 
+#[derive(Debug, Deserialize)]
+pub struct UpdateMemberEmailRequest {
+    #[serde(default)]
+    pub email: Option<String>,
+}
+
+#[derive(Debug, Deserialize)]
+pub struct UpsertManagedPersonRequest {
+    pub name: String,
+    #[serde(default)]
+    pub email: Option<String>,
+    #[serde(default)]
+    pub notes: Option<String>,
+    #[serde(default)]
+    pub subgroup_id: Option<String>,
+}
+
+#[derive(Debug, Deserialize)]
+pub struct UpsertSubgroupRequest {
+    pub name: String,
+    #[serde(default)]
+    pub description: Option<String>,
+}
+
+#[derive(Debug, Deserialize)]
+pub struct AssignSubgroupRequest {
+    pub target_kind: String,
+    pub target_id: String,
+    #[serde(default)]
+    pub subgroup_id: Option<String>,
+}
+
+impl AssignSubgroupRequest {
+    pub fn resolve_target(&self) -> Result<SubgroupAssignmentTarget, DomainError> {
+        let trimmed_id = self.target_id.trim();
+        if trimmed_id.is_empty() {
+            return Err(DomainError::ValidationError(
+                "target_id must not be empty".to_owned(),
+            ));
+        }
+
+        match self.target_kind.trim().to_ascii_lowercase().as_str() {
+            "account_user" => Ok(SubgroupAssignmentTarget::AccountUser(UserId::new(
+                trimmed_id,
+            ))),
+            "managed_person" => Ok(SubgroupAssignmentTarget::ManagedPerson(
+                ManagedPersonId::new(trimmed_id),
+            )),
+            _ => Err(DomainError::ValidationError(
+                "target_kind must be 'account_user' or 'managed_person'".to_owned(),
+            )),
+        }
+    }
+}
+
 #[derive(Debug, Serialize)]
 pub struct GroupSummaryDto {
     pub id: String,
     pub name: String,
     pub description: String,
+    pub currency: String,
     pub invite_code: String,
     pub created_by: String,
     pub member_count: usize,
+    pub subgroup_count: usize,
+    pub managed_person_count: usize,
     pub created_at: DateTime<Utc>,
 }
 
@@ -143,9 +283,12 @@ impl From<GroupSummaryView> for GroupSummaryDto {
             id: g.id.into_string(),
             name: g.name,
             description: g.description,
+            currency: g.currency,
             invite_code: g.invite_code.into_string(),
             created_by: g.created_by.into_string(),
             member_count: g.member_count,
+            subgroup_count: g.subgroup_count,
+            managed_person_count: g.managed_person_count,
             created_at: g.created_at,
         }
     }
@@ -156,10 +299,13 @@ pub struct GroupDetailDto {
     pub id: String,
     pub name: String,
     pub description: String,
+    pub currency: String,
     pub invite_code: String,
     pub created_by: String,
     pub member_count: usize,
-    pub members: Vec<UserDto>,
+    pub members: Vec<MemberSummaryDto>,
+    pub subgroups: Vec<SubgroupDto>,
+    pub managed_persons: Vec<ManagedPersonDto>,
     pub created_at: DateTime<Utc>,
 }
 
@@ -169,10 +315,17 @@ impl From<GroupDetailView> for GroupDetailDto {
             id: g.id.into_string(),
             name: g.name,
             description: g.description,
+            currency: g.currency,
             invite_code: g.invite_code.into_string(),
             created_by: g.created_by.into_string(),
             member_count: g.member_count,
-            members: g.members.into_iter().map(UserDto::from).collect(),
+            members: g.members.into_iter().map(MemberSummaryDto::from).collect(),
+            subgroups: g.subgroups.into_iter().map(SubgroupDto::from).collect(),
+            managed_persons: g
+                .managed_persons
+                .into_iter()
+                .map(ManagedPersonDto::from)
+                .collect(),
             created_at: g.created_at,
         }
     }
@@ -200,6 +353,8 @@ pub struct ExtractUrlResponse {
     pub description: Option<String>,
     pub image_url: Option<String>,
     pub site_name: Option<String>,
+    pub price_cents: Option<u64>,
+    pub currency: Option<String>,
 }
 
 impl From<ExtractedPresentMetadata> for ExtractUrlResponse {
@@ -210,8 +365,16 @@ impl From<ExtractedPresentMetadata> for ExtractUrlResponse {
             description: m.description,
             image_url: m.image_url,
             site_name: m.site_name,
+            price_cents: m.price_cents,
+            currency: m.currency,
         }
     }
+}
+
+#[derive(Debug, Deserialize)]
+pub struct PresentTargetRequest {
+    pub kind: String,
+    pub id: String,
 }
 
 #[derive(Debug, Deserialize)]
@@ -221,11 +384,102 @@ pub struct UpsertPresentRequest {
     pub url: String,
     #[serde(default)]
     pub image_url: Option<String>,
+    #[serde(default)]
+    pub price_cents: Option<i64>,
+    #[serde(default)]
+    pub target: Option<PresentTargetRequest>,
+    #[serde(default)]
+    pub target_kind: Option<String>,
+    #[serde(default)]
+    pub target_id: Option<String>,
+}
+
+impl UpsertPresentRequest {
+    pub fn resolve_price_cents(&self) -> Result<Option<u64>, DomainError> {
+        match self.price_cents {
+            None => Ok(None),
+            Some(v) if v < 0 => Err(DomainError::ValidationError(
+                "price_cents must be non-negative".to_owned(),
+            )),
+            Some(v) => Ok(Some(v as u64)),
+        }
+    }
+
+    pub fn resolve_target(&self) -> Result<Option<RecipientTarget>, DomainError> {
+        let pair = if let Some(ref t) = self.target {
+            Some((t.kind.as_str(), t.id.as_str()))
+        } else {
+            match (self.target_kind.as_deref(), self.target_id.as_deref()) {
+                (Some(k), Some(id)) => Some((k, id)),
+                (None, None) => None,
+                _ => {
+                    return Err(DomainError::ValidationError(
+                        "target_kind and target_id must both be provided together".to_owned(),
+                    ));
+                }
+            }
+        };
+
+        let Some((kind, id)) = pair else {
+            return Ok(None);
+        };
+        let trimmed_id = id.trim();
+        if trimmed_id.is_empty() {
+            return Err(DomainError::ValidationError(
+                "target id must not be empty".to_owned(),
+            ));
+        }
+
+        match kind.trim().to_ascii_lowercase().as_str() {
+            "account_user" => Ok(Some(RecipientTarget::AccountUser(UserId::new(trimmed_id)))),
+            "managed_person" => Ok(Some(RecipientTarget::ManagedPerson(ManagedPersonId::new(
+                trimmed_id,
+            )))),
+            "subgroup" => Ok(Some(RecipientTarget::Subgroup(SubgroupId::new(trimmed_id)))),
+            _ => Err(DomainError::ValidationError(
+                "target kind must be one of account_user, managed_person, or subgroup".to_owned(),
+            )),
+        }
+    }
 }
 
 #[derive(Debug, Deserialize)]
 pub struct MarkPurchasedRequest {
     pub purchased: bool,
+}
+
+#[derive(Debug, Deserialize)]
+pub struct SetBudgetRequest {
+    #[serde(default)]
+    pub total_budget_cents: Option<i64>,
+    #[serde(default)]
+    pub subgroup_budgets: BTreeMap<String, i64>,
+}
+
+impl SetBudgetRequest {
+    pub fn resolve(self) -> Result<(Option<u64>, BTreeMap<SubgroupId, u64>), DomainError> {
+        let total = match self.total_budget_cents {
+            None => None,
+            Some(v) if v < 0 => {
+                return Err(DomainError::ValidationError(
+                    "total_budget_cents must be non-negative".to_owned(),
+                ));
+            }
+            Some(v) => Some(v as u64),
+        };
+
+        let mut subgroups = BTreeMap::new();
+        for (sg_id, amount) in self.subgroup_budgets {
+            if amount < 0 {
+                return Err(DomainError::ValidationError(
+                    "subgroup budget amounts must be non-negative".to_owned(),
+                ));
+            }
+            subgroups.insert(SubgroupId::new(sg_id), amount as u64);
+        }
+
+        Ok((total, subgroups))
+    }
 }
 
 /// Strictly blind HTTP DTO for a recipient viewing their own present.
@@ -235,10 +489,14 @@ pub struct RecipientPresentDto {
     pub id: String,
     pub group_id: String,
     pub recipient_id: String,
+    pub target_kind: String,
+    pub target_id: String,
+    pub target_name: String,
     pub name: String,
     pub description: String,
     pub url: String,
     pub image_url: Option<String>,
+    pub price_cents: Option<u64>,
     pub created_at: DateTime<Utc>,
     pub updated_at: DateTime<Utc>,
 }
@@ -249,10 +507,14 @@ impl From<RecipientPresentView> for RecipientPresentDto {
             id: v.id.into_string(),
             group_id: v.group_id.into_string(),
             recipient_id: v.recipient_id.into_string(),
+            target_kind: v.target_kind,
+            target_id: v.target_id,
+            target_name: v.target_name,
             name: v.name,
             description: v.description,
             url: v.url,
             image_url: v.image_url,
+            price_cents: v.price_cents,
             created_at: v.created_at,
             updated_at: v.updated_at,
         }
@@ -265,10 +527,16 @@ pub struct GroupPresentDto {
     pub group_id: String,
     pub recipient_id: String,
     pub recipient_name: String,
+    pub target_kind: String,
+    pub target_id: String,
+    pub target_name: String,
+    pub subgroup_id: Option<String>,
+    pub subgroup_name: Option<String>,
     pub name: String,
     pub description: String,
     pub url: String,
     pub image_url: Option<String>,
+    pub price_cents: Option<u64>,
     pub claimed_by_id: Option<String>,
     pub claimed_by_name: Option<String>,
     pub claimed_by_me: bool,
@@ -283,10 +551,16 @@ impl From<GroupPresentView> for GroupPresentDto {
             group_id: v.group_id.into_string(),
             recipient_id: v.recipient_id.into_string(),
             recipient_name: v.recipient_name,
+            target_kind: v.target_kind,
+            target_id: v.target_id,
+            target_name: v.target_name,
+            subgroup_id: v.subgroup_id.map(IntoString::into_string),
+            subgroup_name: v.subgroup_name,
             name: v.name,
             description: v.description,
             url: v.url,
             image_url: v.image_url,
+            price_cents: v.price_cents,
             claimed_by_id: v.claimed_by_id.map(IntoString::into_string),
             claimed_by_name: v.claimed_by_name,
             claimed_by_me: v.claimed_by_me,
@@ -303,10 +577,16 @@ pub struct BuyingPresentDto {
     pub recipient_id: String,
     pub recipient_name: String,
     pub recipient_avatar_url: Option<String>,
+    pub target_kind: String,
+    pub target_id: String,
+    pub target_name: String,
+    pub subgroup_id: Option<String>,
+    pub subgroup_name: Option<String>,
     pub name: String,
     pub description: String,
     pub url: String,
     pub image_url: Option<String>,
+    pub price_cents: Option<u64>,
     pub purchased: bool,
     pub claimed_at: DateTime<Utc>,
 }
@@ -319,10 +599,16 @@ impl From<BuyingPresentView> for BuyingPresentDto {
             recipient_id: v.recipient_id.into_string(),
             recipient_name: v.recipient_name,
             recipient_avatar_url: v.recipient_avatar_url,
+            target_kind: v.target_kind,
+            target_id: v.target_id,
+            target_name: v.target_name,
+            subgroup_id: v.subgroup_id.map(IntoString::into_string),
+            subgroup_name: v.subgroup_name,
             name: v.name,
             description: v.description,
             url: v.url,
             image_url: v.image_url,
+            price_cents: v.price_cents,
             purchased: v.purchased,
             claimed_at: v.claimed_at,
         }
@@ -331,14 +617,44 @@ impl From<BuyingPresentView> for BuyingPresentDto {
 
 #[derive(Debug, Serialize)]
 pub struct MemberWishlistDto {
-    pub user: UserDto,
+    pub user: MemberSummaryDto,
     pub presents: Vec<GroupPresentDto>,
 }
 
 impl From<MemberWishlistView> for MemberWishlistDto {
     fn from(v: MemberWishlistView) -> Self {
         Self {
-            user: UserDto::from(v.user),
+            user: MemberSummaryDto::from(v.user),
+            presents: v.presents.into_iter().map(GroupPresentDto::from).collect(),
+        }
+    }
+}
+
+#[derive(Debug, Serialize)]
+pub struct ManagedPersonWishlistDto {
+    pub person: ManagedPersonDto,
+    pub presents: Vec<GroupPresentDto>,
+}
+
+impl From<ManagedPersonWishlistView> for ManagedPersonWishlistDto {
+    fn from(v: ManagedPersonWishlistView) -> Self {
+        Self {
+            person: ManagedPersonDto::from(v.person),
+            presents: v.presents.into_iter().map(GroupPresentDto::from).collect(),
+        }
+    }
+}
+
+#[derive(Debug, Serialize)]
+pub struct SubgroupWishlistDto {
+    pub subgroup: SubgroupDto,
+    pub presents: Vec<GroupPresentDto>,
+}
+
+impl From<SubgroupWishlistView> for SubgroupWishlistDto {
+    fn from(v: SubgroupWishlistView) -> Self {
+        Self {
+            subgroup: SubgroupDto::from(v.subgroup),
             presents: v.presents.into_iter().map(GroupPresentDto::from).collect(),
         }
     }
@@ -346,7 +662,29 @@ impl From<MemberWishlistView> for MemberWishlistDto {
 
 #[derive(Debug, Serialize)]
 pub struct RecipientWishlistResponse {
+    pub currency: String,
     pub presents: Vec<RecipientPresentDto>,
+    pub subgroup_presents: Vec<RecipientPresentDto>,
+    pub my_subgroup: Option<SubgroupDto>,
+}
+
+impl From<MyWishlistView> for RecipientWishlistResponse {
+    fn from(v: MyWishlistView) -> Self {
+        Self {
+            currency: v.currency,
+            presents: v
+                .presents
+                .into_iter()
+                .map(RecipientPresentDto::from)
+                .collect(),
+            subgroup_presents: v
+                .subgroup_presents
+                .into_iter()
+                .map(RecipientPresentDto::from)
+                .collect(),
+            my_subgroup: v.my_subgroup.map(SubgroupDto::from),
+        }
+    }
 }
 
 #[derive(Debug, Serialize)]
@@ -361,12 +699,134 @@ pub struct GroupPresentResponse {
 
 #[derive(Debug, Serialize)]
 pub struct OthersWishlistsResponse {
+    pub currency: String,
     pub members: Vec<MemberWishlistDto>,
+    pub managed_persons: Vec<ManagedPersonWishlistDto>,
+    pub subgroups: Vec<SubgroupWishlistDto>,
+}
+
+impl From<OthersWishlistsView> for OthersWishlistsResponse {
+    fn from(v: OthersWishlistsView) -> Self {
+        Self {
+            currency: v.currency,
+            members: v.members.into_iter().map(MemberWishlistDto::from).collect(),
+            managed_persons: v
+                .managed_persons
+                .into_iter()
+                .map(ManagedPersonWishlistDto::from)
+                .collect(),
+            subgroups: v
+                .subgroups
+                .into_iter()
+                .map(SubgroupWishlistDto::from)
+                .collect(),
+        }
+    }
 }
 
 #[derive(Debug, Serialize)]
 pub struct BuyingListResponse {
+    pub currency: String,
     pub presents: Vec<BuyingPresentDto>,
+}
+
+impl From<MyBuyingView> for BuyingListResponse {
+    fn from(v: MyBuyingView) -> Self {
+        Self {
+            currency: v.currency,
+            presents: v.presents.into_iter().map(BuyingPresentDto::from).collect(),
+        }
+    }
+}
+
+#[derive(Debug, Serialize)]
+pub struct BudgetBucketDto {
+    pub subgroup_id: String,
+    pub subgroup_name: String,
+    pub budget_cents: Option<u64>,
+    pub committed_cents: u64,
+    pub purchased_cents: u64,
+    pub remaining_cents: Option<i64>,
+    pub item_count: usize,
+    pub unpriced_item_count: usize,
+    pub status: BudgetStatus,
+}
+
+impl From<BudgetBucketView> for BudgetBucketDto {
+    fn from(b: BudgetBucketView) -> Self {
+        Self {
+            subgroup_id: b.subgroup_id.into_string(),
+            subgroup_name: b.subgroup_name,
+            budget_cents: b.budget_cents,
+            committed_cents: b.committed_cents,
+            purchased_cents: b.purchased_cents,
+            remaining_cents: b.remaining_cents,
+            item_count: b.item_count,
+            unpriced_item_count: b.unpriced_item_count,
+            status: b.status,
+        }
+    }
+}
+
+#[derive(Debug, Serialize)]
+pub struct UnassignedSpendDto {
+    pub committed_cents: u64,
+    pub purchased_cents: u64,
+    pub item_count: usize,
+    pub unpriced_item_count: usize,
+}
+
+impl From<UnassignedSpendView> for UnassignedSpendDto {
+    fn from(u: UnassignedSpendView) -> Self {
+        Self {
+            committed_cents: u.committed_cents,
+            purchased_cents: u.purchased_cents,
+            item_count: u.item_count,
+            unpriced_item_count: u.unpriced_item_count,
+        }
+    }
+}
+
+#[derive(Debug, Serialize)]
+pub struct BudgetSummaryDto {
+    pub group_id: String,
+    pub currency: String,
+    pub total_budget_cents: Option<u64>,
+    pub total_committed_cents: u64,
+    pub total_purchased_cents: u64,
+    pub total_remaining_cents: Option<i64>,
+    pub total_status: BudgetStatus,
+    pub total_item_count: usize,
+    pub unpriced_item_count: usize,
+    pub unpriced_claimed_count: usize,
+    pub subgroups: Vec<BudgetBucketDto>,
+    pub unassigned: UnassignedSpendDto,
+    pub updated_at: Option<DateTime<Utc>>,
+}
+
+impl From<BudgetSummaryView> for BudgetSummaryDto {
+    fn from(b: BudgetSummaryView) -> Self {
+        Self {
+            group_id: b.group_id.into_string(),
+            currency: b.currency,
+            total_budget_cents: b.total_budget_cents,
+            total_committed_cents: b.total_committed_cents,
+            total_purchased_cents: b.total_purchased_cents,
+            total_remaining_cents: b.total_remaining_cents,
+            total_status: b.total_status,
+            total_item_count: b.total_item_count,
+            unpriced_item_count: b.unpriced_item_count,
+            unpriced_claimed_count: b.unpriced_item_count,
+            subgroups: b.subgroups.into_iter().map(BudgetBucketDto::from).collect(),
+            unassigned: UnassignedSpendDto::from(b.unassigned),
+            updated_at: b.updated_at,
+        }
+    }
+}
+
+#[derive(Debug, Serialize)]
+pub struct BudgetResponse {
+    pub budget: BudgetSummaryDto,
 }
 
 trait IntoString {

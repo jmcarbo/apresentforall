@@ -1,4 +1,5 @@
 pub mod auth;
+pub mod budgets;
 pub mod deploy;
 pub mod groups;
 pub mod health;

@@ -1,7 +1,15 @@
+use std::collections::BTreeMap;
+
 use chrono::{DateTime, Utc};
 use serde::{Deserialize, Serialize};
 
-use crate::domain::ids::{GroupId, InviteCode, PresentId, SessionId, UserId};
+use crate::domain::ids::{
+    GroupId, InviteCode, ManagedPersonId, PresentId, SessionId, SubgroupId, UserId,
+};
+
+pub fn default_currency() -> String {
+    "EUR".to_owned()
+}
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct User {
@@ -15,14 +23,81 @@ pub struct User {
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(tag = "kind", content = "id", rename_all = "snake_case")]
+pub enum RecipientTarget {
+    AccountUser(UserId),
+    ManagedPerson(ManagedPersonId),
+    Subgroup(SubgroupId),
+}
+
+impl RecipientTarget {
+    pub fn kind_str(&self) -> &'static str {
+        match self {
+            Self::AccountUser(_) => "account_user",
+            Self::ManagedPerson(_) => "managed_person",
+            Self::Subgroup(_) => "subgroup",
+        }
+    }
+
+    pub fn id_str(&self) -> &str {
+        match self {
+            Self::AccountUser(id) => id.as_str(),
+            Self::ManagedPerson(id) => id.as_str(),
+            Self::Subgroup(id) => id.as_str(),
+        }
+    }
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(tag = "target_kind", content = "target_id", rename_all = "snake_case")]
+pub enum SubgroupAssignmentTarget {
+    AccountUser(UserId),
+    ManagedPerson(ManagedPersonId),
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct ManagedPerson {
+    pub id: ManagedPersonId,
+    pub name: String,
+    #[serde(default)]
+    pub email: Option<String>,
+    #[serde(default)]
+    pub notes: String,
+    #[serde(default)]
+    pub subgroup_id: Option<SubgroupId>,
+    pub created_by: UserId,
+    pub created_at: DateTime<Utc>,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct Subgroup {
+    pub id: SubgroupId,
+    pub name: String,
+    #[serde(default)]
+    pub description: String,
+    pub created_by: UserId,
+    pub created_at: DateTime<Utc>,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct Group {
     pub id: GroupId,
     pub name: String,
     #[serde(default)]
     pub description: String,
+    #[serde(default = "default_currency")]
+    pub currency: String,
     pub invite_code: InviteCode,
     pub created_by: UserId,
     pub member_ids: Vec<UserId>,
+    #[serde(default)]
+    pub subgroups: Vec<Subgroup>,
+    #[serde(default)]
+    pub managed_persons: Vec<ManagedPerson>,
+    #[serde(default)]
+    pub member_subgroups: BTreeMap<UserId, SubgroupId>,
+    #[serde(default)]
+    pub member_contact_emails: BTreeMap<UserId, String>,
     pub created_at: DateTime<Utc>,
 }
 
@@ -40,6 +115,18 @@ impl Group {
             true
         }
     }
+
+    pub fn find_subgroup(&self, subgroup_id: &SubgroupId) -> Option<&Subgroup> {
+        self.subgroups.iter().find(|sg| &sg.id == subgroup_id)
+    }
+
+    pub fn find_managed_person(&self, person_id: &ManagedPersonId) -> Option<&ManagedPerson> {
+        self.managed_persons.iter().find(|mp| &mp.id == person_id)
+    }
+
+    pub fn user_subgroup_id(&self, user_id: &UserId) -> Option<&SubgroupId> {
+        self.member_subgroups.get(user_id)
+    }
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
@@ -47,15 +134,51 @@ pub struct Present {
     pub id: PresentId,
     pub group_id: GroupId,
     pub recipient_id: UserId,
+    #[serde(default)]
+    pub recipient_target: Option<RecipientTarget>,
+    #[serde(default)]
+    pub created_by: Option<UserId>,
     pub name: String,
     pub description: String,
     pub url: String,
     pub image_url: Option<String>,
+    #[serde(default)]
+    pub price_cents: Option<u64>,
     pub claimed_by: Option<UserId>,
     pub claimed_at: Option<DateTime<Utc>>,
     pub purchased: bool,
     pub created_at: DateTime<Utc>,
     pub updated_at: DateTime<Utc>,
+}
+
+impl Present {
+    /// Resolves the canonical recipient target, defaulting legacy records (where
+    /// `recipient_target` is `None`) to `RecipientTarget::AccountUser(self.recipient_id)`.
+    pub fn effective_target(&self) -> RecipientTarget {
+        self.recipient_target
+            .clone()
+            .unwrap_or_else(|| RecipientTarget::AccountUser(self.recipient_id.clone()))
+    }
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct BudgetPlan {
+    pub group_id: GroupId,
+    pub user_id: UserId,
+    #[serde(default)]
+    pub total_budget_cents: Option<u64>,
+    #[serde(default)]
+    pub subgroup_budgets: BTreeMap<SubgroupId, u64>,
+    pub updated_at: DateTime<Utc>,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum BudgetStatus {
+    Under,
+    Near,
+    Over,
+    Unbudgeted,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
@@ -100,6 +223,10 @@ pub struct ExtractedPresentMetadata {
     pub description: Option<String>,
     pub image_url: Option<String>,
     pub site_name: Option<String>,
+    #[serde(default)]
+    pub price_cents: Option<u64>,
+    #[serde(default)]
+    pub currency: Option<String>,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -108,4 +235,5 @@ pub struct ValidatedPresentInput {
     pub description: String,
     pub url: String,
     pub image_url: Option<String>,
+    pub price_cents: Option<u64>,
 }

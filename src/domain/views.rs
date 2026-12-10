@@ -1,10 +1,10 @@
 use chrono::{DateTime, Utc};
 use serde::{Deserialize, Serialize};
 
-use crate::domain::entities::User;
-use crate::domain::ids::{GroupId, InviteCode, PresentId, UserId};
+use crate::domain::entities::{BudgetStatus, Group, User};
+use crate::domain::ids::{GroupId, InviteCode, ManagedPersonId, PresentId, SubgroupId, UserId};
 
-/// Strictly blind projection of a present for its recipient.
+/// Strictly blind projection of a present for its recipient (individual or subgroup co-member).
 ///
 /// PRIVACY INVARIANT: By construction, this type has NO fields for
 /// `claimed_by`, `claimed_by_name`, `claimed_at`, `is_claimed`, or `purchased`.
@@ -14,15 +14,19 @@ pub struct RecipientPresentView {
     pub id: PresentId,
     pub group_id: GroupId,
     pub recipient_id: UserId,
+    pub target_kind: String,
+    pub target_id: String,
+    pub target_name: String,
     pub name: String,
     pub description: String,
     pub url: String,
     pub image_url: Option<String>,
+    pub price_cents: Option<u64>,
     pub created_at: DateTime<Utc>,
     pub updated_at: DateTime<Utc>,
 }
 
-/// Projection of a present for OTHER members of the same group (never the recipient).
+/// Projection of a present for OTHER members of the same group (never a recipient).
 /// Exposes who claimed the present and whether it has been purchased so members avoid double-buying.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct GroupPresentView {
@@ -30,10 +34,16 @@ pub struct GroupPresentView {
     pub group_id: GroupId,
     pub recipient_id: UserId,
     pub recipient_name: String,
+    pub target_kind: String,
+    pub target_id: String,
+    pub target_name: String,
+    pub subgroup_id: Option<SubgroupId>,
+    pub subgroup_name: Option<String>,
     pub name: String,
     pub description: String,
     pub url: String,
     pub image_url: Option<String>,
+    pub price_cents: Option<u64>,
     pub claimed_by_id: Option<UserId>,
     pub claimed_by_name: Option<String>,
     pub claimed_by_me: bool,
@@ -49,10 +59,16 @@ pub struct BuyingPresentView {
     pub recipient_id: UserId,
     pub recipient_name: String,
     pub recipient_avatar_url: Option<String>,
+    pub target_kind: String,
+    pub target_id: String,
+    pub target_name: String,
+    pub subgroup_id: Option<SubgroupId>,
+    pub subgroup_name: Option<String>,
     pub name: String,
     pub description: String,
     pub url: String,
     pub image_url: Option<String>,
+    pub price_cents: Option<u64>,
     pub purchased: bool,
     pub claimed_at: DateTime<Utc>,
 }
@@ -63,6 +79,21 @@ pub struct MemberSummaryView {
     pub name: String,
     pub email: String,
     pub avatar_url: Option<String>,
+    pub contact_email: Option<String>,
+    pub subgroup_id: Option<SubgroupId>,
+}
+
+impl MemberSummaryView {
+    pub fn from_user_in_group(user: &User, group: &Group) -> Self {
+        Self {
+            id: user.id.clone(),
+            name: user.name.clone(),
+            email: user.email.clone(),
+            avatar_url: user.avatar_url.clone(),
+            contact_email: group.member_contact_emails.get(&user.id).cloned(),
+            subgroup_id: group.member_subgroups.get(&user.id).cloned(),
+        }
+    }
 }
 
 impl From<&User> for MemberSummaryView {
@@ -72,8 +103,33 @@ impl From<&User> for MemberSummaryView {
             name: user.name.clone(),
             email: user.email.clone(),
             avatar_url: user.avatar_url.clone(),
+            contact_email: None,
+            subgroup_id: None,
         }
     }
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct SubgroupView {
+    pub id: SubgroupId,
+    pub name: String,
+    pub description: String,
+    pub member_user_ids: Vec<UserId>,
+    pub managed_person_ids: Vec<ManagedPersonId>,
+    pub created_by: UserId,
+    pub created_at: DateTime<Utc>,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct ManagedPersonView {
+    pub id: ManagedPersonId,
+    pub name: String,
+    pub email: Option<String>,
+    pub notes: String,
+    pub subgroup_id: Option<SubgroupId>,
+    pub subgroup_name: Option<String>,
+    pub created_by: UserId,
+    pub created_at: DateTime<Utc>,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
@@ -81,9 +137,12 @@ pub struct GroupSummaryView {
     pub id: GroupId,
     pub name: String,
     pub description: String,
+    pub currency: String,
     pub invite_code: InviteCode,
     pub created_by: UserId,
     pub member_count: usize,
+    pub subgroup_count: usize,
+    pub managed_person_count: usize,
     pub created_at: DateTime<Utc>,
 }
 
@@ -92,10 +151,13 @@ pub struct GroupDetailView {
     pub id: GroupId,
     pub name: String,
     pub description: String,
+    pub currency: String,
     pub invite_code: InviteCode,
     pub created_by: UserId,
     pub member_count: usize,
     pub members: Vec<MemberSummaryView>,
+    pub subgroups: Vec<SubgroupView>,
+    pub managed_persons: Vec<ManagedPersonView>,
     pub created_at: DateTime<Utc>,
 }
 
@@ -103,4 +165,75 @@ pub struct GroupDetailView {
 pub struct MemberWishlistView {
     pub user: MemberSummaryView,
     pub presents: Vec<GroupPresentView>,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct ManagedPersonWishlistView {
+    pub person: ManagedPersonView,
+    pub presents: Vec<GroupPresentView>,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct SubgroupWishlistView {
+    pub subgroup: SubgroupView,
+    pub presents: Vec<GroupPresentView>,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct MyWishlistView {
+    pub currency: String,
+    pub presents: Vec<RecipientPresentView>,
+    pub subgroup_presents: Vec<RecipientPresentView>,
+    pub my_subgroup: Option<SubgroupView>,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct OthersWishlistsView {
+    pub currency: String,
+    pub members: Vec<MemberWishlistView>,
+    pub managed_persons: Vec<ManagedPersonWishlistView>,
+    pub subgroups: Vec<SubgroupWishlistView>,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct MyBuyingView {
+    pub currency: String,
+    pub presents: Vec<BuyingPresentView>,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct BudgetBucketView {
+    pub subgroup_id: SubgroupId,
+    pub subgroup_name: String,
+    pub budget_cents: Option<u64>,
+    pub committed_cents: u64,
+    pub purchased_cents: u64,
+    pub remaining_cents: Option<i64>,
+    pub item_count: usize,
+    pub unpriced_item_count: usize,
+    pub status: BudgetStatus,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct UnassignedSpendView {
+    pub committed_cents: u64,
+    pub purchased_cents: u64,
+    pub item_count: usize,
+    pub unpriced_item_count: usize,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct BudgetSummaryView {
+    pub group_id: GroupId,
+    pub currency: String,
+    pub total_budget_cents: Option<u64>,
+    pub total_committed_cents: u64,
+    pub total_purchased_cents: u64,
+    pub total_remaining_cents: Option<i64>,
+    pub total_status: BudgetStatus,
+    pub total_item_count: usize,
+    pub unpriced_item_count: usize,
+    pub subgroups: Vec<BudgetBucketView>,
+    pub unassigned: UnassignedSpendView,
+    pub updated_at: Option<DateTime<Utc>>,
 }

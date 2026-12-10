@@ -14,7 +14,7 @@ use url::{Host, Url};
 use crate::application::ports::UrlMetadataFetcher;
 use crate::domain::entities::ExtractedPresentMetadata;
 use crate::domain::errors::DomainError;
-use crate::domain::rules::validate_http_url;
+use crate::domain::rules::{MAX_PRICE_CENTS, validate_http_url};
 
 const PER_HOP_TIMEOUT_SECS: u64 = 8;
 const OVERALL_FETCH_TIMEOUT_SECS: u64 = 12;
@@ -288,6 +288,15 @@ pub fn extract_metadata_from_html(html: &str, base_url: &Url) -> ExtractedPresen
     let h1_text = first_text(&document, "h1");
     let first_p = first_substantial_paragraph(&document);
 
+    let og_price = meta_content(&document, "property", "product:price:amount")
+        .or_else(|| meta_content(&document, "name", "product:price:amount"))
+        .or_else(|| meta_content(&document, "property", "og:price:amount"))
+        .or_else(|| meta_content(&document, "name", "og:price:amount"));
+    let og_currency = meta_content(&document, "property", "product:price:currency")
+        .or_else(|| meta_content(&document, "name", "product:price:currency"))
+        .or_else(|| meta_content(&document, "property", "og:price:currency"))
+        .or_else(|| meta_content(&document, "name", "og:price:currency"));
+
     let raw_name = json_ld
         .name
         .or(og_title)
@@ -307,6 +316,14 @@ pub fn extract_metadata_from_html(html: &str, base_url: &Url) -> ExtractedPresen
 
     let resolved_image = raw_image.and_then(|img| resolve_http_image_url(&img, base_url));
 
+    let price_cents = json_ld
+        .price_cents
+        .or_else(|| og_price.as_deref().and_then(parse_price_to_cents));
+
+    let currency = json_ld
+        .currency
+        .or_else(|| og_currency.as_deref().and_then(normalize_currency));
+
     let site_name = og_site_name
         .or_else(|| {
             base_url
@@ -321,6 +338,8 @@ pub fn extract_metadata_from_html(html: &str, base_url: &Url) -> ExtractedPresen
         description: raw_description.map(|s| truncate_clean(&s, MAX_EXTRACTED_DESC_LEN)),
         image_url: resolved_image,
         site_name,
+        price_cents,
+        currency,
     }
 }
 
@@ -329,6 +348,8 @@ struct JsonLdProduct {
     name: Option<String>,
     description: Option<String>,
     image: Option<String>,
+    price_cents: Option<u64>,
+    currency: Option<String>,
 }
 
 fn extract_json_ld_product(document: &Html) -> JsonLdProduct {
@@ -366,12 +387,22 @@ fn find_product_in_json_ld(value: &Value) -> Option<JsonLdProduct> {
                     .and_then(Value::as_str)
                     .and_then(clean_non_empty);
                 let image = map.get("image").and_then(extract_json_ld_image);
+                let (price_cents, currency) = map
+                    .get("offers")
+                    .map(extract_json_ld_offers)
+                    .unwrap_or((None, None));
 
-                if name.is_some() || description.is_some() || image.is_some() {
+                if name.is_some()
+                    || description.is_some()
+                    || image.is_some()
+                    || price_cents.is_some()
+                {
                     return Some(JsonLdProduct {
                         name,
                         description,
                         image,
+                        price_cents,
+                        currency,
                     });
                 }
             }
@@ -382,6 +413,194 @@ fn find_product_in_json_ld(value: &Value) -> Option<JsonLdProduct> {
             None
         }
         _ => None,
+    }
+}
+
+fn extract_json_ld_offers(val: &Value) -> (Option<u64>, Option<String>) {
+    match val {
+        Value::Object(obj) => {
+            let price = obj
+                .get("price")
+                .or_else(|| obj.get("lowPrice"))
+                .and_then(parse_json_price_value);
+            let currency = obj
+                .get("priceCurrency")
+                .and_then(Value::as_str)
+                .and_then(normalize_currency);
+            if price.is_some() || currency.is_some() {
+                return (price, currency);
+            }
+            if let Some(nested) = obj.get("offers") {
+                return extract_json_ld_offers(nested);
+            }
+            (None, None)
+        }
+        Value::Array(arr) => {
+            let mut best_currency = None;
+            for item in arr {
+                let (p, c) = extract_json_ld_offers(item);
+                if p.is_some() {
+                    return (p, c.or(best_currency));
+                }
+                if best_currency.is_none() {
+                    best_currency = c;
+                }
+            }
+            (None, best_currency)
+        }
+        _ => (None, None),
+    }
+}
+
+fn parse_json_price_value(val: &Value) -> Option<u64> {
+    match val {
+        Value::Number(n) => parse_price_to_cents(&n.to_string()),
+        Value::String(s) => parse_price_to_cents(s),
+        _ => None,
+    }
+}
+
+/// Parses a human-formatted or numeric price string into integer minor units (cents),
+/// supporting both US (`49.99`, `1,299.50`) and European (`49,99`, `1.299,50`) formats.
+pub fn parse_price_to_cents(raw: &str) -> Option<u64> {
+    let trimmed = raw.trim();
+    if trimmed.is_empty() || trimmed.contains('-') {
+        return None;
+    }
+
+    let first_digit = trimmed.find(|c: char| c.is_ascii_digit())?;
+    let last_digit = trimmed.rfind(|c: char| c.is_ascii_digit())?;
+    let span = &trimmed[first_digit..=last_digit];
+
+    if !span
+        .chars()
+        .all(|c| c.is_ascii_digit() || matches!(c, '.' | ',' | ' ' | '\u{00a0}'))
+    {
+        return None;
+    }
+
+    let compact: String = span
+        .chars()
+        .filter(|c| !matches!(c, ' ' | '\u{00a0}'))
+        .collect();
+
+    let dot_count = compact.matches('.').count();
+    let comma_count = compact.matches(',').count();
+
+    let (int_str, frac_str): (String, &str) = match (dot_count > 0, comma_count > 0) {
+        (true, true) => {
+            let last_dot = compact.rfind('.')?;
+            let last_comma = compact.rfind(',')?;
+            let (dec_idx, thousands_sep) = if last_dot > last_comma {
+                (last_dot, ',')
+            } else {
+                (last_comma, '.')
+            };
+            let int_part = &compact[..dec_idx];
+            let frac_part = &compact[dec_idx + 1..];
+            if frac_part.is_empty()
+                || frac_part.contains('.')
+                || frac_part.contains(',')
+                || !frac_part.bytes().all(|b| b.is_ascii_digit())
+            {
+                return None;
+            }
+            let cleaned_int: String = int_part.chars().filter(|c| *c != thousands_sep).collect();
+            if cleaned_int.is_empty() || !cleaned_int.bytes().all(|b| b.is_ascii_digit()) {
+                return None;
+            }
+            (cleaned_int, frac_part)
+        }
+        (true, false) => {
+            if dot_count > 1 {
+                let parts: Vec<&str> = compact.split('.').collect();
+                if parts.iter().any(|p| p.is_empty())
+                    || parts[1..].iter().any(|p| p.len() != 3)
+                {
+                    return None;
+                }
+                (parts.concat(), "")
+            } else {
+                let (int_part, frac_part) = compact.split_once('.')?;
+                if int_part.is_empty() || frac_part.is_empty() {
+                    return None;
+                }
+                (int_part.to_owned(), frac_part)
+            }
+        }
+        (false, true) => {
+            if comma_count > 1 {
+                let parts: Vec<&str> = compact.split(',').collect();
+                if parts.iter().any(|p| p.is_empty())
+                    || parts[1..].iter().any(|p| p.len() != 3)
+                {
+                    return None;
+                }
+                (parts.concat(), "")
+            } else {
+                let (int_part, frac_part) = compact.split_once(',')?;
+                if int_part.is_empty() || frac_part.is_empty() {
+                    return None;
+                }
+                if frac_part.len() == 3 {
+                    // US thousands separator e.g. "1,299"
+                    (format!("{int_part}{frac_part}"), "")
+                } else if frac_part.len() <= 2 {
+                    // European decimal comma e.g. "49,99" or "49,9"
+                    (int_part.to_owned(), frac_part)
+                } else {
+                    return None;
+                }
+            }
+        }
+        (false, false) => (compact, ""),
+    };
+
+    let major: u64 = int_str.parse().ok()?;
+    let mut minor: u64 = match frac_str.len() {
+        0 => 0,
+        1 => frac_str.parse::<u64>().ok()?.checked_mul(10)?,
+        2 => frac_str.parse::<u64>().ok()?,
+        _ => {
+            let first_two: u64 = frac_str[..2].parse().ok()?;
+            let third = frac_str.as_bytes()[2] - b'0';
+            if third >= 5 {
+                first_two + 1
+            } else {
+                first_two
+            }
+        }
+    };
+
+    let mut total_major = major;
+    if minor >= 100 {
+        total_major = total_major.checked_add(1)?;
+        minor -= 100;
+    }
+
+    let total_cents = total_major.checked_mul(100)?.checked_add(minor)?;
+    if total_cents > MAX_PRICE_CENTS {
+        return None;
+    }
+    Some(total_cents)
+}
+
+fn normalize_currency(raw: &str) -> Option<String> {
+    let trimmed = raw.trim();
+    if trimmed.is_empty() {
+        return None;
+    }
+    match trimmed {
+        "€" => return Some("EUR".to_owned()),
+        "$" => return Some("USD".to_owned()),
+        "£" => return Some("GBP".to_owned()),
+        _ => {}
+    }
+    let upper = trimmed.to_ascii_uppercase();
+    if upper.len() == 3 && upper.bytes().all(|b| b.is_ascii_alphabetic()) {
+        Some(upper)
+    } else {
+        None
     }
 }
 
@@ -737,5 +956,82 @@ mod tests {
 
         assert!(!is_forbidden_hostname("shop.example.com"));
         assert!(!is_forbidden_hostname("shop.example.com."));
+    }
+
+    #[test]
+    fn parses_prices_in_us_european_and_symbol_formats() {
+        assert_eq!(parse_price_to_cents("49.99"), Some(4999));
+        assert_eq!(parse_price_to_cents("49,99"), Some(4999));
+        assert_eq!(parse_price_to_cents("49.9"), Some(4990));
+        assert_eq!(parse_price_to_cents("49,9"), Some(4990));
+        assert_eq!(parse_price_to_cents("50"), Some(5000));
+        assert_eq!(parse_price_to_cents("$1,299.50"), Some(129_950));
+        assert_eq!(parse_price_to_cents("€ 1.299,50"), Some(129_950));
+        assert_eq!(parse_price_to_cents("1,299"), Some(129_900));
+        assert_eq!(parse_price_to_cents("£19.95"), Some(1995));
+        assert_eq!(parse_price_to_cents("-10.00"), None);
+        assert_eq!(parse_price_to_cents("free"), None);
+        assert_eq!(parse_price_to_cents(""), None);
+    }
+
+    #[test]
+    fn extracts_price_and_currency_from_json_ld_offers_and_meta_tags() {
+        let jsonld_single = r#"
+        <html><head>
+          <script type="application/ld+json">
+            {
+              "@context": "https://schema.org",
+              "@type": "Product",
+              "name": "Espresso Grinder",
+              "offers": {
+                "@type": "Offer",
+                "price": 129.95,
+                "priceCurrency": "eur"
+              }
+            }
+          </script>
+        </head></html>"#;
+        let url = Url::parse("https://shop.example.com/grinder").unwrap();
+        let meta = extract_metadata_from_html(jsonld_single, &url);
+        assert_eq!(meta.price_cents, Some(12_995));
+        assert_eq!(meta.currency.as_deref(), Some("EUR"));
+
+        let jsonld_array = r#"
+        <html><head>
+          <script type="application/ld+json">
+            {
+              "@context": "https://schema.org",
+              "@type": "Product",
+              "name": "Camping Tent",
+              "offers": [
+                { "@type": "Offer", "price": "249,50", "priceCurrency": "EUR" },
+                { "@type": "Offer", "price": "279.00", "priceCurrency": "EUR" }
+              ]
+            }
+          </script>
+        </head></html>"#;
+        let meta_arr = extract_metadata_from_html(jsonld_array, &url);
+        assert_eq!(meta_arr.price_cents, Some(24_950));
+        assert_eq!(meta_arr.currency.as_deref(), Some("EUR"));
+
+        let og_meta = r#"
+        <html><head>
+          <meta property="og:title" content="Lego Train" />
+          <meta property="product:price:amount" content="79.99" />
+          <meta property="product:price:currency" content="USD" />
+        </head></html>"#;
+        let meta_og = extract_metadata_from_html(og_meta, &url);
+        assert_eq!(meta_og.price_cents, Some(7_999));
+        assert_eq!(meta_og.currency.as_deref(), Some("USD"));
+
+        let og_price_alt = r#"
+        <html><head>
+          <meta property="og:title" content="Wool Scarf" />
+          <meta property="og:price:amount" content="34,00" />
+          <meta property="og:price:currency" content="GBP" />
+        </head></html>"#;
+        let meta_alt = extract_metadata_from_html(og_price_alt, &url);
+        assert_eq!(meta_alt.price_cents, Some(3_400));
+        assert_eq!(meta_alt.currency.as_deref(), Some("GBP"));
     }
 }

@@ -12,6 +12,8 @@ use axum::Router;
 use crate::adapters::inbound::http::csrf::OriginTuple;
 use crate::adapters::inbound::http::dto::FlyDeployInfoDto;
 use crate::adapters::inbound::http::{AppState, build_router};
+use crate::adapters::outbound::fs::budget_repo::FileBudgetRepository;
+use crate::adapters::outbound::fs::group_lock::InMemoryGroupLock;
 use crate::adapters::outbound::fs::group_repo::FileGroupRepository;
 use crate::adapters::outbound::fs::oauth_state_repo::InMemoryOAuthStateRepository;
 use crate::adapters::outbound::fs::present_repo::FilePresentRepository;
@@ -22,6 +24,7 @@ use crate::adapters::outbound::oauth::google::GoogleOAuthGateway;
 use crate::adapters::outbound::scraper::http_scraper::HttpUrlMetadataFetcher;
 use crate::adapters::outbound::system::{SystemClock, UuidIdGenerator};
 use crate::application::auth_service::AuthService;
+use crate::application::budget_service::BudgetService;
 use crate::application::group_service::GroupService;
 use crate::application::metadata_service::MetadataService;
 use crate::application::present_service::PresentService;
@@ -54,8 +57,10 @@ pub fn build_app_runtime(config: &AppConfig) -> Result<AppRuntime, DomainError> 
     let user_repo = Arc::new(FileUserRepository::new(&config.data_dir)?);
     let group_repo = Arc::new(FileGroupRepository::new(&config.data_dir)?);
     let present_repo = Arc::new(FilePresentRepository::new(&config.data_dir)?);
+    let budget_repo = Arc::new(FileBudgetRepository::new(&config.data_dir)?);
     let session_repo = Arc::new(FileSessionRepository::new(&config.data_dir)?);
     let oauth_state_repo = Arc::new(InMemoryOAuthStateRepository::new(clock.clone()));
+    let group_lock = Arc::new(InMemoryGroupLock::new());
 
     let oauth_gateway = Arc::new(GoogleOAuthGateway::new(config.google_oauth.clone())?);
     let url_fetcher = Arc::new(HttpUrlMetadataFetcher::new(config.allow_private_scrape_urls)?);
@@ -71,16 +76,27 @@ pub fn build_app_runtime(config: &AppConfig) -> Result<AppRuntime, DomainError> 
 
     let group_service = Arc::new(GroupService::new(
         group_repo.clone(),
+        present_repo.clone(),
+        budget_repo.clone(),
         user_repo.clone(),
+        group_lock.clone(),
         id_gen.clone(),
         clock.clone(),
     ));
 
     let present_service = Arc::new(PresentService::new(
+        group_repo.clone(),
+        present_repo.clone(),
+        user_repo,
+        group_lock,
+        id_gen,
+        clock.clone(),
+    ));
+
+    let budget_service = Arc::new(BudgetService::new(
         group_repo,
         present_repo,
-        user_repo,
-        id_gen,
+        budget_repo,
         clock,
     ));
 
@@ -99,6 +115,7 @@ pub fn build_app_runtime(config: &AppConfig) -> Result<AppRuntime, DomainError> 
         auth_service: auth_service.clone(),
         group_service,
         present_service,
+        budget_service,
         metadata_service,
         cookie_secure: config.cookie_secure,
         allowed_origin: OriginTuple::from_url_str(&config.google_oauth.redirect_uri),

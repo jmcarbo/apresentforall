@@ -18,8 +18,9 @@ use tower_http::trace::TraceLayer;
 use crate::adapters::inbound::http::csrf::{OriginTuple, csrf_protect};
 use crate::adapters::inbound::http::dto::FlyDeployInfoDto;
 use crate::adapters::inbound::http::error::ApiErrorBody;
-use crate::adapters::inbound::http::handlers::{auth, deploy, groups, health, presents};
+use crate::adapters::inbound::http::handlers::{auth, budgets, deploy, groups, health, presents};
 use crate::application::auth_service::AuthService;
+use crate::application::budget_service::BudgetService;
 use crate::application::group_service::GroupService;
 use crate::application::metadata_service::MetadataService;
 use crate::application::present_service::PresentService;
@@ -31,6 +32,7 @@ pub struct AppState {
     pub auth_service: Arc<AuthService>,
     pub group_service: Arc<GroupService>,
     pub present_service: Arc<PresentService>,
+    pub budget_service: Arc<BudgetService>,
     pub metadata_service: Arc<MetadataService>,
     pub cookie_secure: bool,
     pub allowed_origin: Option<OriginTuple>,
@@ -45,6 +47,34 @@ pub fn build_router(state: AppState, static_dir: PathBuf) -> Router {
         .route("/groups", get(groups::list_groups).post(groups::create_group))
         .route("/groups/join", post(groups::join_group))
         .route("/groups/{group_id}", get(groups::get_group))
+        .route(
+            "/groups/{group_id}/members/{user_id}/email",
+            put(groups::update_member_email),
+        )
+        .route(
+            "/groups/{group_id}/managed-persons",
+            post(groups::add_managed_person),
+        )
+        .route(
+            "/groups/{group_id}/managed-persons/{person_id}",
+            put(groups::update_managed_person).delete(groups::delete_managed_person),
+        )
+        .route(
+            "/groups/{group_id}/subgroups",
+            post(groups::create_subgroup),
+        )
+        .route(
+            "/groups/{group_id}/subgroups/assign",
+            put(groups::assign_to_subgroup),
+        )
+        .route(
+            "/groups/{group_id}/subgroups/{subgroup_id}",
+            put(groups::update_subgroup).delete(groups::delete_subgroup),
+        )
+        .route(
+            "/groups/{group_id}/my-budget",
+            get(budgets::get_my_budget).put(budgets::set_my_budget),
+        )
         .route("/presents/extract-url", post(presents::extract_url))
         .route(
             "/groups/{group_id}/my-wishlist",

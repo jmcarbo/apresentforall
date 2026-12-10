@@ -3,7 +3,7 @@
     {
       "name": "1. Unauthenticated Landing Page + Deploy to Fly.io Modal (Desktop)",
       "status": "PASS",
-      "detail": "Hero illustration naturalWidth>0, #btn-deploy-fly height=44.0px>=44px, Fly modal previews/secrets/slug-validation verified, 0 errors, 0 overflow"
+      "detail": "Hero illustration loaded, #btn-deploy-fly=44.0px>=44px, Fly modal verified, 0 errors"
     },
     {
       "name": "2. Alice Google OAuth2 + PKCE Sign-In",
@@ -11,80 +11,91 @@
       "detail": "Signed in as Alice Rivera; PKCE S256 verified (1x)"
     },
     {
-      "name": "3. Group Creation",
+      "name": "3. Group Creation with EUR Currency",
       "status": "PASS",
-      "detail": "Created 'Winter Holiday Circle' with description rendered in group bar (id=grp_37f6a03d08484fdda99f80afee094a53, invite=GIFT-BB9U-2N62)"
+      "detail": "Created 'Winter Holiday Circle' (currency=EUR \u00b7 \u20ac, id=grp_a1e7dea532d449758e47a110d9e07d8e, invite=GIFT-YSGG-KZ53)"
     },
     {
-      "name": "4. URL Auto-Extraction + Edit + Delete + Surprise Shield",
+      "name": "4. URL Price Auto-Extraction (JSON-LD + OpenGraph + Unpriced) + Edit/Delete",
       "status": "PASS",
-      "detail": "Auto-extracted OG+JSON-LD, OG-only, and HTML-fallback presents; edited #2; deleted #3; Surprise Shield visible"
+      "detail": "Auto-filled \u20ac68.00 (JSON-LD) & \u20ac95.00 (OpenGraph); unpriced book omitted price badge & deleted cleanly"
     },
     {
-      "name": "5. Bob OAuth2 Join + JSON-LD Wish + Claim + Buying List",
+      "name": "5. Bob OAuth2 Join + Priced JSON-LD Wish (\u20ac145.00) + Claim Alice #1 (\u20ac68.00)",
       "status": "PASS",
-      "detail": "Bob joined via invite code, added JSON-LD keyboard, claimed Alice's Pour-Over, verified in Buying List"
+      "detail": "Bob joined, auto-extracted \u20ac145.00 keyboard, saw \u20ac68.00/\u20ac95.00 on Group Wishlists, claimed #1"
     },
     {
-      "name": "6. Carol Coordination + Anti-Double-Buying (UI + API 409)",
+      "name": "6. Carol Coordination + Anti-Double-Buying (UI + CSRF 403 + API 409)",
       "status": "PASS",
-      "detail": "Carol saw 'Claimed by Bob Chen' (disabled), direct API claim returned HTTP 409 Conflict, Carol claimed #2, Bob saw 'Claimed by Carol Patel'"
+      "detail": "Carol saw Claimed by Bob Chen (disabled), CSRF 403 & duplicate claim 409 verified, claimed #2 (\u20ac95.00)"
     },
     {
-      "name": "7. Strict Recipient Blindness (API + DOM + Oracle Resistance)",
+      "name": "7. People & Families (Subgroups, Non-Login Children & Optional Contact Emails)",
       "status": "PASS",
-      "detail": "0 forbidden keys in /my-wishlist JSON; 0 buyer text in DOM; self-claim on claimed & unclaimed both returned identical HTTP 403 {'error': 'self_action_forbidden', 'message': 'Recipients cannot claim, unclaim, or mark their own presents as purchased'}"
+      "detail": "Created 2 subgroups, Leo Rivera (no email), Grandma Elena (elena@example.com), Bob contact email, assigned families"
     },
     {
-      "name": "8. Buying List Purchase + Unclaim + Re-Claim Flow",
+      "name": "8. Child Gifts + Shared Subgroup Gifts + Generalized Surprise Shield (API + DOM + 403 + 409)",
       "status": "PASS",
-      "detail": "Bob marked #1 Purchased (Alice still blind); Carol unclaimed #2; Bob saw #2 Available and claimed it"
+      "detail": "Leo's \u20ac42.50 train & Rivera \u20ac55.00 game claimed by Bob; Carol saw locked badges; Alice blind on personal & subgroup (0 keys); self-claim 403; Bob join-claimed-subgroup 409; Alice assign-to-own-subgroup oracle 403"
     },
     {
-      "name": "9. Plain-File Persistence & Full Server Restart",
+      "name": "9. Private Total & Per-Subgroup Budgets (Dual-Segment Bars + Zero Group Leaks + Privacy + Purchase/Unclaim)",
       "status": "PASS",
-      "detail": "Verified human-readable JSON in users/groups/presents/sessions; restarted Rust PID 77465->77873; sessions, group description, claims, purchases & blindness intact"
+      "detail": "Bob: Total \u20ac165.50/\u20ac220.00 (On track), Rivera \u20ac165.50/\u20ac150.00 (single-line Over budget), dual-segment bars + aria-valuetext verified, 0 budget pills on Group Wishlists, For Leo Rivera \u00b7 No login; Alice budget null"
     },
     {
-      "name": "10. Responsive (1440x900 & 390x844) + Mobile Fly.io Modal + Keyboard A11y + Zero Errors",
+      "name": "10. Plain-File Persistence (incl. budgets/*.json) & Full Rust Server Restart",
       "status": "PASS",
-      "detail": "Zero horizontal overflow, mobile #btn-deploy-fly height=44.0px>=44px, mobile Fly modal fits cleanly, zero broken images, zero console/page errors"
+      "detail": "Verified pretty JSON in users/groups/presents/sessions/budgets; restarted PID 113160->114415; prices, budgets, subgroups, kids, emails & Surprise Shield intact"
+    },
+    {
+      "name": "11. Responsive (1440x900 & 390x844 Across All 4 Tabs) + Keyboard A11y + Zero Errors",
+      "status": "PASS",
+      "detail": "Zero overflow across all 4 tabs (desktop & 390px mobile), all 4 mobile tabs >= 44px, 4-tab keyboard nav verified, 0 console/page errors"
     }
   ],
   "screenshots": [
     "/home/antigravity/jmcarbo/apresentforall/proofs/screenshots/01_desktop_landing.png",
     "/home/antigravity/jmcarbo/apresentforall/proofs/screenshots/12_desktop_deploy_fly_modal.png",
-    "/home/antigravity/jmcarbo/apresentforall/proofs/screenshots/12b_desktop_deploy_fly_modal_secrets.png",
     "/home/antigravity/jmcarbo/apresentforall/proofs/screenshots/02_desktop_google_oauth_chooser.png",
     "/home/antigravity/jmcarbo/apresentforall/proofs/screenshots/03_desktop_create_group_modal.png",
     "/home/antigravity/jmcarbo/apresentforall/proofs/screenshots/04_desktop_alice_my_wishlist.png",
     "/home/antigravity/jmcarbo/apresentforall/proofs/screenshots/05_desktop_join_group_modal.png",
-    "/home/antigravity/jmcarbo/apresentforall/proofs/screenshots/06_desktop_bob_my_buying.png",
+    "/home/antigravity/jmcarbo/apresentforall/proofs/screenshots/14_desktop_people_and_families.png",
     "/home/antigravity/jmcarbo/apresentforall/proofs/screenshots/07_desktop_carol_group_wishlists.png",
+    "/home/antigravity/jmcarbo/apresentforall/proofs/screenshots/06_desktop_bob_my_buying.png",
     "/home/antigravity/jmcarbo/apresentforall/proofs/screenshots/08_mobile_landing.png",
     "/home/antigravity/jmcarbo/apresentforall/proofs/screenshots/13_mobile_deploy_fly_modal.png",
     "/home/antigravity/jmcarbo/apresentforall/proofs/screenshots/09_mobile_my_wishlist.png",
     "/home/antigravity/jmcarbo/apresentforall/proofs/screenshots/10_mobile_group_wishlists.png",
-    "/home/antigravity/jmcarbo/apresentforall/proofs/screenshots/11_mobile_my_buying.png"
+    "/home/antigravity/jmcarbo/apresentforall/proofs/screenshots/11_mobile_my_buying.png",
+    "/home/antigravity/jmcarbo/apresentforall/proofs/screenshots/15_mobile_people_families.png"
   ],
   "data_files": {
     "users": [
-      "usr_265bdd6995c44795bf8b2e0f2db5bd7c.json",
-      "usr_4b041fe91ed94b9987dfc76ee1734c29.json",
-      "usr_62ba3aeb802144b7871a45d6ee1a939e.json"
+      "usr_6000268d95be4368bf03cafc2ef9ab75.json",
+      "usr_62dac42ebcf644928debd5a8207078c1.json",
+      "usr_b9c5abafdfc941738ba9fa6993001b31.json"
     ],
     "groups": [
-      "grp_37f6a03d08484fdda99f80afee094a53.json"
+      "grp_a1e7dea532d449758e47a110d9e07d8e.json"
     ],
     "presents": [
-      "prs_77ef0674609e48068a96032ae7283748.json",
-      "prs_7b83f14a441a4f3cab34fde3c7345a80.json",
-      "prs_e35d04677654491cb26689ec94865980.json"
+      "prs_25db42e6acc94d65b8b97dc52c688295.json",
+      "prs_34d21db288c549af9a1cd2c2183c55dc.json",
+      "prs_8cd2126970c54650a8afcbfd419aa123.json",
+      "prs_a8863dce95ea4dd89802085e928cedf9.json",
+      "prs_f490f765d9484463bf6aad20abfa48b3.json"
     ],
     "sessions": [
-      "NrlvzgPTMWs87H5nam3lBVGTR5StQOOyX28-yuqvi0U.json",
-      "XOIWj7KSadDrVYFE9ok5hdeuI5xJAJzz6Tesp6a5Cmg.json",
-      "YcIjfn1b4WfGriOX09cc2CvyakEdxTWElFer_1PleRY.json"
+      "SKJcLNf4adq-5n1ERFAM5km4O_JYDloPN1uQqdnGb00.json",
+      "V6RqoGGZ3xXNryQuEA5NuIM4tx6bX3__HCvjBLJPe9s.json",
+      "e4jGqUPY3vQKJhXkZnXnS1opG056zPlQkZYPdtSbk04.json"
+    ],
+    "budgets": [
+      "budgets/grp_a1e7dea532d449758e47a110d9e07d8e/usr_62dac42ebcf644928debd5a8207078c1.json"
     ]
   }
 }

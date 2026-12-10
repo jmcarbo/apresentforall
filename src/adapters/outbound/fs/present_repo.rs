@@ -7,7 +7,7 @@ use crate::adapters::outbound::fs::storage::{
     atomic_write_json, delete_file, ensure_dir, entity_file_path, list_json_files, read_json,
 };
 use crate::application::ports::{PresentMutator, PresentRepository};
-use crate::domain::entities::Present;
+use crate::domain::entities::{Present, RecipientTarget};
 use crate::domain::errors::DomainError;
 use crate::domain::ids::{GroupId, PresentId};
 
@@ -100,5 +100,30 @@ impl PresentRepository for FilePresentRepository {
         tokio::task::spawn_blocking(move || delete_file(&path))
             .await
             .map_err(|e| DomainError::StorageError(format!("task join error: {e}")))?
+    }
+
+    async fn delete_by_target(
+        &self,
+        group_id: &GroupId,
+        target: &RecipientTarget,
+    ) -> Result<usize, DomainError> {
+        let _guard = self.lock.write().await;
+        let dir = self.dir.clone();
+        let target_group = group_id.clone();
+        let target_owned = target.clone();
+        tokio::task::spawn_blocking(move || {
+            let all = list_json_files::<Present>(&dir)?;
+            let mut removed = 0usize;
+            for present in all {
+                if present.group_id == target_group && present.effective_target() == target_owned {
+                    let path = entity_file_path(&dir, present.id.as_str())?;
+                    delete_file(&path)?;
+                    removed += 1;
+                }
+            }
+            Ok(removed)
+        })
+        .await
+        .map_err(|e| DomainError::StorageError(format!("task join error: {e}")))?
     }
 }

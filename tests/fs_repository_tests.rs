@@ -4,6 +4,10 @@ use std::time::{Duration, SystemTime};
 use tempfile::TempDir;
 use tokio::sync::Barrier;
 
+use std::collections::BTreeMap;
+
+use apresentforall::adapters::outbound::fs::budget_repo::FileBudgetRepository;
+use apresentforall::adapters::outbound::fs::group_lock::InMemoryGroupLock;
 use apresentforall::adapters::outbound::fs::group_repo::FileGroupRepository;
 use apresentforall::adapters::outbound::fs::present_repo::FilePresentRepository;
 use apresentforall::adapters::outbound::fs::session_repo::FileSessionRepository;
@@ -12,13 +16,16 @@ use apresentforall::adapters::outbound::fs::user_repo::FileUserRepository;
 use apresentforall::adapters::outbound::system::{SystemClock, UuidIdGenerator};
 use apresentforall::application::group_service::GroupService;
 use apresentforall::application::ports::{
-    Clock, GroupRepository, PresentRepository, SessionRepository, UserRepository,
+    BudgetRepository, Clock, GroupRepository, PresentRepository, SessionRepository, UserRepository,
 };
 use apresentforall::application::present_service::PresentService;
-use apresentforall::domain::entities::{OAuthUserProfile, Session, User};
+use apresentforall::domain::entities::{
+    BudgetPlan, Group, OAuthUserProfile, Present, RecipientTarget, Session,
+    SubgroupAssignmentTarget, User,
+};
 use apresentforall::domain::errors::DomainError;
-use apresentforall::domain::ids::{GroupId, PresentId, SessionId, UserId};
-use apresentforall::domain::rules::MAX_GROUPS_PER_USER;
+use apresentforall::domain::ids::{GroupId, PresentId, SessionId, SubgroupId, UserId};
+use apresentforall::domain::rules::{MAX_GROUPS_PER_USER, is_present_recipient};
 
 fn make_user(id: &str, name: &str) -> User {
     let now = SystemClock.now();
@@ -43,7 +50,9 @@ async fn plain_file_storage_persists_human_readable_json_and_reloads_across_rest
         let user_repo = Arc::new(FileUserRepository::new(&data_dir).unwrap());
         let group_repo = Arc::new(FileGroupRepository::new(&data_dir).unwrap());
         let present_repo = Arc::new(FilePresentRepository::new(&data_dir).unwrap());
+        let budget_repo = Arc::new(FileBudgetRepository::new(&data_dir).unwrap());
         let session_repo = Arc::new(FileSessionRepository::new(&data_dir).unwrap());
+        let group_lock = Arc::new(InMemoryGroupLock::new());
         let id_gen = Arc::new(UuidIdGenerator);
         let clock = Arc::new(SystemClock);
 
@@ -60,7 +69,10 @@ async fn plain_file_storage_persists_human_readable_json_and_reloads_across_rest
 
         let group_svc = GroupService::new(
             group_repo.clone(),
+            present_repo.clone(),
+            budget_repo,
             user_repo.clone(),
+            group_lock.clone(),
             id_gen.clone(),
             clock.clone(),
         );
@@ -69,15 +81,18 @@ async fn plain_file_storage_persists_human_readable_json_and_reloads_across_rest
                 &alice.id,
                 "Holiday Exchange",
                 Some("Secret gifts for winter 2026"),
+                Some("USD"),
             )
             .await
             .unwrap();
         assert_eq!(group.description, "Secret gifts for winter 2026");
+        assert_eq!(group.currency, "USD");
 
         let present_svc = PresentService::new(
             group_repo,
             present_repo,
             user_repo,
+            group_lock,
             id_gen,
             clock,
         );
@@ -89,9 +104,12 @@ async fn plain_file_storage_persists_human_readable_json_and_reloads_across_rest
                 "Handmade stoneware mug",
                 "https://shop.example.com/mug",
                 None,
+                Some(2_495),
+                None,
             )
             .await
             .unwrap();
+        assert_eq!(present.price_cents, Some(2_495));
 
         // Verify plain-file layout and pretty-printed human-readable JSON with no leftover temp files
         let user_file = data_dir.join("users").join("usr_alice.json");
@@ -193,12 +211,17 @@ async fn concurrent_double_claim_race_allows_exactly_one_winner_out_of_20_tasks(
     let user_repo = Arc::new(FileUserRepository::new(temp.path()).unwrap());
     let group_repo = Arc::new(FileGroupRepository::new(temp.path()).unwrap());
     let present_repo = Arc::new(FilePresentRepository::new(temp.path()).unwrap());
+    let budget_repo = Arc::new(FileBudgetRepository::new(temp.path()).unwrap());
+    let group_lock = Arc::new(InMemoryGroupLock::new());
     let id_gen = Arc::new(UuidIdGenerator);
     let clock = Arc::new(SystemClock);
 
     let group_svc = GroupService::new(
         group_repo.clone(),
+        present_repo.clone(),
+        budget_repo,
         user_repo.clone(),
+        group_lock.clone(),
         id_gen.clone(),
         clock.clone(),
     );
@@ -206,6 +229,7 @@ async fn concurrent_double_claim_race_allows_exactly_one_winner_out_of_20_tasks(
         group_repo.clone(),
         present_repo.clone(),
         user_repo.clone(),
+        group_lock,
         id_gen,
         clock,
     ));
@@ -214,7 +238,7 @@ async fn concurrent_double_claim_race_allows_exactly_one_winner_out_of_20_tasks(
     let alice = make_user("usr_alice", "Alice");
     user_repo.save(&alice).await.unwrap();
     let group = group_svc
-        .create_group(&alice.id, "Big Family", None)
+        .create_group(&alice.id, "Big Family", None, None)
         .await
         .unwrap();
 
@@ -238,6 +262,8 @@ async fn concurrent_double_claim_race_allows_exactly_one_winner_out_of_20_tasks(
             "Limited Edition Vinyl",
             "Signed pressing",
             "https://vinyl.example.com/signed",
+            None,
+            Some(4_500),
             None,
         )
         .await
@@ -446,26 +472,317 @@ async fn group_service_enforces_max_groups_per_user_guardrail() {
     let temp = TempDir::new().unwrap();
     let user_repo = Arc::new(FileUserRepository::new(temp.path()).unwrap());
     let group_repo = Arc::new(FileGroupRepository::new(temp.path()).unwrap());
+    let present_repo = Arc::new(FilePresentRepository::new(temp.path()).unwrap());
+    let budget_repo = Arc::new(FileBudgetRepository::new(temp.path()).unwrap());
+    let group_lock = Arc::new(InMemoryGroupLock::new());
     let id_gen = Arc::new(UuidIdGenerator);
     let clock = Arc::new(SystemClock);
 
     let alice = make_user("usr_alice", "Alice");
     user_repo.save(&alice).await.unwrap();
 
-    let group_svc = GroupService::new(group_repo, user_repo, id_gen, clock);
+    let group_svc = GroupService::new(
+        group_repo,
+        present_repo,
+        budget_repo,
+        user_repo,
+        group_lock,
+        id_gen,
+        clock,
+    );
 
     for i in 0..MAX_GROUPS_PER_USER {
         group_svc
-            .create_group(&alice.id, &format!("Group {i}"), None)
+            .create_group(&alice.id, &format!("Group {i}"), None, None)
             .await
             .unwrap();
     }
 
     let overflow = group_svc
-        .create_group(&alice.id, "Group Overflow", None)
+        .create_group(&alice.id, "Group Overflow", None, None)
         .await;
     assert!(
         matches!(overflow, Err(DomainError::ValidationError(_))),
         "expected ValidationError when exceeding MAX_GROUPS_PER_USER, got {overflow:?}"
+    );
+}
+
+#[tokio::test]
+async fn budget_repo_persists_atomically_reloads_and_sweeps_stale_temps() {
+    let temp = TempDir::new().unwrap();
+    let data_dir = temp.path().to_path_buf();
+    let gid = GroupId::new("grp_holiday");
+    let uid = UserId::new("usr_carol");
+    let sg_kids = SubgroupId::new("sg_kids");
+    let sg_keep = SubgroupId::new("sg_keep");
+
+    {
+        let repo = FileBudgetRepository::new(&data_dir).unwrap();
+        assert!(repo.find(&gid, &uid).await.unwrap().is_none());
+
+        let mut subgroup_budgets = BTreeMap::new();
+        subgroup_budgets.insert(sg_kids.clone(), 15_000);
+        subgroup_budgets.insert(sg_keep.clone(), 8_000);
+        let plan = BudgetPlan {
+            group_id: gid.clone(),
+            user_id: uid.clone(),
+            total_budget_cents: Some(40_000),
+            subgroup_budgets,
+            updated_at: SystemClock.now(),
+        };
+        repo.save(&plan).await.unwrap();
+
+        let budget_file = data_dir
+            .join("budgets")
+            .join("grp_holiday")
+            .join("usr_carol.json");
+        assert!(budget_file.exists());
+        #[cfg(unix)]
+        {
+            use std::os::unix::fs::PermissionsExt;
+            let mode = std::fs::metadata(&budget_file).unwrap().permissions().mode() & 0o777;
+            assert_eq!(mode, 0o600);
+        }
+    }
+
+    // Reload in fresh repository instance + path traversal checks + remove_subgroup_key
+    {
+        let repo = FileBudgetRepository::new(&data_dir).unwrap();
+        let reloaded = repo.find(&gid, &uid).await.unwrap().expect("budget exists");
+        assert_eq!(reloaded.total_budget_cents, Some(40_000));
+        assert_eq!(reloaded.subgroup_budgets.get(&sg_kids), Some(&15_000));
+        assert_eq!(reloaded.subgroup_budgets.get(&sg_keep), Some(&8_000));
+
+        assert!(
+            repo.find(&GroupId::new("../users"), &uid)
+                .await
+                .unwrap()
+                .is_none()
+        );
+        assert!(
+            repo.find(&gid, &UserId::new("../../etc/passwd"))
+                .await
+                .unwrap()
+                .is_none()
+        );
+
+        let updated = repo.remove_subgroup_key(&gid, &sg_kids).await.unwrap();
+        assert_eq!(updated, 1);
+        let after = repo.find(&gid, &uid).await.unwrap().expect("budget exists");
+        assert!(!after.subgroup_budgets.contains_key(&sg_kids));
+        assert_eq!(after.subgroup_budgets.get(&sg_keep), Some(&8_000));
+    }
+
+    // Verify cleanup_stale_temp_files also cleans nested stale .tmp-* files in budgets/<group_id>/
+    let stale_budget_tmp = data_dir
+        .join("budgets")
+        .join("grp_holiday")
+        .join(".tmp-stale-budget.json");
+    std::fs::write(&stale_budget_tmp, "partial").unwrap();
+    let old_mtime = SystemTime::now() - Duration::from_secs(3600);
+    std::fs::OpenOptions::new()
+        .write(true)
+        .open(&stale_budget_tmp)
+        .unwrap()
+        .set_modified(old_mtime)
+        .unwrap();
+
+    let removed = cleanup_stale_temp_files(&data_dir, Duration::from_secs(600)).unwrap();
+    assert_eq!(removed, 1);
+    assert!(!stale_budget_tmp.exists());
+}
+
+#[tokio::test]
+async fn concurrent_assign_to_subgroup_and_claim_present_never_violate_anti_self_claim_invariant() {
+    let temp = TempDir::new().unwrap();
+    let user_repo = Arc::new(FileUserRepository::new(temp.path()).unwrap());
+    let group_repo = Arc::new(FileGroupRepository::new(temp.path()).unwrap());
+    let present_repo = Arc::new(FilePresentRepository::new(temp.path()).unwrap());
+    let budget_repo = Arc::new(FileBudgetRepository::new(temp.path()).unwrap());
+    let group_lock = Arc::new(InMemoryGroupLock::new());
+    let id_gen = Arc::new(UuidIdGenerator);
+    let clock = Arc::new(SystemClock);
+
+    let group_svc = Arc::new(GroupService::new(
+        group_repo.clone(),
+        present_repo.clone(),
+        budget_repo,
+        user_repo.clone(),
+        group_lock.clone(),
+        id_gen.clone(),
+        clock.clone(),
+    ));
+    let present_svc = Arc::new(PresentService::new(
+        group_repo.clone(),
+        present_repo.clone(),
+        user_repo.clone(),
+        group_lock,
+        id_gen,
+        clock,
+    ));
+
+    let alice = make_user("usr_alice", "Alice");
+    let bob = make_user("usr_bob", "Bob");
+    user_repo.save(&alice).await.unwrap();
+    user_repo.save(&bob).await.unwrap();
+
+    let group = group_svc
+        .create_group(&alice.id, "Race Test Circle", None, None)
+        .await
+        .unwrap();
+    group_svc
+        .join_group(&bob.id, group.invite_code.as_str())
+        .await
+        .unwrap();
+
+    let with_sg = group_svc
+        .create_subgroup(&alice.id, &group.id, "Alice Household", None)
+        .await
+        .unwrap();
+    let sg_id = with_sg.subgroups[0].id.clone();
+
+    // Alice joins the subgroup; Bob stays outside initially
+    group_svc
+        .assign_to_subgroup(
+            &alice.id,
+            &group.id,
+            SubgroupAssignmentTarget::AccountUser(alice.id.clone()),
+            Some(&sg_id),
+        )
+        .await
+        .unwrap();
+
+    // Run 25 concurrent race iterations between Bob claiming the subgroup gift
+    // and Bob self-assigning into that same subgroup!
+    for i in 0..25 {
+        let present = present_svc
+            .add_present(
+                &alice.id,
+                &group.id,
+                &format!("Shared Gift {i}"),
+                "Household item",
+                "https://shop.example.com/item",
+                None,
+                Some(5_000),
+                Some(RecipientTarget::Subgroup(sg_id.clone())),
+            )
+            .await
+            .unwrap();
+
+        let barrier = Arc::new(Barrier::new(2));
+
+        let b1 = barrier.clone();
+        let p_svc = present_svc.clone();
+        let gid1 = group.id.clone();
+        let pid = present.id.clone();
+        let bob1 = bob.id.clone();
+        let claim_task = tokio::spawn(async move {
+            b1.wait().await;
+            p_svc.claim_present(&bob1, &gid1, &pid).await
+        });
+
+        let b2 = barrier.clone();
+        let g_svc = group_svc.clone();
+        let gid2 = group.id.clone();
+        let sg2 = sg_id.clone();
+        let bob2 = bob.id.clone();
+        let assign_task = tokio::spawn(async move {
+            b2.wait().await;
+            g_svc
+                .assign_to_subgroup(
+                    &bob2,
+                    &gid2,
+                    SubgroupAssignmentTarget::AccountUser(bob2.clone()),
+                    Some(&sg2),
+                )
+                .await
+        });
+
+        let claim_res = claim_task.await.unwrap();
+        let assign_res = assign_task.await.unwrap();
+
+        match (&claim_res, &assign_res) {
+            (Ok(_), Err(DomainError::Conflict(_))) => {
+                // Claim won; assign was cleanly blocked with 409 Conflict
+            }
+            (Err(DomainError::SelfActionForbidden), Ok(_)) => {
+                // Assign won; claim was cleanly blocked with 403 SelfActionForbidden
+            }
+            other => panic!(
+                "INVARIANT BREACH on iteration {i}: expected mutually exclusive outcome, got {other:?}"
+            ),
+        }
+
+        // Verify persisted state NEVER violates `claimed_by == Some(u) => !is_present_recipient(p, u, group)`
+        let persisted_group = group_repo.find_by_id(&group.id).await.unwrap().unwrap();
+        let persisted_present = present_repo.find_by_id(&present.id).await.unwrap().unwrap();
+        if let Some(ref claimer) = persisted_present.claimed_by {
+            assert!(
+                !is_present_recipient(&persisted_present, claimer, &persisted_group),
+                "VIOLATION: claimer {claimer} is also a recipient of {}",
+                persisted_present.id
+            );
+        }
+
+        // Reset Bob's membership & claim before next iteration
+        if claim_res.is_ok() {
+            present_svc
+                .unclaim_present(&bob.id, &group.id, &present.id)
+                .await
+                .unwrap();
+        }
+        if assign_res.is_ok() {
+            group_svc
+                .assign_to_subgroup(
+                    &bob.id,
+                    &group.id,
+                    SubgroupAssignmentTarget::AccountUser(bob.id.clone()),
+                    None,
+                )
+                .await
+                .unwrap();
+        }
+    }
+}
+
+#[test]
+fn legacy_group_and_present_json_deserialize_with_backward_compatible_defaults() {
+    let legacy_group_json = r#"{
+      "id": "grp_legacy",
+      "name": "Legacy Circle",
+      "invite_code": "GIFT-OLD1-OLD2",
+      "created_by": "usr_alice",
+      "member_ids": ["usr_alice", "usr_bob"],
+      "created_at": "2026-01-01T00:00:00Z"
+    }"#;
+    let group: Group = serde_json::from_str(legacy_group_json).unwrap();
+    assert_eq!(group.currency, "EUR");
+    assert!(group.description.is_empty());
+    assert!(group.subgroups.is_empty());
+    assert!(group.managed_persons.is_empty());
+    assert!(group.member_subgroups.is_empty());
+    assert!(group.member_contact_emails.is_empty());
+
+    let legacy_present_json = r#"{
+      "id": "prs_legacy",
+      "group_id": "grp_legacy",
+      "recipient_id": "usr_alice",
+      "name": "Old Coffee Pot",
+      "description": "Classic moka pot",
+      "url": "https://example.com/moka",
+      "image_url": null,
+      "claimed_by": null,
+      "claimed_at": null,
+      "purchased": false,
+      "created_at": "2026-01-01T00:00:00Z",
+      "updated_at": "2026-01-01T00:00:00Z"
+    }"#;
+    let present: Present = serde_json::from_str(legacy_present_json).unwrap();
+    assert_eq!(present.price_cents, None);
+    assert_eq!(present.created_by, None);
+    assert_eq!(present.recipient_target, None);
+    assert_eq!(
+        present.effective_target(),
+        RecipientTarget::AccountUser(UserId::new("usr_alice"))
     );
 }

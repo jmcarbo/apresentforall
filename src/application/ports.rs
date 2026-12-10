@@ -3,10 +3,13 @@ use chrono::{DateTime, Utc};
 use url::Url;
 
 use crate::domain::entities::{
-    ExtractedPresentMetadata, Group, OAuthPendingState, OAuthUserProfile, Present, Session, User,
+    BudgetPlan, ExtractedPresentMetadata, Group, OAuthPendingState, OAuthUserProfile, Present,
+    RecipientTarget, Session, User,
 };
 use crate::domain::errors::DomainError;
-use crate::domain::ids::{GroupId, InviteCode, PresentId, SessionId, UserId};
+use crate::domain::ids::{
+    GroupId, InviteCode, ManagedPersonId, PresentId, SessionId, SubgroupId, UserId,
+};
 
 pub type PresentMutator = Box<dyn FnOnce(&mut Present) -> Result<(), DomainError> + Send>;
 pub type GroupMutator = Box<dyn FnOnce(&mut Group) -> Result<(), DomainError> + Send>;
@@ -53,6 +56,51 @@ pub trait PresentRepository: Send + Sync {
         mutate: PresentMutator,
     ) -> Result<Present, DomainError>;
     async fn delete(&self, id: &PresentId) -> Result<(), DomainError>;
+    /// Deletes all presents in `group_id` whose `effective_target()` matches `target`
+    /// and returns the count removed.
+    async fn delete_by_target(
+        &self,
+        group_id: &GroupId,
+        target: &RecipientTarget,
+    ) -> Result<usize, DomainError>;
+}
+
+#[async_trait]
+pub trait BudgetRepository: Send + Sync {
+    async fn find(
+        &self,
+        group_id: &GroupId,
+        user_id: &UserId,
+    ) -> Result<Option<BudgetPlan>, DomainError>;
+    async fn save(&self, plan: &BudgetPlan) -> Result<(), DomainError>;
+    /// Removes `subgroup_id` from `subgroup_budgets` in all persisted budget plans for `group_id`
+    /// and returns the number of budget plans updated.
+    async fn remove_subgroup_key(
+        &self,
+        group_id: &GroupId,
+        subgroup_id: &SubgroupId,
+    ) -> Result<usize, DomainError>;
+}
+
+/// Opaque RAII guard returned by `GroupLock::lock`.
+/// Dropping this guard releases the exclusive per-group coordination lock.
+pub struct GroupLockGuard {
+    _guard: Box<dyn Send + Sync>,
+}
+
+impl GroupLockGuard {
+    pub fn new<G: Send + Sync + 'static>(guard: G) -> Self {
+        Self {
+            _guard: Box::new(guard),
+        }
+    }
+}
+
+/// Per-group exclusive coordination lock serializing cross-aggregate `(Group, Present, BudgetPlan)`
+/// transactions within the same group without leaking concurrency primitives into the domain layer.
+#[async_trait]
+pub trait GroupLock: Send + Sync {
+    async fn lock(&self, group_id: &GroupId) -> GroupLockGuard;
 }
 
 #[async_trait]
@@ -92,6 +140,8 @@ pub trait IdGenerator: Send + Sync {
     fn next_user_id(&self) -> UserId;
     fn next_group_id(&self) -> GroupId;
     fn next_present_id(&self) -> PresentId;
+    fn next_managed_person_id(&self) -> ManagedPersonId;
+    fn next_subgroup_id(&self) -> SubgroupId;
     fn next_session_id(&self) -> SessionId;
     fn next_invite_code(&self) -> InviteCode;
     fn next_secret_token(&self) -> String;
