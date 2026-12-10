@@ -65,6 +65,10 @@ pub struct ManagedPerson {
     pub notes: String,
     #[serde(default)]
     pub subgroup_id: Option<SubgroupId>,
+    #[serde(default)]
+    pub is_minor: bool,
+    #[serde(default)]
+    pub guardian_confirmed: bool,
     pub created_by: UserId,
     pub created_at: DateTime<Utc>,
 }
@@ -236,4 +240,18 @@ pub struct ValidatedPresentInput {
     pub url: String,
     pub image_url: Option<String>,
     pub price_cents: Option<u64>,
+}
+
+/// Persisted GDPR / ePrivacy / CCPA cookie and privacy consent audit record.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct ConsentRecord {
+    #[serde(default)]
+    pub user_id: Option<UserId>,
+    pub policy_version: String,
+    pub essential: bool,
+    pub preferences: bool,
+    pub external_media: bool,
+    pub gpc_honored: bool,
+    pub locale: String,
+    pub recorded_at: DateTime<Utc>,
 }

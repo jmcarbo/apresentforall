@@ -53,6 +53,30 @@
 //!    - Concrete executable Rust state machine (`ExecSystemState`) and
 //!      `exec_budget_status` provably refine the abstract specification with ZERO
 //!      shortcuts (`admit`, `assume`, `external_body`, `unsafe`).
+//! 9. **Children's Data Minimization (GDPR Art. 8 / US COPPA)**:
+//!    - Every `ManagedPerson` tracks `is_minor`, `guardian_confirmed`, `has_email`.
+//!    - `wf` enforces `mp.is_minor ==> (mp.guardian_confirmed && !mp.has_email)`.
+//!    - `create_managed_person` / `add_managed_person` and `update_managed_person`
+//!      reject violations with `Err(ProtocolError::MinorPolicyViolation)`.
+//! 10. **Consent & Global Privacy Control (ePrivacy / GDPR Art. 7 / CCPA GPC)**:
+//!     - Per-user `ConsentRecord` in `SystemState.consents` enforces `essential == true`
+//!       and `gpc_honored ==> (!preferences && !external_media)`.
+//!     - `record_consent` (1-to-1 with production `resolve_consent`) forces non-essential
+//!       categories off whenever `gpc_active && !explicit_override`, and honors explicit
+//!       user overrides while setting `gpc_honored = gpc_active && !req_prefs && !req_ext_media`.
+//!     - `view_consent` is strictly private (`viewer == owner`).
+//! 11. **GDPR Art. 15 & Art. 20 Data Export Preserves Surprise Shield Blindness**:
+//!     - `export_user_data(s, actor)` exports consent, private budgets, buying
+//!       commitments, and `my_wishes` (personal AND subgroup wishes projected via
+//!       `project_present`).
+//!     - Proves every wish in `my_wishes` has `claimed_by.is_none() && !purchased`
+//!       and proves full observational non-interference across states differing in
+//!       claim/purchase status of any personal or subgroup wish of `actor`.
+//! 12. **GDPR Art. 17 / CCPA Right to Erasure (`erase_user`)**:
+//!     - Releases all claims by `actor`, removes `AccountUser(actor)` presents,
+//!       removes `actor` from all groups and subgroups, and deletes all budgets
+//!       and consents of `actor` while preserving `wf` and ensuring released gifts
+//!       can be immediately claimed by remaining group members.
 
 use vstd::prelude::*;
 
@@ -114,6 +138,7 @@ pub enum ProtocolError {
     ActiveClaimConflict,
     PriceExceedsMax,
     NotBudgetOwner,
+    MinorPolicyViolation,
 }
 
 /// Abstract specification model of a gift wishlist item.
@@ -139,6 +164,9 @@ pub ghost struct ManagedPerson {
     pub id: ManagedPersonId,
     pub group_id: GroupId,
     pub created_by: UserId,
+    pub is_minor: bool,
+    pub guardian_confirmed: bool,
+    pub has_email: bool,
 }
 
 /// Abstract specification model of a family / subgroup unit within a group.
@@ -156,6 +184,16 @@ pub ghost struct BudgetPlan {
     pub subgroup_budgets: Map<SubgroupId, nat>,
 }
 
+/// Abstract specification model of a user's privacy consent & GPC record.
+pub ghost struct ConsentRecord {
+    pub owner: UserId,
+    pub policy_version: nat,
+    pub essential: bool,
+    pub preferences: bool,
+    pub external_media: bool,
+    pub gpc_honored: bool,
+}
+
 /// Abstract specification model of the entire gift-matching system state.
 pub ghost struct SystemState {
     pub groups: Map<GroupId, Group>,
@@ -163,6 +201,7 @@ pub ghost struct SystemState {
     pub subgroups: Map<SubgroupId, Subgroup>,
     pub presents: Map<PresentId, Present>,
     pub budgets: Map<(GroupId, UserId), BudgetPlan>,
+    pub consents: Map<UserId, ConsentRecord>,
 }
 
 /// Viewer-projected view of a present (abstract specification model).
@@ -176,11 +215,34 @@ pub ghost struct PresentView {
     pub purchased: bool,
 }
 
+/// GDPR Art. 15 / Art. 20 user data export projection.
+pub ghost struct UserDataExportView {
+    pub owner: UserId,
+    pub consent: Option<ConsentRecord>,
+    pub private_budgets: Map<GroupId, BudgetPlan>,
+    pub buying_commitments: Map<PresentId, PresentView>,
+    pub my_wishes: Map<PresentId, PresentView>,
+}
+
 /// All protocol actions for inductive trace verification.
 pub ghost enum Action {
     CreateGroup { group_id: GroupId, creator: UserId },
     JoinGroup { group_id: GroupId, user: UserId },
-    CreateManagedPerson { actor: UserId, group_id: GroupId, mp_id: ManagedPersonId },
+    CreateManagedPerson {
+        actor: UserId,
+        group_id: GroupId,
+        mp_id: ManagedPersonId,
+        is_minor: bool,
+        guardian_confirmed: bool,
+        has_email: bool,
+    },
+    UpdateManagedPerson {
+        actor: UserId,
+        mp_id: ManagedPersonId,
+        is_minor: bool,
+        guardian_confirmed: bool,
+        has_email: bool,
+    },
     CreateSubgroup { actor: UserId, group_id: GroupId, sg_id: SubgroupId },
     AssignMemberToSubgroup { actor: UserId, group_id: GroupId, sg_id: SubgroupId, user: UserId },
     UnassignMemberFromSubgroup { actor: UserId, group_id: GroupId, sg_id: SubgroupId, user: UserId },
@@ -226,6 +288,17 @@ pub ghost enum Action {
         owner: UserId,
         sg_id: SubgroupId,
         limit_cents: nat,
+    },
+    RecordConsent {
+        actor: UserId,
+        policy_version: nat,
+        req_prefs: bool,
+        req_ext_media: bool,
+        gpc_active: bool,
+        explicit_override: bool,
+    },
+    EraseUser {
+        actor: UserId,
     },
 }
 
@@ -497,7 +570,7 @@ pub open spec fn wf_managed_persons(s: SystemState) -> bool {
             let mp = s.managed_persons[mp_id];
             &&& mp.id == mp_id
             &&& s.groups.contains_key(mp.group_id)
-            &&& s.groups[mp.group_id].members.contains(mp.created_by)
+            &&& (mp.is_minor ==> (mp.guardian_confirmed && !mp.has_email))
         }
 }
 
@@ -542,7 +615,6 @@ pub open spec fn wf_presents(s: SystemState) -> bool {
             let p = s.presents[p_id];
             &&& p.id == p_id
             &&& s.groups.contains_key(p.group_id)
-            &&& s.groups[p.group_id].members.contains(p.created_by)
             &&& valid_price(p.price_cents)
             &&& match p.target {
                 RecipientTarget::AccountUser(u) => {
@@ -581,6 +653,16 @@ pub open spec fn wf_budgets(s: SystemState) -> bool {
         }
 }
 
+pub open spec fn wf_consents(s: SystemState) -> bool {
+    forall|u: UserId|
+        #[trigger] s.consents.contains_key(u) ==> {
+            let c = s.consents[u];
+            &&& c.owner == u
+            &&& c.essential == true
+            &&& (c.gpc_honored ==> (!c.preferences && !c.external_media))
+        }
+}
+
 /// Global well-formedness invariant `wf(s)` of the generalized gift-matching protocol.
 pub open spec fn wf(s: SystemState) -> bool {
     &&& wf_groups(s)
@@ -589,6 +671,7 @@ pub open spec fn wf(s: SystemState) -> bool {
     &&& wf_subgroup_partition(s)
     &&& wf_presents(s)
     &&& wf_budgets(s)
+    &&& wf_consents(s)
 }
 
 /// Relation characterizing two states identical everywhere except possibly
@@ -602,6 +685,7 @@ pub open spec fn states_differ_only_in_claim_status(
     &&& s1.managed_persons == s2.managed_persons
     &&& s1.subgroups == s2.subgroups
     &&& s1.budgets == s2.budgets
+    &&& s1.consents == s2.consents
     &&& s1.presents.dom() == s2.presents.dom()
     &&& s1.presents.contains_key(p_id)
     &&& (forall|q_id: PresentId|
@@ -682,6 +766,58 @@ pub open spec fn view_budget(
     }
 }
 
+/// Private consent read accessor.
+/// Returns `Some(record)` ONLY when `viewer == owner` and a consent record exists.
+pub open spec fn view_consent(
+    s: SystemState,
+    owner: UserId,
+    viewer: UserId,
+) -> Option<ConsentRecord> {
+    if viewer != owner {
+        None
+    } else if s.consents.contains_key(owner) {
+        Some(s.consents[owner])
+    } else {
+        None
+    }
+}
+
+/// GDPR Art. 15 & Art. 20 user data export projection.
+/// Exports:
+/// - `consent`: the user's own consent record
+/// - `private_budgets`: the user's own per-group private budget plans
+/// - `buying_commitments`: gifts the user claimed for others (projected for `actor`)
+/// - `my_wishes`: ALL presents where `is_recipient(s, p, actor)` (BOTH personal
+///   `AccountUser(actor)` wishes AND `Subgroup(sg)` shared wishes where `actor` is
+///   in `sg`), projected via `project_present(s, p_id, actor)` so Surprise Shield
+///   blindness is strictly preserved (GDPR Art. 15(4)).
+pub open spec fn export_user_data(s: SystemState, actor: UserId) -> UserDataExportView {
+    UserDataExportView {
+        owner: actor,
+        consent: view_consent(s, actor, actor),
+        private_budgets: Map::new(
+            s.groups.dom().filter(|g_id: GroupId| view_budget(s, g_id, actor, actor).is_some()),
+            |g_id: GroupId| view_budget(s, g_id, actor, actor).unwrap(),
+        ),
+        buying_commitments: Map::new(
+            s.presents.dom().filter(
+                |p_id: PresentId|
+                    s.presents[p_id].claimed_by == Some(actor)
+                        && project_present(s, p_id, actor).is_some(),
+            ),
+            |p_id: PresentId| project_present(s, p_id, actor).unwrap(),
+        ),
+        my_wishes: Map::new(
+            s.presents.dom().filter(
+                |p_id: PresentId|
+                    is_recipient(s, s.presents[p_id], actor)
+                        && project_present(s, p_id, actor).is_some(),
+            ),
+            |p_id: PresentId| project_present(s, p_id, actor).unwrap(),
+        ),
+    }
+}
+
 // ============================================================================
 // 5. Specification State Transitions
 // ============================================================================
@@ -693,6 +829,7 @@ pub open spec fn init_state() -> SystemState {
         subgroups: Map::empty(),
         presents: Map::empty(),
         budgets: Map::empty(),
+        consents: Map::empty(),
     }
 }
 
@@ -740,6 +877,9 @@ pub open spec fn create_managed_person(
     actor: UserId,
     group_id: GroupId,
     mp_id: ManagedPersonId,
+    is_minor: bool,
+    guardian_confirmed: bool,
+    has_email: bool,
 ) -> Result<SystemState, ProtocolError> {
     if !s.groups.contains_key(group_id) {
         Err(ProtocolError::GroupNotFound)
@@ -747,16 +887,69 @@ pub open spec fn create_managed_person(
         Err(ProtocolError::NotGroupMember)
     } else if s.managed_persons.contains_key(mp_id) {
         Err(ProtocolError::ManagedPersonAlreadyExists)
+    } else if is_minor && (!guardian_confirmed || has_email) {
+        Err(ProtocolError::MinorPolicyViolation)
     } else {
         let mp = ManagedPerson {
             id: mp_id,
             group_id,
             created_by: actor,
+            is_minor,
+            guardian_confirmed,
+            has_email,
         };
         Ok(SystemState {
             managed_persons: s.managed_persons.insert(mp_id, mp),
             ..s
         })
+    }
+}
+
+/// Alias for `create_managed_person` matching GDPR Art. 8 / US COPPA terminology.
+pub open spec fn add_managed_person(
+    s: SystemState,
+    actor: UserId,
+    group_id: GroupId,
+    mp_id: ManagedPersonId,
+    is_minor: bool,
+    guardian_confirmed: bool,
+    has_email: bool,
+) -> Result<SystemState, ProtocolError> {
+    create_managed_person(s, actor, group_id, mp_id, is_minor, guardian_confirmed, has_email)
+}
+
+/// Updates a managed person's COPPA / GDPR Art. 8 metadata, rejecting any minor
+/// without guardian confirmation or with an email stored.
+pub open spec fn update_managed_person(
+    s: SystemState,
+    actor: UserId,
+    mp_id: ManagedPersonId,
+    is_minor: bool,
+    guardian_confirmed: bool,
+    has_email: bool,
+) -> Result<SystemState, ProtocolError> {
+    if !s.managed_persons.contains_key(mp_id) {
+        Err(ProtocolError::ManagedPersonNotFound)
+    } else {
+        let old_mp = s.managed_persons[mp_id];
+        if !s.groups.contains_key(old_mp.group_id)
+            || !s.groups[old_mp.group_id].members.contains(actor)
+        {
+            Err(ProtocolError::NotGroupMember)
+        } else if is_minor && (!guardian_confirmed || has_email) {
+            Err(ProtocolError::MinorPolicyViolation)
+        } else {
+            let new_mp = ManagedPerson {
+                is_minor,
+                guardian_confirmed,
+                has_email,
+                ..old_mp
+            };
+            Ok(SystemState {
+                managed_persons: s.managed_persons.insert(mp_id, new_mp),
+                ..s
+            })
+        }
     }
 }
 
@@ -1243,12 +1436,126 @@ pub open spec fn set_subgroup_budget(
     }
 }
 
+/// Records a user's privacy consent preferences while unconditionally enforcing
+/// `essential == true` and honoring Global Privacy Control (`gpc_active`) with
+/// optional `explicit_override` (1-to-1 with production `src/domain/rules.rs::resolve_consent`):
+/// - When `gpc_active && !explicit_override`: forces `preferences = false`,
+///   `external_media = false`, `gpc_honored = true`.
+/// - Otherwise: honors `(req_prefs, req_ext_media)` and sets
+///   `gpc_honored = gpc_active && !req_prefs && !req_ext_media`.
+pub open spec fn record_consent(
+    s: SystemState,
+    actor: UserId,
+    policy_version: nat,
+    req_prefs: bool,
+    req_ext_media: bool,
+    gpc_active: bool,
+    explicit_override: bool,
+) -> Result<SystemState, ProtocolError> {
+    let rec = if gpc_active && !explicit_override {
+        ConsentRecord {
+            owner: actor,
+            policy_version,
+            essential: true,
+            preferences: false,
+            external_media: false,
+            gpc_honored: true,
+        }
+    } else {
+        ConsentRecord {
+            owner: actor,
+            policy_version,
+            essential: true,
+            preferences: req_prefs,
+            external_media: req_ext_media,
+            gpc_honored: gpc_active && !req_prefs && !req_ext_media,
+        }
+    };
+    Ok(SystemState {
+        consents: s.consents.insert(actor, rec),
+        ..s
+    })
+}
+
+/// GDPR Art. 17 / CCPA Right to Erasure (`erase_user`):
+/// - Releases all claims where `p.claimed_by == Some(actor)` (`claimed_by = None, purchased = false`),
+/// - Removes all presents where `p.target == AccountUser(actor)`,
+/// - Removes `actor` from every group's `members` and every subgroup's `account_members`,
+/// - Removes all `budgets` keyed by `(_, actor)` and `consents` keyed by `actor`.
+pub open spec fn erase_user(s: SystemState, actor: UserId) -> SystemState {
+    SystemState {
+        groups: Map::new(
+            s.groups.dom(),
+            |g_id: GroupId| Group {
+                id: s.groups[g_id].id,
+                members: s.groups[g_id].members.remove(actor),
+            },
+        ),
+        managed_persons: s.managed_persons,
+        subgroups: Map::new(
+            s.subgroups.dom(),
+            |sg_id: SubgroupId| Subgroup {
+                id: s.subgroups[sg_id].id,
+                group_id: s.subgroups[sg_id].group_id,
+                account_members: s.subgroups[sg_id].account_members.remove(actor),
+                managed_members: s.subgroups[sg_id].managed_members,
+            },
+        ),
+        presents: Map::new(
+            s.presents.dom().filter(
+                |p_id: PresentId| s.presents[p_id].target != RecipientTarget::AccountUser(actor),
+            ),
+            |p_id: PresentId| {
+                let p = s.presents[p_id];
+                if p.claimed_by == Some(actor) {
+                    Present {
+                        claimed_by: None,
+                        purchased: false,
+                        ..p
+                    }
+                } else {
+                    p
+                }
+            },
+        ),
+        budgets: Map::new(
+            s.budgets.dom().filter(|key: (GroupId, UserId)| key.1 != actor),
+            |key: (GroupId, UserId)| s.budgets[key],
+        ),
+        consents: s.consents.remove(actor),
+    }
+}
+
 pub open spec fn step(s: SystemState, action: Action) -> Result<SystemState, ProtocolError> {
     match action {
         Action::CreateGroup { group_id, creator } => create_group(s, group_id, creator),
         Action::JoinGroup { group_id, user } => join_group(s, group_id, user),
-        Action::CreateManagedPerson { actor, group_id, mp_id } => {
-            create_managed_person(s, actor, group_id, mp_id)
+        Action::CreateManagedPerson {
+            actor,
+            group_id,
+            mp_id,
+            is_minor,
+            guardian_confirmed,
+            has_email,
+        } => {
+            create_managed_person(
+                s,
+                actor,
+                group_id,
+                mp_id,
+                is_minor,
+                guardian_confirmed,
+                has_email,
+            )
+        }
+        Action::UpdateManagedPerson {
+            actor,
+            mp_id,
+            is_minor,
+            guardian_confirmed,
+            has_email,
+        } => {
+            update_managed_person(s, actor, mp_id, is_minor, guardian_confirmed, has_email)
         }
         Action::CreateSubgroup { actor, group_id, sg_id } => {
             create_subgroup(s, actor, group_id, sg_id)
@@ -1283,6 +1590,25 @@ pub open spec fn step(s: SystemState, action: Action) -> Result<SystemState, Pro
         Action::SetSubgroupBudget { actor, group_id, owner, sg_id, limit_cents } => {
             set_subgroup_budget(s, actor, group_id, owner, sg_id, limit_cents)
         }
+        Action::RecordConsent {
+            actor,
+            policy_version,
+            req_prefs,
+            req_ext_media,
+            gpc_active,
+            explicit_override,
+        } => {
+            record_consent(
+                s,
+                actor,
+                policy_version,
+                req_prefs,
+                req_ext_media,
+                gpc_active,
+                explicit_override,
+            )
+        }
+        Action::EraseUser { actor } => Ok(erase_user(s, actor)),
     }
 }
 
@@ -1553,20 +1879,20 @@ pub proof fn lemma_managed_person_full_group_visibility(
             claimed_by: s.presents[p_id].claimed_by,
             purchased: s.presents[p_id].purchased,
         }),
-        // Explicitly holds for the parent/creator who added the child's gift as well:
-        project_present(s, p_id, s.presents[p_id].created_by) == Some(PresentView {
-            id: s.presents[p_id].id,
-            target: RecipientTarget::ManagedPerson(mp_id),
-            created_by: s.presents[p_id].created_by,
-            content_id: s.presents[p_id].content_id,
-            price_cents: s.presents[p_id].price_cents,
-            claimed_by: s.presents[p_id].claimed_by,
-            purchased: s.presents[p_id].purchased,
-        }),
+        // Explicitly holds for the parent/creator who added the child's gift while still a member:
+        s.groups[s.presents[p_id].group_id].members.contains(s.presents[p_id].created_by)
+            ==> project_present(s, p_id, s.presents[p_id].created_by) == Some(PresentView {
+                id: s.presents[p_id].id,
+                target: RecipientTarget::ManagedPerson(mp_id),
+                created_by: s.presents[p_id].created_by,
+                content_id: s.presents[p_id].content_id,
+                price_cents: s.presents[p_id].price_cents,
+                claimed_by: s.presents[p_id].claimed_by,
+                purchased: s.presents[p_id].purchased,
+            }),
 {
     let p = s.presents[p_id];
     assert(s.groups.contains_key(p.group_id));
-    assert(s.groups[p.group_id].members.contains(p.created_by));
     assert(!is_recipient(s, p, v));
     assert(!is_recipient(s, p, p.created_by));
 }
@@ -1701,7 +2027,6 @@ pub proof fn lemma_claim_succeeds_only_when_unclaimed(
             let q = s_next.presents[q_id];
             &&& q.id == q_id
             &&& s_next.groups.contains_key(q.group_id)
-            &&& s_next.groups[q.group_id].members.contains(q.created_by)
             &&& valid_price(q.price_cents)
             &&& match q.target {
                 RecipientTarget::AccountUser(u) => {
@@ -1763,7 +2088,6 @@ pub proof fn lemma_unclaim_authorization(
                 let q = s_next.presents[q_id];
                 &&& q.id == q_id
                 &&& s_next.groups.contains_key(q.group_id)
-                &&& s_next.groups[q.group_id].members.contains(q.created_by)
                 &&& valid_price(q.price_cents)
                 &&& match q.target {
                     RecipientTarget::AccountUser(u) => {
@@ -1827,7 +2151,6 @@ pub proof fn lemma_purchase_authorization(
                 let q = s_next.presents[q_id];
                 &&& q.id == q_id
                 &&& s_next.groups.contains_key(q.group_id)
-                &&& s_next.groups[q.group_id].members.contains(q.created_by)
                 &&& valid_price(q.price_cents)
                 &&& match q.target {
                     RecipientTarget::AccountUser(u) => {
@@ -2147,7 +2470,6 @@ pub proof fn lemma_subgroup_assignment_preserves_wf(
                 let p = s_next.presents[p_id];
                 &&& p.id == p_id
                 &&& s_next.groups.contains_key(p.group_id)
-                &&& s_next.groups[p.group_id].members.contains(p.created_by)
                 &&& valid_price(p.price_cents)
                 &&& match p.target {
                     RecipientTarget::AccountUser(u) => {
@@ -2761,7 +3083,7 @@ pub proof fn lemma_create_group_preserves_wf(
             let mp = s_next.managed_persons[mp_id];
             &&& mp.id == mp_id
             &&& s_next.groups.contains_key(mp.group_id)
-            &&& s_next.groups[mp.group_id].members.contains(mp.created_by)
+            &&& (mp.is_minor ==> (mp.guardian_confirmed && !mp.has_email))
         } by {
             assert(s.managed_persons.contains_key(mp_id));
             let mp = s.managed_persons[mp_id];
@@ -2794,7 +3116,6 @@ pub proof fn lemma_create_group_preserves_wf(
             let p = s_next.presents[p_id];
             &&& p.id == p_id
             &&& s_next.groups.contains_key(p.group_id)
-            &&& s_next.groups[p.group_id].members.contains(p.created_by)
             &&& valid_price(p.price_cents)
             &&& match p.target {
                 RecipientTarget::AccountUser(u) => {
@@ -2866,11 +3187,9 @@ pub proof fn lemma_join_group_preserves_wf(
             let mp = s_next.managed_persons[mp_id];
             &&& mp.id == mp_id
             &&& s_next.groups.contains_key(mp.group_id)
-            &&& s_next.groups[mp.group_id].members.contains(mp.created_by)
+            &&& (mp.is_minor ==> (mp.guardian_confirmed && !mp.has_email))
         } by {
             assert(s.managed_persons.contains_key(mp_id));
-            let mp = s.managed_persons[mp_id];
-            assert(s.groups[mp.group_id].members.contains(mp.created_by));
         }
     }
     assert(wf_subgroups(s_next)) by {
@@ -2901,7 +3220,6 @@ pub proof fn lemma_join_group_preserves_wf(
             let p = s_next.presents[p_id];
             &&& p.id == p_id
             &&& s_next.groups.contains_key(p.group_id)
-            &&& s_next.groups[p.group_id].members.contains(p.created_by)
             &&& valid_price(p.price_cents)
             &&& match p.target {
                 RecipientTarget::AccountUser(u) => {
@@ -2927,7 +3245,6 @@ pub proof fn lemma_join_group_preserves_wf(
         } by {
             assert(s.presents.contains_key(p_id));
             let p = s.presents[p_id];
-            assert(s.groups[p.group_id].members.contains(p.created_by));
             match p.target {
                 RecipientTarget::AccountUser(u) => {
                     assert(s.groups[p.group_id].members.contains(u));
@@ -2965,20 +3282,49 @@ pub proof fn lemma_create_managed_person_preserves_wf(
     actor: UserId,
     group_id: GroupId,
     mp_id: ManagedPersonId,
+    is_minor: bool,
+    guardian_confirmed: bool,
+    has_email: bool,
 )
     requires
         wf(s),
-        create_managed_person(s, actor, group_id, mp_id).is_ok(),
+        create_managed_person(
+            s,
+            actor,
+            group_id,
+            mp_id,
+            is_minor,
+            guardian_confirmed,
+            has_email,
+        ).is_ok(),
     ensures
-        wf(create_managed_person(s, actor, group_id, mp_id).unwrap()),
+        wf(
+            create_managed_person(
+                s,
+                actor,
+                group_id,
+                mp_id,
+                is_minor,
+                guardian_confirmed,
+                has_email,
+            ).unwrap(),
+        ),
 {
-    let s_next = create_managed_person(s, actor, group_id, mp_id).unwrap();
+    let s_next = create_managed_person(
+        s,
+        actor,
+        group_id,
+        mp_id,
+        is_minor,
+        guardian_confirmed,
+        has_email,
+    ).unwrap();
     assert(wf_managed_persons(s_next)) by {
         assert forall|k: ManagedPersonId| #[trigger] s_next.managed_persons.contains_key(k) implies {
             let mp = s_next.managed_persons[k];
             &&& mp.id == k
             &&& s_next.groups.contains_key(mp.group_id)
-            &&& s_next.groups[mp.group_id].members.contains(mp.created_by)
+            &&& (mp.is_minor ==> (mp.guardian_confirmed && !mp.has_email))
         } by {
             if k != mp_id {
                 assert(s.managed_persons.contains_key(k));
@@ -3015,7 +3361,6 @@ pub proof fn lemma_create_managed_person_preserves_wf(
             let p = s_next.presents[p_id];
             &&& p.id == p_id
             &&& s_next.groups.contains_key(p.group_id)
-            &&& s_next.groups[p.group_id].members.contains(p.created_by)
             &&& valid_price(p.price_cents)
             &&& match p.target {
                 RecipientTarget::AccountUser(u) => {
@@ -3046,6 +3391,109 @@ pub proof fn lemma_create_managed_person_preserves_wf(
                     assert(s.managed_persons.contains_key(m));
                     assert(m != mp_id);
                     assert(s_next.managed_persons[m] == s.managed_persons[m]);
+                }
+                _ => {}
+            }
+        }
+    }
+}
+
+pub proof fn lemma_update_managed_person_preserves_wf(
+    s: SystemState,
+    actor: UserId,
+    mp_id: ManagedPersonId,
+    is_minor: bool,
+    guardian_confirmed: bool,
+    has_email: bool,
+)
+    requires
+        wf(s),
+        update_managed_person(s, actor, mp_id, is_minor, guardian_confirmed, has_email).is_ok(),
+    ensures
+        wf(
+            update_managed_person(s, actor, mp_id, is_minor, guardian_confirmed, has_email).unwrap(),
+        ),
+{
+    let s_next =
+        update_managed_person(s, actor, mp_id, is_minor, guardian_confirmed, has_email).unwrap();
+    assert(wf_managed_persons(s_next)) by {
+        assert forall|k: ManagedPersonId| #[trigger] s_next.managed_persons.contains_key(k) implies {
+            let mp = s_next.managed_persons[k];
+            &&& mp.id == k
+            &&& s_next.groups.contains_key(mp.group_id)
+            &&& (mp.is_minor ==> (mp.guardian_confirmed && !mp.has_email))
+        } by {
+            if k != mp_id {
+                assert(s.managed_persons.contains_key(k));
+                assert(s_next.managed_persons[k] == s.managed_persons[k]);
+            }
+        }
+    }
+    assert(wf_subgroups(s_next)) by {
+        assert forall|sg_id: SubgroupId| #[trigger] s_next.subgroups.contains_key(sg_id) implies {
+            let sg = s_next.subgroups[sg_id];
+            &&& sg.id == sg_id
+            &&& s_next.groups.contains_key(sg.group_id)
+            &&& (forall|u: UserId|
+                #[trigger] sg.account_members.contains(u)
+                    ==> s_next.groups[sg.group_id].members.contains(u))
+            &&& (forall|m: ManagedPersonId|
+                #[trigger] sg.managed_members.contains(m)
+                    ==> s_next.managed_persons.contains_key(m)
+                        && s_next.managed_persons[m].group_id == sg.group_id)
+        } by {
+            assert(s.subgroups.contains_key(sg_id));
+            let sg = s.subgroups[sg_id];
+            assert forall|m: ManagedPersonId| #[trigger] sg.managed_members.contains(m) implies
+                s_next.managed_persons.contains_key(m) && s_next.managed_persons[m].group_id == sg.group_id
+            by {
+                assert(s.managed_persons.contains_key(m));
+                if m != mp_id {
+                    assert(s_next.managed_persons[m] == s.managed_persons[m]);
+                } else {
+                    assert(s_next.managed_persons[m].group_id == s.managed_persons[m].group_id);
+                }
+            }
+        }
+    }
+    assert(wf_presents(s_next)) by {
+        assert forall|p_id: PresentId| #[trigger] s_next.presents.contains_key(p_id) implies {
+            let p = s_next.presents[p_id];
+            &&& p.id == p_id
+            &&& s_next.groups.contains_key(p.group_id)
+            &&& valid_price(p.price_cents)
+            &&& match p.target {
+                RecipientTarget::AccountUser(u) => {
+                    s_next.groups[p.group_id].members.contains(u) && p.created_by == u
+                }
+                RecipientTarget::ManagedPerson(m) => {
+                    s_next.managed_persons.contains_key(m)
+                        && s_next.managed_persons[m].group_id == p.group_id
+                }
+                RecipientTarget::Subgroup(sg_id) => {
+                    s_next.subgroups.contains_key(sg_id)
+                        && s_next.subgroups[sg_id].group_id == p.group_id
+                }
+            }
+            &&& match p.claimed_by {
+                Some(buyer) => {
+                    !is_recipient(s_next, p, buyer)
+                        && s_next.groups[p.group_id].members.contains(buyer)
+                }
+                None => true,
+            }
+            &&& (p.purchased ==> p.claimed_by.is_some())
+        } by {
+            assert(s.presents.contains_key(p_id));
+            let p = s.presents[p_id];
+            match p.target {
+                RecipientTarget::ManagedPerson(m) => {
+                    assert(s.managed_persons.contains_key(m));
+                    if m != mp_id {
+                        assert(s_next.managed_persons[m] == s.managed_persons[m]);
+                    } else {
+                        assert(s_next.managed_persons[m].group_id == s.managed_persons[m].group_id);
+                    }
                 }
                 _ => {}
             }
@@ -3117,7 +3565,6 @@ pub proof fn lemma_create_subgroup_preserves_wf(
             let p = s_next.presents[p_id];
             &&& p.id == p_id
             &&& s_next.groups.contains_key(p.group_id)
-            &&& s_next.groups[p.group_id].members.contains(p.created_by)
             &&& valid_price(p.price_cents)
             &&& match p.target {
                 RecipientTarget::AccountUser(u) => {
@@ -3243,7 +3690,6 @@ pub proof fn lemma_unassign_member_preserves_wf(
             let p = s_next.presents[p_id];
             &&& p.id == p_id
             &&& s_next.groups.contains_key(p.group_id)
-            &&& s_next.groups[p.group_id].members.contains(p.created_by)
             &&& valid_price(p.price_cents)
             &&& match p.target {
                 RecipientTarget::AccountUser(u) => {
@@ -3405,7 +3851,6 @@ pub proof fn lemma_assign_managed_person_preserves_wf(
             let p = s_next.presents[p_id];
             &&& p.id == p_id
             &&& s_next.groups.contains_key(p.group_id)
-            &&& s_next.groups[p.group_id].members.contains(p.created_by)
             &&& valid_price(p.price_cents)
             &&& match p.target {
                 RecipientTarget::AccountUser(u) => {
@@ -3529,7 +3974,6 @@ pub proof fn lemma_unassign_managed_person_preserves_wf(
             let p = s_next.presents[p_id];
             &&& p.id == p_id
             &&& s_next.groups.contains_key(p.group_id)
-            &&& s_next.groups[p.group_id].members.contains(p.created_by)
             &&& valid_price(p.price_cents)
             &&& match p.target {
                 RecipientTarget::AccountUser(u) => {
@@ -3608,7 +4052,6 @@ pub proof fn lemma_add_present_preserves_wf(
             let q = s_next.presents[q_id];
             &&& q.id == q_id
             &&& s_next.groups.contains_key(q.group_id)
-            &&& s_next.groups[q.group_id].members.contains(q.created_by)
             &&& valid_price(q.price_cents)
             &&& match q.target {
                 RecipientTarget::AccountUser(u) => {
@@ -3659,7 +4102,6 @@ pub proof fn lemma_edit_present_preserves_wf(
             let q = s_next.presents[q_id];
             &&& q.id == q_id
             &&& s_next.groups.contains_key(q.group_id)
-            &&& s_next.groups[q.group_id].members.contains(q.created_by)
             &&& valid_price(q.price_cents)
             &&& match q.target {
                 RecipientTarget::AccountUser(u) => {
@@ -3708,7 +4150,6 @@ pub proof fn lemma_remove_present_preserves_wf(
             let q = s_next.presents[q_id];
             &&& q.id == q_id
             &&& s_next.groups.contains_key(q.group_id)
-            &&& s_next.groups[q.group_id].members.contains(q.created_by)
             &&& valid_price(q.price_cents)
             &&& match q.target {
                 RecipientTarget::AccountUser(u) => {
@@ -3869,7 +4310,358 @@ pub proof fn lemma_set_subgroup_budget_preserves_wf(
     }
 }
 
-/// Single-step inductive preservation theorem over ALL 16 protocol actions.
+pub proof fn lemma_record_consent_preserves_wf(
+    s: SystemState,
+    actor: UserId,
+    policy_version: nat,
+    req_prefs: bool,
+    req_ext_media: bool,
+    gpc_active: bool,
+    explicit_override: bool,
+)
+    requires
+        wf(s),
+    ensures
+        record_consent(
+            s,
+            actor,
+            policy_version,
+            req_prefs,
+            req_ext_media,
+            gpc_active,
+            explicit_override,
+        ).is_ok(),
+        wf(
+            record_consent(
+                s,
+                actor,
+                policy_version,
+                req_prefs,
+                req_ext_media,
+                gpc_active,
+                explicit_override,
+            ).unwrap(),
+        ),
+{
+    let s_next = record_consent(
+        s,
+        actor,
+        policy_version,
+        req_prefs,
+        req_ext_media,
+        gpc_active,
+        explicit_override,
+    ).unwrap();
+    assert(wf_consents(s_next)) by {
+        assert forall|u: UserId| #[trigger] s_next.consents.contains_key(u) implies {
+            let c = s_next.consents[u];
+            &&& c.owner == u
+            &&& c.essential == true
+            &&& (c.gpc_honored ==> (!c.preferences && !c.external_media))
+        } by {
+            if u != actor {
+                assert(s.consents.contains_key(u));
+                assert(s_next.consents[u] == s.consents[u]);
+            }
+        }
+    }
+}
+
+/// Theorem 16 (GDPR Art. 17 / CCPA Right to Erasure):
+/// `erase_user(s, actor)`:
+/// 1. Preserves global well-formedness `wf(s')`;
+/// 2. Removes all PII & memberships of `actor` (ZERO presents claimed by `actor`,
+///    ZERO presents targeting `AccountUser(actor)`, ZERO group memberships, ZERO
+///    subgroup memberships, ZERO budgets, ZERO consent records);
+/// 3. Releases every gift `p_id` previously claimed by `actor` (`claimed_by == None && !purchased`)
+///    so that ANY other non-recipient group member `other_buyer` can immediately claim it
+///    (zero deadlocked gifts for remaining users!).
+pub proof fn lemma_account_erasure_preserves_wf_and_removes_pii(
+    s: SystemState,
+    actor: UserId,
+)
+    requires
+        wf(s),
+    ensures
+        ({
+            let s_erased = erase_user(s, actor);
+            &&& wf(s_erased)
+            // Zero deadlocked claims by `actor`
+            &&& (forall|p_id: PresentId|
+                #[trigger] s_erased.presents.contains_key(p_id)
+                    ==> s_erased.presents[p_id].claimed_by != Some(actor))
+            // Zero personal presents targeting `AccountUser(actor)`
+            &&& (forall|p_id: PresentId|
+                #[trigger] s_erased.presents.contains_key(p_id)
+                    ==> s_erased.presents[p_id].target != RecipientTarget::AccountUser(actor))
+            // `actor` is in ZERO groups and ZERO subgroups
+            &&& (forall|g_id: GroupId|
+                #[trigger] s_erased.groups.contains_key(g_id)
+                    ==> !s_erased.groups[g_id].members.contains(actor))
+            &&& (forall|sg_id: SubgroupId|
+                #[trigger] s_erased.subgroups.contains_key(sg_id)
+                    ==> !s_erased.subgroups[sg_id].account_members.contains(actor))
+            // `actor` has ZERO budgets and ZERO consent records
+            &&& (forall|key: (GroupId, UserId)|
+                #[trigger] s_erased.budgets.contains_key(key) ==> key.1 != actor)
+            &&& !s_erased.consents.contains_key(actor)
+            // Every previously claimed gift by `actor` is retained, released (`None, false`),
+            // and immediately claimable by any other non-recipient group member!
+            &&& (forall|p_id: PresentId|
+                #[trigger] s.presents.contains_key(p_id)
+                    && s.presents[p_id].claimed_by == Some(actor)
+                    ==> s_erased.presents.contains_key(p_id)
+                        && s_erased.presents[p_id].claimed_by.is_none()
+                        && !s_erased.presents[p_id].purchased)
+            &&& (forall|p_id: PresentId, other_buyer: UserId|
+                #[trigger] s.presents.contains_key(p_id)
+                    && s.presents[p_id].claimed_by == Some(actor)
+                    && other_buyer != actor
+                    && s.groups[s.presents[p_id].group_id].members.contains(other_buyer)
+                    && !is_recipient(s, s.presents[p_id], other_buyer)
+                    ==> #[trigger] claim_present(s_erased, other_buyer, p_id).is_ok()
+                        && claim_present(s_erased, other_buyer, p_id)
+                            .unwrap()
+                            .presents[p_id]
+                            .claimed_by == Some(other_buyer))
+        }),
+{
+    let s_erased = erase_user(s, actor);
+    assert(wf_groups(s_erased)) by {
+        assert forall|g_id: GroupId| #[trigger] s_erased.groups.contains_key(g_id) implies
+            s_erased.groups[g_id].id == g_id
+        by {
+            assert(s.groups.contains_key(g_id));
+        }
+    }
+    assert(wf_managed_persons(s_erased)) by {
+        assert forall|mp_id: ManagedPersonId| #[trigger] s_erased.managed_persons.contains_key(mp_id) implies {
+            let mp = s_erased.managed_persons[mp_id];
+            &&& mp.id == mp_id
+            &&& s_erased.groups.contains_key(mp.group_id)
+            &&& (mp.is_minor ==> (mp.guardian_confirmed && !mp.has_email))
+        } by {
+            assert(s.managed_persons.contains_key(mp_id));
+            let mp = s.managed_persons[mp_id];
+            assert(s.groups.contains_key(mp.group_id));
+        }
+    }
+    assert(wf_subgroups(s_erased)) by {
+        assert forall|sg_id: SubgroupId| #[trigger] s_erased.subgroups.contains_key(sg_id) implies {
+            let sg = s_erased.subgroups[sg_id];
+            &&& sg.id == sg_id
+            &&& s_erased.groups.contains_key(sg.group_id)
+            &&& (forall|u: UserId|
+                #[trigger] sg.account_members.contains(u)
+                    ==> s_erased.groups[sg.group_id].members.contains(u))
+            &&& (forall|mp_id: ManagedPersonId|
+                #[trigger] sg.managed_members.contains(mp_id)
+                    ==> s_erased.managed_persons.contains_key(mp_id)
+                        && s_erased.managed_persons[mp_id].group_id == sg.group_id)
+        } by {
+            assert(s.subgroups.contains_key(sg_id));
+            let old_sg = s.subgroups[sg_id];
+            let sg = s_erased.subgroups[sg_id];
+            assert(s.groups.contains_key(old_sg.group_id));
+            assert forall|u: UserId| #[trigger] sg.account_members.contains(u) implies
+                s_erased.groups[sg.group_id].members.contains(u)
+            by {
+                assert(u != actor);
+                assert(old_sg.account_members.contains(u));
+                assert(s.groups[old_sg.group_id].members.contains(u));
+            }
+            assert forall|mp_id: ManagedPersonId| #[trigger] sg.managed_members.contains(mp_id) implies
+                s_erased.managed_persons.contains_key(mp_id)
+                    && s_erased.managed_persons[mp_id].group_id == sg.group_id
+            by {
+                assert(old_sg.managed_members.contains(mp_id));
+            }
+        }
+    }
+    assert(wf_subgroup_partition(s_erased)) by {
+        assert forall|sg1: SubgroupId, sg2: SubgroupId, u: UserId|
+            s_erased.subgroups.contains_key(sg1)
+                && s_erased.subgroups.contains_key(sg2)
+                && s_erased.subgroups[sg1].group_id == s_erased.subgroups[sg2].group_id
+                && #[trigger] s_erased.subgroups[sg1].account_members.contains(u)
+                && #[trigger] s_erased.subgroups[sg2].account_members.contains(u)
+            implies sg1 == sg2
+        by {
+            assert(s.subgroups.contains_key(sg1));
+            assert(s.subgroups.contains_key(sg2));
+            assert(s.subgroups[sg1].account_members.contains(u));
+            assert(s.subgroups[sg2].account_members.contains(u));
+        }
+        assert forall|sg1: SubgroupId, sg2: SubgroupId, mp_id: ManagedPersonId|
+            s_erased.subgroups.contains_key(sg1)
+                && s_erased.subgroups.contains_key(sg2)
+                && #[trigger] s_erased.subgroups[sg1].managed_members.contains(mp_id)
+                && #[trigger] s_erased.subgroups[sg2].managed_members.contains(mp_id)
+            implies sg1 == sg2
+        by {
+            assert(s.subgroups.contains_key(sg1));
+            assert(s.subgroups.contains_key(sg2));
+            assert(s.subgroups[sg1].managed_members.contains(mp_id));
+            assert(s.subgroups[sg2].managed_members.contains(mp_id));
+        }
+    }
+    assert(wf_presents(s_erased)) by {
+        assert forall|p_id: PresentId| #[trigger] s_erased.presents.contains_key(p_id) implies {
+            let p = s_erased.presents[p_id];
+            &&& p.id == p_id
+            &&& s_erased.groups.contains_key(p.group_id)
+            &&& valid_price(p.price_cents)
+            &&& match p.target {
+                RecipientTarget::AccountUser(u) => {
+                    s_erased.groups[p.group_id].members.contains(u) && p.created_by == u
+                }
+                RecipientTarget::ManagedPerson(mp_id) => {
+                    s_erased.managed_persons.contains_key(mp_id)
+                        && s_erased.managed_persons[mp_id].group_id == p.group_id
+                }
+                RecipientTarget::Subgroup(sg_id) => {
+                    s_erased.subgroups.contains_key(sg_id)
+                        && s_erased.subgroups[sg_id].group_id == p.group_id
+                }
+            }
+            &&& match p.claimed_by {
+                Some(buyer) => {
+                    !is_recipient(s_erased, p, buyer)
+                        && s_erased.groups[p.group_id].members.contains(buyer)
+                }
+                None => true,
+            }
+            &&& (p.purchased ==> p.claimed_by.is_some())
+        } by {
+            assert(s.presents.contains_key(p_id));
+            let old_p = s.presents[p_id];
+            let p = s_erased.presents[p_id];
+            assert(old_p.target != RecipientTarget::AccountUser(actor));
+            assert(s.groups.contains_key(old_p.group_id));
+            match old_p.target {
+                RecipientTarget::AccountUser(u) => {
+                    assert(u != actor);
+                    assert(s.groups[old_p.group_id].members.contains(u));
+                    assert(s_erased.groups[p.group_id].members.contains(u));
+                }
+                RecipientTarget::ManagedPerson(mp_id) => {
+                    assert(s.managed_persons.contains_key(mp_id));
+                }
+                RecipientTarget::Subgroup(sg_id) => {
+                    assert(s.subgroups.contains_key(sg_id));
+                    assert(s_erased.subgroups.contains_key(sg_id));
+                }
+            }
+            if old_p.claimed_by == Some(actor) {
+                assert(p.claimed_by.is_none());
+                assert(!p.purchased);
+            } else {
+                match old_p.claimed_by {
+                    Some(buyer) => {
+                        assert(buyer != actor);
+                        assert(s.groups[old_p.group_id].members.contains(buyer));
+                        assert(s_erased.groups[p.group_id].members.contains(buyer));
+                        assert(!is_recipient(s, old_p, buyer));
+                        match p.target {
+                            RecipientTarget::AccountUser(u) => {
+                                assert(buyer != u);
+                            }
+                            RecipientTarget::ManagedPerson(_) => {}
+                            RecipientTarget::Subgroup(sg_id) => {
+                                assert(!s.subgroups[sg_id].account_members.contains(buyer));
+                                assert(!s_erased.subgroups[sg_id].account_members.contains(buyer));
+                            }
+                        }
+                        assert(!is_recipient(s_erased, p, buyer));
+                    }
+                    None => {}
+                }
+            }
+        }
+    }
+    assert(wf_budgets(s_erased)) by {
+        assert forall|key: (GroupId, UserId)| #[trigger] s_erased.budgets.contains_key(key) implies {
+            let b = s_erased.budgets[key];
+            &&& b.owner == key.1
+            &&& s_erased.groups.contains_key(key.0)
+            &&& s_erased.groups[key.0].members.contains(key.1)
+            &&& (forall|sg_id: SubgroupId|
+                #[trigger] b.subgroup_budgets.contains_key(sg_id)
+                    ==> s_erased.subgroups.contains_key(sg_id)
+                        && s_erased.subgroups[sg_id].group_id == key.0)
+        } by {
+            assert(s.budgets.contains_key(key));
+            assert(key.1 != actor);
+            assert(s.groups.contains_key(key.0));
+            assert(s.groups[key.0].members.contains(key.1));
+            assert(s_erased.groups[key.0].members.contains(key.1));
+            let b = s.budgets[key];
+            assert forall|sg_id: SubgroupId| #[trigger] b.subgroup_budgets.contains_key(sg_id) implies
+                s_erased.subgroups.contains_key(sg_id) && s_erased.subgroups[sg_id].group_id == key.0
+            by {
+                assert(s.subgroups.contains_key(sg_id));
+            }
+        }
+    }
+    assert(wf_consents(s_erased)) by {
+        assert forall|u: UserId| #[trigger] s_erased.consents.contains_key(u) implies {
+            let c = s_erased.consents[u];
+            &&& c.owner == u
+            &&& c.essential == true
+            &&& (c.gpc_honored ==> (!c.preferences && !c.external_media))
+        } by {
+            assert(u != actor);
+            assert(s.consents.contains_key(u));
+            assert(s_erased.consents[u] == s.consents[u]);
+        }
+    }
+    // Prove every gift previously claimed by `actor` is released & immediately re-claimable.
+    assert forall|p_id: PresentId|
+        #[trigger] s.presents.contains_key(p_id) && s.presents[p_id].claimed_by == Some(actor)
+        implies s_erased.presents.contains_key(p_id)
+            && s_erased.presents[p_id].claimed_by.is_none()
+            && !s_erased.presents[p_id].purchased
+    by {
+        let p = s.presents[p_id];
+        assert(!is_recipient(s, p, actor));
+        assert(p.target != RecipientTarget::AccountUser(actor));
+    }
+    assert forall|p_id: PresentId, other_buyer: UserId|
+        #[trigger] s.presents.contains_key(p_id)
+            && s.presents[p_id].claimed_by == Some(actor)
+            && other_buyer != actor
+            && s.groups[s.presents[p_id].group_id].members.contains(other_buyer)
+            && !is_recipient(s, s.presents[p_id], other_buyer)
+        implies #[trigger] claim_present(s_erased, other_buyer, p_id).is_ok()
+            && claim_present(s_erased, other_buyer, p_id)
+                .unwrap()
+                .presents[p_id]
+                .claimed_by == Some(other_buyer)
+    by {
+        let p = s.presents[p_id];
+        assert(!is_recipient(s, p, actor));
+        assert(p.target != RecipientTarget::AccountUser(actor));
+        assert(s_erased.presents.contains_key(p_id));
+        let p_after = s_erased.presents[p_id];
+        assert(p_after.group_id == p.group_id);
+        assert(s_erased.groups.contains_key(p_after.group_id));
+        assert(s_erased.groups[p_after.group_id].members.contains(other_buyer));
+        match p.target {
+            RecipientTarget::AccountUser(u) => {
+                assert(other_buyer != u);
+            }
+            RecipientTarget::ManagedPerson(_) => {}
+            RecipientTarget::Subgroup(sg_id) => {
+                assert(!s.subgroups[sg_id].account_members.contains(other_buyer));
+                assert(!s_erased.subgroups[sg_id].account_members.contains(other_buyer));
+            }
+        }
+        assert(!is_recipient(s_erased, p_after, other_buyer));
+        assert(p_after.claimed_by.is_none());
+    }
+}
+
+/// Single-step inductive preservation theorem over ALL 19 protocol actions.
 pub proof fn lemma_step_preserves_wf(s: SystemState, action: Action)
     requires
         wf(s),
@@ -3884,8 +4676,39 @@ pub proof fn lemma_step_preserves_wf(s: SystemState, action: Action)
         Action::JoinGroup { group_id, user } => {
             lemma_join_group_preserves_wf(s, group_id, user);
         }
-        Action::CreateManagedPerson { actor, group_id, mp_id } => {
-            lemma_create_managed_person_preserves_wf(s, actor, group_id, mp_id);
+        Action::CreateManagedPerson {
+            actor,
+            group_id,
+            mp_id,
+            is_minor,
+            guardian_confirmed,
+            has_email,
+        } => {
+            lemma_create_managed_person_preserves_wf(
+                s,
+                actor,
+                group_id,
+                mp_id,
+                is_minor,
+                guardian_confirmed,
+                has_email,
+            );
+        }
+        Action::UpdateManagedPerson {
+            actor,
+            mp_id,
+            is_minor,
+            guardian_confirmed,
+            has_email,
+        } => {
+            lemma_update_managed_person_preserves_wf(
+                s,
+                actor,
+                mp_id,
+                is_minor,
+                guardian_confirmed,
+                has_email,
+            );
         }
         Action::CreateSubgroup { actor, group_id, sg_id } => {
             lemma_create_subgroup_preserves_wf(s, actor, group_id, sg_id);
@@ -3934,14 +4757,36 @@ pub proof fn lemma_step_preserves_wf(s: SystemState, action: Action)
         Action::SetSubgroupBudget { actor, group_id, owner, sg_id, limit_cents } => {
             lemma_set_subgroup_budget_preserves_wf(s, actor, group_id, owner, sg_id, limit_cents);
         }
+        Action::RecordConsent {
+            actor,
+            policy_version,
+            req_prefs,
+            req_ext_media,
+            gpc_active,
+            explicit_override,
+        } => {
+            lemma_record_consent_preserves_wf(
+                s,
+                actor,
+                policy_version,
+                req_prefs,
+                req_ext_media,
+                gpc_active,
+                explicit_override,
+            );
+        }
+        Action::EraseUser { actor } => {
+            lemma_account_erasure_preserves_wf_and_removes_pii(s, actor);
+        }
     }
 }
 
 /// Multi-step trace induction theorem:
 /// Starting from `init_state()`, ANY arbitrary sequence of protocol actions across
-/// groups, managed persons, subgroups, presents, claims, purchases, and budgets
-/// yields a well-formed state satisfying all generalized privacy, exclusivity,
-/// exclusive subgroup partitioning, price bound, and budget isolation invariants.
+/// groups, managed persons, subgroups, presents, claims, purchases, budgets,
+/// consents, and account erasures yields a well-formed state satisfying all
+/// privacy, exclusivity, subgroup partitioning, price bound, budget isolation,
+/// COPPA/GDPR Art. 8 minor minimization, and GPC consent invariants.
 pub proof fn lemma_trace_preserves_wf(actions: Seq<Action>)
     ensures
         wf(run_trace(init_state(), actions)),
@@ -3959,6 +4804,253 @@ pub proof fn lemma_trace_preserves_wf(actions: Seq<Action>)
             Err(_) => {}
         }
     }
+}
+
+// ============================================================================
+// 8b. Regulatory & Privacy Compliance Theorems (GDPR / COPPA / ePrivacy / CCPA)
+// ============================================================================
+
+/// Theorem 17 (Children's Data Minimization — GDPR Art. 8 / US COPPA):
+/// 1. In any well-formed state `s`, NO minor has an email stored AND EVERY minor
+///    has verified guardian confirmation (`mp.is_minor ==> (mp.guardian_confirmed && !mp.has_email)`).
+/// 2. Preserved across every valid single-step transition `step(s, action)`.
+/// 3. Holds across ANY arbitrary finite execution trace `run_trace(init_state(), actions)`.
+/// 4. Both `add_managed_person` (`create_managed_person`) and `update_managed_person`
+///    reject any violating minor input (`is_minor && (!guardian_confirmed || has_email)`)
+///    with `Err(ProtocolError::MinorPolicyViolation)`.
+pub proof fn lemma_minor_data_minimization(
+    s: SystemState,
+    action: Action,
+    actions: Seq<Action>,
+    actor: UserId,
+    group_id: GroupId,
+    mp_id: ManagedPersonId,
+    is_minor: bool,
+    guardian_confirmed: bool,
+    has_email: bool,
+)
+    requires
+        wf(s),
+    ensures
+        // 1. Current well-formed state guarantee
+        forall|id: ManagedPersonId|
+            #[trigger] s.managed_persons.contains_key(id) && s.managed_persons[id].is_minor
+                ==> (s.managed_persons[id].guardian_confirmed && !s.managed_persons[id].has_email),
+        // 2. Single-step transition preservation
+        step(s, action).is_ok() ==> (
+            forall|id: ManagedPersonId|
+                #[trigger] step(s, action).unwrap().managed_persons.contains_key(id)
+                    && step(s, action).unwrap().managed_persons[id].is_minor
+                    ==> (step(s, action).unwrap().managed_persons[id].guardian_confirmed
+                        && !step(s, action).unwrap().managed_persons[id].has_email)
+        ),
+        // 3. Arbitrary trace guarantee from `init_state()`
+        forall|id: ManagedPersonId|
+            #[trigger] run_trace(init_state(), actions).managed_persons.contains_key(id)
+                && run_trace(init_state(), actions).managed_persons[id].is_minor
+                ==> (run_trace(init_state(), actions).managed_persons[id].guardian_confirmed
+                    && !run_trace(init_state(), actions).managed_persons[id].has_email),
+        // 4. `add_managed_person` rejects minor policy violations
+        (s.groups.contains_key(group_id)
+            && s.groups[group_id].members.contains(actor)
+            && !s.managed_persons.contains_key(mp_id)
+            && is_minor
+            && (!guardian_confirmed || has_email))
+            ==> add_managed_person(
+                s,
+                actor,
+                group_id,
+                mp_id,
+                is_minor,
+                guardian_confirmed,
+                has_email,
+            ) == Err(ProtocolError::MinorPolicyViolation),
+        // 5. `update_managed_person` rejects minor policy violations
+        (s.managed_persons.contains_key(mp_id)
+            && s.groups.contains_key(s.managed_persons[mp_id].group_id)
+            && s.groups[s.managed_persons[mp_id].group_id].members.contains(actor)
+            && is_minor
+            && (!guardian_confirmed || has_email))
+            ==> update_managed_person(s, actor, mp_id, is_minor, guardian_confirmed, has_email)
+                == Err(ProtocolError::MinorPolicyViolation),
+{
+    if step(s, action).is_ok() {
+        lemma_step_preserves_wf(s, action);
+    }
+    lemma_trace_preserves_wf(actions);
+}
+
+/// Theorem 18 (Consent & Global Privacy Control — ePrivacy / GDPR Art. 7 / CCPA GPC):
+/// Aligned 1-to-1 with production `src/domain/rules.rs::resolve_consent`:
+/// - `essential` is ALWAYS `true`;
+/// - Default GPC opt-out branch (`!explicit_override && gpc_active`): ALWAYS sets
+///   `preferences == false && external_media == false && gpc_honored == true`;
+/// - Explicit override (or non-GPC) branch (`explicit_override || !gpc_active`): honors
+///   `(req_prefs, req_ext_media)` while setting `gpc_honored == (gpc_active && !req_prefs && !req_ext_media)`;
+/// - Across BOTH branches, `wf_consents` holds unconditionally (`gpc_honored ==> (!preferences && !external_media)`);
+/// - Consent records are strictly private (`view_consent(s, owner, viewer)` returns
+///   `Some` ONLY when `viewer == owner`);
+/// - Preserves global well-formedness `wf(s')`.
+pub proof fn lemma_consent_gpc_and_privacy(
+    s: SystemState,
+    actor: UserId,
+    policy_version: nat,
+    req_prefs: bool,
+    req_ext_media: bool,
+    gpc_active: bool,
+    explicit_override: bool,
+    other_viewer: UserId,
+)
+    requires
+        wf(s),
+        other_viewer != actor,
+    ensures
+        record_consent(
+            s,
+            actor,
+            policy_version,
+            req_prefs,
+            req_ext_media,
+            gpc_active,
+            explicit_override,
+        ).is_ok(),
+        ({
+            let s_next = record_consent(
+                s,
+                actor,
+                policy_version,
+                req_prefs,
+                req_ext_media,
+                gpc_active,
+                explicit_override,
+            ).unwrap();
+            let c = s_next.consents[actor];
+            &&& wf(s_next)
+            &&& wf_consents(s_next)
+            &&& s_next.consents.contains_key(actor)
+            &&& c.owner == actor
+            &&& c.policy_version == policy_version
+            &&& c.essential == true
+            // Default GPC opt-out branch
+            &&& ((!explicit_override && gpc_active) ==> (
+                !c.preferences && !c.external_media && c.gpc_honored
+            ))
+            // Explicit override (or non-GPC) branch
+            &&& ((explicit_override || !gpc_active) ==> (
+                c.preferences == req_prefs
+                    && c.external_media == req_ext_media
+                    && c.gpc_honored == (gpc_active && !req_prefs && !req_ext_media)
+            ))
+            // Unconditional GPC invariant across BOTH branches
+            &&& (c.gpc_honored ==> (!c.preferences && !c.external_media))
+            &&& view_consent(s_next, actor, actor) == Some(c)
+            &&& view_consent(s_next, actor, other_viewer).is_none()
+            &&& (forall|owner: UserId, viewer: UserId|
+                #[trigger] view_consent(s_next, owner, viewer).is_some() ==> viewer == owner)
+            &&& (forall|owner: UserId, viewer: UserId|
+                #[trigger] view_consent(s, owner, viewer).is_some() ==> viewer == owner)
+        }),
+{
+    lemma_record_consent_preserves_wf(
+        s,
+        actor,
+        policy_version,
+        req_prefs,
+        req_ext_media,
+        gpc_active,
+        explicit_override,
+    );
+}
+
+/// Theorem 19 (GDPR Art. 15 & Art. 20 Data Export Preserves Surprise Shield Blindness — GDPR Art. 15(4)):
+/// 1. For EVERY present view in `export_user_data(s1, actor).my_wishes` (covering BOTH
+///    personal `AccountUser(actor)` wishes AND `Subgroup(sg)` shared wishes where `actor`
+///    is in `sg`), `view.claimed_by.is_none() && !view.purchased`!
+/// 2. **Non-Interference**: Given two well-formed states `s1` and `s2` differing ONLY in
+///    `claimed_by`/`purchased` on any present `p_id` where `is_recipient(s1, s1.presents[p_id], actor)`,
+///    `export_user_data(s1, actor) == export_user_data(s2, actor)` (GDPR export can NEVER
+///    reveal who is buying your personal OR family/subgroup gifts!).
+pub proof fn lemma_data_export_preserves_recipient_blindness(
+    s1: SystemState,
+    s2: SystemState,
+    p_id: PresentId,
+    actor: UserId,
+)
+    requires
+        wf(s1),
+        wf(s2),
+        states_differ_only_in_claim_status(s1, s2, p_id),
+        is_recipient(s1, s1.presents[p_id], actor),
+    ensures
+        // 1. Every wish in `my_wishes` (personal AND subgroup) is completely blinded
+        forall|q_id: PresentId|
+            #[trigger] export_user_data(s1, actor).my_wishes.contains_key(q_id) ==> {
+                let view = export_user_data(s1, actor).my_wishes[q_id];
+                view.claimed_by.is_none() && !view.purchased
+            },
+        // 2. `p_id` itself is included in `my_wishes` (both personal and subgroup) and blinded
+        export_user_data(s1, actor).my_wishes.contains_key(p_id),
+        export_user_data(s1, actor).my_wishes[p_id].claimed_by.is_none(),
+        !export_user_data(s1, actor).my_wishes[p_id].purchased,
+        // 3. Observational Non-Interference: full export is byte-for-byte identical
+        export_user_data(s1, actor) == export_user_data(s2, actor),
+{
+    lemma_recipient_is_group_member(s1, p_id, actor);
+    assert(is_recipient(s2, s2.presents[p_id], actor));
+    lemma_recipient_is_group_member(s2, p_id, actor);
+
+    let e1 = export_user_data(s1, actor);
+    let e2 = export_user_data(s2, actor);
+
+    assert(e1.owner == e2.owner);
+    assert(e1.consent == e2.consent);
+    assert(e1.private_budgets =~= e2.private_budgets);
+
+    // Buying commitments are identical because by `wf`, a recipient of `p_id`
+    // can NEVER hold a claim on `p_id` in either `s1` or `s2`.
+    assert(s1.presents[p_id].claimed_by != Some(actor)) by {
+        if s1.presents[p_id].claimed_by == Some(actor) {
+            assert(!is_recipient(s1, s1.presents[p_id], actor));
+        }
+    }
+    assert(s2.presents[p_id].claimed_by != Some(actor)) by {
+        if s2.presents[p_id].claimed_by == Some(actor) {
+            assert(!is_recipient(s2, s2.presents[p_id], actor));
+        }
+    }
+    assert(e1.buying_commitments =~= e2.buying_commitments) by {
+        assert forall|q_id: PresentId|
+            e1.buying_commitments.contains_key(q_id) == e2.buying_commitments.contains_key(q_id)
+        by {
+            if q_id != p_id && s1.presents.contains_key(q_id) {
+                assert(s1.presents[q_id] == s2.presents[q_id]);
+            }
+        }
+        assert forall|q_id: PresentId| e1.buying_commitments.contains_key(q_id) implies
+            e1.buying_commitments[q_id] == e2.buying_commitments[q_id]
+        by {
+            assert(q_id != p_id);
+            assert(s1.presents[q_id] == s2.presents[q_id]);
+        }
+    }
+
+    assert(e1.my_wishes =~= e2.my_wishes) by {
+        assert forall|q_id: PresentId|
+            e1.my_wishes.contains_key(q_id) == e2.my_wishes.contains_key(q_id)
+        by {
+            if q_id != p_id && s1.presents.contains_key(q_id) {
+                assert(s1.presents[q_id] == s2.presents[q_id]);
+            }
+        }
+        assert forall|q_id: PresentId| e1.my_wishes.contains_key(q_id) implies
+            e1.my_wishes[q_id] == e2.my_wishes[q_id]
+        by {
+            if q_id != p_id {
+                assert(s1.presents[q_id] == s2.presents[q_id]);
+            }
+        }
+    }
+    assert(e1 == e2);
 }
 
 // ============================================================================
@@ -4009,6 +5101,9 @@ pub struct ExecManagedPerson {
     pub id: ManagedPersonId,
     pub group_id: GroupId,
     pub created_by: UserId,
+    pub is_minor: bool,
+    pub guardian_confirmed: bool,
+    pub has_email: bool,
 }
 
 impl View for ExecManagedPerson {
@@ -4019,6 +5114,34 @@ impl View for ExecManagedPerson {
             id: self.id,
             group_id: self.group_id,
             created_by: self.created_by,
+            is_minor: self.is_minor,
+            guardian_confirmed: self.guardian_confirmed,
+            has_email: self.has_email,
+        }
+    }
+}
+
+#[derive(Clone, Copy, PartialEq, Eq)]
+pub struct ExecConsentRecord {
+    pub owner: UserId,
+    pub policy_version: u64,
+    pub essential: bool,
+    pub preferences: bool,
+    pub external_media: bool,
+    pub gpc_honored: bool,
+}
+
+impl View for ExecConsentRecord {
+    type V = ConsentRecord;
+
+    open spec fn view(&self) -> ConsentRecord {
+        ConsentRecord {
+            owner: self.owner,
+            policy_version: self.policy_version as nat,
+            essential: self.essential,
+            preferences: self.preferences,
+            external_media: self.external_media,
+            gpc_honored: self.gpc_honored,
         }
     }
 }
@@ -4169,6 +5292,21 @@ pub open spec fn unique_budget_keys(bs: Seq<ExecBudgetRecord>) -> bool {
     &&& (forall|i: int| 0 <= i < bs.len() ==> unique_sg_budget_ids(#[trigger] bs[i].subgroup_budgets@))
 }
 
+pub open spec fn unique_consent_owners(cs: Seq<ExecConsentRecord>) -> bool {
+    forall|i: int, j: int|
+        0 <= i < cs.len() && 0 <= j < cs.len() && i != j ==> cs[i].owner != cs[j].owner
+}
+
+pub open spec fn unique_export_budget_groups(bs: Seq<ExecBudgetRecord>) -> bool {
+    forall|i: int, j: int|
+        0 <= i < bs.len() && 0 <= j < bs.len() && i != j ==> bs[i].group_id != bs[j].group_id
+}
+
+pub open spec fn unique_present_view_ids(vs: Seq<ExecPresentView>) -> bool {
+    forall|i: int, j: int|
+        0 <= i < vs.len() && 0 <= j < vs.len() && i != j ==> vs[i].id != vs[j].id
+}
+
 pub open spec fn groups_to_map(gs: Seq<ExecGroup>) -> Map<GroupId, Group>
     decreases gs.len(),
 {
@@ -4218,6 +5356,61 @@ pub open spec fn budgets_to_map(bs: Seq<ExecBudgetRecord>) -> Map<(GroupId, User
         Map::empty()
     } else {
         budgets_to_map(bs.drop_last()).insert((bs.last().group_id, bs.last().owner), bs.last()@)
+    }
+}
+
+pub open spec fn consents_to_map(cs: Seq<ExecConsentRecord>) -> Map<UserId, ConsentRecord>
+    decreases cs.len(),
+{
+    if cs.len() == 0 {
+        Map::empty()
+    } else {
+        consents_to_map(cs.drop_last()).insert(cs.last().owner, cs.last()@)
+    }
+}
+
+pub open spec fn export_budgets_to_map(bs: Seq<ExecBudgetRecord>) -> Map<GroupId, BudgetPlan>
+    decreases bs.len(),
+{
+    if bs.len() == 0 {
+        Map::empty()
+    } else {
+        export_budgets_to_map(bs.drop_last()).insert(bs.last().group_id, bs.last()@)
+    }
+}
+
+pub open spec fn present_views_to_map(vs: Seq<ExecPresentView>) -> Map<PresentId, PresentView>
+    decreases vs.len(),
+{
+    if vs.len() == 0 {
+        Map::empty()
+    } else {
+        present_views_to_map(vs.drop_last()).insert(vs.last().id, vs.last()@)
+    }
+}
+
+pub struct ExecUserDataExportView {
+    pub owner: UserId,
+    pub consent: Option<ExecConsentRecord>,
+    pub private_budgets: Vec<ExecBudgetRecord>,
+    pub buying_commitments: Vec<ExecPresentView>,
+    pub my_wishes: Vec<ExecPresentView>,
+}
+
+impl View for ExecUserDataExportView {
+    type V = UserDataExportView;
+
+    open spec fn view(&self) -> UserDataExportView {
+        UserDataExportView {
+            owner: self.owner,
+            consent: match self.consent {
+                Some(c) => Some(c@),
+                None => None,
+            },
+            private_budgets: export_budgets_to_map(self.private_budgets@),
+            buying_commitments: present_views_to_map(self.buying_commitments@),
+            my_wishes: present_views_to_map(self.my_wishes@),
+        }
     }
 }
 
@@ -4911,6 +6104,277 @@ proof fn lemma_seq_push_to_set<T>(s: Seq<T>, x: T)
     }
 }
 
+proof fn lemma_managed_persons_to_map_update(
+    mps: Seq<ExecManagedPerson>,
+    idx: int,
+    new_mp: ExecManagedPerson,
+)
+    requires
+        unique_managed_person_ids(mps),
+        0 <= idx < mps.len(),
+        new_mp.id == mps[idx].id,
+    ensures
+        unique_managed_person_ids(mps.update(idx, new_mp)),
+        managed_persons_to_map(mps.update(idx, new_mp))
+            =~= managed_persons_to_map(mps).insert(new_mp.id, new_mp@),
+{
+    let mps2 = mps.update(idx, new_mp);
+    assert(unique_managed_person_ids(mps2)) by {
+        assert forall|i: int, j: int|
+            0 <= i < mps2.len() && 0 <= j < mps2.len() && i != j
+            implies mps2[i].id != mps2[j].id
+        by {
+            assert(mps2[i].id == mps[i].id);
+            assert(mps2[j].id == mps[j].id);
+        }
+    }
+    let m1 = managed_persons_to_map(mps2);
+    let m2 = managed_persons_to_map(mps).insert(new_mp.id, new_mp@);
+    assert(m1.dom() =~= m2.dom()) by {
+        assert forall|k: ManagedPersonId| m1.contains_key(k) == m2.contains_key(k) by {
+            lemma_managed_persons_to_map_lookup(mps, k);
+            lemma_managed_persons_to_map_lookup(mps2, k);
+            if k == new_mp.id {
+                assert(mps2[idx].id == k);
+                assert(mps[idx].id == k);
+            } else {
+                if exists|i: int| 0 <= i < mps.len() && mps[i].id == k {
+                    let i = choose|i: int| 0 <= i < mps.len() && mps[i].id == k;
+                    assert(i != idx);
+                    assert(mps2[i] == mps[i]);
+                }
+                if exists|i: int| 0 <= i < mps2.len() && mps2[i].id == k {
+                    let i = choose|i: int| 0 <= i < mps2.len() && mps2[i].id == k;
+                    assert(i != idx);
+                    assert(mps[i] == mps2[i]);
+                }
+            }
+        }
+    }
+    assert forall|k: ManagedPersonId| m1.contains_key(k) implies m1[k] == m2[k] by {
+        lemma_managed_persons_to_map_lookup(mps, k);
+        lemma_managed_persons_to_map_lookup(mps2, k);
+        if k == new_mp.id {
+            assert(mps2[idx].id == k);
+            assert(mps[idx].id == k);
+        } else {
+            let i = choose|i: int| 0 <= i < mps2.len() && mps2[i].id == k;
+            assert(i != idx);
+            assert(mps[i] == mps2[i]);
+        }
+    }
+    assert(m1 =~= m2);
+}
+
+proof fn lemma_consents_to_map_lookup(cs: Seq<ExecConsentRecord>, owner: UserId)
+    requires
+        unique_consent_owners(cs),
+    ensures
+        consents_to_map(cs).contains_key(owner)
+            == (exists|i: int| 0 <= i < cs.len() && cs[i].owner == owner),
+        forall|i: int|
+            0 <= i < cs.len() && cs[i].owner == owner
+                ==> consents_to_map(cs).contains_key(owner)
+                    && consents_to_map(cs)[owner] == cs[i]@,
+    decreases cs.len(),
+{
+    if cs.len() > 0 {
+        let prefix = cs.drop_last();
+        let last = cs.last();
+        assert(unique_consent_owners(prefix)) by {
+            assert forall|i: int, j: int|
+                0 <= i < prefix.len() && 0 <= j < prefix.len() && i != j
+                implies prefix[i].owner != prefix[j].owner
+            by {
+                assert(prefix[i] == cs[i]);
+                assert(prefix[j] == cs[j]);
+            }
+        }
+        lemma_consents_to_map_lookup(prefix, owner);
+        if last.owner == owner {
+            assert(cs[cs.len() - 1].owner == owner);
+            assert forall|i: int| 0 <= i < cs.len() && cs[i].owner == owner implies
+                consents_to_map(cs)[owner] == cs[i]@
+            by {
+                if i != cs.len() - 1 {
+                    assert(cs[i].owner != cs[cs.len() - 1].owner);
+                }
+            }
+        } else {
+            if exists|i: int| 0 <= i < cs.len() && cs[i].owner == owner {
+                let i = choose|i: int| 0 <= i < cs.len() && cs[i].owner == owner;
+                assert(i < prefix.len());
+                assert(prefix[i] == cs[i]);
+            }
+            if consents_to_map(cs).contains_key(owner) {
+                assert(consents_to_map(prefix).contains_key(owner));
+                let i = choose|i: int| 0 <= i < prefix.len() && prefix[i].owner == owner;
+                assert(cs[i] == prefix[i]);
+            }
+        }
+    }
+}
+
+proof fn lemma_consents_to_map_update(
+    cs: Seq<ExecConsentRecord>,
+    idx: int,
+    new_c: ExecConsentRecord,
+)
+    requires
+        unique_consent_owners(cs),
+        0 <= idx < cs.len(),
+        new_c.owner == cs[idx].owner,
+    ensures
+        unique_consent_owners(cs.update(idx, new_c)),
+        consents_to_map(cs.update(idx, new_c))
+            =~= consents_to_map(cs).insert(new_c.owner, new_c@),
+{
+    let cs2 = cs.update(idx, new_c);
+    assert(unique_consent_owners(cs2)) by {
+        assert forall|i: int, j: int|
+            0 <= i < cs2.len() && 0 <= j < cs2.len() && i != j
+            implies cs2[i].owner != cs2[j].owner
+        by {
+            assert(cs2[i].owner == cs[i].owner);
+            assert(cs2[j].owner == cs[j].owner);
+        }
+    }
+    let m1 = consents_to_map(cs2);
+    let m2 = consents_to_map(cs).insert(new_c.owner, new_c@);
+    assert(m1.dom() =~= m2.dom()) by {
+        assert forall|k: UserId| m1.contains_key(k) == m2.contains_key(k) by {
+            lemma_consents_to_map_lookup(cs, k);
+            lemma_consents_to_map_lookup(cs2, k);
+            if k == new_c.owner {
+                assert(cs2[idx].owner == k);
+                assert(cs[idx].owner == k);
+            } else {
+                if exists|i: int| 0 <= i < cs.len() && cs[i].owner == k {
+                    let i = choose|i: int| 0 <= i < cs.len() && cs[i].owner == k;
+                    assert(i != idx);
+                    assert(cs2[i] == cs[i]);
+                }
+                if exists|i: int| 0 <= i < cs2.len() && cs2[i].owner == k {
+                    let i = choose|i: int| 0 <= i < cs2.len() && cs2[i].owner == k;
+                    assert(i != idx);
+                    assert(cs[i] == cs2[i]);
+                }
+            }
+        }
+    }
+    assert forall|k: UserId| m1.contains_key(k) implies m1[k] == m2[k] by {
+        lemma_consents_to_map_lookup(cs, k);
+        lemma_consents_to_map_lookup(cs2, k);
+        if k == new_c.owner {
+            assert(cs2[idx].owner == k);
+            assert(cs[idx].owner == k);
+        } else {
+            let i = choose|i: int| 0 <= i < cs2.len() && cs2[i].owner == k;
+            assert(i != idx);
+            assert(cs[i] == cs2[i]);
+        }
+    }
+    assert(m1 =~= m2);
+}
+
+proof fn lemma_export_budgets_to_map_lookup(bs: Seq<ExecBudgetRecord>, g_id: GroupId)
+    requires
+        unique_export_budget_groups(bs),
+    ensures
+        export_budgets_to_map(bs).contains_key(g_id)
+            == (exists|i: int| 0 <= i < bs.len() && bs[i].group_id == g_id),
+        forall|i: int|
+            0 <= i < bs.len() && bs[i].group_id == g_id
+                ==> export_budgets_to_map(bs).contains_key(g_id)
+                    && export_budgets_to_map(bs)[g_id] == bs[i]@,
+    decreases bs.len(),
+{
+    if bs.len() > 0 {
+        let prefix = bs.drop_last();
+        let last = bs.last();
+        assert(unique_export_budget_groups(prefix)) by {
+            assert forall|i: int, j: int|
+                0 <= i < prefix.len() && 0 <= j < prefix.len() && i != j
+                implies prefix[i].group_id != prefix[j].group_id
+            by {
+                assert(prefix[i] == bs[i]);
+                assert(prefix[j] == bs[j]);
+            }
+        }
+        lemma_export_budgets_to_map_lookup(prefix, g_id);
+        if last.group_id == g_id {
+            assert(bs[bs.len() - 1].group_id == g_id);
+            assert forall|i: int| 0 <= i < bs.len() && bs[i].group_id == g_id implies
+                export_budgets_to_map(bs)[g_id] == bs[i]@
+            by {
+                if i != bs.len() - 1 {
+                    assert(bs[i].group_id != bs[bs.len() - 1].group_id);
+                }
+            }
+        } else {
+            if exists|i: int| 0 <= i < bs.len() && bs[i].group_id == g_id {
+                let i = choose|i: int| 0 <= i < bs.len() && bs[i].group_id == g_id;
+                assert(i < prefix.len());
+                assert(prefix[i] == bs[i]);
+            }
+            if export_budgets_to_map(bs).contains_key(g_id) {
+                assert(export_budgets_to_map(prefix).contains_key(g_id));
+                let i = choose|i: int| 0 <= i < prefix.len() && prefix[i].group_id == g_id;
+                assert(bs[i] == prefix[i]);
+            }
+        }
+    }
+}
+
+proof fn lemma_present_views_to_map_lookup(vs: Seq<ExecPresentView>, p_id: PresentId)
+    requires
+        unique_present_view_ids(vs),
+    ensures
+        present_views_to_map(vs).contains_key(p_id)
+            == (exists|i: int| 0 <= i < vs.len() && vs[i].id == p_id),
+        forall|i: int|
+            0 <= i < vs.len() && vs[i].id == p_id
+                ==> present_views_to_map(vs).contains_key(p_id)
+                    && present_views_to_map(vs)[p_id] == vs[i]@,
+    decreases vs.len(),
+{
+    if vs.len() > 0 {
+        let prefix = vs.drop_last();
+        let last = vs.last();
+        assert(unique_present_view_ids(prefix)) by {
+            assert forall|i: int, j: int|
+                0 <= i < prefix.len() && 0 <= j < prefix.len() && i != j
+                implies prefix[i].id != prefix[j].id
+            by {
+                assert(prefix[i] == vs[i]);
+                assert(prefix[j] == vs[j]);
+            }
+        }
+        lemma_present_views_to_map_lookup(prefix, p_id);
+        if last.id == p_id {
+            assert(vs[vs.len() - 1].id == p_id);
+            assert forall|i: int| 0 <= i < vs.len() && vs[i].id == p_id implies
+                present_views_to_map(vs)[p_id] == vs[i]@
+            by {
+                if i != vs.len() - 1 {
+                    assert(vs[i].id != vs[vs.len() - 1].id);
+                }
+            }
+        } else {
+            if exists|i: int| 0 <= i < vs.len() && vs[i].id == p_id {
+                let i = choose|i: int| 0 <= i < vs.len() && vs[i].id == p_id;
+                assert(i < prefix.len());
+                assert(prefix[i] == vs[i]);
+            }
+            if present_views_to_map(vs).contains_key(p_id) {
+                assert(present_views_to_map(prefix).contains_key(p_id));
+                let i = choose|i: int| 0 <= i < prefix.len() && prefix[i].id == p_id;
+                assert(vs[i] == prefix[i]);
+            }
+        }
+    }
+}
+
 /// Concrete executable state machine for the generalized gift-matching protocol.
 pub struct ExecSystemState {
     pub groups: Vec<ExecGroup>,
@@ -4918,6 +6382,7 @@ pub struct ExecSystemState {
     pub subgroups: Vec<ExecSubgroup>,
     pub presents: Vec<ExecPresent>,
     pub budgets: Vec<ExecBudgetRecord>,
+    pub consents: Vec<ExecConsentRecord>,
 }
 
 impl View for ExecSystemState {
@@ -4930,6 +6395,7 @@ impl View for ExecSystemState {
             subgroups: subgroups_to_map(self.subgroups@),
             presents: presents_to_map(self.presents@),
             budgets: budgets_to_map(self.budgets@),
+            consents: consents_to_map(self.consents@),
         }
     }
 }
@@ -4942,6 +6408,7 @@ impl ExecSystemState {
         &&& unique_subgroup_ids(self.subgroups@)
         &&& unique_present_ids(self.presents@)
         &&& unique_budget_keys(self.budgets@)
+        &&& unique_consent_owners(self.consents@)
         &&& wf(self@)
     }
 
@@ -4957,11 +6424,69 @@ impl ExecSystemState {
             subgroups: Vec::new(),
             presents: Vec::new(),
             budgets: Vec::new(),
+            consents: Vec::new(),
         };
         proof {
             lemma_init_state_wf();
         }
         res
+    }
+
+    fn vec_remove_u64(v: &Vec<u64>, target: u64) -> (res: Vec<u64>)
+        ensures
+            res@.to_set() =~= v@.to_set().remove(target),
+    {
+        let mut out: Vec<u64> = Vec::new();
+        let mut i: usize = 0;
+        while i < v.len()
+            invariant
+                0 <= i <= v.len(),
+                forall|k: int| 0 <= k < out@.len() ==> out@[k] != target
+                    && (exists|j: int| 0 <= j < i && v@[j] == out@[k]),
+                forall|j: int| 0 <= j < i && v@[j] != target
+                    ==> (exists|k: int| 0 <= k < out@.len() && out@[k] == v@[j]),
+            decreases v.len() - i,
+        {
+            let elem = v[i];
+            if elem != target {
+                let ghost old_out = out@;
+                out.push(elem);
+                proof {
+                    assert forall|j: int| 0 <= j < i + 1 && v@[j] != target implies
+                        exists|k: int| 0 <= k < out@.len() && out@[k] == v@[j]
+                    by {
+                        if j < i {
+                            let k = choose|k: int| 0 <= k < old_out.len() && old_out[k] == v@[j];
+                            assert(out@[k] == old_out[k]);
+                        } else {
+                            assert(out@[old_out.len() as int] == elem);
+                        }
+                    }
+                }
+            }
+            i += 1;
+        }
+        proof {
+            assert forall|x: u64|
+                out@.to_set().contains(x) == v@.to_set().remove(target).contains(x)
+            by {
+                if out@.to_set().contains(x) {
+                    let k = choose|k: int| 0 <= k < out@.len() && out@[k] == x;
+                    assert(x != target);
+                    let j = choose|j: int| 0 <= j < v@.len() && v@[j] == x;
+                    assert(v@[j] == x);
+                    assert(v@.to_set().contains(x));
+                }
+                if v@.to_set().remove(target).contains(x) {
+                    assert(x != target);
+                    assert(v@.to_set().contains(x));
+                    let j = choose|j: int| 0 <= j < v@.len() && v@[j] == x;
+                    let k = choose|k: int| 0 <= k < out@.len() && out@[k] == v@[j];
+                    assert(out@[k] == x);
+                }
+            }
+        }
+        out
     }
 
     fn vec_contains_u64(v: &Vec<u64>, target: u64) -> (res: bool)
@@ -5421,12 +6946,15 @@ impl ExecSystemState {
         Ok(())
     }
 
-    /// Executable checked `create_managed_person`.
+    /// Executable checked `create_managed_person` (enforcing GDPR Art. 8 / US COPPA).
     pub fn create_managed_person(
         &mut self,
         actor: UserId,
         group_id: GroupId,
         mp_id: ManagedPersonId,
+        is_minor: bool,
+        guardian_confirmed: bool,
+        has_email: bool,
     ) -> (res: Result<(), ProtocolError>)
         requires
             old(self).exec_wf(),
@@ -5434,11 +6962,27 @@ impl ExecSystemState {
             final(self).exec_wf(),
             match res {
                 Ok(()) => {
-                    Ok(final(self)@) == create_managed_person(old(self)@, actor, group_id, mp_id)
+                    Ok(final(self)@) == create_managed_person(
+                        old(self)@,
+                        actor,
+                        group_id,
+                        mp_id,
+                        is_minor,
+                        guardian_confirmed,
+                        has_email,
+                    )
                 }
                 Err(e) => {
                     &&& final(self)@ == old(self)@
-                    &&& Err(e) == create_managed_person(old(self)@, actor, group_id, mp_id)
+                    &&& Err(e) == create_managed_person(
+                        old(self)@,
+                        actor,
+                        group_id,
+                        mp_id,
+                        is_minor,
+                        guardian_confirmed,
+                        has_email,
+                    )
                 }
             },
     {
@@ -5452,10 +6996,16 @@ impl ExecSystemState {
         if self.find_managed_person_idx(mp_id).is_some() {
             return Err(ProtocolError::ManagedPersonAlreadyExists);
         }
+        if is_minor && (!guardian_confirmed || has_email) {
+            return Err(ProtocolError::MinorPolicyViolation);
+        }
         let mp = ExecManagedPerson {
             id: mp_id,
             group_id,
             created_by: actor,
+            is_minor,
+            guardian_confirmed,
+            has_email,
         };
         let ghost old_mps = self.managed_persons@;
         self.managed_persons.push(mp);
@@ -5479,8 +7029,109 @@ impl ExecSystemState {
                     }
                 }
             }
-            assert(self@ == create_managed_person(old(self)@, actor, group_id, mp_id).unwrap());
-            lemma_create_managed_person_preserves_wf(old(self)@, actor, group_id, mp_id);
+            assert(self@ == create_managed_person(
+                old(self)@,
+                actor,
+                group_id,
+                mp_id,
+                is_minor,
+                guardian_confirmed,
+                has_email,
+            ).unwrap());
+            lemma_create_managed_person_preserves_wf(
+                old(self)@,
+                actor,
+                group_id,
+                mp_id,
+                is_minor,
+                guardian_confirmed,
+                has_email,
+            );
+        }
+        Ok(())
+    }
+
+    /// Executable checked `update_managed_person` (enforcing GDPR Art. 8 / US COPPA).
+    pub fn update_managed_person(
+        &mut self,
+        actor: UserId,
+        mp_id: ManagedPersonId,
+        is_minor: bool,
+        guardian_confirmed: bool,
+        has_email: bool,
+    ) -> (res: Result<(), ProtocolError>)
+        requires
+            old(self).exec_wf(),
+        ensures
+            final(self).exec_wf(),
+            match res {
+                Ok(()) => {
+                    Ok(final(self)@) == update_managed_person(
+                        old(self)@,
+                        actor,
+                        mp_id,
+                        is_minor,
+                        guardian_confirmed,
+                        has_email,
+                    )
+                }
+                Err(e) => {
+                    &&& final(self)@ == old(self)@
+                    &&& Err(e) == update_managed_person(
+                        old(self)@,
+                        actor,
+                        mp_id,
+                        is_minor,
+                        guardian_confirmed,
+                        has_email,
+                    )
+                }
+            },
+    {
+        let mp_idx = match self.find_managed_person_idx(mp_id) {
+            Some(idx) => idx,
+            None => return Err(ProtocolError::ManagedPersonNotFound),
+        };
+        let old_mp = self.managed_persons[mp_idx];
+        let g_idx = match self.find_group_idx(old_mp.group_id) {
+            Some(idx) => idx,
+            None => return Err(ProtocolError::NotGroupMember),
+        };
+        if !Self::vec_contains_u64(&self.groups[g_idx].members, actor) {
+            return Err(ProtocolError::NotGroupMember);
+        }
+        if is_minor && (!guardian_confirmed || has_email) {
+            return Err(ProtocolError::MinorPolicyViolation);
+        }
+        let new_mp = ExecManagedPerson {
+            id: old_mp.id,
+            group_id: old_mp.group_id,
+            created_by: old_mp.created_by,
+            is_minor,
+            guardian_confirmed,
+            has_email,
+        };
+        let ghost old_mps = self.managed_persons@;
+        self.managed_persons.set(mp_idx, new_mp);
+        proof {
+            lemma_managed_persons_to_map_update(old_mps, mp_idx as int, new_mp);
+            assert(self@.managed_persons =~= old(self)@.managed_persons.insert(mp_id, new_mp@));
+            assert(self@ == update_managed_person(
+                old(self)@,
+                actor,
+                mp_id,
+                is_minor,
+                guardian_confirmed,
+                has_email,
+            ).unwrap());
+            lemma_update_managed_person_preserves_wf(
+                old(self)@,
+                actor,
+                mp_id,
+                is_minor,
+                guardian_confirmed,
+                has_email,
+            );
         }
         Ok(())
     }
@@ -6718,10 +8369,1302 @@ impl ExecSystemState {
         }
         Ok(())
     }
+
+    fn find_consent_idx(&self, owner: UserId) -> (res: Option<usize>)
+        requires
+            unique_consent_owners(self.consents@),
+        ensures
+            match res {
+                Some(idx) => {
+                    &&& (idx as int) < self.consents@.len()
+                    &&& self.consents@[idx as int].owner == owner
+                    &&& self@.consents.contains_key(owner)
+                    &&& self@.consents[owner] == self.consents@[idx as int]@
+                }
+                None => !self@.consents.contains_key(owner),
+            },
+    {
+        let mut i: usize = 0;
+        while i < self.consents.len()
+            invariant
+                0 <= i <= self.consents.len(),
+                unique_consent_owners(self.consents@),
+                forall|j: int| 0 <= j < i ==> self.consents@[j].owner != owner,
+            decreases self.consents.len() - i,
+        {
+            if self.consents[i].owner == owner {
+                proof {
+                    lemma_consents_to_map_lookup(self.consents@, owner);
+                }
+                return Some(i);
+            }
+            i += 1;
+        }
+        proof {
+            lemma_consents_to_map_lookup(self.consents@, owner);
+        }
+        None
+    }
+
+    /// Executable checked `view_consent` enforcing strict owner-only privacy.
+    pub fn view_consent(
+        &self,
+        owner: UserId,
+        viewer: UserId,
+    ) -> (res: Option<ExecConsentRecord>)
+        requires
+            self.exec_wf(),
+        ensures
+            match res {
+                Some(c) => {
+                    &&& viewer == owner
+                    &&& view_consent(self@, owner, viewer) == Some(c@)
+                }
+                None => view_consent(self@, owner, viewer).is_none(),
+            },
+    {
+        if viewer != owner {
+            return None;
+        }
+        match self.find_consent_idx(owner) {
+            Some(idx) => Some(self.consents[idx]),
+            None => None,
+        }
+    }
+
+    /// Executable checked `record_consent` enforcing `essential == true` and GPC opt-out
+    /// with optional `explicit_override` (1-to-1 with production `resolve_consent`).
+    pub fn record_consent(
+        &mut self,
+        actor: UserId,
+        policy_version: u64,
+        req_prefs: bool,
+        req_ext_media: bool,
+        gpc_active: bool,
+        explicit_override: bool,
+    ) -> (res: Result<(), ProtocolError>)
+        requires
+            old(self).exec_wf(),
+        ensures
+            final(self).exec_wf(),
+            res == Ok(()),
+            Ok(final(self)@) == record_consent(
+                old(self)@,
+                actor,
+                policy_version as nat,
+                req_prefs,
+                req_ext_media,
+                gpc_active,
+                explicit_override,
+            ),
+    {
+        let rec = if gpc_active && !explicit_override {
+            ExecConsentRecord {
+                owner: actor,
+                policy_version,
+                essential: true,
+                preferences: false,
+                external_media: false,
+                gpc_honored: true,
+            }
+        } else {
+            ExecConsentRecord {
+                owner: actor,
+                policy_version,
+                essential: true,
+                preferences: req_prefs,
+                external_media: req_ext_media,
+                gpc_honored: gpc_active && !req_prefs && !req_ext_media,
+            }
+        };
+        let ghost old_cs = self.consents@;
+        match self.find_consent_idx(actor) {
+            Some(idx) => {
+                self.consents.set(idx, rec);
+                proof {
+                    lemma_consents_to_map_update(old_cs, idx as int, rec);
+                    assert(self@.consents =~= old(self)@.consents.insert(actor, rec@));
+                    assert(self@ == record_consent(
+                        old(self)@,
+                        actor,
+                        policy_version as nat,
+                        req_prefs,
+                        req_ext_media,
+                        gpc_active,
+                        explicit_override,
+                    ).unwrap());
+                    lemma_record_consent_preserves_wf(
+                        old(self)@,
+                        actor,
+                        policy_version as nat,
+                        req_prefs,
+                        req_ext_media,
+                        gpc_active,
+                        explicit_override,
+                    );
+                }
+            }
+            None => {
+                self.consents.push(rec);
+                proof {
+                    assert(self.consents@.drop_last() =~= old_cs);
+                    assert(unique_consent_owners(self.consents@)) by {
+                        assert forall|i: int, j: int|
+                            0 <= i < self.consents@.len()
+                                && 0 <= j < self.consents@.len()
+                                && i != j
+                            implies self.consents@[i].owner != self.consents@[j].owner
+                        by {
+                            if i < old_cs.len() && j < old_cs.len() {
+                                assert(old_cs[i].owner != old_cs[j].owner);
+                            } else if i < old_cs.len() {
+                                lemma_consents_to_map_lookup(old_cs, actor);
+                                assert(old_cs[i].owner != actor);
+                            } else {
+                                lemma_consents_to_map_lookup(old_cs, actor);
+                                assert(old_cs[j].owner != actor);
+                            }
+                        }
+                    }
+                    assert(self@.consents =~= old(self)@.consents.insert(actor, rec@));
+                    assert(self@ == record_consent(
+                        old(self)@,
+                        actor,
+                        policy_version as nat,
+                        req_prefs,
+                        req_ext_media,
+                        gpc_active,
+                        explicit_override,
+                    ).unwrap());
+                    lemma_record_consent_preserves_wf(
+                        old(self)@,
+                        actor,
+                        policy_version as nat,
+                        req_prefs,
+                        req_ext_media,
+                        gpc_active,
+                        explicit_override,
+                    );
+                }
+            }
+        }
+        Ok(())
+    }
+
+    /// Executable checked GDPR Art. 15 & Art. 20 user data export.
+    /// Statically refines `export_user_data(self@, actor)` and guarantees every wish
+    /// in `my_wishes` (personal AND subgroup) has `claimed_by.is_none() && !purchased`.
+    pub fn export_user_data(&self, actor: UserId) -> (res: ExecUserDataExportView)
+        requires
+            self.exec_wf(),
+        ensures
+            res@ == export_user_data(self@, actor),
+            forall|i: int| 0 <= i < res.my_wishes@.len() ==> {
+                res.my_wishes@[i].claimed_by.is_none() && !res.my_wishes@[i].purchased
+            },
+            forall|i: int| 0 <= i < res.buying_commitments@.len() ==> {
+                res.buying_commitments@[i].claimed_by == Some(actor)
+            },
+    {
+        let consent = self.view_consent(actor, actor);
+
+        // Collect private budgets owned by `actor`.
+        let mut private_budgets: Vec<ExecBudgetRecord> = Vec::new();
+        let mut bi: usize = 0;
+        while bi < self.budgets.len()
+            invariant
+                self.exec_wf(),
+                0 <= bi <= self.budgets.len(),
+                unique_export_budget_groups(private_budgets@),
+                forall|k: int| 0 <= k < private_budgets@.len() ==> {
+                    &&& private_budgets@[k].owner == actor
+                    &&& view_budget(self@, private_budgets@[k].group_id, actor, actor)
+                        == Some(private_budgets@[k]@)
+                    &&& exists|j: int| 0 <= j < bi
+                        && self.budgets@[j].owner == actor
+                        && self.budgets@[j].group_id == private_budgets@[k].group_id
+                },
+                forall|j: int| 0 <= j < bi && self.budgets@[j].owner == actor ==> {
+                    exists|k: int| 0 <= k < private_budgets@.len()
+                        && private_budgets@[k].group_id == self.budgets@[j].group_id
+                        && private_budgets@[k]@ == self.budgets@[j]@
+                },
+            decreases self.budgets.len() - bi,
+        {
+            if self.budgets[bi].owner == actor {
+                let b_clone = self.budgets[bi].clone();
+                let ghost old_pb = private_budgets@;
+                proof {
+                    lemma_budgets_to_map_lookup(self.budgets@, (b_clone.group_id, actor));
+                    assert(self@.budgets.contains_key((b_clone.group_id, actor)));
+                    assert(self@.budgets[(b_clone.group_id, actor)] == b_clone@);
+                    assert(self@.groups.contains_key(b_clone.group_id));
+                    assert(self@.groups[b_clone.group_id].members.contains(actor));
+                    assert(view_budget(self@, b_clone.group_id, actor, actor) == Some(b_clone@));
+                }
+                private_budgets.push(b_clone);
+                proof {
+                    assert(unique_export_budget_groups(private_budgets@)) by {
+                        assert forall|x: int, y: int|
+                            0 <= x < private_budgets@.len()
+                                && 0 <= y < private_budgets@.len()
+                                && x != y
+                            implies private_budgets@[x].group_id != private_budgets@[y].group_id
+                        by {
+                            if x < old_pb.len() && y < old_pb.len() {
+                                assert(old_pb[x].group_id != old_pb[y].group_id);
+                            } else if x < old_pb.len() {
+                                let j = choose|j: int| 0 <= j < bi
+                                    && self.budgets@[j].owner == actor
+                                    && self.budgets@[j].group_id == old_pb[x].group_id;
+                                assert(j != bi as int);
+                                assert((self.budgets@[j].group_id, self.budgets@[j].owner)
+                                    != (self.budgets@[bi as int].group_id, self.budgets@[bi as int].owner));
+                            } else {
+                                let j = choose|j: int| 0 <= j < bi
+                                    && self.budgets@[j].owner == actor
+                                    && self.budgets@[j].group_id == old_pb[y].group_id;
+                                assert(j != bi as int);
+                                assert((self.budgets@[j].group_id, self.budgets@[j].owner)
+                                    != (self.budgets@[bi as int].group_id, self.budgets@[bi as int].owner));
+                            }
+                        }
+                    }
+                    assert forall|j: int| 0 <= j < bi + 1 && self.budgets@[j].owner == actor implies
+                        exists|k: int| 0 <= k < private_budgets@.len()
+                            && private_budgets@[k].group_id == self.budgets@[j].group_id
+                            && private_budgets@[k]@ == self.budgets@[j]@
+                    by {
+                        if j < bi {
+                            let k = choose|k: int| 0 <= k < old_pb.len()
+                                && old_pb[k].group_id == self.budgets@[j].group_id
+                                && old_pb[k]@ == self.budgets@[j]@;
+                            assert(private_budgets@[k] == old_pb[k]);
+                        } else {
+                            assert(private_budgets@[old_pb.len() as int] == b_clone);
+                        }
+                    }
+                }
+            }
+            bi += 1;
+        }
+
+        // Collect buying commitments (gifts `actor` claimed) and `my_wishes` (personal + subgroup).
+        let mut buying_commitments: Vec<ExecPresentView> = Vec::new();
+        let mut my_wishes: Vec<ExecPresentView> = Vec::new();
+        let mut pi: usize = 0;
+        while pi < self.presents.len()
+            invariant
+                self.exec_wf(),
+                0 <= pi <= self.presents.len(),
+                unique_present_view_ids(buying_commitments@),
+                unique_present_view_ids(my_wishes@),
+                forall|k: int| 0 <= k < buying_commitments@.len() ==> {
+                    &&& self@.presents.contains_key((#[trigger] buying_commitments@[k]).id)
+                    &&& self@.presents[buying_commitments@[k].id].claimed_by == Some(actor)
+                    &&& project_present(self@, buying_commitments@[k].id, actor)
+                        == Some(buying_commitments@[k]@)
+                    &&& buying_commitments@[k].claimed_by == Some(actor)
+                    &&& exists|j: int| 0 <= j < pi && self.presents@[j].id == buying_commitments@[k].id
+                },
+                forall|j: int| 0 <= j < pi && (#[trigger] self.presents@[j]).claimed_by == Some(actor) ==> {
+                    exists|k: int| 0 <= k < buying_commitments@.len()
+                        && buying_commitments@[k].id == self.presents@[j].id
+                        && project_present(self@, self.presents@[j].id, actor)
+                            == Some(buying_commitments@[k]@)
+                },
+                forall|k: int| 0 <= k < my_wishes@.len() ==> {
+                    &&& self@.presents.contains_key((#[trigger] my_wishes@[k]).id)
+                    &&& is_recipient(self@, self@.presents[my_wishes@[k].id], actor)
+                    &&& project_present(self@, my_wishes@[k].id, actor) == Some(my_wishes@[k]@)
+                    &&& my_wishes@[k].claimed_by.is_none()
+                    &&& !my_wishes@[k].purchased
+                    &&& exists|j: int| 0 <= j < pi && self.presents@[j].id == my_wishes@[k].id
+                },
+                forall|j: int| 0 <= j < pi && is_recipient(self@, (#[trigger] self.presents@[j])@, actor) ==> {
+                    exists|k: int| 0 <= k < my_wishes@.len()
+                        && my_wishes@[k].id == self.presents@[j].id
+                        && project_present(self@, self.presents@[j].id, actor)
+                            == Some(my_wishes@[k]@)
+                },
+            decreases self.presents.len() - pi,
+        {
+            let p = self.presents[pi];
+            proof {
+                lemma_presents_to_map_lookup(self.presents@, p.id);
+            }
+            if p.claimed_by == Some(actor) {
+                let view_opt = self.project_present(p.id, actor);
+                proof {
+                    assert(self@.presents.contains_key(p.id));
+                    assert(self@.presents[p.id] == p@);
+                    assert(self@.groups.contains_key(p.group_id));
+                    assert(self@.groups[p.group_id].members.contains(actor));
+                    assert(!is_recipient(self@, p@, actor));
+                    assert(project_present(self@, p.id, actor).is_some());
+                }
+                let view = match view_opt {
+                    Some(v) => v,
+                    None => {
+                        proof { assert(false); }
+                        ExecPresentView {
+                            id: p.id,
+                            target: p.target,
+                            created_by: p.created_by,
+                            content_id: p.content_id,
+                            price_cents: p.price_cents,
+                            claimed_by: Some(actor),
+                            purchased: p.purchased,
+                        }
+                    }
+                };
+                let ghost old_bc = buying_commitments@;
+                buying_commitments.push(view);
+                proof {
+                    assert(unique_present_view_ids(buying_commitments@)) by {
+                        assert forall|x: int, y: int|
+                            0 <= x < buying_commitments@.len()
+                                && 0 <= y < buying_commitments@.len()
+                                && x != y
+                            implies buying_commitments@[x].id != buying_commitments@[y].id
+                        by {
+                            if x < old_bc.len() && y < old_bc.len() {
+                                assert(old_bc[x].id != old_bc[y].id);
+                            } else if x < old_bc.len() {
+                                let j = choose|j: int| 0 <= j < pi && self.presents@[j].id == old_bc[x].id;
+                                assert(j != pi as int);
+                                assert(self.presents@[j].id != self.presents@[pi as int].id);
+                            } else {
+                                let j = choose|j: int| 0 <= j < pi && self.presents@[j].id == old_bc[y].id;
+                                assert(j != pi as int);
+                                assert(self.presents@[j].id != self.presents@[pi as int].id);
+                            }
+                        }
+                    }
+                    assert forall|j: int| 0 <= j < pi + 1 && self.presents@[j].claimed_by == Some(actor) implies
+                        exists|k: int| 0 <= k < buying_commitments@.len()
+                            && buying_commitments@[k].id == self.presents@[j].id
+                            && project_present(self@, self.presents@[j].id, actor)
+                                == Some(buying_commitments@[k]@)
+                    by {
+                        if j < pi {
+                            let k = choose|k: int| 0 <= k < old_bc.len()
+                                && old_bc[k].id == self.presents@[j].id
+                                && project_present(self@, self.presents@[j].id, actor)
+                                    == Some(old_bc[k]@);
+                            assert(buying_commitments@[k] == old_bc[k]);
+                        } else {
+                            assert(buying_commitments@[old_bc.len() as int] == view);
+                        }
+                    }
+                }
+            }
+            if self.is_recipient_exec(p, actor) {
+                let view_opt = self.project_present(p.id, actor);
+                proof {
+                    lemma_recipient_is_group_member(self@, p.id, actor);
+                    assert(project_present(self@, p.id, actor).is_some());
+                }
+                let view = match view_opt {
+                    Some(v) => v,
+                    None => {
+                        proof { assert(false); }
+                        ExecPresentView {
+                            id: p.id,
+                            target: p.target,
+                            created_by: p.created_by,
+                            content_id: p.content_id,
+                            price_cents: p.price_cents,
+                            claimed_by: None,
+                            purchased: false,
+                        }
+                    }
+                };
+                let ghost old_mw = my_wishes@;
+                my_wishes.push(view);
+                proof {
+                    assert(unique_present_view_ids(my_wishes@)) by {
+                        assert forall|x: int, y: int|
+                            0 <= x < my_wishes@.len()
+                                && 0 <= y < my_wishes@.len()
+                                && x != y
+                            implies my_wishes@[x].id != my_wishes@[y].id
+                        by {
+                            if x < old_mw.len() && y < old_mw.len() {
+                                assert(old_mw[x].id != old_mw[y].id);
+                            } else if x < old_mw.len() {
+                                let j = choose|j: int| 0 <= j < pi && self.presents@[j].id == old_mw[x].id;
+                                assert(j != pi as int);
+                                assert(self.presents@[j].id != self.presents@[pi as int].id);
+                            } else {
+                                let j = choose|j: int| 0 <= j < pi && self.presents@[j].id == old_mw[y].id;
+                                assert(j != pi as int);
+                                assert(self.presents@[j].id != self.presents@[pi as int].id);
+                            }
+                        }
+                    }
+                    assert forall|j: int| 0 <= j < pi + 1 && is_recipient(self@, self.presents@[j]@, actor) implies
+                        exists|k: int| 0 <= k < my_wishes@.len()
+                            && my_wishes@[k].id == self.presents@[j].id
+                            && project_present(self@, self.presents@[j].id, actor)
+                                == Some(my_wishes@[k]@)
+                    by {
+                        if j < pi {
+                            let k = choose|k: int| 0 <= k < old_mw.len()
+                                && old_mw[k].id == self.presents@[j].id
+                                && project_present(self@, self.presents@[j].id, actor)
+                                    == Some(old_mw[k]@);
+                            assert(my_wishes@[k] == old_mw[k]);
+                        } else {
+                            assert(my_wishes@[old_mw.len() as int] == view);
+                        }
+                    }
+                }
+            }
+            pi += 1;
+        }
+
+        let res = ExecUserDataExportView {
+            owner: actor,
+            consent,
+            private_budgets,
+            buying_commitments,
+            my_wishes,
+        };
+        proof {
+            let spec_exp = export_user_data(self@, actor);
+            assert(res@.owner == spec_exp.owner);
+            assert(res@.consent == spec_exp.consent);
+
+            // Prove `res@.private_budgets =~= spec_exp.private_budgets`
+            assert(res@.private_budgets =~= spec_exp.private_budgets) by {
+                assert forall|g_id: GroupId|
+                    res@.private_budgets.contains_key(g_id)
+                        == spec_exp.private_budgets.contains_key(g_id)
+                by {
+                    lemma_export_budgets_to_map_lookup(res.private_budgets@, g_id);
+                    lemma_budgets_to_map_lookup(self.budgets@, (g_id, actor));
+                    if res@.private_budgets.contains_key(g_id) {
+                        let k = choose|k: int| 0 <= k < res.private_budgets@.len()
+                            && res.private_budgets@[k].group_id == g_id;
+                        assert(view_budget(self@, g_id, actor, actor).is_some());
+                    }
+                    if spec_exp.private_budgets.contains_key(g_id) {
+                        assert(self@.budgets.contains_key((g_id, actor)));
+                        let j = choose|j: int| 0 <= j < self.budgets@.len()
+                            && (self.budgets@[j].group_id, self.budgets@[j].owner) == (g_id, actor);
+                        assert(self.budgets@[j].owner == actor);
+                        let k = choose|k: int| 0 <= k < res.private_budgets@.len()
+                            && res.private_budgets@[k].group_id == self.budgets@[j].group_id
+                            && res.private_budgets@[k]@ == self.budgets@[j]@;
+                        assert(res.private_budgets@[k].group_id == g_id);
+                    }
+                }
+                assert forall|g_id: GroupId| res@.private_budgets.contains_key(g_id) implies
+                    res@.private_budgets[g_id] == spec_exp.private_budgets[g_id]
+                by {
+                    lemma_export_budgets_to_map_lookup(res.private_budgets@, g_id);
+                    let k = choose|k: int| 0 <= k < res.private_budgets@.len()
+                        && res.private_budgets@[k].group_id == g_id;
+                    assert(view_budget(self@, g_id, actor, actor) == Some(res.private_budgets@[k]@));
+                }
+            }
+
+            // Prove `res@.buying_commitments =~= spec_exp.buying_commitments`
+            assert(res@.buying_commitments =~= spec_exp.buying_commitments) by {
+                assert forall|p_id: PresentId|
+                    res@.buying_commitments.contains_key(p_id)
+                        == spec_exp.buying_commitments.contains_key(p_id)
+                by {
+                    lemma_present_views_to_map_lookup(res.buying_commitments@, p_id);
+                    lemma_presents_to_map_lookup(self.presents@, p_id);
+                    if res@.buying_commitments.contains_key(p_id) {
+                        let k = choose|k: int| 0 <= k < res.buying_commitments@.len()
+                            && res.buying_commitments@[k].id == p_id;
+                        assert(self@.presents.contains_key(p_id));
+                        assert(self@.presents[p_id].claimed_by == Some(actor));
+                        assert(project_present(self@, p_id, actor).is_some());
+                    }
+                    if spec_exp.buying_commitments.contains_key(p_id) {
+                        let j = choose|j: int| 0 <= j < self.presents@.len()
+                            && self.presents@[j].id == p_id;
+                        assert(self.presents@[j].claimed_by == Some(actor));
+                        let k = choose|k: int| 0 <= k < res.buying_commitments@.len()
+                            && res.buying_commitments@[k].id == self.presents@[j].id
+                            && project_present(self@, self.presents@[j].id, actor)
+                                == Some(res.buying_commitments@[k]@);
+                        assert(res.buying_commitments@[k].id == p_id);
+                    }
+                }
+                assert forall|p_id: PresentId| res@.buying_commitments.contains_key(p_id) implies
+                    res@.buying_commitments[p_id] == spec_exp.buying_commitments[p_id]
+                by {
+                    lemma_present_views_to_map_lookup(res.buying_commitments@, p_id);
+                    let k = choose|k: int| 0 <= k < res.buying_commitments@.len()
+                        && res.buying_commitments@[k].id == p_id;
+                    assert(project_present(self@, p_id, actor) == Some(res.buying_commitments@[k]@));
+                }
+            }
+
+            // Prove `res@.my_wishes =~= spec_exp.my_wishes`
+            assert(res@.my_wishes =~= spec_exp.my_wishes) by {
+                assert forall|p_id: PresentId|
+                    res@.my_wishes.contains_key(p_id) == spec_exp.my_wishes.contains_key(p_id)
+                by {
+                    lemma_present_views_to_map_lookup(res.my_wishes@, p_id);
+                    lemma_presents_to_map_lookup(self.presents@, p_id);
+                    if res@.my_wishes.contains_key(p_id) {
+                        let k = choose|k: int| 0 <= k < res.my_wishes@.len()
+                            && res.my_wishes@[k].id == p_id;
+                        assert(self@.presents.contains_key(p_id));
+                        assert(is_recipient(self@, self@.presents[p_id], actor));
+                        assert(project_present(self@, p_id, actor).is_some());
+                    }
+                    if spec_exp.my_wishes.contains_key(p_id) {
+                        let j = choose|j: int| 0 <= j < self.presents@.len()
+                            && self.presents@[j].id == p_id;
+                        assert(is_recipient(self@, self.presents@[j]@, actor));
+                        let k = choose|k: int| 0 <= k < res.my_wishes@.len()
+                            && res.my_wishes@[k].id == self.presents@[j].id
+                            && project_present(self@, self.presents@[j].id, actor)
+                                == Some(res.my_wishes@[k]@);
+                        assert(res.my_wishes@[k].id == p_id);
+                    }
+                }
+                assert forall|p_id: PresentId| res@.my_wishes.contains_key(p_id) implies
+                    res@.my_wishes[p_id] == spec_exp.my_wishes[p_id]
+                by {
+                    lemma_present_views_to_map_lookup(res.my_wishes@, p_id);
+                    let k = choose|k: int| 0 <= k < res.my_wishes@.len()
+                        && res.my_wishes@[k].id == p_id;
+                    assert(project_present(self@, p_id, actor) == Some(res.my_wishes@[k]@));
+                }
+            }
+            assert(res@ == spec_exp);
+        }
+        res
+    }
+
+    fn clone_budget_record(b: &ExecBudgetRecord) -> (res: ExecBudgetRecord)
+        ensures
+            res.group_id == b.group_id,
+            res.owner == b.owner,
+            res.total_budget == b.total_budget,
+            res.subgroup_budgets@ =~= b.subgroup_budgets@,
+            res@ == b@,
+    {
+        let mut sbs: Vec<ExecSubgroupBudgetEntry> = Vec::new();
+        let mut i: usize = 0;
+        while i < b.subgroup_budgets.len()
+            invariant
+                0 <= i <= b.subgroup_budgets.len(),
+                sbs@.len() == i,
+                forall|j: int| 0 <= j < i ==> sbs@[j] == b.subgroup_budgets@[j],
+            decreases b.subgroup_budgets.len() - i,
+        {
+            sbs.push(b.subgroup_budgets[i]);
+            i += 1;
+        }
+        ExecBudgetRecord {
+            group_id: b.group_id,
+            owner: b.owner,
+            total_budget: b.total_budget,
+            subgroup_budgets: sbs,
+        }
+    }
+
+    fn erase_user_groups(groups: &Vec<ExecGroup>, actor: UserId) -> (res: Vec<ExecGroup>)
+        requires
+            unique_group_ids(groups@),
+        ensures
+            unique_group_ids(res@),
+            groups_to_map(res@) =~= Map::new(
+                groups_to_map(groups@).dom(),
+                |g_id: GroupId| Group {
+                    id: groups_to_map(groups@)[g_id].id,
+                    members: groups_to_map(groups@)[g_id].members.remove(actor),
+                },
+            ),
+    {
+        let mut out: Vec<ExecGroup> = Vec::new();
+        let mut i: usize = 0;
+        while i < groups.len()
+            invariant
+                0 <= i <= groups.len(),
+                unique_group_ids(groups@),
+                out@.len() == i,
+                forall|j: int| 0 <= j < i ==> {
+                    &&& (#[trigger] out@[j]).id == groups@[j].id
+                    &&& out@[j]@.members =~= groups@[j]@.members.remove(actor)
+                },
+            decreases groups.len() - i,
+        {
+            let g_id = groups[i].id;
+            let filtered = Self::vec_remove_u64(&groups[i].members, actor);
+            out.push(ExecGroup {
+                id: g_id,
+                members: filtered,
+            });
+            i += 1;
+        }
+        proof {
+            assert(unique_group_ids(out@)) by {
+                assert forall|x: int, y: int|
+                    0 <= x < out@.len() && 0 <= y < out@.len() && x != y
+                    implies out@[x].id != out@[y].id
+                by {
+                    assert(out@[x].id == groups@[x].id);
+                    assert(out@[y].id == groups@[y].id);
+                }
+            }
+            let m_old = groups_to_map(groups@);
+            let m_new = groups_to_map(out@);
+            let m_spec = Map::new(
+                m_old.dom(),
+                |g_id: GroupId| Group {
+                    id: m_old[g_id].id,
+                    members: m_old[g_id].members.remove(actor),
+                },
+            );
+            assert(m_new.dom() =~= m_spec.dom()) by {
+                assert forall|g_id: GroupId| m_new.contains_key(g_id) == m_spec.contains_key(g_id) by {
+                    lemma_groups_to_map_lookup(groups@, g_id);
+                    lemma_groups_to_map_lookup(out@, g_id);
+                    if exists|k: int| 0 <= k < groups@.len() && groups@[k].id == g_id {
+                        let k = choose|k: int| 0 <= k < groups@.len() && groups@[k].id == g_id;
+                        assert(out@[k].id == g_id);
+                    }
+                    if exists|k: int| 0 <= k < out@.len() && out@[k].id == g_id {
+                        let k = choose|k: int| 0 <= k < out@.len() && out@[k].id == g_id;
+                        assert(groups@[k].id == g_id);
+                    }
+                }
+            }
+            assert forall|g_id: GroupId| m_new.contains_key(g_id) implies m_new[g_id] == m_spec[g_id] by {
+                lemma_groups_to_map_lookup(groups@, g_id);
+                lemma_groups_to_map_lookup(out@, g_id);
+                let k = choose|k: int| 0 <= k < out@.len() && out@[k].id == g_id;
+                assert(groups@[k].id == g_id);
+                assert(m_new[g_id] == out@[k]@);
+                assert(m_old[g_id] == groups@[k]@);
+            }
+        }
+        out
+    }
+
+    fn erase_user_subgroups(
+        subgroups: &Vec<ExecSubgroup>,
+        actor: UserId,
+    ) -> (res: Vec<ExecSubgroup>)
+        requires
+            unique_subgroup_ids(subgroups@),
+        ensures
+            unique_subgroup_ids(res@),
+            subgroups_to_map(res@) =~= Map::new(
+                subgroups_to_map(subgroups@).dom(),
+                |sg_id: SubgroupId| Subgroup {
+                    id: subgroups_to_map(subgroups@)[sg_id].id,
+                    group_id: subgroups_to_map(subgroups@)[sg_id].group_id,
+                    account_members: subgroups_to_map(subgroups@)[sg_id]
+                        .account_members
+                        .remove(actor),
+                    managed_members: subgroups_to_map(subgroups@)[sg_id].managed_members,
+                },
+            ),
+    {
+        let mut out: Vec<ExecSubgroup> = Vec::new();
+        let mut i: usize = 0;
+        while i < subgroups.len()
+            invariant
+                0 <= i <= subgroups.len(),
+                unique_subgroup_ids(subgroups@),
+                out@.len() == i,
+                forall|j: int| 0 <= j < i ==> {
+                    &&& (#[trigger] out@[j]).id == subgroups@[j].id
+                    &&& out@[j].group_id == subgroups@[j].group_id
+                    &&& out@[j]@.account_members =~= subgroups@[j]@.account_members.remove(actor)
+                    &&& out@[j]@.managed_members == subgroups@[j]@.managed_members
+                },
+            decreases subgroups.len() - i,
+        {
+            let sg_id = subgroups[i].id;
+            let sg_group_id = subgroups[i].group_id;
+            let filtered_acc = Self::vec_remove_u64(&subgroups[i].account_members, actor);
+            let managed_copy = subgroups[i].managed_members.clone();
+            out.push(ExecSubgroup {
+                id: sg_id,
+                group_id: sg_group_id,
+                account_members: filtered_acc,
+                managed_members: managed_copy,
+            });
+            i += 1;
+        }
+        proof {
+            assert(unique_subgroup_ids(out@)) by {
+                assert forall|x: int, y: int|
+                    0 <= x < out@.len() && 0 <= y < out@.len() && x != y
+                    implies out@[x].id != out@[y].id
+                by {
+                    assert(out@[x].id == subgroups@[x].id);
+                    assert(out@[y].id == subgroups@[y].id);
+                }
+            }
+            let m_old = subgroups_to_map(subgroups@);
+            let m_new = subgroups_to_map(out@);
+            let m_spec = Map::new(
+                m_old.dom(),
+                |sg_id: SubgroupId| Subgroup {
+                    id: m_old[sg_id].id,
+                    group_id: m_old[sg_id].group_id,
+                    account_members: m_old[sg_id].account_members.remove(actor),
+                    managed_members: m_old[sg_id].managed_members,
+                },
+            );
+            assert(m_new.dom() =~= m_spec.dom()) by {
+                assert forall|sg_id: SubgroupId|
+                    m_new.contains_key(sg_id) == m_spec.contains_key(sg_id)
+                by {
+                    lemma_subgroups_to_map_lookup(subgroups@, sg_id);
+                    lemma_subgroups_to_map_lookup(out@, sg_id);
+                    if exists|k: int| 0 <= k < subgroups@.len() && subgroups@[k].id == sg_id {
+                        let k = choose|k: int| 0 <= k < subgroups@.len() && subgroups@[k].id == sg_id;
+                        assert(out@[k].id == sg_id);
+                    }
+                    if exists|k: int| 0 <= k < out@.len() && out@[k].id == sg_id {
+                        let k = choose|k: int| 0 <= k < out@.len() && out@[k].id == sg_id;
+                        assert(subgroups@[k].id == sg_id);
+                    }
+                }
+            }
+            assert forall|sg_id: SubgroupId| m_new.contains_key(sg_id) implies
+                m_new[sg_id] == m_spec[sg_id]
+            by {
+                lemma_subgroups_to_map_lookup(subgroups@, sg_id);
+                lemma_subgroups_to_map_lookup(out@, sg_id);
+                let k = choose|k: int| 0 <= k < out@.len() && out@[k].id == sg_id;
+                assert(subgroups@[k].id == sg_id);
+                assert(m_new[sg_id] == out@[k]@);
+                assert(m_old[sg_id] == subgroups@[k]@);
+            }
+        }
+        out
+    }
+
+    pub open spec fn erase_present_spec(p: Present, actor: UserId) -> Present {
+        if p.claimed_by == Some(actor) {
+            Present {
+                claimed_by: None,
+                purchased: false,
+                ..p
+            }
+        } else {
+            p
+        }
+    }
+
+    fn erase_user_presents(presents: &Vec<ExecPresent>, actor: UserId) -> (res: Vec<ExecPresent>)
+        requires
+            unique_present_ids(presents@),
+        ensures
+            unique_present_ids(res@),
+            presents_to_map(res@) =~= Map::new(
+                presents_to_map(presents@).dom().filter(
+                    |p_id: PresentId|
+                        presents_to_map(presents@)[p_id].target
+                            != RecipientTarget::AccountUser(actor),
+                ),
+                |p_id: PresentId| {
+                    let p = presents_to_map(presents@)[p_id];
+                    if p.claimed_by == Some(actor) {
+                        Present {
+                            claimed_by: None,
+                            purchased: false,
+                            ..p
+                        }
+                    } else {
+                        p
+                    }
+                },
+            ),
+    {
+        let mut out: Vec<ExecPresent> = Vec::new();
+        let ghost mut src_idx: Seq<int> = Seq::empty();
+        let mut pi: usize = 0;
+        while pi < presents.len()
+            invariant
+                0 <= pi <= presents.len(),
+                unique_present_ids(presents@),
+                unique_present_ids(out@),
+                src_idx.len() == out@.len(),
+                forall|k: int| 0 <= k < out@.len() ==> {
+                    &&& 0 <= #[trigger] src_idx[k] < pi
+                    &&& out@[k].id == presents@[src_idx[k]].id
+                    &&& presents@[src_idx[k]].target != RecipientTarget::AccountUser(actor)
+                    &&& out@[k]@ == Self::erase_present_spec(presents@[src_idx[k]]@, actor)
+                },
+                forall|j: int|
+                    0 <= j < pi
+                        && (#[trigger] presents@[j]).target != RecipientTarget::AccountUser(actor)
+                        ==> exists|k: int| 0 <= k < out@.len() && out@[k].id == presents@[j].id,
+            decreases presents.len() - pi,
+        {
+            let p = presents[pi];
+            let is_actor_target = match p.target {
+                RecipientTarget::AccountUser(u) => u == actor,
+                RecipientTarget::ManagedPerson(_) => false,
+                RecipientTarget::Subgroup(_) => false,
+            };
+            if !is_actor_target {
+                let is_claimed_by_actor = match p.claimed_by {
+                    Some(u) => u == actor,
+                    None => false,
+                };
+                let p_new = if is_claimed_by_actor {
+                    ExecPresent {
+                        claimed_by: None,
+                        purchased: false,
+                        ..p
+                    }
+                } else {
+                    p
+                };
+                let ghost old_out = out@;
+                let ghost old_src = src_idx;
+                out.push(p_new);
+                proof {
+                    src_idx = old_src.push(pi as int);
+                    assert(p_new@ == Self::erase_present_spec(p@, actor));
+                    assert(unique_present_ids(out@)) by {
+                        assert forall|x: int, y: int|
+                            0 <= x < out@.len() && 0 <= y < out@.len() && x != y
+                            implies out@[x].id != out@[y].id
+                        by {
+                            if x < old_out.len() && y < old_out.len() {
+                                assert(old_out[x].id != old_out[y].id);
+                            } else if x < old_out.len() {
+                                let j = old_src[x];
+                                assert(0 <= j < pi && presents@[j].id == old_out[x].id);
+                                assert(j != pi as int);
+                            } else {
+                                let j = old_src[y];
+                                assert(0 <= j < pi && presents@[j].id == old_out[y].id);
+                                assert(j != pi as int);
+                            }
+                        }
+                    }
+                    assert forall|k: int| 0 <= k < out@.len() implies {
+                        &&& 0 <= #[trigger] src_idx[k] < pi + 1
+                        &&& out@[k].id == presents@[src_idx[k]].id
+                        &&& presents@[src_idx[k]].target != RecipientTarget::AccountUser(actor)
+                        &&& out@[k]@ == Self::erase_present_spec(presents@[src_idx[k]]@, actor)
+                    } by {
+                        if k < old_out.len() {
+                            assert(src_idx[k] == old_src[k]);
+                            assert(out@[k] == old_out[k]);
+                        } else {
+                            assert(src_idx[k] == pi as int);
+                            assert(out@[k] == p_new);
+                        }
+                    }
+                    assert forall|j: int|
+                        0 <= j < pi + 1
+                            && (#[trigger] presents@[j]).target != RecipientTarget::AccountUser(actor)
+                        implies exists|k: int| 0 <= k < out@.len() && out@[k].id == presents@[j].id
+                    by {
+                        if j < pi {
+                            let k = choose|k: int| 0 <= k < old_out.len() && old_out[k].id == presents@[j].id;
+                            assert(out@[k] == old_out[k]);
+                        } else {
+                            assert(out@[old_out.len() as int].id == presents@[pi as int].id);
+                        }
+                    }
+                }
+            } else {
+                proof {
+                    assert(presents@[pi as int].target == RecipientTarget::AccountUser(actor));
+                }
+            }
+            pi += 1;
+        }
+        proof {
+            let m_old = presents_to_map(presents@);
+            let m_new = presents_to_map(out@);
+            let m_spec = Map::new(
+                m_old.dom().filter(
+                    |p_id: PresentId| m_old[p_id].target != RecipientTarget::AccountUser(actor),
+                ),
+                |p_id: PresentId| {
+                    let p = m_old[p_id];
+                    if p.claimed_by == Some(actor) {
+                        Present {
+                            claimed_by: None,
+                            purchased: false,
+                            ..p
+                        }
+                    } else {
+                        p
+                    }
+                },
+            );
+            assert(m_new.dom() =~= m_spec.dom()) by {
+                assert forall|p_id: PresentId| m_new.contains_key(p_id) == m_spec.contains_key(p_id) by {
+                    lemma_presents_to_map_lookup(presents@, p_id);
+                    lemma_presents_to_map_lookup(out@, p_id);
+                    if m_new.contains_key(p_id) {
+                        let k = choose|k: int| 0 <= k < out@.len() && out@[k].id == p_id;
+                        let j = src_idx[k];
+                        assert(0 <= j < presents@.len());
+                        assert(presents@[j].id == p_id);
+                        assert(presents@[j].target != RecipientTarget::AccountUser(actor));
+                        assert(m_old.contains_key(p_id));
+                        assert(m_old[p_id] == presents@[j]@);
+                    }
+                    if m_spec.contains_key(p_id) {
+                        let j = choose|j: int| 0 <= j < presents@.len() && presents@[j].id == p_id;
+                        assert(m_old[p_id] == presents@[j]@);
+                        let k = choose|k: int| 0 <= k < out@.len() && out@[k].id == presents@[j].id;
+                        assert(out@[k].id == p_id);
+                    }
+                }
+            }
+            assert forall|p_id: PresentId| m_new.contains_key(p_id) implies m_new[p_id] == m_spec[p_id] by {
+                lemma_presents_to_map_lookup(presents@, p_id);
+                lemma_presents_to_map_lookup(out@, p_id);
+                let k = choose|k: int| 0 <= k < out@.len() && out@[k].id == p_id;
+                let j = src_idx[k];
+                assert(0 <= j < presents@.len());
+                assert(presents@[j].id == p_id);
+                assert(m_old[p_id] == presents@[j]@);
+                assert(out@[k]@ == Self::erase_present_spec(presents@[j]@, actor));
+            }
+        }
+        out
+    }
+
+    fn erase_user_budgets(
+        budgets: &Vec<ExecBudgetRecord>,
+        actor: UserId,
+    ) -> (res: Vec<ExecBudgetRecord>)
+        requires
+            unique_budget_keys(budgets@),
+        ensures
+            unique_budget_keys(res@),
+            budgets_to_map(res@) =~= Map::new(
+                budgets_to_map(budgets@).dom().filter(|key: (GroupId, UserId)| key.1 != actor),
+                |key: (GroupId, UserId)| budgets_to_map(budgets@)[key],
+            ),
+    {
+        let mut out: Vec<ExecBudgetRecord> = Vec::new();
+        let mut bi: usize = 0;
+        while bi < budgets.len()
+            invariant
+                0 <= bi <= budgets.len(),
+                unique_budget_keys(budgets@),
+                unique_budget_keys(out@),
+                forall|k: int| 0 <= k < out@.len() ==> {
+                    &&& (#[trigger] out@[k]).owner != actor
+                    &&& exists|j: int| 0 <= j < bi
+                        && budgets@[j].owner != actor
+                        && out@[k].group_id == budgets@[j].group_id
+                        && out@[k].owner == budgets@[j].owner
+                        && out@[k]@ == budgets@[j]@
+                },
+                forall|j: int| 0 <= j < bi && (#[trigger] budgets@[j]).owner != actor ==> {
+                    exists|k: int| 0 <= k < out@.len()
+                        && out@[k].group_id == budgets@[j].group_id
+                        && out@[k].owner == budgets@[j].owner
+                },
+            decreases budgets.len() - bi,
+        {
+            if budgets[bi].owner != actor {
+                let b_copy = Self::clone_budget_record(&budgets[bi]);
+                let ghost old_out = out@;
+                out.push(b_copy);
+                proof {
+                    assert(unique_budget_keys(out@)) by {
+                        assert forall|x: int, y: int|
+                            0 <= x < out@.len() && 0 <= y < out@.len() && x != y
+                            implies (out@[x].group_id, out@[x].owner)
+                                != (out@[y].group_id, out@[y].owner)
+                        by {
+                            if x < old_out.len() && y < old_out.len() {
+                                assert((old_out[x].group_id, old_out[x].owner)
+                                    != (old_out[y].group_id, old_out[y].owner));
+                            } else if x < old_out.len() {
+                                let j = choose|j: int| 0 <= j < bi
+                                    && budgets@[j].owner != actor
+                                    && old_out[x].group_id == budgets@[j].group_id
+                                    && old_out[x].owner == budgets@[j].owner;
+                                assert(j != bi as int);
+                            } else {
+                                let j = choose|j: int| 0 <= j < bi
+                                    && budgets@[j].owner != actor
+                                    && old_out[y].group_id == budgets@[j].group_id
+                                    && old_out[y].owner == budgets@[j].owner;
+                                assert(j != bi as int);
+                            }
+                        }
+                        assert forall|x: int| 0 <= x < out@.len() implies
+                            unique_sg_budget_ids(#[trigger] out@[x].subgroup_budgets@)
+                        by {
+                            if x < old_out.len() {
+                                assert(out@[x] == old_out[x]);
+                            } else {
+                                assert(out@[x].subgroup_budgets@ =~= budgets@[bi as int].subgroup_budgets@);
+                                assert(unique_sg_budget_ids(budgets@[bi as int].subgroup_budgets@));
+                            }
+                        }
+                    }
+                    assert forall|k: int| 0 <= k < out@.len() implies {
+                        &&& (#[trigger] out@[k]).owner != actor
+                        &&& exists|j: int| 0 <= j < bi + 1
+                            && budgets@[j].owner != actor
+                            && out@[k].group_id == budgets@[j].group_id
+                            && out@[k].owner == budgets@[j].owner
+                            && out@[k]@ == budgets@[j]@
+                    } by {
+                        if k < old_out.len() {
+                            assert(out@[k] == old_out[k]);
+                            let j = choose|j: int| 0 <= j < bi
+                                && budgets@[j].owner != actor
+                                && old_out[k].group_id == budgets@[j].group_id
+                                && old_out[k].owner == budgets@[j].owner
+                                && old_out[k]@ == budgets@[j]@;
+                            assert(0 <= j < bi + 1);
+                        } else {
+                            assert(k == old_out.len());
+                            assert(out@[k] == b_copy);
+                            assert(budgets@[bi as int].owner != actor);
+                        }
+                    }
+                    assert forall|j: int|
+                        0 <= j < bi + 1 && (#[trigger] budgets@[j]).owner != actor
+                        implies exists|k: int| 0 <= k < out@.len()
+                            && out@[k].group_id == budgets@[j].group_id
+                            && out@[k].owner == budgets@[j].owner
+                    by {
+                        if j < bi {
+                            let k = choose|k: int| 0 <= k < old_out.len()
+                                && old_out[k].group_id == budgets@[j].group_id
+                                && old_out[k].owner == budgets@[j].owner;
+                            assert(out@[k] == old_out[k]);
+                        } else {
+                            let last_idx = old_out.len() as int;
+                            assert(out@[last_idx].group_id == budgets@[bi as int].group_id);
+                            assert(out@[last_idx].owner == budgets@[bi as int].owner);
+                        }
+                    }
+                }
+            }
+            bi += 1;
+        }
+        proof {
+            let m_old = budgets_to_map(budgets@);
+            let m_new = budgets_to_map(out@);
+            let m_spec = Map::new(
+                m_old.dom().filter(|key: (GroupId, UserId)| key.1 != actor),
+                |key: (GroupId, UserId)| m_old[key],
+            );
+            assert(m_new.dom() =~= m_spec.dom()) by {
+                assert forall|key: (GroupId, UserId)|
+                    m_new.contains_key(key) == m_spec.contains_key(key)
+                by {
+                    lemma_budgets_to_map_lookup(budgets@, key);
+                    lemma_budgets_to_map_lookup(out@, key);
+                    if m_new.contains_key(key) {
+                        let k = choose|k: int| 0 <= k < out@.len()
+                            && (out@[k].group_id, out@[k].owner) == key;
+                        let j = choose|j: int| 0 <= j < budgets@.len()
+                            && budgets@[j].owner != actor
+                            && out@[k].group_id == budgets@[j].group_id
+                            && out@[k].owner == budgets@[j].owner;
+                        assert(key.1 != actor);
+                        assert((budgets@[j].group_id, budgets@[j].owner) == key);
+                    }
+                    if m_spec.contains_key(key) {
+                        let j = choose|j: int| 0 <= j < budgets@.len()
+                            && (budgets@[j].group_id, budgets@[j].owner) == key;
+                        assert(budgets@[j].owner != actor);
+                        let k = choose|k: int| 0 <= k < out@.len()
+                            && out@[k].group_id == budgets@[j].group_id
+                            && out@[k].owner == budgets@[j].owner;
+                        assert((out@[k].group_id, out@[k].owner) == key);
+                    }
+                }
+            }
+            assert forall|key: (GroupId, UserId)| m_new.contains_key(key) implies
+                m_new[key] == m_spec[key]
+            by {
+                lemma_budgets_to_map_lookup(budgets@, key);
+                lemma_budgets_to_map_lookup(out@, key);
+                let k = choose|k: int| 0 <= k < out@.len()
+                    && (out@[k].group_id, out@[k].owner) == key;
+                let j = choose|j: int| 0 <= j < budgets@.len()
+                    && budgets@[j].owner != actor
+                    && out@[k].group_id == budgets@[j].group_id
+                    && out@[k].owner == budgets@[j].owner
+                    && out@[k]@ == budgets@[j]@;
+                assert(m_old[key] == budgets@[j]@);
+            }
+        }
+        out
+    }
+
+    fn erase_user_consents(
+        consents: &Vec<ExecConsentRecord>,
+        actor: UserId,
+    ) -> (res: Vec<ExecConsentRecord>)
+        requires
+            unique_consent_owners(consents@),
+        ensures
+            unique_consent_owners(res@),
+            consents_to_map(res@) =~= consents_to_map(consents@).remove(actor),
+    {
+        let mut out: Vec<ExecConsentRecord> = Vec::new();
+        let ghost mut src_idx: Seq<int> = Seq::empty();
+        let mut ci: usize = 0;
+        while ci < consents.len()
+            invariant
+                0 <= ci <= consents.len(),
+                unique_consent_owners(consents@),
+                unique_consent_owners(out@),
+                src_idx.len() == out@.len(),
+                forall|k: int| 0 <= k < out@.len() ==> {
+                    &&& 0 <= #[trigger] src_idx[k] < ci
+                    &&& out@[k] == consents@[src_idx[k]]
+                    &&& consents@[src_idx[k]].owner != actor
+                },
+                forall|j: int| 0 <= j < ci && (#[trigger] consents@[j]).owner != actor ==> {
+                    exists|k: int| 0 <= k < out@.len() && out@[k] == consents@[j]
+                },
+            decreases consents.len() - ci,
+        {
+            if consents[ci].owner != actor {
+                let c_copy = consents[ci];
+                let ghost old_out = out@;
+                let ghost old_src = src_idx;
+                out.push(c_copy);
+                proof {
+                    src_idx = old_src.push(ci as int);
+                    assert(unique_consent_owners(out@)) by {
+                        assert forall|x: int, y: int|
+                            0 <= x < out@.len() && 0 <= y < out@.len() && x != y
+                            implies out@[x].owner != out@[y].owner
+                        by {
+                            if x < old_out.len() && y < old_out.len() {
+                                assert(old_out[x].owner != old_out[y].owner);
+                            } else if x < old_out.len() {
+                                let j = old_src[x];
+                                assert(0 <= j < ci && old_out[x] == consents@[j]);
+                                assert(j != ci as int);
+                            } else {
+                                let j = old_src[y];
+                                assert(0 <= j < ci && old_out[y] == consents@[j]);
+                                assert(j != ci as int);
+                            }
+                        }
+                    }
+                    assert forall|k: int| 0 <= k < out@.len() implies {
+                        &&& 0 <= #[trigger] src_idx[k] < ci + 1
+                        &&& out@[k] == consents@[src_idx[k]]
+                        &&& consents@[src_idx[k]].owner != actor
+                    } by {
+                        if k < old_out.len() {
+                            assert(src_idx[k] == old_src[k]);
+                            assert(out@[k] == old_out[k]);
+                        } else {
+                            assert(src_idx[k] == ci as int);
+                            assert(out@[k] == c_copy);
+                        }
+                    }
+                    assert forall|j: int|
+                        0 <= j < ci + 1 && (#[trigger] consents@[j]).owner != actor
+                        implies exists|k: int| 0 <= k < out@.len() && out@[k] == consents@[j]
+                    by {
+                        if j < ci {
+                            let k = choose|k: int| 0 <= k < old_out.len() && old_out[k] == consents@[j];
+                            assert(out@[k] == old_out[k]);
+                        } else {
+                            assert(out@[old_out.len() as int] == consents@[ci as int]);
+                        }
+                    }
+                }
+            }
+            ci += 1;
+        }
+        proof {
+            let m_old = consents_to_map(consents@);
+            let m_new = consents_to_map(out@);
+            let m_spec = m_old.remove(actor);
+            assert(m_new.dom() =~= m_spec.dom()) by {
+                assert forall|u: UserId| m_new.contains_key(u) == m_spec.contains_key(u) by {
+                    lemma_consents_to_map_lookup(consents@, u);
+                    lemma_consents_to_map_lookup(out@, u);
+                    if m_new.contains_key(u) {
+                        let k = choose|k: int| 0 <= k < out@.len() && out@[k].owner == u;
+                        let j = src_idx[k];
+                        assert(0 <= j < consents@.len());
+                        assert(consents@[j] == out@[k]);
+                        assert(u != actor);
+                    }
+                    if m_spec.contains_key(u) {
+                        let j = choose|j: int| 0 <= j < consents@.len() && consents@[j].owner == u;
+                        assert(consents@[j].owner != actor);
+                        let k = choose|k: int| 0 <= k < out@.len() && out@[k] == consents@[j];
+                        assert(out@[k].owner == u);
+                    }
+                }
+            }
+            assert forall|u: UserId| m_new.contains_key(u) implies m_new[u] == m_spec[u] by {
+                lemma_consents_to_map_lookup(consents@, u);
+                lemma_consents_to_map_lookup(out@, u);
+                let k = choose|k: int| 0 <= k < out@.len() && out@[k].owner == u;
+                let j = src_idx[k];
+                assert(0 <= j < consents@.len());
+                assert(consents@[j] == out@[k]);
+                assert(m_old[u] == consents@[j]@);
+            }
+        }
+        out
+    }
+
+    /// Executable checked GDPR Art. 17 / CCPA Right to Erasure (`erase_user`).
+    pub fn erase_user(&mut self, actor: UserId)
+        requires
+            old(self).exec_wf(),
+        ensures
+            final(self).exec_wf(),
+            final(self)@ == erase_user(old(self)@, actor),
+    {
+        let ghost old_state = old(self)@;
+        let new_groups = Self::erase_user_groups(&self.groups, actor);
+        let new_subgroups = Self::erase_user_subgroups(&self.subgroups, actor);
+        let new_presents = Self::erase_user_presents(&self.presents, actor);
+        let new_budgets = Self::erase_user_budgets(&self.budgets, actor);
+        let new_consents = Self::erase_user_consents(&self.consents, actor);
+
+        self.groups = new_groups;
+        self.subgroups = new_subgroups;
+        self.presents = new_presents;
+        self.budgets = new_budgets;
+        self.consents = new_consents;
+
+        proof {
+            let spec_erased = erase_user(old_state, actor);
+            assert(self@.groups =~= spec_erased.groups);
+            assert(self@.managed_persons == spec_erased.managed_persons);
+            assert(self@.subgroups =~= spec_erased.subgroups);
+            assert(self@.presents =~= spec_erased.presents);
+            assert(self@.budgets =~= spec_erased.budgets);
+            assert(self@.consents =~= spec_erased.consents);
+            assert(self@ == spec_erased);
+            lemma_account_erasure_preserves_wf_and_removes_pii(old_state, actor);
+        }
+    }
 }
 
 // ============================================================================
-// 10. End-to-End Verified Scenario (All 3 Target Kinds + Subgroups + Budgets)
+// 10. End-to-End Verified Scenarios (Privacy, Subgroups, Budgets & Compliance)
 // ============================================================================
 
 fn scenario_individual_privacy() {
@@ -6794,7 +9737,7 @@ fn scenario_managed_person_visibility() {
     assert(r1.is_ok());
     let r2 = state.join_group(family_group, carol);
     assert(r2.is_ok());
-    let r_mp = state.create_managed_person(alice, family_group, child_timmy);
+    let r_mp = state.create_managed_person(alice, family_group, child_timmy, true, true, false);
     assert(r_mp.is_ok());
     let r_child_p = state.add_present(
         alice,
@@ -6833,7 +9776,7 @@ fn scenario_subgroup_privacy_and_conflict() {
     assert(r2.is_ok());
     let r3 = state.join_group(family_group, carol);
     assert(r3.is_ok());
-    let r_mp = state.create_managed_person(alice, family_group, child_timmy);
+    let r_mp = state.create_managed_person(alice, family_group, child_timmy, true, true, false);
     assert(r_mp.is_ok());
     let r_sg = state.create_subgroup(alice, family_group, smith_family_sg);
     assert(r_sg.is_ok());
@@ -6920,11 +9863,220 @@ fn scenario_private_budgets() {
     assert(st_over == BudgetStatus::Over);
 }
 
+fn scenario_coppa_minor_minimization() {
+    let alice: UserId = 1;
+    let family_group: GroupId = 100;
+    let child_timmy: ManagedPersonId = 200;
+
+    let mut state = ExecSystemState::new();
+    let r1 = state.create_group(family_group, alice);
+    assert(r1.is_ok());
+
+    let r_minor_no_guard =
+        state.create_managed_person(alice, family_group, child_timmy, true, false, false);
+    assert(r_minor_no_guard == Err(ProtocolError::MinorPolicyViolation));
+    let r_minor_email =
+        state.create_managed_person(alice, family_group, child_timmy, true, true, true);
+    assert(r_minor_email == Err(ProtocolError::MinorPolicyViolation));
+    let r_minor_ok =
+        state.create_managed_person(alice, family_group, child_timmy, true, true, false);
+    assert(r_minor_ok.is_ok());
+    // Updating a minor to add an email or revoke guardian confirmation is rejected.
+    let r_upd_bad = state.update_managed_person(alice, child_timmy, true, true, true);
+    assert(r_upd_bad == Err(ProtocolError::MinorPolicyViolation));
+    let r_upd_bad2 = state.update_managed_person(alice, child_timmy, true, false, false);
+    assert(r_upd_bad2 == Err(ProtocolError::MinorPolicyViolation));
+    // Updating to an adult profile with email is allowed.
+    let r_upd_adult = state.update_managed_person(alice, child_timmy, false, false, true);
+    assert(r_upd_adult.is_ok());
+}
+
+fn scenario_consent_gpc_privacy() {
+    let alice: UserId = 1;
+    let bob: UserId = 2;
+
+    let mut state = ExecSystemState::new();
+    // 1. Default GPC opt-out (`gpc_active && !explicit_override`) forces non-essential off.
+    let r_c_gpc = state.record_consent(alice, 1, true, true, true, false);
+    assert(r_c_gpc.is_ok());
+    let alice_c = state.view_consent(alice, alice);
+    assert(alice_c.is_some());
+    assert(alice_c.unwrap().essential);
+    assert(!alice_c.unwrap().preferences);
+    assert(!alice_c.unwrap().external_media);
+    assert(alice_c.unwrap().gpc_honored);
+    // Consent is strictly private: Bob cannot read Alice's consent record.
+    let bob_reads_alice_c = state.view_consent(alice, bob);
+    assert(bob_reads_alice_c.is_none());
+    // 2. Explicit override while GPC is active honors user choice and sets
+    //    `gpc_honored = gpc_active && !req_prefs && !req_ext_media`.
+    let r_c_override = state.record_consent(alice, 1, true, false, true, true);
+    assert(r_c_override.is_ok());
+    let alice_c2 = state.view_consent(alice, alice);
+    assert(alice_c2.is_some());
+    assert(alice_c2.unwrap().essential);
+    assert(alice_c2.unwrap().preferences);
+    assert(!alice_c2.unwrap().external_media);
+    assert(!alice_c2.unwrap().gpc_honored);
+    // 3. Explicit override opting out of all optional categories under GPC still marks `gpc_honored`.
+    let r_c_override_off = state.record_consent(alice, 1, false, false, true, true);
+    assert(r_c_override_off.is_ok());
+    let alice_c3 = state.view_consent(alice, alice);
+    assert(alice_c3.is_some());
+    assert(alice_c3.unwrap().essential && !alice_c3.unwrap().preferences
+        && !alice_c3.unwrap().external_media && alice_c3.unwrap().gpc_honored);
+    // 4. Without GPC, requested preferences are honored while essential remains true.
+    let r_c_bob = state.record_consent(bob, 1, true, false, false, false);
+    assert(r_c_bob.is_ok());
+    let bob_c = state.view_consent(bob, bob);
+    assert(bob_c.is_some());
+    assert(bob_c.unwrap().essential && bob_c.unwrap().preferences && !bob_c.unwrap().gpc_honored);
+}
+
+fn scenario_gdpr_export_blindness() {
+    let alice: UserId = 1;
+    let bob: UserId = 2;
+    let carol: UserId = 3;
+    let family_group: GroupId = 100;
+    let smith_sg: SubgroupId = 300;
+    let alice_wish: PresentId = 2001;
+    let family_wish: PresentId = 2002;
+    let bob_wish: PresentId = 2004;
+
+    let mut state = ExecSystemState::new();
+    let r1 = state.create_group(family_group, alice);
+    assert(r1.is_ok());
+    let r2 = state.join_group(family_group, bob);
+    assert(r2.is_ok());
+    let r3 = state.join_group(family_group, carol);
+    assert(r3.is_ok());
+    let r_sg = state.create_subgroup(alice, family_group, smith_sg);
+    assert(r_sg.is_ok());
+    let r_asgn = state.assign_member_to_subgroup(alice, family_group, smith_sg, alice);
+    assert(r_asgn.is_ok());
+    let r_p1 = state.add_present(
+        alice,
+        alice_wish,
+        family_group,
+        RecipientTarget::AccountUser(alice),
+        11,
+        Some(4_000),
+    );
+    assert(r_p1.is_ok());
+    let r_p2 = state.add_present(
+        alice,
+        family_wish,
+        family_group,
+        RecipientTarget::Subgroup(smith_sg),
+        12,
+        Some(9_000),
+    );
+    assert(r_p2.is_ok());
+    let r_p4 = state.add_present(
+        bob,
+        bob_wish,
+        family_group,
+        RecipientTarget::AccountUser(bob),
+        14,
+        Some(2_000),
+    );
+    assert(r_p4.is_ok());
+
+    // Bob claims & purchases Alice's personal wish; Carol claims Alice's subgroup wish;
+    // Alice claims Bob's wish.
+    let r_cl1 = state.claim_present(bob, alice_wish);
+    assert(r_cl1.is_ok());
+    let r_pu1 = state.mark_purchased(bob, alice_wish, true);
+    assert(r_pu1.is_ok());
+    let r_cl2 = state.claim_present(carol, family_wish);
+    assert(r_cl2.is_ok());
+    let r_cl3 = state.claim_present(alice, bob_wish);
+    assert(r_cl3.is_ok());
+
+    let alice_export = state.export_user_data(alice);
+    assert(alice_export@.my_wishes.contains_key(alice_wish));
+    assert(alice_export@.my_wishes[alice_wish].claimed_by.is_none());
+    assert(!alice_export@.my_wishes[alice_wish].purchased);
+    assert(alice_export@.my_wishes.contains_key(family_wish));
+    assert(alice_export@.my_wishes[family_wish].claimed_by.is_none());
+    assert(!alice_export@.my_wishes[family_wish].purchased);
+    assert(alice_export@.buying_commitments.contains_key(bob_wish));
+    assert(alice_export@.buying_commitments[bob_wish].claimed_by == Some(alice));
+}
+
+fn scenario_gdpr_right_to_erasure() {
+    let alice: UserId = 1;
+    let bob: UserId = 2;
+    let carol: UserId = 3;
+    let family_group: GroupId = 100;
+    let alice_wish: PresentId = 2001;
+    let bob_wish: PresentId = 2004;
+
+    let mut state = ExecSystemState::new();
+    let r1 = state.create_group(family_group, alice);
+    assert(r1.is_ok());
+    let r2 = state.join_group(family_group, bob);
+    assert(r2.is_ok());
+    let r3 = state.join_group(family_group, carol);
+    assert(r3.is_ok());
+    let r_c = state.record_consent(bob, 1, true, false, false, false);
+    assert(r_c.is_ok());
+    let r_b = state.set_total_budget(bob, family_group, bob, Some(20_000));
+    assert(r_b.is_ok());
+    let r_p1 = state.add_present(
+        alice,
+        alice_wish,
+        family_group,
+        RecipientTarget::AccountUser(alice),
+        11,
+        Some(4_000),
+    );
+    assert(r_p1.is_ok());
+    let r_p4 = state.add_present(
+        bob,
+        bob_wish,
+        family_group,
+        RecipientTarget::AccountUser(bob),
+        14,
+        Some(2_000),
+    );
+    assert(r_p4.is_ok());
+    let r_cl = state.claim_present(bob, alice_wish);
+    assert(r_cl.is_ok());
+    let r_pu = state.mark_purchased(bob, alice_wish, true);
+    assert(r_pu.is_ok());
+
+    // Bob exercises GDPR Art. 17 / CCPA Right to Erasure.
+    state.erase_user(bob);
+    let bob_c_after = state.view_consent(bob, bob);
+    assert(bob_c_after.is_none());
+    let bob_b_after = state.view_budget(family_group, bob, bob);
+    assert(bob_b_after.is_none());
+    let bob_p_after = state.project_present(alice_wish, bob);
+    assert(bob_p_after.is_none());
+    assert(!state@.presents.contains_key(bob_wish));
+    // Alice's gift (previously claimed & purchased by Bob) is released and Carol claims it.
+    let carol_sees_released = state.project_present(alice_wish, carol);
+    assert(carol_sees_released.is_some());
+    assert(carol_sees_released.unwrap().claimed_by.is_none());
+    assert(!carol_sees_released.unwrap().purchased);
+    let r_carol_reclaim = state.claim_present(carol, alice_wish);
+    assert(r_carol_reclaim.is_ok());
+}
+
+fn scenario_compliance_gdpr_coppa_gpc() {
+    scenario_coppa_minor_minimization();
+    scenario_consent_gpc_privacy();
+    scenario_gdpr_export_blindness();
+    scenario_gdpr_right_to_erasure();
+}
+
 fn main() {
     scenario_individual_privacy();
     scenario_managed_person_visibility();
     scenario_subgroup_privacy_and_conflict();
     scenario_private_budgets();
+    scenario_compliance_gdpr_coppa_gpc();
 }
 
 } // verus!

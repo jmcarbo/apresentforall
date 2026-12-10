@@ -9,7 +9,7 @@ use std::sync::Arc;
 
 use axum::http::header::{HeaderName, HeaderValue};
 use axum::middleware;
-use axum::routing::{get, post, put};
+use axum::routing::{delete, get, post, put};
 use axum::{Json, Router};
 use tower_http::services::{ServeDir, ServeFile};
 use tower_http::set_header::SetResponseHeaderLayer;
@@ -18,14 +18,21 @@ use tower_http::trace::TraceLayer;
 use crate::adapters::inbound::http::csrf::{OriginTuple, csrf_protect};
 use crate::adapters::inbound::http::dto::FlyDeployInfoDto;
 use crate::adapters::inbound::http::error::ApiErrorBody;
-use crate::adapters::inbound::http::handlers::{auth, budgets, deploy, groups, health, presents};
+use crate::adapters::inbound::http::handlers::{
+    auth, budgets, compliance, deploy, groups, health, presents,
+};
 use crate::application::auth_service::AuthService;
 use crate::application::budget_service::BudgetService;
+use crate::application::compliance_service::ComplianceService;
 use crate::application::group_service::GroupService;
 use crate::application::metadata_service::MetadataService;
 use crate::application::present_service::PresentService;
+use crate::config::LegalOperatorConfig;
 
-const CONTENT_SECURITY_POLICY: &str = "default-src 'self'; script-src 'self'; style-src 'self' https://fonts.googleapis.com; font-src 'self' https://fonts.gstatic.com; img-src 'self' https: http: data:; connect-src 'self'; object-src 'none'; frame-ancestors 'none'; base-uri 'self'; form-action 'self'";
+const CONTENT_SECURITY_POLICY_PROD: &str = "default-src 'self'; script-src 'self'; style-src 'self'; font-src 'self'; img-src 'self' https: data:; connect-src 'self'; object-src 'none'; frame-ancestors 'none'; base-uri 'self'; form-action 'self'";
+const CONTENT_SECURITY_POLICY_DEV: &str = "default-src 'self'; script-src 'self'; style-src 'self'; font-src 'self'; img-src 'self' https: http: data:; connect-src 'self'; object-src 'none'; frame-ancestors 'none'; base-uri 'self'; form-action 'self'";
+const PERMISSIONS_POLICY: &str =
+    "camera=(), microphone=(), geolocation=(), interest-cohort=(), browsing-topics=()";
 
 #[derive(Clone)]
 pub struct AppState {
@@ -34,6 +41,10 @@ pub struct AppState {
     pub present_service: Arc<PresentService>,
     pub budget_service: Arc<BudgetService>,
     pub metadata_service: Arc<MetadataService>,
+    pub compliance_service: Arc<ComplianceService>,
+    pub legal_config: Arc<LegalOperatorConfig>,
+    pub fly_region: Option<String>,
+    pub allow_private_scrape_urls: bool,
     pub cookie_secure: bool,
     pub allowed_origin: Option<OriginTuple>,
     pub fly_deploy_info: Arc<FlyDeployInfoDto>,
@@ -43,7 +54,14 @@ pub fn build_router(state: AppState, static_dir: PathBuf) -> Router {
     let api_routes = Router::new()
         .route("/health", get(health::health))
         .route("/deploy/fly-info", get(deploy::fly_info))
+        .route("/compliance/info", get(compliance::compliance_info))
+        .route(
+            "/compliance/consent",
+            get(compliance::get_consent).post(compliance::save_consent),
+        )
         .route("/me", get(auth::me))
+        .route("/me/data-export", get(compliance::export_my_data))
+        .route("/me/account", delete(compliance::erase_my_account))
         .route("/groups", get(groups::list_groups).post(groups::create_group))
         .route("/groups/join", post(groups::join_group))
         .route("/groups/{group_id}", get(groups::get_group))
@@ -119,6 +137,11 @@ pub fn build_router(state: AppState, static_dir: PathBuf) -> Router {
     let static_service = ServeDir::new(static_dir).fallback(ServeFile::new(index_file));
 
     let cookie_secure = state.cookie_secure;
+    let csp = if state.allow_private_scrape_urls {
+        CONTENT_SECURITY_POLICY_DEV
+    } else {
+        CONTENT_SECURITY_POLICY_PROD
+    };
 
     let router = Router::new()
         .nest("/api", api_routes)
@@ -139,8 +162,12 @@ pub fn build_router(state: AppState, static_dir: PathBuf) -> Router {
             HeaderValue::from_static("strict-origin-when-cross-origin"),
         ))
         .layer(SetResponseHeaderLayer::overriding(
+            HeaderName::from_static("permissions-policy"),
+            HeaderValue::from_static(PERMISSIONS_POLICY),
+        ))
+        .layer(SetResponseHeaderLayer::overriding(
             HeaderName::from_static("content-security-policy"),
-            HeaderValue::from_static(CONTENT_SECURITY_POLICY),
+            HeaderValue::from_static(csp),
         ));
 
     if cookie_secure {

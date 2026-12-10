@@ -4,8 +4,8 @@ use chrono::{DateTime, Utc};
 use url::Url;
 
 use crate::domain::entities::{
-    BudgetPlan, BudgetStatus, Group, ManagedPerson, Present, RecipientTarget, Subgroup,
-    ValidatedPresentInput,
+    BudgetPlan, BudgetStatus, ConsentRecord, Group, ManagedPerson, Present, RecipientTarget,
+    Subgroup, ValidatedPresentInput,
 };
 use crate::domain::errors::DomainError;
 use crate::domain::ids::{SubgroupId, UserId};
@@ -33,6 +33,15 @@ pub const MAX_PRICE_CENTS: u64 = 100_000_000;
 pub const MAX_SUBGROUPS_PER_GROUP: usize = 50;
 pub const MAX_MANAGED_PERSONS_PER_GROUP: usize = 100;
 pub const MAX_NOTES_LEN: usize = 300;
+
+/// Current privacy & cookie policy version identifier.
+pub const POLICY_VERSION: &str = "2026-12-01";
+
+/// Maximum validity window for cookie/privacy consent records (180 days / CNIL 6-month guideline).
+pub const CONSENT_TTL_DAYS: i64 = 180;
+
+/// Supported BCP 47 primary language tags for UI & compliance metadata.
+pub const SUPPORTED_LOCALES: &[&str] = &["en", "es", "ca", "fr", "de", "ar"];
 
 /// Ensures a user does not exceed `MAX_GROUPS_PER_USER` memberships.
 pub fn ensure_user_group_limit(current_group_count: usize) -> Result<(), DomainError> {
@@ -367,6 +376,8 @@ pub fn build_managed_person_view(person: &ManagedPerson, group: &Group) -> Manag
         notes: person.notes.clone(),
         subgroup_id: person.subgroup_id.clone(),
         subgroup_name,
+        is_minor: person.is_minor,
+        guardian_confirmed: person.guardian_confirmed,
         created_by: person.created_by.clone(),
         created_at: person.created_at,
     }
@@ -925,6 +936,134 @@ pub fn validate_http_url(raw: &str, field_name: &str) -> Result<Url, DomainError
     Ok(parsed)
 }
 
+/// Enforces COPPA / GDPR Art. 8 minor safeguards for non-login managed people:
+/// 1. Parental/guardian confirmation is mandatory when `is_minor` is true.
+/// 2. Email addresses MUST NOT be stored for minors (data minimization).
+pub fn validate_managed_person_minor_rules(
+    is_minor: bool,
+    guardian_confirmed: bool,
+    email: &Option<String>,
+) -> Result<(), DomainError> {
+    if is_minor && !guardian_confirmed {
+        return Err(DomainError::ValidationError(
+            "Parental or legal guardian confirmation is required for minors (GDPR Art. 8 / COPPA)"
+                .to_owned(),
+        ));
+    }
+    if is_minor && email.is_some() {
+        return Err(DomainError::ValidationError(
+            "Email addresses cannot be stored for minors (data minimization under GDPR Art. 8 / COPPA)"
+                .to_owned(),
+        ));
+    }
+    Ok(())
+}
+
+/// Pure result of resolving cookie/privacy consent flags under Global Privacy Control (`Sec-GPC`).
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct ResolvedConsent {
+    pub essential: bool,
+    pub preferences: bool,
+    pub external_media: bool,
+    pub gpc_honored: bool,
+}
+
+/// Resolves consent flags while honoring Global Privacy Control (`Sec-GPC: 1`):
+/// - `essential` is ALWAYS `true`.
+/// - When `gpc_active && !explicit_override`, forces `preferences = false`,
+///   `external_media = false`, and `gpc_honored = true`.
+pub fn resolve_consent(
+    req_preferences: bool,
+    req_external_media: bool,
+    gpc_active: bool,
+    explicit_override: bool,
+) -> ResolvedConsent {
+    if gpc_active && !explicit_override {
+        ResolvedConsent {
+            essential: true,
+            preferences: false,
+            external_media: false,
+            gpc_honored: true,
+        }
+    } else {
+        ResolvedConsent {
+            essential: true,
+            preferences: req_preferences,
+            external_media: req_external_media,
+            gpc_honored: gpc_active && !req_preferences && !req_external_media,
+        }
+    }
+}
+
+/// Validates whether a persisted or cookie-stored consent record is still current:
+/// - `policy_version` MUST match the active `POLICY_VERSION`
+/// - `recorded_at` MUST be strictly within `CONSENT_TTL_DAYS` (180 days) of `now`
+pub fn is_consent_valid(record: &ConsentRecord, now: DateTime<Utc>) -> bool {
+    record.policy_version == POLICY_VERSION
+        && now < record.recorded_at + chrono::Duration::days(CONSENT_TTL_DAYS)
+}
+
+fn match_supported_locale(tag: &str) -> Option<&'static str> {
+    let lower = tag.trim().to_ascii_lowercase();
+    if lower.is_empty() {
+        return None;
+    }
+    if let Some(&exact) = SUPPORTED_LOCALES.iter().find(|&&l| l == lower) {
+        return Some(exact);
+    }
+    let primary = lower.split(['-', '_']).next().unwrap_or("");
+    SUPPORTED_LOCALES.iter().copied().find(|&l| l == primary)
+}
+
+/// Maps a raw locale tag (exact or primary subtag) to a supported locale, defaulting to `"en"`.
+pub fn validate_locale(raw: &str) -> String {
+    match_supported_locale(raw).unwrap_or("en").to_owned()
+}
+
+/// Negotiates the best supported locale from an HTTP `Accept-Language` header value,
+/// respecting quality factors (`q=...`) and matching exact or primary subtags, defaulting to `"en"`.
+pub fn negotiate_locale(accept_language: Option<&str>) -> &'static str {
+    let Some(header) = accept_language.map(str::trim).filter(|s| !s.is_empty()) else {
+        return "en";
+    };
+
+    let mut weighted: Vec<(f32, usize, &str)> = Vec::new();
+    for (idx, part) in header.split(',').enumerate() {
+        let mut segments = part.split(';');
+        let tag = segments.next().map(str::trim).unwrap_or("");
+        if tag.is_empty() || tag == "*" {
+            continue;
+        }
+        let mut q = 1.0_f32;
+        for param in segments {
+            let trimmed = param.trim();
+            if let Some(val) = trimmed
+                .strip_prefix("q=")
+                .or_else(|| trimmed.strip_prefix("Q="))
+                && let Ok(parsed) = val.trim().parse::<f32>()
+                && parsed.is_finite()
+            {
+                q = parsed.clamp(0.0, 1.0);
+            }
+        }
+        if q > 0.0 {
+            weighted.push((q, idx, tag));
+        }
+    }
+
+    weighted.sort_by(|a, b| {
+        b.0.total_cmp(&a.0).then_with(|| a.1.cmp(&b.1))
+    });
+
+    for (_, _, tag) in weighted {
+        if let Some(locale) = match_supported_locale(tag) {
+            return locale;
+        }
+    }
+
+    "en"
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -1318,6 +1457,8 @@ mod tests {
             email: None,
             notes: "Age 6".to_owned(),
             subgroup_id: Some(sg_a.clone()),
+            is_minor: true,
+            guardian_confirmed: true,
             created_by: UserId::new("bob"),
             created_at: now,
         });
@@ -1505,5 +1646,139 @@ mod tests {
             ensure_group_member_limit(&full_group, &UserId::new("usr_overflow")),
             Err(DomainError::ValidationError(_))
         ));
+    }
+
+    #[test]
+    fn managed_person_minor_rules_enforce_coppa_and_gdpr_art_8() {
+        // Adult with email: allowed
+        assert!(
+            validate_managed_person_minor_rules(
+                false,
+                false,
+                &Some("grandma@example.com".to_owned()),
+            )
+            .is_ok()
+        );
+        // Minor with guardian confirmation and no email: allowed
+        assert!(validate_managed_person_minor_rules(true, true, &None).is_ok());
+
+        // Minor without guardian confirmation: rejected
+        let err_no_guardian = validate_managed_person_minor_rules(true, false, &None).unwrap_err();
+        assert!(matches!(err_no_guardian, DomainError::ValidationError(_)));
+        assert!(err_no_guardian.to_string().contains("guardian"));
+
+        // Minor with email even if guardian confirmed: rejected
+        let err_with_email = validate_managed_person_minor_rules(
+            true,
+            true,
+            &Some("kid@example.com".to_owned()),
+        )
+        .unwrap_err();
+        assert!(matches!(err_with_email, DomainError::ValidationError(_)));
+        assert!(err_with_email.to_string().contains("Email"));
+    }
+
+    #[test]
+    fn resolve_consent_always_sets_essential_and_honors_gpc() {
+        // GPC active without explicit override -> forces optional categories off
+        let gpc_forced = resolve_consent(true, true, true, false);
+        assert_eq!(
+            gpc_forced,
+            ResolvedConsent {
+                essential: true,
+                preferences: false,
+                external_media: false,
+                gpc_honored: true,
+            }
+        );
+
+        // GPC active WITH explicit user override -> respects user choice
+        let gpc_overridden = resolve_consent(true, true, true, true);
+        assert_eq!(
+            gpc_overridden,
+            ResolvedConsent {
+                essential: true,
+                preferences: true,
+                external_media: true,
+                gpc_honored: false,
+            }
+        );
+
+        // GPC active WITH explicit user rejecting optional -> still honored
+        let gpc_explicit_reject = resolve_consent(false, false, true, true);
+        assert_eq!(
+            gpc_explicit_reject,
+            ResolvedConsent {
+                essential: true,
+                preferences: false,
+                external_media: false,
+                gpc_honored: true,
+            }
+        );
+
+        // No GPC -> honors requested flags, essential always true
+        let normal = resolve_consent(true, false, false, false);
+        assert_eq!(
+            normal,
+            ResolvedConsent {
+                essential: true,
+                preferences: true,
+                external_media: false,
+                gpc_honored: false,
+            }
+        );
+    }
+
+    #[test]
+    fn locale_validation_and_accept_language_negotiation() {
+        assert_eq!(validate_locale("es"), "es");
+        assert_eq!(validate_locale("ES-es"), "es");
+        assert_eq!(validate_locale("ca_ES"), "ca");
+        assert_eq!(validate_locale("ar-SA"), "ar");
+        assert_eq!(validate_locale("zh-CN"), "en");
+        assert_eq!(validate_locale(""), "en");
+
+        assert_eq!(negotiate_locale(None), "en");
+        assert_eq!(negotiate_locale(Some("")), "en");
+        assert_eq!(negotiate_locale(Some("es-ES,es;q=0.9,en;q=0.8")), "es");
+        assert_eq!(negotiate_locale(Some("pt-BR, ca-ES;q=0.8, en;q=0.5")), "ca");
+        assert_eq!(negotiate_locale(Some("fr-CA;q=0.7, de-DE;q=0.9")), "de");
+        assert_eq!(negotiate_locale(Some("de;q=0, fr;q=0.5")), "fr");
+        assert_eq!(negotiate_locale(Some("ar-EG,en;q=0.8")), "ar");
+        assert_eq!(negotiate_locale(Some("ja-JP,ko-KR;q=0.9")), "en");
+    }
+
+    #[test]
+    fn consent_validity_enforces_180_day_ttl_and_policy_version() {
+        let now = Utc::now();
+        let fresh = ConsentRecord {
+            user_id: Some(UserId::new("usr_alice")),
+            policy_version: POLICY_VERSION.to_owned(),
+            essential: true,
+            preferences: true,
+            external_media: false,
+            gpc_honored: false,
+            locale: "en".to_owned(),
+            recorded_at: now - chrono::Duration::days(179),
+        };
+        assert!(is_consent_valid(&fresh, now));
+
+        let expired_exact = ConsentRecord {
+            recorded_at: now - chrono::Duration::days(CONSENT_TTL_DAYS),
+            ..fresh.clone()
+        };
+        assert!(!is_consent_valid(&expired_exact, now));
+
+        let expired_old = ConsentRecord {
+            recorded_at: now - chrono::Duration::days(CONSENT_TTL_DAYS + 5),
+            ..fresh.clone()
+        };
+        assert!(!is_consent_valid(&expired_old, now));
+
+        let stale_policy = ConsentRecord {
+            policy_version: "2025-01-01".to_owned(),
+            ..fresh
+        };
+        assert!(!is_consent_valid(&stale_policy, now));
     }
 }

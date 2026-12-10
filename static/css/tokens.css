@@ -1,6 +1,7 @@
 /* ==========================================================================
    Design Tokens — A Present For All
    Warm Editorial Paper & Craft aesthetic · Strict 8pt Spacing Grid · WCAG AA/AAA
+   Zero third-party font CDN requests (DSGVO / LG München compliant)
    ========================================================================== */
 
 :root {
@@ -9,6 +10,9 @@
   --color-surface: #FFFFFF;         /* Crisp warm ivory card */
   --color-surface-subtle: #F3EDE3;  /* Secondary linen tint (tabs, bars, pills) */
   --color-surface-hover: #EFE7DA;   /* Tactile warm hover state */
+  --color-surface-purchased: #FAFDFB;
+  --color-surface-danger-card: #FFFBFB;
+  --color-surface-claimed-other: #FCFBF8;
   --color-border: #E6DFD3;          /* Subtle warm hairline */
   --color-border-strong: #D4C9B8;   /* Input & interactive border */
 
@@ -47,9 +51,9 @@
   --color-danger-soft: #FDECEC;
   --color-danger-border: #F2BDBD;
 
-  /* --- Typography --- */
-  --font-serif: 'Fraunces', Georgia, 'Times New Roman', serif;
-  --font-sans: 'Plus Jakarta Sans', -apple-system, BlinkMacSystemFont, 'Segoe UI', Roboto, sans-serif;
+  /* --- Typography (Zero-Latency Local Editorial Stack) --- */
+  --font-serif: 'Iowan Old Style', 'Palatino Linotype', 'Book Antiqua', Palatino, Georgia, 'Times New Roman', serif;
+  --font-sans: -apple-system, BlinkMacSystemFont, 'Segoe UI', Roboto, 'Helvetica Neue', Arial, sans-serif;
   --font-mono: ui-monospace, 'SFMono-Regular', Menlo, Monaco, Consolas, monospace;
 
   /* Strict Modular Scale */
@@ -105,8 +109,108 @@
   --duration-base: 220ms;
 
   /* --- Z-index Layers --- */
-  --z-header: 30;
   --z-sticky: 20;
+  --z-header: 30;
+  --z-banner: 45;
   --z-modal: 60;
   --z-toast: 80;
+}
+
+/* ==========================================================================
+   RTL Arabic Typography Overrides (Preserve Cursive Joining)
+   ========================================================================== */
+:root[dir="rtl"] {
+  --font-serif: 'Geeza Pro', 'Noto Naskh Arabic', 'Arabic Typesetting', 'Tahoma', Georgia, serif;
+  --font-sans: 'Geeza Pro', 'Noto Naskh Arabic', 'Tahoma', -apple-system, BlinkMacSystemFont, 'Segoe UI', Arial, sans-serif;
+  --tracking-tight: 0;
+  --tracking-wide: 0;
+}
+
+/* ==========================================================================
+   WCAG AAA High-Contrast Mode (21:1 Canvas/Ink, >= 10:1 Accents, 2px Borders)
+   ========================================================================== */
+:root[data-contrast="high"] {
+  --color-canvas: #FFFFFF;
+  --color-surface: #FFFFFF;
+  --color-surface-subtle: #F2F2F2;
+  --color-surface-hover: #E5E5E5;
+  --color-surface-purchased: #FFFFFF;
+  --color-surface-danger-card: #FFFFFF;
+  --color-surface-claimed-other: #F2F2F2;
+  --color-border: #1A1A1A;
+  --color-border-strong: #000000;
+
+  --color-ink: #000000;
+  --color-ink-secondary: #1A1A1A;
+  --color-ink-muted: #262626;
+
+  --color-accent: #7A2104;
+  --color-accent-hover: #571600;
+  --color-accent-soft: #FFF0EB;
+  --color-accent-border: #7A2104;
+  --color-on-accent: #FFFFFF;
+
+  --color-sage: #0E4D2C;
+  --color-sage-hover: #08381F;
+  --color-sage-soft: #EBF7F0;
+  --color-sage-border: #0E4D2C;
+
+  --color-amber: #693700;
+  --color-amber-soft: #FFF8EB;
+  --color-amber-border: #693700;
+
+  --color-shield: #003366;
+  --color-shield-soft: #EDF4FC;
+  --color-shield-border: #003366;
+
+  --color-danger: #8C0F0F;
+  --color-danger-hover: #690808;
+  --color-danger-soft: #FDEAEA;
+  --color-danger-border: #8C0F0F;
+
+  --focus-ring: 0 0 0 3px #003366;
+}
+
+@media (prefers-contrast: more) {
+  :root:not([data-contrast="standard"]) {
+    --color-canvas: #FFFFFF;
+    --color-surface: #FFFFFF;
+    --color-surface-subtle: #F2F2F2;
+    --color-surface-hover: #E5E5E5;
+    --color-surface-purchased: #FFFFFF;
+    --color-surface-danger-card: #FFFFFF;
+    --color-surface-claimed-other: #F2F2F2;
+    --color-border: #1A1A1A;
+    --color-border-strong: #000000;
+
+    --color-ink: #000000;
+    --color-ink-secondary: #1A1A1A;
+    --color-ink-muted: #262626;
+
+    --color-accent: #7A2104;
+    --color-accent-hover: #571600;
+    --color-accent-soft: #FFF0EB;
+    --color-accent-border: #7A2104;
+    --color-on-accent: #FFFFFF;
+
+    --color-sage: #0E4D2C;
+    --color-sage-hover: #08381F;
+    --color-sage-soft: #EBF7F0;
+    --color-sage-border: #0E4D2C;
+
+    --color-amber: #693700;
+    --color-amber-soft: #FFF8EB;
+    --color-amber-border: #693700;
+
+    --color-shield: #003366;
+    --color-shield-soft: #EDF4FC;
+    --color-shield-border: #003366;
+
+    --color-danger: #8C0F0F;
+    --color-danger-hover: #690808;
+    --color-danger-soft: #FDEAEA;
+    --color-danger-border: #8C0F0F;
+
+    --focus-ring: 0 0 0 3px #003366;
+  }
 }

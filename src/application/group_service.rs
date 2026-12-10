@@ -14,8 +14,9 @@ use crate::domain::rules::{
     build_managed_person_view, build_subgroup_view, can_assign_member_to_subgroup,
     ensure_assign_subgroup_oracle_safe, ensure_group_managed_person_limit,
     ensure_group_member_limit, ensure_group_subgroup_limit, ensure_user_group_limit,
-    validate_currency, validate_group_description, validate_group_name, validate_notes,
-    validate_optional_email, validate_person_name, validate_subgroup_name,
+    validate_currency, validate_group_description, validate_group_name,
+    validate_managed_person_minor_rules, validate_notes, validate_optional_email,
+    validate_person_name, validate_subgroup_name,
 };
 use crate::domain::views::{GroupDetailView, GroupSummaryView, MemberSummaryView};
 
@@ -211,6 +212,7 @@ impl GroupService {
         self.hydrate_group_detail(&updated).await
     }
 
+    #[allow(clippy::too_many_arguments)]
     pub async fn add_managed_person(
         &self,
         actor: &UserId,
@@ -219,14 +221,18 @@ impl GroupService {
         email: Option<&str>,
         notes: Option<&str>,
         subgroup_id: Option<&SubgroupId>,
+        is_minor: bool,
+        guardian_confirmed: bool,
     ) -> Result<GroupDetailView, DomainError> {
         let valid_name = validate_person_name(name)?;
         let valid_email = validate_optional_email(email)?;
+        validate_managed_person_minor_rules(is_minor, guardian_confirmed, &valid_email)?;
         let valid_notes = validate_notes(notes)?;
         let person_id = self.id_gen.next_managed_person_id();
         let now = self.clock.now();
         let actor_id = actor.clone();
         let sg_opt = subgroup_id.cloned();
+        let effective_guardian = is_minor && guardian_confirmed;
 
         let updated = self
             .groups
@@ -251,6 +257,8 @@ impl GroupService {
                         email: valid_email,
                         notes: valid_notes,
                         subgroup_id: sg_opt,
+                        is_minor,
+                        guardian_confirmed: effective_guardian,
                         created_by: actor_id,
                         created_at: now,
                     });
@@ -272,13 +280,17 @@ impl GroupService {
         email: Option<&str>,
         notes: Option<&str>,
         subgroup_id: Option<&SubgroupId>,
+        is_minor: bool,
+        guardian_confirmed: bool,
     ) -> Result<GroupDetailView, DomainError> {
         let valid_name = validate_person_name(name)?;
         let valid_email = validate_optional_email(email)?;
+        validate_managed_person_minor_rules(is_minor, guardian_confirmed, &valid_email)?;
         let valid_notes = validate_notes(notes)?;
         let actor_id = actor.clone();
         let pid = person_id.clone();
         let sg_opt = subgroup_id.cloned();
+        let effective_guardian = is_minor && guardian_confirmed;
 
         let updated = self
             .groups
@@ -305,6 +317,8 @@ impl GroupService {
                     person.email = valid_email;
                     person.notes = valid_notes;
                     person.subgroup_id = sg_opt;
+                    person.is_minor = is_minor;
+                    person.guardian_confirmed = effective_guardian;
                     Ok(())
                 }),
             )

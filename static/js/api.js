@@ -18,6 +18,7 @@ export class ApiError extends Error {
 }
 
 let unauthorizedHandler = null;
+let errorTranslator = null;
 
 /**
  * Register a callback invoked when an authenticated API call returns 401.
@@ -25,6 +26,22 @@ let unauthorizedHandler = null;
  */
 export function setUnauthorizedHandler(handler) {
   unauthorizedHandler = handler;
+}
+
+/**
+ * Register a translator function (key, params) => string for fallback API errors.
+ * @param {((key: string, params?: Record<string, string | number>) => string) | null} fn
+ */
+export function setErrorTranslator(fn) {
+  errorTranslator = typeof fn === 'function' ? fn : null;
+}
+
+function translateError(key, fallback, params = null) {
+  if (typeof errorTranslator === 'function') {
+    const translated = errorTranslator(key, params);
+    if (translated && translated !== key) return translated;
+  }
+  return fallback;
 }
 
 /**
@@ -54,7 +71,11 @@ async function request(path, options = {}) {
   try {
     response = await fetch(path, fetchInit);
   } catch (err) {
-    throw new ApiError(0, 'Could not reach the server. Please check your connection.', err);
+    throw new ApiError(
+      0,
+      translateError('errors.network', 'Could not reach the server. Please check your connection.'),
+      err
+    );
   }
 
   if (response.status === 204) {
@@ -81,7 +102,9 @@ async function request(path, options = {}) {
   if (!response.ok) {
     const message =
       (data && (data.message || data.error)) ||
-      `Request failed (${response.status})`;
+      translateError('errors.request_failed', `Request failed (${response.status}).`, {
+        status: response.status,
+      });
 
     if (response.status === 401 && !suppressUnauthorized && typeof unauthorizedHandler === 'function') {
       unauthorizedHandler();
@@ -103,6 +126,57 @@ export function getMe() {
 
 export function logout() {
   return request('/auth/logout', { method: 'POST', suppressUnauthorized: true });
+}
+
+/* ==========================================================================
+   Compliance, Consent, GDPR Data Export & Account Erasure
+   ========================================================================== */
+
+export function getComplianceInfo() {
+  return request('/api/compliance/info', { method: 'GET', suppressUnauthorized: true });
+}
+
+export function getComplianceConsent() {
+  return request('/api/compliance/consent', { method: 'GET', suppressUnauthorized: true });
+}
+
+export function saveComplianceConsent({
+  preferences,
+  external_media,
+  policy_version,
+  locale,
+  explicit_user_choice = true,
+}) {
+  const body = {
+    preferences: Boolean(preferences),
+    external_media: Boolean(external_media),
+    explicit_user_choice: Boolean(explicit_user_choice),
+  };
+  if (policy_version) {
+    body.policy_version = String(policy_version);
+  }
+  if (locale) {
+    body.locale = String(locale);
+  }
+  return request('/api/compliance/consent', {
+    method: 'POST',
+    json: body,
+    suppressUnauthorized: true,
+  });
+}
+
+export function exportMyData() {
+  return request('/api/me/data-export', { method: 'GET' });
+}
+
+export function deleteMyAccount(confirmation = 'DELETE') {
+  return request('/api/me/account', {
+    method: 'DELETE',
+    json: {
+      confirm: confirmation,
+      confirmation,
+    },
+  });
 }
 
 /* ==========================================================================
@@ -150,27 +224,33 @@ export function updateMemberEmail(groupId, userId, email) {
 }
 
 export function createManagedPerson(groupId, payload) {
+  const isMinor = Boolean(payload.is_minor);
   return request(`/api/groups/${encodeURIComponent(groupId)}/managed-persons`, {
     method: 'POST',
     json: {
       name: payload.name,
-      email: payload.email ? String(payload.email).trim() : null,
+      email: isMinor ? null : payload.email ? String(payload.email).trim() : null,
       notes: payload.notes ? String(payload.notes).trim() : '',
       subgroup_id: payload.subgroup_id || null,
+      is_minor: isMinor,
+      guardian_confirmed: isMinor ? Boolean(payload.guardian_confirmed) : false,
     },
   });
 }
 
 export function updateManagedPerson(groupId, personId, payload) {
+  const isMinor = Boolean(payload.is_minor);
   return request(
     `/api/groups/${encodeURIComponent(groupId)}/managed-persons/${encodeURIComponent(personId)}`,
     {
       method: 'PUT',
       json: {
         name: payload.name,
-        email: payload.email ? String(payload.email).trim() : null,
+        email: isMinor ? null : payload.email ? String(payload.email).trim() : null,
         notes: payload.notes ? String(payload.notes).trim() : '',
         subgroup_id: payload.subgroup_id || null,
+        is_minor: isMinor,
+        guardian_confirmed: isMinor ? Boolean(payload.guardian_confirmed) : false,
       },
     }
   );

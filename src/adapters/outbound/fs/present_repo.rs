@@ -9,7 +9,7 @@ use crate::adapters::outbound::fs::storage::{
 use crate::application::ports::{PresentMutator, PresentRepository};
 use crate::domain::entities::{Present, RecipientTarget};
 use crate::domain::errors::DomainError;
-use crate::domain::ids::{GroupId, PresentId};
+use crate::domain::ids::{GroupId, PresentId, UserId};
 
 /// Plain-file JSON repository for presents with strict write-lock serialization
 /// on `mutate_present`, preventing concurrent double-claim races.
@@ -122,6 +122,100 @@ impl PresentRepository for FilePresentRepository {
                 }
             }
             Ok(removed)
+        })
+        .await
+        .map_err(|e| DomainError::StorageError(format!("task join error: {e}")))?
+    }
+
+    async fn release_claims_by_user(
+        &self,
+        group_id: &GroupId,
+        user_id: &UserId,
+    ) -> Result<usize, DomainError> {
+        let _guard = self.lock.write().await;
+        let dir = self.dir.clone();
+        let target_group = group_id.clone();
+        let target_user = user_id.clone();
+        tokio::task::spawn_blocking(move || {
+            let all = list_json_files::<Present>(&dir)?;
+            let mut released = 0usize;
+            for mut present in all {
+                if present.group_id == target_group
+                    && present.claimed_by.as_ref() == Some(&target_user)
+                {
+                    // Intentionally do NOT modify `present.updated_at` so recipients
+                    // cannot observe any claim release timestamp side-channel.
+                    present.claimed_by = None;
+                    present.claimed_at = None;
+                    present.purchased = false;
+                    let path = entity_file_path(&dir, present.id.as_str())?;
+                    atomic_write_json(&path, &present)?;
+                    released += 1;
+                }
+            }
+            Ok(released)
+        })
+        .await
+        .map_err(|e| DomainError::StorageError(format!("task join error: {e}")))?
+    }
+
+    async fn delete_by_group(&self, group_id: &GroupId) -> Result<usize, DomainError> {
+        let _guard = self.lock.write().await;
+        let dir = self.dir.clone();
+        let target_group = group_id.clone();
+        tokio::task::spawn_blocking(move || {
+            let all = list_json_files::<Present>(&dir)?;
+            let mut removed = 0usize;
+            for present in all {
+                if present.group_id == target_group {
+                    let path = entity_file_path(&dir, present.id.as_str())?;
+                    delete_file(&path)?;
+                    removed += 1;
+                }
+            }
+            Ok(removed)
+        })
+        .await
+        .map_err(|e| DomainError::StorageError(format!("task join error: {e}")))?
+    }
+
+    async fn scrub_creator_in_group(
+        &self,
+        group_id: &GroupId,
+        user_id: &UserId,
+    ) -> Result<usize, DomainError> {
+        let _guard = self.lock.write().await;
+        let dir = self.dir.clone();
+        let target_group = group_id.clone();
+        let target_user = user_id.clone();
+        tokio::task::spawn_blocking(move || {
+            let all = list_json_files::<Present>(&dir)?;
+            let mut scrubbed = 0usize;
+            for mut present in all {
+                if present.group_id != target_group {
+                    continue;
+                }
+                let mut modified = false;
+                if present.created_by.as_ref() == Some(&target_user) {
+                    present.created_by = None;
+                    modified = true;
+                }
+                // For ManagedPerson / Subgroup presents, `recipient_target` is authoritative;
+                // scrub legacy placeholder `recipient_id` if it still points to the erased user.
+                if present.recipient_id == target_user
+                    && !matches!(present.effective_target(), RecipientTarget::AccountUser(_))
+                {
+                    present.recipient_id = UserId::new("deleted");
+                    modified = true;
+                }
+                if modified {
+                    // Intentionally preserve `present.updated_at`.
+                    let path = entity_file_path(&dir, present.id.as_str())?;
+                    atomic_write_json(&path, &present)?;
+                    scrubbed += 1;
+                }
+            }
+            Ok(scrubbed)
         })
         .await
         .map_err(|e| DomainError::StorageError(format!("task join error: {e}")))?

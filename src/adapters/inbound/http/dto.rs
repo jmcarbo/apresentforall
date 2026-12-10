@@ -3,17 +3,19 @@ use std::collections::BTreeMap;
 use chrono::{DateTime, Utc};
 use serde::{Deserialize, Serialize};
 
-use crate::config::sanitize_deploy_repo_url;
+use crate::config::{LegalOperatorConfig, sanitize_deploy_repo_url};
 use crate::domain::entities::{
-    BudgetStatus, ExtractedPresentMetadata, RecipientTarget, SubgroupAssignmentTarget, User,
+    BudgetPlan, BudgetStatus, ConsentRecord, ExtractedPresentMetadata, ManagedPerson,
+    RecipientTarget, SubgroupAssignmentTarget, User,
 };
 use crate::domain::errors::DomainError;
 use crate::domain::ids::{ManagedPersonId, SubgroupId, UserId};
 use crate::domain::views::{
-    BudgetBucketView, BudgetSummaryView, BuyingPresentView, GroupDetailView, GroupPresentView,
+    AccountErasureSummaryView, BudgetBucketView, BudgetSummaryView, BuyingPresentView,
+    ExportedGroupMembershipView, ExportedSessionMetadataView, GroupDetailView, GroupPresentView,
     GroupSummaryView, ManagedPersonView, ManagedPersonWishlistView, MemberSummaryView,
     MemberWishlistView, MyBuyingView, MyWishlistView, OthersWishlistsView, RecipientPresentView,
-    SubgroupView, SubgroupWishlistView, UnassignedSpendView,
+    SubgroupView, SubgroupWishlistView, UnassignedSpendView, UserDataExportView,
 };
 
 #[derive(Debug, Serialize)]
@@ -175,6 +177,8 @@ pub struct ManagedPersonDto {
     pub notes: String,
     pub subgroup_id: Option<String>,
     pub subgroup_name: Option<String>,
+    pub is_minor: bool,
+    pub guardian_confirmed: bool,
     pub created_by: String,
     pub created_at: DateTime<Utc>,
 }
@@ -188,6 +192,8 @@ impl From<ManagedPersonView> for ManagedPersonDto {
             notes: mp.notes,
             subgroup_id: mp.subgroup_id.map(IntoString::into_string),
             subgroup_name: mp.subgroup_name,
+            is_minor: mp.is_minor,
+            guardian_confirmed: mp.guardian_confirmed,
             created_by: mp.created_by.into_string(),
             created_at: mp.created_at,
         }
@@ -223,6 +229,10 @@ pub struct UpsertManagedPersonRequest {
     pub notes: Option<String>,
     #[serde(default)]
     pub subgroup_id: Option<String>,
+    #[serde(default)]
+    pub is_minor: bool,
+    #[serde(default)]
+    pub guardian_confirmed: bool,
 }
 
 #[derive(Debug, Deserialize)]
@@ -827,6 +837,326 @@ impl From<BudgetSummaryView> for BudgetSummaryDto {
 #[derive(Debug, Serialize)]
 pub struct BudgetResponse {
     pub budget: BudgetSummaryDto,
+}
+
+#[derive(Debug, Clone, Serialize)]
+pub struct LegalOperatorDto {
+    pub name: String,
+    pub address: String,
+    pub contact_email: String,
+    pub dpo_email: Option<String>,
+    pub jurisdiction: String,
+    pub hosting_region: Option<String>,
+    pub operator_configured: bool,
+}
+
+impl LegalOperatorDto {
+    pub fn from_config(cfg: &LegalOperatorConfig, hosting_region: Option<String>) -> Self {
+        Self {
+            name: cfg.operator_name.clone(),
+            address: cfg.operator_address.clone(),
+            contact_email: cfg.contact_email.clone(),
+            dpo_email: cfg.dpo_email.clone(),
+            jurisdiction: cfg.jurisdiction.clone(),
+            hosting_region,
+            operator_configured: cfg.is_configured(),
+        }
+    }
+}
+
+#[derive(Debug, Clone, Serialize)]
+pub struct CookieDisclosureDto {
+    pub name: &'static str,
+    pub category: &'static str,
+    pub purpose: &'static str,
+    pub retention: &'static str,
+    pub http_only: bool,
+    pub same_site: &'static str,
+}
+
+#[derive(Debug, Serialize)]
+pub struct ComplianceInfoResponse {
+    pub policy_version: &'static str,
+    pub supported_locales: &'static [&'static str],
+    pub suggested_locale: &'static str,
+    pub gpc_detected: bool,
+    pub hosting_region: Option<String>,
+    pub operator_configured: bool,
+    pub operator: LegalOperatorDto,
+    pub cookies: Vec<CookieDisclosureDto>,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct ConsentRecordDto {
+    pub policy_version: String,
+    pub essential: bool,
+    pub preferences: bool,
+    pub external_media: bool,
+    pub gpc_honored: bool,
+    pub locale: String,
+    pub recorded_at: DateTime<Utc>,
+}
+
+impl ConsentRecordDto {
+    pub fn to_domain(&self) -> ConsentRecord {
+        ConsentRecord {
+            user_id: None,
+            policy_version: self.policy_version.clone(),
+            essential: self.essential,
+            preferences: self.preferences,
+            external_media: self.external_media,
+            gpc_honored: self.gpc_honored,
+            locale: self.locale.clone(),
+            recorded_at: self.recorded_at,
+        }
+    }
+}
+
+impl From<ConsentRecord> for ConsentRecordDto {
+    fn from(c: ConsentRecord) -> Self {
+        Self {
+            policy_version: c.policy_version,
+            essential: c.essential,
+            preferences: c.preferences,
+            external_media: c.external_media,
+            gpc_honored: c.gpc_honored,
+            locale: c.locale,
+            recorded_at: c.recorded_at,
+        }
+    }
+}
+
+#[derive(Debug, Serialize)]
+pub struct GetConsentResponse {
+    pub consent: Option<ConsentRecordDto>,
+    pub gpc_detected: bool,
+}
+
+#[derive(Debug, Deserialize)]
+pub struct SaveConsentRequest {
+    pub preferences: bool,
+    pub external_media: bool,
+    #[serde(default)]
+    pub locale: Option<String>,
+    #[serde(default)]
+    pub explicit_user_choice: bool,
+}
+
+#[derive(Debug, Serialize)]
+pub struct SaveConsentResponse {
+    pub consent: ConsentRecordDto,
+}
+
+#[derive(Debug, Serialize)]
+pub struct ExportedUserProfileDto {
+    pub id: String,
+    pub google_sub: String,
+    pub email: String,
+    pub name: String,
+    pub avatar_url: Option<String>,
+    pub created_at: DateTime<Utc>,
+    pub updated_at: DateTime<Utc>,
+}
+
+impl From<User> for ExportedUserProfileDto {
+    fn from(u: User) -> Self {
+        Self {
+            id: u.id.into_string(),
+            google_sub: u.google_sub,
+            email: u.email,
+            name: u.name,
+            avatar_url: u.avatar_url,
+            created_at: u.created_at,
+            updated_at: u.updated_at,
+        }
+    }
+}
+
+#[derive(Debug, Serialize)]
+pub struct ExportedGroupMembershipDto {
+    pub group_id: String,
+    pub group_name: String,
+    pub currency: String,
+    pub my_contact_email: Option<String>,
+    pub my_subgroup_id: Option<String>,
+    pub my_subgroup_name: Option<String>,
+    pub is_creator: bool,
+}
+
+impl From<ExportedGroupMembershipView> for ExportedGroupMembershipDto {
+    fn from(m: ExportedGroupMembershipView) -> Self {
+        Self {
+            group_id: m.group_id.into_string(),
+            group_name: m.group_name,
+            currency: m.currency,
+            my_contact_email: m.my_contact_email,
+            my_subgroup_id: m.my_subgroup_id.map(IntoString::into_string),
+            my_subgroup_name: m.my_subgroup_name,
+            is_creator: m.is_creator,
+        }
+    }
+}
+
+/// Safe session metadata DTO for GDPR export (never exposes opaque session tokens).
+#[derive(Debug, Serialize)]
+pub struct ExportedSessionMetadataDto {
+    pub created_at: DateTime<Utc>,
+    pub expires_at: DateTime<Utc>,
+}
+
+impl From<ExportedSessionMetadataView> for ExportedSessionMetadataDto {
+    fn from(s: ExportedSessionMetadataView) -> Self {
+        Self {
+            created_at: s.created_at,
+            expires_at: s.expires_at,
+        }
+    }
+}
+
+#[derive(Debug, Serialize)]
+pub struct ExportedBudgetPlanDto {
+    pub group_id: String,
+    pub user_id: String,
+    pub total_budget_cents: Option<u64>,
+    pub subgroup_budgets: BTreeMap<String, u64>,
+    pub updated_at: DateTime<Utc>,
+}
+
+impl From<BudgetPlan> for ExportedBudgetPlanDto {
+    fn from(p: BudgetPlan) -> Self {
+        Self {
+            group_id: p.group_id.into_string(),
+            user_id: p.user_id.into_string(),
+            total_budget_cents: p.total_budget_cents,
+            subgroup_budgets: p
+                .subgroup_budgets
+                .into_iter()
+                .map(|(k, v)| (k.into_string(), v))
+                .collect(),
+            updated_at: p.updated_at,
+        }
+    }
+}
+
+#[derive(Debug, Serialize)]
+pub struct ExportedManagedPersonDto {
+    pub id: String,
+    pub name: String,
+    pub email: Option<String>,
+    pub notes: String,
+    pub subgroup_id: Option<String>,
+    pub is_minor: bool,
+    pub guardian_confirmed: bool,
+    pub created_by: String,
+    pub created_at: DateTime<Utc>,
+}
+
+impl From<ManagedPerson> for ExportedManagedPersonDto {
+    fn from(mp: ManagedPerson) -> Self {
+        Self {
+            id: mp.id.into_string(),
+            name: mp.name,
+            email: mp.email,
+            notes: mp.notes,
+            subgroup_id: mp.subgroup_id.map(IntoString::into_string),
+            is_minor: mp.is_minor,
+            guardian_confirmed: mp.guardian_confirmed,
+            created_by: mp.created_by.into_string(),
+            created_at: mp.created_at,
+        }
+    }
+}
+
+/// Dedicated HTTP DTO for `GET /api/me/data-export` decoupling wire format from domain structs.
+/// Strictly uses `RecipientPresentDto` for `my_wishes` (GDPR Art. 15(4) Surprise Shield).
+#[derive(Debug, Serialize)]
+pub struct UserDataExportDto {
+    pub exported_at: DateTime<Utc>,
+    pub policy_version: String,
+    pub profile: ExportedUserProfileDto,
+    pub consent: Option<ConsentRecordDto>,
+    pub groups: Vec<GroupSummaryDto>,
+    pub group_memberships: Vec<ExportedGroupMembershipDto>,
+    pub active_sessions: Vec<ExportedSessionMetadataDto>,
+    pub my_wishes: Vec<RecipientPresentDto>,
+    pub my_buying_commitments: Vec<BuyingPresentDto>,
+    pub my_private_budgets: Vec<ExportedBudgetPlanDto>,
+    pub managed_persons_created_by_me: Vec<ExportedManagedPersonDto>,
+}
+
+impl From<UserDataExportView> for UserDataExportDto {
+    fn from(v: UserDataExportView) -> Self {
+        Self {
+            exported_at: v.exported_at,
+            policy_version: v.policy_version,
+            profile: ExportedUserProfileDto::from(v.profile),
+            consent: v.consent.map(ConsentRecordDto::from),
+            groups: v.groups.into_iter().map(GroupSummaryDto::from).collect(),
+            group_memberships: v
+                .group_memberships
+                .into_iter()
+                .map(ExportedGroupMembershipDto::from)
+                .collect(),
+            active_sessions: v
+                .active_sessions
+                .into_iter()
+                .map(ExportedSessionMetadataDto::from)
+                .collect(),
+            my_wishes: v
+                .my_wishes
+                .into_iter()
+                .map(RecipientPresentDto::from)
+                .collect(),
+            my_buying_commitments: v
+                .my_buying_commitments
+                .into_iter()
+                .map(BuyingPresentDto::from)
+                .collect(),
+            my_private_budgets: v
+                .my_private_budgets
+                .into_iter()
+                .map(ExportedBudgetPlanDto::from)
+                .collect(),
+            managed_persons_created_by_me: v
+                .managed_persons_created_by_me
+                .into_iter()
+                .map(ExportedManagedPersonDto::from)
+                .collect(),
+        }
+    }
+}
+
+#[derive(Debug, Deserialize)]
+pub struct EraseAccountRequest {
+    pub confirm: String,
+}
+
+#[derive(Debug, Serialize)]
+pub struct AccountErasureSummaryDto {
+    pub released_claims: usize,
+    pub deleted_presents: usize,
+    pub removed_from_groups: usize,
+    pub deleted_budgets: usize,
+    pub deleted_sessions: usize,
+    pub deleted_consents: usize,
+}
+
+impl From<AccountErasureSummaryView> for AccountErasureSummaryDto {
+    fn from(s: AccountErasureSummaryView) -> Self {
+        Self {
+            released_claims: s.released_claims,
+            deleted_presents: s.deleted_presents,
+            removed_from_groups: s.removed_from_groups,
+            deleted_budgets: s.deleted_budgets,
+            deleted_sessions: s.deleted_sessions,
+            deleted_consents: s.deleted_consents,
+        }
+    }
+}
+
+#[derive(Debug, Serialize)]
+pub struct EraseAccountResponse {
+    pub erased: AccountErasureSummaryDto,
 }
 
 trait IntoString {

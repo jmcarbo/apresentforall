@@ -1,7 +1,9 @@
 use chrono::{DateTime, Utc};
 use serde::{Deserialize, Serialize};
 
-use crate::domain::entities::{BudgetStatus, Group, User};
+use crate::domain::entities::{
+    BudgetPlan, BudgetStatus, ConsentRecord, Group, ManagedPerson, User,
+};
 use crate::domain::ids::{GroupId, InviteCode, ManagedPersonId, PresentId, SubgroupId, UserId};
 
 /// Strictly blind projection of a present for its recipient (individual or subgroup co-member).
@@ -128,6 +130,8 @@ pub struct ManagedPersonView {
     pub notes: String,
     pub subgroup_id: Option<SubgroupId>,
     pub subgroup_name: Option<String>,
+    pub is_minor: bool,
+    pub guardian_confirmed: bool,
     pub created_by: UserId,
     pub created_at: DateTime<Utc>,
 }
@@ -236,4 +240,55 @@ pub struct BudgetSummaryView {
     pub subgroups: Vec<BudgetBucketView>,
     pub unassigned: UnassignedSpendView,
     pub updated_at: Option<DateTime<Utc>>,
+}
+
+/// Per-group membership metadata included in a user's GDPR Art. 15/20 data export.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct ExportedGroupMembershipView {
+    pub group_id: GroupId,
+    pub group_name: String,
+    pub currency: String,
+    pub my_contact_email: Option<String>,
+    pub my_subgroup_id: Option<SubgroupId>,
+    pub my_subgroup_name: Option<String>,
+    pub is_creator: bool,
+}
+
+/// Safe metadata projection of an active session for GDPR Art. 15/20 data export.
+/// SECURITY INVARIANT: Intentionally omits the opaque `SessionId` bearer token.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct ExportedSessionMetadataView {
+    pub created_at: DateTime<Utc>,
+    pub expires_at: DateTime<Utc>,
+}
+
+/// GDPR Art. 15 & Art. 20 portable user data export view.
+///
+/// PRIVACY INVARIANT (GDPR Art. 15(4) Surprise Shield):
+/// `my_wishes` strictly uses `RecipientPresentView` for BOTH personal wishes and
+/// own-subgroup shared wishes, guaranteeing ZERO buyer, claim, or purchase leakage.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct UserDataExportView {
+    pub exported_at: DateTime<Utc>,
+    pub policy_version: String,
+    pub profile: User,
+    pub consent: Option<ConsentRecord>,
+    pub groups: Vec<GroupSummaryView>,
+    pub group_memberships: Vec<ExportedGroupMembershipView>,
+    pub active_sessions: Vec<ExportedSessionMetadataView>,
+    pub my_wishes: Vec<RecipientPresentView>,
+    pub my_buying_commitments: Vec<BuyingPresentView>,
+    pub my_private_budgets: Vec<BudgetPlan>,
+    pub managed_persons_created_by_me: Vec<ManagedPerson>,
+}
+
+/// Summary of records deleted or released during GDPR Art. 17 right-to-erasure account deletion.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct AccountErasureSummaryView {
+    pub released_claims: usize,
+    pub deleted_presents: usize,
+    pub removed_from_groups: usize,
+    pub deleted_budgets: usize,
+    pub deleted_sessions: usize,
+    pub deleted_consents: usize,
 }

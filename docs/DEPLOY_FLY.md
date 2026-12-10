@@ -148,7 +148,21 @@ fly deploy --config fly.toml --app my-family-presents --remote-only --ha=false -
 ├── users/<user_id>.json
 ├── groups/<group_id>.json
 ├── presents/<present_id>.json
+├── budgets/<group_id>/<user_id>.json
+├── consents/<user_id>.json
 └── sessions/<session_id>.json
+```
+
+### Optional Legal Notice & Privacy Operator Metadata (`LEGAL_*`)
+
+For public or multi-region deployments (GDPR Art. 13, DDG § 5 Impressum, LSSI-CE, CCPA/CPRA, LGPD, Law 25, APPI), configure your instance operator details via Fly secrets or `[env]` in `fly.toml`:
+
+```bash
+# LEGAL_OPERATOR_NAME="Your Name or Organization"
+# LEGAL_OPERATOR_ADDRESS="Street Address, City, Country"
+# LEGAL_CONTACT_EMAIL="privacy@yourdomain.example"
+# LEGAL_DPO_EMAIL="dpo@yourdomain.example"
+# LEGAL_JURISDICTION="EU/EEA (GDPR, ePrivacy, EAA), UK (UK GDPR, PECR), US (CCPA/CPRA, COPPA, ADA), Brazil (LGPD), Canada (PIPEDA/Law 25), Japan (APPI)"
 ```
 
 - **No split-brain**: Each Fly Volume is a local NVMe block device attached to a single Fly Machine. Deploying with `--ha=false` guarantees exactly **one** machine owns `apfa_data`, so in-process async `RwLock` + atomic `temp+fsync+rename` writes preserve strict exclusivity (no double-buying) across concurrent requests.

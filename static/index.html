@@ -1,5 +1,5 @@
 <!DOCTYPE html>
-<html lang="en">
+<html lang="en" dir="ltr">
 <head>
   <meta charset="UTF-8">
   <meta name="viewport" content="width=device-width, initial-scale=1.0">
@@ -7,24 +7,23 @@
   <title>A Present For All — Thoughtful Gift Coordination</title>
   <link rel="icon" type="image/svg+xml" href="/favicon.svg">
 
-  <!-- Editorial Typography: Fraunces + Plus Jakarta Sans (with crisp system fallbacks) -->
-  <link rel="preconnect" href="https://fonts.googleapis.com">
-  <link rel="preconnect" href="https://fonts.gstatic.com" crossorigin>
-  <link href="https://fonts.googleapis.com/css2?family=Fraunces:opsz,wght@9..144,500;9..144,600;9..144,700&family=Plus+Jakarta+Sans:wght@400;500;600;700&display=swap" rel="stylesheet">
-
-  <!-- Modular Stylesheets -->
+  <!-- Local Editorial Stylesheets (Zero third-party CDN / font requests — DSGVO compliant) -->
   <link rel="stylesheet" href="/css/tokens.css">
   <link rel="stylesheet" href="/css/base.css">
   <link rel="stylesheet" href="/css/layout.css">
   <link rel="stylesheet" href="/css/components.css">
 </head>
 <body>
-  <a id="skip-link" href="#main-content" class="skip-link">Skip to main content</a>
+  <a id="skip-link" href="#main-content" class="skip-link" data-i18n="skip.main">Skip to main content</a>
+
+  <!-- Screen Reader Live Announcers (Polite & Assertive) -->
+  <div id="a11y-announcer" class="sr-only" role="status" aria-live="polite" aria-atomic="true"></div>
+  <div id="a11y-alert-announcer" class="sr-only" role="alert" aria-live="assertive" aria-atomic="true"></div>
 
   <!-- Initial Session Check View -->
   <div id="boot-view" class="boot-view" aria-live="polite">
     <span class="spinner spinner--lg" aria-hidden="true"></span>
-    <p class="boot-view__label">Opening your gift circle…</p>
+    <p class="boot-view__label" data-i18n="boot.loading">Opening your gift circle…</p>
   </div>
 
   <!-- ======================================================================
@@ -33,28 +32,65 @@
   <div id="auth-view" class="auth-view" hidden aria-hidden="true">
     <header class="auth-header">
       <div class="container auth-header__inner">
-        <a href="/" class="brand" aria-label="A Present For All home">
-          <span class="brand__mark" aria-hidden="true">
-            <svg width="22" height="22" viewBox="0 0 24 24" fill="none" stroke="#B8421B" stroke-width="2" stroke-linecap="round" stroke-linejoin="round">
-              <rect x="3" y="8" width="18" height="4" rx="1"/>
-              <path d="M12 8v13"/>
-              <path d="M19 12v7a2 2 0 0 1-2 2H7a2 2 0 0 1-2-2v-7"/>
-              <path d="M7.5 8a2.5 2.5 0 0 1 0-5A4.8 8 0 0 1 12 8a4.8 8 0 0 1 4.5-5 2.5 2.5 0 0 1 0 5"/>
+        <div class="auth-header__brand-group">
+          <a href="/" class="brand" data-i18n-aria-label="brand.home_aria" aria-label="A Present For All home">
+            <span class="brand__mark" aria-hidden="true">
+              <svg width="22" height="22" viewBox="0 0 24 24" fill="none" stroke="#B8421B" stroke-width="2" stroke-linecap="round" stroke-linejoin="round">
+                <rect x="3" y="8" width="18" height="4" rx="1"/>
+                <path d="M12 8v13"/>
+                <path d="M19 12v7a2 2 0 0 1-2 2H7a2 2 0 0 1-2-2v-7"/>
+                <path d="M7.5 8a2.5 2.5 0 0 1 0-5A4.8 8 0 0 1 12 8a4.8 8 0 0 1 4.5-5 2.5 2.5 0 0 1 0 5"/>
+              </svg>
+            </span>
+            <span class="brand__name" data-i18n="brand.name">A Present For All</span>
+          </a>
+          <span class="auth-hero__note" data-i18n="brand.tagline">Private circles for family &amp; friends</span>
+        </div>
+
+        <div class="header-utils">
+          <label for="select-locale-auth" class="sr-only" data-i18n="header.language_label">Language</label>
+          <select
+            id="select-locale-auth"
+            name="locale"
+            class="select select--locale"
+            data-locale-select="true"
+            data-i18n-aria-label="header.language_label"
+            aria-label="Language"
+          >
+            <option value="en">English</option>
+            <option value="es">Español</option>
+            <option value="ca">Català</option>
+            <option value="fr">Français</option>
+            <option value="de">Deutsch</option>
+            <option value="ar">العربية</option>
+          </select>
+          <button
+            type="button"
+            id="btn-a11y-auth"
+            class="btn btn--secondary btn--a11y"
+            data-action="open-a11y"
+            data-i18n-aria-label="header.a11y_aria"
+            aria-label="Accessibility settings (Alt+A)"
+          >
+            <svg width="17" height="17" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
+              <circle cx="12" cy="4.5" r="2"/>
+              <path d="M5 9h14"/>
+              <path d="M12 9v11"/>
+              <path d="m8 20 4-6 4 6"/>
             </svg>
-          </span>
-          <span class="brand__name">A Present For All</span>
-        </a>
-        <span class="auth-hero__note">Private circles for family &amp; friends</span>
+            <span data-i18n="header.a11y_button">Accessibility</span>
+          </button>
+        </div>
       </div>
     </header>
 
-    <main id="main-content" class="auth-main">
+    <main id="main-content" class="auth-main" tabindex="-1">
       <div class="container">
         <div class="auth-hero">
           <div class="auth-hero__copy">
-            <p class="auth-hero__eyebrow">Thoughtful Gift Coordination</p>
-            <h1 class="auth-hero__title">Give thoughtfully. Keep the surprise.</h1>
-            <p class="auth-hero__lead">
+            <p class="auth-hero__eyebrow" data-i18n="auth.eyebrow">Thoughtful Gift Coordination</p>
+            <h1 class="auth-hero__title" data-i18n="auth.title">Give thoughtfully. Keep the surprise.</h1>
+            <p class="auth-hero__lead" data-i18n="auth.lead">
               Share what you wish for, organize families and kids, and set private gift budgets — so no two people buy the same gift while every recipient stays blissfully surprised.
             </p>
 
@@ -66,12 +102,12 @@
                   <path fill="#FBBC05" d="M5.525 14.29c-.25-.72-.38-1.49-.38-2.29s.14-1.57.38-2.29V6.62h-3.98a11.86 11.86 0 0 0 0 10.76l3.98-3.09z"/>
                   <path fill="#EA4335" d="M12.255 4.75c1.77 0 3.35.61 4.6 1.8l3.42-3.42C18.205 1.19 15.495 0 12.255 0c-4.69 0-8.74 2.7-10.71 6.62l3.98 3.09c.95-2.85 3.6-4.96 6.73-4.96z"/>
                 </svg>
-                <span>Continue with Google</span>
+                <span data-i18n="auth.google_cta">Continue with Google</span>
               </a>
-              <p class="auth-hero__note">Free for your whole family &amp; friend circle. No spam, ever.</p>
+              <p class="auth-hero__note" data-i18n="auth.free_note">Free for your whole family &amp; friend circle. No spam, ever.</p>
             </div>
 
-            <div class="auth-principles" aria-label="Core principles">
+            <div class="auth-principles" data-i18n-aria-label="auth.principles_aria" aria-label="Core principles">
               <div class="auth-principle">
                 <span class="auth-principle__icon" aria-hidden="true">
                   <svg width="18" height="18" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round">
@@ -79,8 +115,8 @@
                     <path d="M14 11a5 5 0 0 0-7.54-.54l-3 3a5 5 0 0 0 7.07 7.07l1.71-1.71"/>
                   </svg>
                 </span>
-                <h2 class="auth-principle__title">URL Auto-Fill &amp; Prices</h2>
-                <p class="auth-principle__desc">Paste any store link to automatically gather the title, photo, and price.</p>
+                <h2 class="auth-principle__title" data-i18n="auth.principle1.title">URL Auto-Fill &amp; Prices</h2>
+                <p class="auth-principle__desc" data-i18n="auth.principle1.desc">Paste any store link to automatically gather the title, photo, and price.</p>
               </div>
 
               <div class="auth-principle">
@@ -90,8 +126,8 @@
                     <path d="m9 12 2 2 4-4"/>
                   </svg>
                 </span>
-                <h2 class="auth-principle__title">Blind Surprise Shield</h2>
-                <p class="auth-principle__desc">Claims and your private budgets stay strictly hidden on the server.</p>
+                <h2 class="auth-principle__title" data-i18n="auth.principle2.title">Blind Surprise Shield</h2>
+                <p class="auth-principle__desc" data-i18n="auth.principle2.desc">Claims and your private budgets stay strictly hidden on the server.</p>
               </div>
 
               <div class="auth-principle">
@@ -103,19 +139,20 @@
                     <path d="M16 3.13a4 4 0 0 1 0 7.75"/>
                   </svg>
                 </span>
-                <h2 class="auth-principle__title">Families, Kids &amp; Budgets</h2>
-                <p class="auth-principle__desc">Include children without login, share family gifts, and track private budgets.</p>
+                <h2 class="auth-principle__title" data-i18n="auth.principle3.title">Families, Kids &amp; Budgets</h2>
+                <p class="auth-principle__desc" data-i18n="auth.principle3.desc">Include children without login, share family gifts, and track private budgets.</p>
               </div>
             </div>
           </div>
 
-          <aside class="auth-hero__visual" aria-label="Editorial gift-giving illustration">
+          <aside class="auth-hero__visual" data-i18n-aria-label="auth.visual_aria" aria-label="Editorial gift-giving illustration">
             <div class="hero-frame">
               <div class="hero-frame__media">
                 <img
                   id="hero-gifts-img"
                   class="hero-frame__img"
                   src="/assets/hero-gifts.png"
+                  data-i18n-alt="auth.hero_alt"
                   alt="Warmly wrapped presents with twine, botanical sprigs, and handwritten gift tags arranged on linen paper"
                 >
                 <div id="hero-gifts-fallback" class="hero-frame__fallback" hidden>
@@ -133,11 +170,11 @@
                     <circle cx="144" cy="34" r="16" fill="#EEF2F8" stroke="#2C436E" stroke-width="2"/>
                     <path d="M144 26l6 2.5v4.5c0 4-2.5 7-6 8.5-3.5-1.5-6-4.5-6-8.5v-4.5L144 26z" fill="#2C436E"/>
                   </svg>
-                  <p class="auth-hero__note">Wrapped with care · Kept a secret until the big day</p>
+                  <p class="auth-hero__note" data-i18n="auth.hero_fallback_note">Wrapped with care · Kept a secret until the big day</p>
                 </div>
               </div>
               <div class="hero-frame__caption">
-                <span>One wishlist per person or family. One clear shopping &amp; budget plan for you.</span>
+                <span data-i18n="auth.hero_caption">One wishlist per person or family. One clear shopping &amp; budget plan for you.</span>
               </div>
             </div>
           </aside>
@@ -146,19 +183,38 @@
     </main>
 
     <footer class="auth-footer">
-      <div class="container auth-footer__inner">
-        <p class="auth-footer__text">Self-host for your family or team · Plain-file storage on a persistent volume</p>
-        <button type="button" id="btn-deploy-fly" class="btn btn--secondary btn--fly">
-          <svg class="btn--fly__icon" width="18" height="18" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.9" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
-            <path d="M12 2C7.8 2 5 5.2 5 9.2c0 3.2 2.4 5.9 4.5 7.8h5c2.1-1.9 4.5-4.6 4.5-7.8C19 5.2 16.2 2 12 2z"/>
-            <path d="M12 2c-1.8 2.4-2.5 5-2.5 7.2 0 2.5.8 5.2 2.5 7.8"/>
-            <path d="M12 2c1.8 2.4 2.5 5 2.5 7.2 0 2.5-.8 5.2-2.5 7.8"/>
-            <line x1="10" y1="17" x2="10.5" y2="19"/>
-            <line x1="14" y1="17" x2="13.5" y2="19"/>
-            <rect x="9.5" y="19" width="5" height="3" rx="1"/>
-          </svg>
-          <span>Deploy to Fly.io</span>
-        </button>
+      <div class="container">
+        <div class="auth-footer__inner">
+          <p class="auth-footer__text" data-i18n="auth.footer_selfhost">Self-host for your family or team · Plain-file storage on a persistent volume</p>
+          <button type="button" id="btn-deploy-fly" class="btn btn--secondary btn--fly">
+            <svg class="btn--fly__icon" width="18" height="18" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.9" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
+              <path d="M12 2C7.8 2 5 5.2 5 9.2c0 3.2 2.4 5.9 4.5 7.8h5c2.1-1.9 4.5-4.6 4.5-7.8C19 5.2 16.2 2 12 2z"/>
+              <path d="M12 2c-1.8 2.4-2.5 5-2.5 7.2 0 2.5.8 5.2 2.5 7.8"/>
+              <path d="M12 2c1.8 2.4 2.5 5 2.5 7.2 0 2.5-.8 5.2-2.5 7.8"/>
+              <line x1="10" y1="17" x2="10.5" y2="19"/>
+              <line x1="14" y1="17" x2="13.5" y2="19"/>
+              <rect x="9.5" y="19" width="5" height="3" rx="1"/>
+            </svg>
+            <span data-i18n="auth.deploy_fly">Deploy to Fly.io</span>
+          </button>
+        </div>
+
+        <nav class="auth-footer__legal legal-footer__nav" data-i18n-aria-label="footer.legal_nav_aria" aria-label="Legal, privacy, and accessibility links">
+          <div class="legal-footer__links">
+            <button type="button" class="legal-footer__link" data-legal-tab="privacy" data-i18n="footer.privacy">Privacy Policy</button>
+            <button type="button" class="legal-footer__link" data-legal-tab="terms" data-i18n="footer.terms">Terms</button>
+            <button type="button" class="legal-footer__link" data-legal-tab="impressum" data-i18n="footer.impressum">Legal Notice / Impressum</button>
+            <button type="button" class="legal-footer__link" data-legal-tab="accessibility" data-i18n="footer.accessibility">Accessibility</button>
+            <button type="button" id="btn-open-cookie-prefs-auth" class="legal-footer__link" data-action="open-cookie-prefs" data-i18n="footer.cookie_settings">Cookie Settings</button>
+          </div>
+          <span id="gpc-footer-badge-auth" class="gpc-badge" hidden>
+            <svg width="13" height="13" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
+              <path d="M12 22s8-4 8-10V5l-8-3-8 3v7c0 6 8 10 8 10z"/>
+              <path d="m9 12 2 2 4-4"/>
+            </svg>
+            <span data-i18n="cookie.gpc_honored_short">GPC Honored</span>
+          </span>
+        </nav>
       </div>
     </footer>
   </div>
@@ -169,7 +225,7 @@
   <div id="app-view" class="app-view" hidden aria-hidden="true">
     <header class="app-header">
       <div class="container app-header__inner">
-        <a href="/" class="brand" aria-label="A Present For All">
+        <a href="/" class="brand" data-i18n-aria-label="brand.name" aria-label="A Present For All">
           <span class="brand__mark" aria-hidden="true">
             <svg width="20" height="20" viewBox="0 0 24 24" fill="none" stroke="#B8421B" stroke-width="2" stroke-linecap="round" stroke-linejoin="round">
               <rect x="3" y="8" width="18" height="4" rx="1"/>
@@ -178,35 +234,69 @@
               <path d="M7.5 8a2.5 2.5 0 0 1 0-5A4.8 8 0 0 1 12 8a4.8 8 0 0 1 4.5-5 2.5 2.5 0 0 1 0 5"/>
             </svg>
           </span>
-          <span class="brand__name">A Present For All</span>
+          <span class="brand__name" data-i18n="brand.name">A Present For All</span>
         </a>
 
-        <div class="app-header__group-controls" aria-label="Gift circle switcher">
-          <label for="group-select" class="sr-only">Active gift circle</label>
-          <select id="group-select" class="select select--group" aria-label="Select gift circle" disabled>
-            <option value="">No circles yet</option>
+        <div class="app-header__group-controls" data-i18n-aria-label="app.group_switcher_aria" aria-label="Gift circle switcher">
+          <label for="group-select" class="sr-only" data-i18n="app.active_circle_label">Active gift circle</label>
+          <select id="group-select" class="select select--group" data-i18n-aria-label="app.select_circle_aria" aria-label="Select gift circle" disabled>
+            <option value="" data-i18n="app.no_circles_option">No circles yet</option>
           </select>
-          <button type="button" id="btn-new-group" class="btn btn--primary">+ New Group</button>
-          <button type="button" id="btn-join-group" class="btn btn--secondary">Join Group</button>
+          <button type="button" id="btn-new-group" class="btn btn--primary" data-i18n="app.new_group">+ New Group</button>
+          <button type="button" id="btn-join-group" class="btn btn--secondary" data-i18n="app.join_group">Join Group</button>
         </div>
 
         <div class="app-header__right">
+          <div class="header-utils">
+            <label for="select-locale-app" class="sr-only" data-i18n="header.language_label">Language</label>
+            <select
+              id="select-locale-app"
+              name="locale"
+              class="select select--locale"
+              data-locale-select="true"
+              data-i18n-aria-label="header.language_label"
+              aria-label="Language"
+            >
+              <option value="en">English</option>
+              <option value="es">Español</option>
+              <option value="ca">Català</option>
+              <option value="fr">Français</option>
+              <option value="de">Deutsch</option>
+              <option value="ar">العربية</option>
+            </select>
+            <button
+              type="button"
+              id="btn-a11y-app"
+              class="btn btn--secondary btn--a11y"
+              data-action="open-a11y"
+              data-i18n-aria-label="header.a11y_aria"
+              aria-label="Accessibility settings (Alt+A)"
+            >
+              <svg width="17" height="17" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
+                <circle cx="12" cy="4.5" r="2"/>
+                <path d="M5 9h14"/>
+                <path d="M12 9v11"/>
+                <path d="m8 20 4-6 4 6"/>
+              </svg>
+              <span data-i18n="header.a11y_button">Accessibility</span>
+            </button>
+          </div>
           <div class="user-pill">
             <span id="user-profile-avatar" class="avatar avatar--sm" aria-hidden="true"></span>
-            <span id="user-profile-name" class="user-pill__name">Signed in</span>
+            <span id="user-profile-name" class="user-pill__name" data-i18n="app.signed_in">Signed in</span>
           </div>
-          <button type="button" id="btn-logout" class="btn btn--ghost">Sign out</button>
+          <button type="button" id="btn-logout" class="btn btn--ghost" data-i18n="app.sign_out">Sign out</button>
         </div>
       </div>
     </header>
 
-    <main id="app-main-content" class="app-main">
+    <main id="app-main-content" class="app-main" tabindex="-1">
       <div class="container">
         <!-- Empty State: No Groups Yet -->
         <section id="empty-groups-view" aria-labelledby="onboarding-heading" hidden>
           <div class="onboarding-intro">
-            <h1 id="onboarding-heading">Start or join a gift circle</h1>
-            <p class="auth-hero__lead">
+            <h1 id="onboarding-heading" data-i18n="onboarding.title">Start or join a gift circle</h1>
+            <p class="auth-hero__lead" data-i18n="onboarding.lead">
               Create a private group for your family, partner, or friends — or enter an invite code someone shared with you.
             </p>
           </div>
@@ -220,26 +310,26 @@
                   <path d="M8 12h8"/>
                 </svg>
               </div>
-              <h2>Create your first gift circle</h2>
-              <p class="onboarding-card__text">
+              <h2 data-i18n="onboarding.create.title">Create your first gift circle</h2>
+              <p class="onboarding-card__text" data-i18n="onboarding.create.text">
                 Give your group a name like “Family Holidays 2026” or “College Friends”, pick a currency, and get a shareable invite code instantly.
               </p>
-              <button type="button" id="btn-empty-create-group" class="btn btn--primary btn--full">Create a Group</button>
+              <button type="button" id="btn-empty-create-group" class="btn btn--primary btn--full" data-i18n="onboarding.create.cta">Create a Group</button>
             </article>
 
             <article class="onboarding-card">
               <div class="onboarding-card__icon onboarding-card__icon--sage" aria-hidden="true">
-                <svg width="24" height="24" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round">
+                <svg class="icon-directional" width="24" height="24" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round">
                   <path d="M15 3h4a2 2 0 0 1 2 2v14a2 2 0 0 1-2 2h-4"/>
                   <polyline points="10 17 15 12 10 7"/>
                   <line x1="15" y1="12" x2="3" y2="12"/>
                 </svg>
               </div>
-              <h2>Join with an invite code</h2>
-              <p class="onboarding-card__text">
+              <h2 data-i18n="onboarding.join.title">Join with an invite code</h2>
+              <p class="onboarding-card__text" data-i18n="onboarding.join.text">
                 Already invited to a circle? Paste the group invite code to view everyone’s wishlists and share yours.
               </p>
-              <button type="button" id="btn-empty-join-group" class="btn btn--secondary btn--full">Enter Invite Code</button>
+              <button type="button" id="btn-empty-join-group" class="btn btn--secondary btn--full" data-i18n="onboarding.join.cta">Enter Invite Code</button>
             </article>
           </div>
         </section>
@@ -247,29 +337,29 @@
         <!-- Active Group Workspace -->
         <div id="workspace-view" hidden>
           <!-- Active Group Bar -->
-          <section id="active-group-bar" class="group-bar" aria-label="Active gift circle details">
+          <section id="active-group-bar" class="group-bar" data-i18n-aria-label="group_bar.aria" aria-label="Active gift circle details">
             <div class="group-bar__info">
               <div class="group-bar__title-row">
-                <h1 id="active-group-name">Gift Circle</h1>
-                <span id="active-group-currency" class="currency-pill" aria-label="Circle currency">EUR · €</span>
+                <h1 id="active-group-name" data-i18n="group_bar.default_name">Gift Circle</h1>
+                <span id="active-group-currency" class="currency-pill" data-i18n-aria-label="group_bar.currency_aria" aria-label="Circle currency">EUR · €</span>
               </div>
               <p id="active-group-desc" class="group-bar__desc" hidden></p>
               <div class="group-bar__meta">
-                <div id="group-members-list" class="members-strip" aria-label="Group members"></div>
+                <div id="group-members-list" class="members-strip" data-i18n-aria-label="group_bar.members_aria" aria-label="Group members"></div>
               </div>
             </div>
 
             <div class="group-bar__invite">
-              <span class="group-bar__invite-label">Invite Code</span>
+              <span class="group-bar__invite-label" data-i18n="group_bar.invite_label">Invite Code</span>
               <div class="invite-box">
                 <code id="group-invite-code" class="invite-box__code">------</code>
-                <button type="button" id="btn-copy-invite" class="btn btn--secondary">Copy code</button>
+                <button type="button" id="btn-copy-invite" class="btn btn--secondary" data-i18n="group_bar.copy_code">Copy code</button>
               </div>
             </div>
           </section>
 
           <!-- Primary Navigation Tabs (4 Self-Explanatory Views) -->
-          <nav class="workspace-tabs" role="tablist" aria-label="Wishlist workspace views">
+          <nav class="workspace-tabs" role="tablist" data-i18n-aria-label="tabs.aria" aria-label="Wishlist workspace views">
             <button
               type="button"
               id="tab-my-wishlist"
@@ -280,10 +370,10 @@
               data-tab="my-wishlist"
             >
               <span class="workspace-tab__top">
-                <span class="workspace-tab__label">My Wishlist</span>
-                <span id="badge-my-wishlist" class="tab-badge" aria-label="My wishes count">0</span>
+                <span class="workspace-tab__label" data-i18n="tabs.my_wishlist.label">My Wishlist</span>
+                <span id="badge-my-wishlist" class="tab-badge" data-i18n-aria-label="tabs.my_wishlist.badge_aria" aria-label="My wishes count">0</span>
               </span>
-              <span class="workspace-tab__sub">What I’d love to receive</span>
+              <span class="workspace-tab__sub" data-i18n="tabs.my_wishlist.sub">What I’d love to receive</span>
             </button>
 
             <button
@@ -296,10 +386,10 @@
               data-tab="others-wishlists"
             >
               <span class="workspace-tab__top">
-                <span class="workspace-tab__label">Group Wishlists</span>
-                <span id="badge-others-available" class="tab-badge" aria-label="Available gifts for others">0 open</span>
+                <span class="workspace-tab__label" data-i18n="tabs.others.label">Group Wishlists</span>
+                <span id="badge-others-available" class="tab-badge" data-i18n-aria-label="tabs.others.badge_aria" aria-label="Available gifts for others">0 open</span>
               </span>
-              <span class="workspace-tab__sub">Gifts for others, kids &amp; families</span>
+              <span class="workspace-tab__sub" data-i18n="tabs.others.sub">Gifts for others, kids &amp; families</span>
             </button>
 
             <button
@@ -312,10 +402,10 @@
               data-tab="my-buying"
             >
               <span class="workspace-tab__top">
-                <span class="workspace-tab__label">Shopping &amp; Budgets</span>
-                <span id="badge-my-buying" class="tab-badge" aria-label="Presents I am buying count">0</span>
+                <span class="workspace-tab__label" data-i18n="tabs.buying.label">Shopping &amp; Budgets</span>
+                <span id="badge-my-buying" class="tab-badge" data-i18n-aria-label="tabs.buying.badge_aria" aria-label="Presents I am buying count">0</span>
               </span>
-              <span class="workspace-tab__sub">My list &amp; private budgets</span>
+              <span class="workspace-tab__sub" data-i18n="tabs.buying.sub">My list &amp; private budgets</span>
             </button>
 
             <button
@@ -328,10 +418,10 @@
               data-tab="people-families"
             >
               <span class="workspace-tab__top">
-                <span class="workspace-tab__label">People &amp; Families</span>
-                <span id="badge-people-families" class="tab-badge" aria-label="People in this circle">0</span>
+                <span class="workspace-tab__label" data-i18n="tabs.people.label">People &amp; Families</span>
+                <span id="badge-people-families" class="tab-badge" data-i18n-aria-label="tabs.people.badge_aria" aria-label="People in this circle">0</span>
               </span>
-              <span class="workspace-tab__sub">Members, children, emails &amp; subgroups</span>
+              <span class="workspace-tab__sub" data-i18n="tabs.people.sub">Members, children, emails &amp; subgroups</span>
             </button>
           </nav>
 
@@ -353,8 +443,8 @@
                 </svg>
               </span>
               <div class="shield-banner__body">
-                <p class="shield-banner__title">Surprise Shield Active</p>
-                <p class="shield-banner__text">
+                <p class="shield-banner__title" data-i18n="shield.title">Surprise Shield Active</p>
+                <p class="shield-banner__text" data-i18n="shield.text">
                   Others in this group can claim your gifts to avoid duplicates, but buyer status is strictly hidden from you on the server so every gift stays a surprise.
                 </p>
               </div>
@@ -363,26 +453,27 @@
             <!-- URL-First Add Present Composer -->
             <form id="add-present-form" class="composer-card" novalidate>
               <div class="composer-card__header">
-                <h2>Add a wish to your list</h2>
-                <p class="composer-card__subtitle">
+                <h2 data-i18n="composer.title">Add a wish to your list</h2>
+                <p class="composer-card__subtitle" data-i18n="composer.subtitle">
                   Paste a product link to auto-fill the name, description, photo, and price — then review before saving.
                 </p>
               </div>
 
               <div class="composer-url-row">
                 <div class="field">
-                  <label for="input-present-url" class="field__label">Product link <span aria-hidden="true">*</span></label>
+                  <label for="input-present-url" class="field__label"><span data-i18n="composer.url_label">Product link</span> <span aria-hidden="true">*</span></label>
                   <input
                     id="input-present-url"
                     name="url"
                     type="url"
                     class="input"
+                    data-i18n-placeholder="composer.url_placeholder"
                     placeholder="https://example.com/product/ceramic-pour-over-kettle"
                     required
                     autocomplete="off"
                   >
                 </div>
-                <button type="button" id="btn-fetch-url" class="btn btn--secondary">Fetch Details</button>
+                <button type="button" id="btn-fetch-url" class="btn btn--secondary" data-i18n="composer.fetch_btn">Fetch Details</button>
               </div>
 
               <div id="fetch-status" class="fetch-status" aria-live="polite"></div>
@@ -390,12 +481,13 @@
               <div class="composer-details">
                 <div class="composer-fields">
                   <div class="field">
-                    <label for="input-present-name" class="field__label">Present name <span aria-hidden="true">*</span></label>
+                    <label for="input-present-name" class="field__label"><span data-i18n="composer.name_label">Present name</span> <span aria-hidden="true">*</span></label>
                     <input
                       id="input-present-name"
                       name="name"
                       type="text"
                       class="input"
+                      data-i18n-placeholder="composer.name_placeholder"
                       placeholder="e.g. Ceramic Pour-Over Kettle in Matte Cream"
                       required
                       maxlength="200"
@@ -403,11 +495,12 @@
                   </div>
 
                   <div class="field">
-                    <label for="input-present-description" class="field__label">Description (notes, color, or size) <span aria-hidden="true">*</span></label>
+                    <label for="input-present-description" class="field__label"><span data-i18n="composer.desc_label">Description (notes, color, or size)</span> <span aria-hidden="true">*</span></label>
                     <textarea
                       id="input-present-description"
                       name="description"
                       class="textarea"
+                      data-i18n-placeholder="composer.desc_placeholder"
                       placeholder="Describe what makes this gift right — preferred size, edition, or color…"
                       required
                       maxlength="2000"
@@ -416,7 +509,7 @@
 
                   <div id="composer-meta-row" class="composer-meta-row composer-meta-row--single">
                     <div class="field">
-                      <label for="input-present-price" class="field__label">Price (optional)</label>
+                      <label for="input-present-price" class="field__label" data-i18n="composer.price_label">Price (optional)</label>
                       <div class="input-currency">
                         <span id="composer-currency-prefix" class="input-currency__symbol" aria-hidden="true">€</span>
                         <input
@@ -425,6 +518,7 @@
                           type="text"
                           inputmode="decimal"
                           class="input input-currency__field"
+                          data-i18n-placeholder="composer.price_placeholder"
                           placeholder="49.99"
                           autocomplete="off"
                         >
@@ -432,20 +526,21 @@
                     </div>
 
                     <div id="field-present-target" class="field" hidden>
-                      <label for="select-present-target" class="field__label">Who is this wish for?</label>
+                      <label for="select-present-target" class="field__label" data-i18n="composer.target_label">Who is this wish for?</label>
                       <select id="select-present-target" name="target" class="select">
-                        <option value="self">Myself</option>
+                        <option value="self" data-i18n="composer.target_self">Myself</option>
                       </select>
                     </div>
                   </div>
 
                   <div class="field">
-                    <label for="input-present-image-url" class="field__label">Image URL (optional)</label>
+                    <label for="input-present-image-url" class="field__label" data-i18n="composer.image_label">Image URL (optional)</label>
                     <input
                       id="input-present-image-url"
                       name="image_url"
                       type="url"
                       class="input"
+                      data-i18n-placeholder="composer.image_placeholder"
                       placeholder="Auto-filled from store link or paste an image URL"
                       autocomplete="off"
                     >
@@ -453,22 +548,22 @@
                 </div>
 
                 <div id="composer-preview" class="composer-preview composer-preview--empty">
-                  <span class="field__label">Preview</span>
+                  <span class="field__label" data-i18n="composer.preview_label">Preview</span>
                   <div id="preview-present-image-box" class="composer-preview__box">
-                    <span>Image preview appears here</span>
+                    <span data-i18n="composer.preview_placeholder">Image preview appears here</span>
                   </div>
                 </div>
               </div>
 
               <div class="composer-actions">
-                <button type="button" id="btn-reset-present-form" class="btn btn--ghost">Clear</button>
-                <button type="submit" id="btn-add-present" class="btn btn--primary">Add to My Wishlist</button>
+                <button type="button" id="btn-reset-present-form" class="btn btn--ghost" data-i18n="composer.clear">Clear</button>
+                <button type="submit" id="btn-add-present" class="btn btn--primary" data-i18n="composer.submit">Add to My Wishlist</button>
               </div>
             </form>
 
             <!-- My Desired Presents Grid -->
             <div class="section-head">
-              <h2>My desired presents</h2>
+              <h2 data-i18n="my_wishlist.heading">My desired presents</h2>
               <span id="my-wishlist-count" class="section-head__count">0 items</span>
             </div>
             <div id="my-wishlist-grid" class="presents-grid" aria-live="polite"></div>
@@ -477,13 +572,13 @@
             <div id="my-subgroup-wishlist-section" class="subgroup-wishlist-section" hidden>
               <div class="section-head">
                 <div class="section-head__title-group">
-                  <h2 id="my-subgroup-wishlist-title">Shared wishes for your family</h2>
+                  <h2 id="my-subgroup-wishlist-title" data-i18n="my_wishlist.shared_default">Shared wishes for your family</h2>
                   <span class="shield-pill">
                     <svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
                       <path d="M12 22s8-4 8-10V5l-8-3-8 3v7c0 6 8 10 8 10z"/>
                       <path d="m9 12 2 2 4-4"/>
                     </svg>
-                    <span>Surprise Shield Active</span>
+                    <span data-i18n="shield.title">Surprise Shield Active</span>
                   </span>
                 </div>
                 <span id="my-subgroup-wishlist-count" class="section-head__count">0 items</span>
@@ -503,11 +598,11 @@
             hidden
           >
             <div class="section-head">
-              <h2>Wishlists from your circle</h2>
+              <h2 data-i18n="others.heading">Wishlists from your circle</h2>
               <span id="others-wishlists-summary" class="section-head__count"></span>
             </div>
 
-            <div id="member-filter-bar" class="filter-bar" role="group" aria-label="Filter wishlists by family or person"></div>
+            <div id="member-filter-bar" class="filter-bar" role="group" data-i18n-aria-label="others.filter_aria" aria-label="Filter wishlists by family or person"></div>
 
             <div id="others-wishlists-container" class="recipient-sections" aria-live="polite"></div>
           </section>
@@ -526,15 +621,15 @@
             <section id="budget-overview-card" class="budget-card" aria-labelledby="budget-overview-title">
               <div class="budget-card__header">
                 <div class="budget-card__title-group">
-                  <h2 id="budget-overview-title">Private Gift Budgets</h2>
+                  <h2 id="budget-overview-title" data-i18n="budget.heading">Private Gift Budgets</h2>
                   <span class="shield-pill">
                     <svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
                       <path d="M12 22s8-4 8-10V5l-8-3-8 3v7c0 6 8 10 8 10z"/>
                     </svg>
-                    <span>Private — only you can see your budgets</span>
+                    <span data-i18n="budget.privacy_pill">Private — only you can see your budgets</span>
                   </span>
                 </div>
-                <button type="button" id="btn-edit-budgets" class="btn btn--secondary">Set Budgets</button>
+                <button type="button" id="btn-edit-budgets" class="btn btn--secondary" data-i18n="budget.set_btn">Set Budgets</button>
               </div>
 
               <div id="budget-total-summary" class="budget-total" aria-live="polite"></div>
@@ -548,7 +643,7 @@
                 <svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
                   <path d="M12 22s8-4 8-10V5l-8-3-8 3v7c0 6 8 10 8 10z"/>
                 </svg>
-                <span>Recipients cannot see any of this list.</span>
+                <span data-i18n="buying.privacy_note">Recipients cannot see any of this list.</span>
               </span>
             </div>
 
@@ -566,7 +661,7 @@
             hidden
           >
             <div class="people-intro" role="note">
-              <p class="people-intro__text">
+              <p class="people-intro__text" data-i18n="people.intro">
                 Organize your circle into families or households for shared wishes and per-family budgets, add children or relatives who don’t sign in, and keep optional contact emails handy.
               </p>
             </div>
@@ -575,10 +670,10 @@
             <section id="subgroups-section" class="management-section" aria-labelledby="subgroups-section-title">
               <div class="section-head">
                 <div class="section-head__title-group">
-                  <h2 id="subgroups-section-title">Families &amp; Subgroups</h2>
+                  <h2 id="subgroups-section-title" data-i18n="people.families_heading">Families &amp; Subgroups</h2>
                   <span id="subgroups-count" class="section-head__count">0 families</span>
                 </div>
-                <button type="button" id="btn-new-subgroup" class="btn btn--primary">+ New Family / Subgroup</button>
+                <button type="button" id="btn-new-subgroup" class="btn btn--primary" data-i18n="people.new_family_btn">+ New Family / Subgroup</button>
               </div>
               <div id="subgroups-grid" class="subgroups-grid" aria-live="polite"></div>
             </section>
@@ -587,10 +682,10 @@
             <section id="people-section" class="management-section" aria-labelledby="people-section-title">
               <div class="section-head">
                 <div class="section-head__title-group">
-                  <h2 id="people-section-title">People in This Circle</h2>
+                  <h2 id="people-section-title" data-i18n="people.people_heading">People in This Circle</h2>
                   <span id="people-count" class="section-head__count">0 people</span>
                 </div>
-                <button type="button" id="btn-add-managed-person" class="btn btn--secondary">+ Add Person (No Login)</button>
+                <button type="button" id="btn-add-managed-person" class="btn btn--secondary" data-i18n="people.add_person_btn">+ Add Person (No Login)</button>
               </div>
               <div id="people-list" class="people-groups" aria-live="polite"></div>
             </section>
@@ -598,55 +693,453 @@
         </div>
       </div>
     </main>
+
+    <!-- Persistent Global Legal & Compliance Footer (Authenticated View) -->
+    <footer class="app-footer">
+      <div class="container">
+        <nav class="legal-footer__nav" data-i18n-aria-label="footer.legal_nav_aria" aria-label="Legal, privacy, and accessibility links">
+          <div class="legal-footer__links">
+            <button type="button" class="legal-footer__link" data-legal-tab="privacy" data-i18n="footer.privacy">Privacy Policy</button>
+            <button type="button" class="legal-footer__link" data-legal-tab="terms" data-i18n="footer.terms">Terms</button>
+            <button type="button" class="legal-footer__link" data-legal-tab="impressum" data-i18n="footer.impressum">Legal Notice / Impressum</button>
+            <button type="button" class="legal-footer__link" data-legal-tab="accessibility" data-i18n="footer.accessibility">Accessibility</button>
+            <button type="button" id="btn-open-cookie-prefs" class="legal-footer__link" data-action="open-cookie-prefs" data-i18n="footer.cookie_settings">Cookie Settings</button>
+            <button type="button" id="btn-open-privacy-center" class="legal-footer__link legal-footer__link--accent" data-action="open-privacy-center" data-i18n="footer.my_data">My Data &amp; Privacy</button>
+          </div>
+          <div class="header-utils">
+            <span id="gpc-footer-badge" class="gpc-badge" hidden>
+              <svg width="13" height="13" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
+                <path d="M12 22s8-4 8-10V5l-8-3-8 3v7c0 6 8 10 8 10z"/>
+                <path d="m9 12 2 2 4-4"/>
+              </svg>
+              <span data-i18n="cookie.gpc_honored_short">GPC Honored</span>
+            </span>
+            <span class="legal-footer__meta" data-i18n="brand.name">A Present For All</span>
+          </div>
+        </nav>
+      </div>
+    </footer>
   </div>
+
+  <!-- ======================================================================
+       CNIL / EDPB Equal-Prominence Cookie & Privacy Banner (#cookie-banner)
+       ====================================================================== -->
+  <section
+    id="cookie-banner"
+    class="cookie-banner"
+    role="region"
+    data-i18n-aria-label="cookie.banner_aria"
+    aria-label="Cookie and privacy notice"
+    hidden
+  >
+    <div class="container cookie-banner__inner">
+      <div class="cookie-banner__copy">
+        <div class="cookie-banner__title-row">
+          <h2 class="cookie-banner__title" data-i18n="cookie.banner_title">Your privacy, your choice</h2>
+          <span id="gpc-badge" class="gpc-badge" hidden>
+            <svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
+              <path d="M12 22s8-4 8-10V5l-8-3-8 3v7c0 6 8 10 8 10z"/>
+              <path d="m9 12 2 2 4-4"/>
+            </svg>
+            <span data-i18n="cookie.gpc_badge">Global Privacy Control (GPC) signal honored</span>
+          </span>
+        </div>
+        <p class="cookie-banner__text" data-i18n="cookie.banner_text">
+          Strictly necessary cookies keep your sign-in session and security active. Optional preferences (local storage) and external store preview images stay OFF until you choose.
+        </p>
+      </div>
+      <div class="cookie-banner__actions">
+        <button type="button" id="btn-cookie-reject" class="btn btn--secondary btn--consent-equal" data-i18n="cookie.reject">Reject Non-Essential</button>
+        <button type="button" id="btn-cookie-accept" class="btn btn--secondary btn--consent-equal" data-i18n="cookie.accept">Accept All</button>
+        <button type="button" id="btn-cookie-customize" class="btn btn--ghost" data-i18n="cookie.customize">Customize</button>
+      </div>
+    </div>
+  </section>
 
   <!-- ======================================================================
        Native Accessible Dialog Modals
        ====================================================================== -->
 
+  <!-- Cookie & Privacy Preferences Modal -->
+  <dialog id="modal-cookie-prefs" class="modal modal--wide" aria-labelledby="modal-cookie-prefs-title">
+    <form id="form-cookie-prefs" method="dialog">
+      <div class="modal__header modal__header--top">
+        <div class="modal__title-group">
+          <h2 id="modal-cookie-prefs-title" data-i18n="cookie.modal_title">Cookie &amp; Privacy Settings</h2>
+          <p class="modal__subtitle" data-i18n="cookie.modal_subtitle">
+            We never use advertising trackers or sell personal data. Choose which optional features you want enabled.
+          </p>
+        </div>
+        <button type="button" class="btn btn--ghost modal__close" data-close-modal="modal-cookie-prefs" data-i18n-aria-label="modal.close_aria" aria-label="Close dialog">✕</button>
+      </div>
+      <div class="modal__body">
+        <div id="cookie-prefs-gpc-badge" class="gpc-badge" hidden>
+          <svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
+            <path d="M12 22s8-4 8-10V5l-8-3-8 3v7c0 6 8 10 8 10z"/>
+            <path d="m9 12 2 2 4-4"/>
+          </svg>
+          <span data-i18n="cookie.gpc_badge">Global Privacy Control (GPC) signal honored</span>
+        </div>
+
+        <div class="pref-list">
+          <div class="pref-card">
+            <div class="pref-card__copy">
+              <div class="pref-card__head">
+                <label for="toggle-consent-necessary" class="pref-card__title" data-i18n="cookie.necessary_title">Strictly Necessary</label>
+                <span class="status-badge status-badge--available" data-i18n="cookie.necessary_badge">Always active</span>
+              </div>
+              <p class="pref-card__desc" data-i18n="cookie.necessary_desc">
+                Required for secure sign-in sessions, OAuth CSRF protection, and remembering your privacy choice (apfa_session, apfa_oauth_state, apfa_consent).
+              </p>
+            </div>
+            <span class="pref-card__control">
+              <input type="checkbox" id="toggle-consent-necessary" class="pref-checkbox" checked disabled>
+            </span>
+          </div>
+
+          <div class="pref-card">
+            <div class="pref-card__copy">
+              <label for="toggle-consent-preferences" class="pref-card__title" data-i18n="cookie.preferences_title">Functional Preferences</label>
+              <p class="pref-card__desc" data-i18n="cookie.preferences_desc">
+                Remembers your chosen language, last active tab and gift circle, and accessibility display preferences in browser localStorage.
+              </p>
+            </div>
+            <span class="pref-card__control">
+              <input type="checkbox" id="toggle-consent-preferences" class="pref-checkbox">
+            </span>
+          </div>
+
+          <div class="pref-card">
+            <div class="pref-card__copy">
+              <label for="toggle-consent-external-media" class="pref-card__title" data-i18n="cookie.external_media_title">External Store Previews</label>
+              <p class="pref-card__desc" data-i18n="cookie.external_media_desc">
+                Loads product thumbnail photos directly from third-party merchant websites. When off, zero third-party image requests are sent and warm monograms appear instead.
+              </p>
+            </div>
+            <span class="pref-card__control">
+              <input type="checkbox" id="toggle-consent-external-media" class="pref-checkbox">
+            </span>
+          </div>
+        </div>
+      </div>
+      <div class="modal__footer">
+        <button type="button" id="btn-cookie-prefs-reject" class="btn btn--secondary" data-i18n="cookie.reject">Reject Non-Essential</button>
+        <button type="button" id="btn-cookie-prefs-accept" class="btn btn--secondary" data-i18n="cookie.accept">Accept All</button>
+        <button type="submit" id="btn-save-cookie-prefs" class="btn btn--primary" data-i18n="cookie.save_choices">Save Preferences</button>
+      </div>
+    </form>
+  </dialog>
+
+  <!-- Legal Disclosures Center Modal -->
+  <dialog id="modal-legal" class="modal modal--legal" aria-labelledby="modal-legal-title">
+    <div class="modal__header modal__header--top">
+      <div class="modal__title-group">
+        <h2 id="modal-legal-title" data-i18n="legal.modal_title">Legal &amp; Privacy Disclosures</h2>
+        <p class="modal__subtitle" data-i18n="legal.modal_subtitle">
+          Transparent notices covering EU/UK GDPR, CCPA/CPRA, German DDG § 5, Spanish LSSI-CE, French LCEN, Quebec Law 25, and EAA.
+        </p>
+      </div>
+      <button type="button" class="btn btn--ghost modal__close" data-close-modal="modal-legal" data-i18n-aria-label="modal.close_aria" aria-label="Close dialog">✕</button>
+    </div>
+    <div class="modal__body">
+      <div class="legal-tabs" role="tablist" data-i18n-aria-label="legal.tabs_aria" aria-label="Legal disclosure sections">
+        <button type="button" id="legal-tab-privacy" class="legal-tab" role="tab" aria-selected="true" aria-controls="legal-panel-privacy" data-legal-panel="privacy" data-i18n="legal.tab_privacy">Privacy Policy</button>
+        <button type="button" id="legal-tab-terms" class="legal-tab" role="tab" aria-selected="false" aria-controls="legal-panel-terms" data-legal-panel="terms" data-i18n="legal.tab_terms">Terms</button>
+        <button type="button" id="legal-tab-impressum" class="legal-tab" role="tab" aria-selected="false" aria-controls="legal-panel-impressum" data-legal-panel="impressum" data-i18n="legal.tab_impressum">Legal Notice / Impressum</button>
+        <button type="button" id="legal-tab-accessibility" class="legal-tab" role="tab" aria-selected="false" aria-controls="legal-panel-accessibility" data-legal-panel="accessibility" data-i18n="legal.tab_accessibility">Accessibility Statement</button>
+      </div>
+
+      <!-- Tab 1: Privacy Policy -->
+      <section id="legal-panel-privacy" class="legal-panel" role="tabpanel" aria-labelledby="legal-tab-privacy">
+        <div id="legal-operator-unconfigured-privacy" class="legal-callout legal-callout--warn" role="note" hidden>
+          <p class="legal-callout__title" data-i18n="legal.operator_unconfigured_title">Self-Hosted Operator Details Not Yet Configured</p>
+          <p class="legal-callout__text" data-i18n="legal.operator_unconfigured_body">
+            The operator of this instance has not yet set LEGAL_OPERATOR_NAME, LEGAL_OPERATOR_ADDRESS, and LEGAL_CONTACT_EMAIL environment variables.
+          </p>
+        </div>
+
+        <div class="legal-callout" role="note">
+          <p class="legal-callout__title" data-i18n="legal.privacy.no_sale_title">CCPA / CPRA Notice: We Never Sell or Share Your Personal Information</p>
+          <p class="legal-callout__text" data-i18n="legal.privacy.no_sale_body">
+            A Present For All does not sell personal information, does not share data for cross-context behavioral advertising, and automatically honors Global Privacy Control (GPC) browser signals.
+          </p>
+        </div>
+
+        <div class="legal-block">
+          <h3 class="legal-block__title" data-i18n="legal.privacy.data_title">Data Collected &amp; Purposes (GDPR Arts. 13–14)</h3>
+          <p class="legal-block__text" data-i18n="legal.privacy.data_body">
+            We process only what is needed to run your private gift circles: Google OAuth profile (name, verified email, optional avatar), gift wishes, circle memberships, private budgets, and optional consent choices. Zero third-party font or analytics requests are made.
+          </p>
+        </div>
+
+        <div class="legal-block">
+          <h3 class="legal-block__title" data-i18n="legal.privacy.rights_title">Your Privacy Rights</h3>
+          <p class="legal-block__text" data-i18n="legal.privacy.rights_body">
+            You have the right to access, export (portability), rectify, and immediately erase your account data at any time from "My Data &amp; Privacy", as well as to withdraw optional consent via Cookie Settings or lodge a complaint with your local supervisory authority.
+          </p>
+        </div>
+
+        <div class="legal-block">
+          <h3 class="legal-block__title" data-i18n="legal.privacy.cookies_title">Cookie &amp; Storage Inventory</h3>
+          <div class="legal-table-wrap">
+            <table class="legal-table">
+              <thead>
+                <tr>
+                  <th scope="col" data-i18n="legal.privacy.cookie_col_name">Name</th>
+                  <th scope="col" data-i18n="legal.privacy.cookie_col_category">Category</th>
+                  <th scope="col" data-i18n="legal.privacy.cookie_col_purpose">Purpose</th>
+                  <th scope="col" data-i18n="legal.privacy.cookie_col_duration">Retention</th>
+                </tr>
+              </thead>
+              <tbody id="legal-cookie-tbody"></tbody>
+            </table>
+          </div>
+        </div>
+      </section>
+
+      <!-- Tab 2: Terms -->
+      <section id="legal-panel-terms" class="legal-panel" role="tabpanel" aria-labelledby="legal-tab-terms" hidden>
+        <div class="legal-block">
+          <h3 class="legal-block__title" data-i18n="legal.terms.scope_title">Service Scope &amp; Acceptable Use</h3>
+          <p class="legal-block__text" data-i18n="legal.terms.scope_body">
+            A Present For All is a private gift-coordination tool for families and friends. You agree to share only lawful product links and respect the privacy of circle members.
+          </p>
+        </div>
+        <div class="legal-block">
+          <h3 class="legal-block__title" data-i18n="legal.terms.minors_title">Minors &amp; Guardian Profiles (GDPR Art. 8 / COPPA)</h3>
+          <p class="legal-block__text" data-i18n="legal.terms.minors_body">
+            Children without accounts may only be added as non-login managed profiles by a parent or legal guardian, with email collection disabled for data minimization.
+          </p>
+        </div>
+        <div class="legal-block">
+          <h3 class="legal-block__title" data-i18n="legal.terms.availability_title">Self-Hosting &amp; Liability</h3>
+          <p class="legal-block__text" data-i18n="legal.terms.availability_body">
+            The software is provided as-is for personal and self-hosted use. Operators are responsible for backing up their persistent storage volume.
+          </p>
+        </div>
+      </section>
+
+      <!-- Tab 3: Legal Notice / Impressum -->
+      <section id="legal-panel-impressum" class="legal-panel" role="tabpanel" aria-labelledby="legal-tab-impressum" hidden>
+        <div id="legal-operator-unconfigured-impressum" class="legal-callout legal-callout--warn" role="note" hidden>
+          <p class="legal-callout__title" data-i18n="legal.operator_unconfigured_title">Self-Hosted Operator Details Not Yet Configured</p>
+          <p class="legal-callout__text" data-i18n="legal.operator_unconfigured_body">
+            The operator of this instance has not yet set LEGAL_OPERATOR_NAME, LEGAL_OPERATOR_ADDRESS, and LEGAL_CONTACT_EMAIL environment variables.
+          </p>
+        </div>
+        <div class="legal-block">
+          <h3 class="legal-block__title" data-i18n="legal.impressum.heading">Legal Notice / Impressum (DDG § 5 · LSSI-CE · LCEN)</h3>
+          <p class="legal-block__text" data-i18n="legal.impressum.intro">
+            Information regarding the operator of this instance is loaded live from the server configuration.
+          </p>
+        </div>
+        <dl id="legal-operator-dl" class="legal-dl"></dl>
+      </section>
+
+      <!-- Tab 4: Accessibility Statement -->
+      <section id="legal-panel-accessibility" class="legal-panel" role="tabpanel" aria-labelledby="legal-tab-accessibility" hidden>
+        <div class="legal-block">
+          <h3 class="legal-block__title" data-i18n="legal.a11y.heading">Accessibility Statement (WCAG 2.1 AA/AAA · EN 301 549 · EAA)</h3>
+          <p class="legal-block__text" data-i18n="legal.a11y.body">
+            We are committed to digital accessibility for everyone. This application supports full keyboard navigation, screen-reader live regions, native RTL layout in Arabic, high-contrast AAA colors, scalable text up to 130%, reduced motion, enhanced reading spacing, and &gt;= 44px touch targets.
+          </p>
+          <p class="legal-block__text" data-i18n="legal.a11y.feedback">
+            If you encounter any accessibility barrier, please contact the operator email listed under Legal Notice / Impressum.
+          </p>
+        </div>
+      </section>
+    </div>
+    <div class="modal__footer">
+      <button type="button" class="btn btn--secondary" data-close-modal="modal-legal" data-i18n="modal.close">Close</button>
+    </div>
+  </dialog>
+
+  <!-- Privacy & My Data Center Modal (Authenticated) -->
+  <dialog id="modal-privacy-center" class="modal modal--wide" aria-labelledby="modal-privacy-center-title">
+    <div class="modal__header modal__header--top">
+      <div class="modal__title-group">
+        <h2 id="modal-privacy-center-title" data-i18n="privacy_center.title">My Data &amp; Privacy</h2>
+        <p class="modal__subtitle" data-i18n="privacy_center.subtitle">
+          Manage your consent, export a portable copy of your data, or permanently erase your account.
+        </p>
+      </div>
+      <button type="button" class="btn btn--ghost modal__close" data-close-modal="modal-privacy-center" data-i18n-aria-label="modal.close_aria" aria-label="Close dialog">✕</button>
+    </div>
+    <div class="modal__body">
+      <!-- Consent Status -->
+      <section class="privacy-section" aria-labelledby="privacy-consent-heading">
+        <h3 id="privacy-consent-heading" class="legal-block__title" data-i18n="privacy_center.consent_heading">Current Consent Status</h3>
+        <div class="privacy-status-chips">
+          <span id="privacy-status-prefs" class="status-badge status-badge--neutral">Functional preferences: Off</span>
+          <span id="privacy-status-media" class="status-badge status-badge--neutral">External store previews: Off</span>
+          <span id="privacy-center-gpc-badge" class="gpc-badge" hidden>
+            <span data-i18n="cookie.gpc_badge">Global Privacy Control (GPC) signal honored</span>
+          </span>
+        </div>
+        <div>
+          <button type="button" id="btn-privacy-open-cookies" class="btn btn--secondary" data-action="open-cookie-prefs" data-i18n="privacy_center.manage_cookies">Manage Cookie Settings</button>
+        </div>
+      </section>
+
+      <!-- GDPR Art. 20 Data Export -->
+      <section class="privacy-section" aria-labelledby="privacy-export-heading">
+        <h3 id="privacy-export-heading" class="legal-block__title" data-i18n="privacy_center.export_heading">Download My Data (GDPR Art. 20)</h3>
+        <p class="legal-block__text" data-i18n="privacy_center.export_desc">
+          Includes your profile, groups, wishes (Surprise Shield preserved — buyer claims remain hidden), buying list, private budgets, and consent history.
+        </p>
+        <div>
+          <button type="button" id="btn-export-my-data" class="btn btn--primary" data-i18n="privacy_center.export_btn">Download My Data (JSON)</button>
+        </div>
+      </section>
+
+      <!-- GDPR Art. 17 Account Erasure -->
+      <section class="privacy-section privacy-section--danger" aria-labelledby="privacy-delete-heading">
+        <h3 id="privacy-delete-heading" class="legal-block__title" data-i18n="privacy_center.delete_heading">Delete My Account (GDPR Art. 17)</h3>
+        <p class="legal-block__text" data-i18n="privacy_center.delete_desc">
+          Permanently erases your profile, sessions, wishes, and private budgets immediately. Any active gift claims you hold will be released so other circle members are never deadlocked.
+        </p>
+        <div class="privacy-delete-row">
+          <div class="field">
+            <label for="input-delete-account-confirm" class="field__label" data-i18n="privacy_center.delete_confirm_label">Type DELETE to confirm permanent account erasure</label>
+            <input
+              id="input-delete-account-confirm"
+              name="delete_confirm"
+              type="text"
+              class="input"
+              data-i18n-placeholder="privacy_center.delete_confirm_placeholder"
+              placeholder="DELETE"
+              autocomplete="off"
+              spellcheck="false"
+            >
+          </div>
+          <button type="button" id="btn-delete-my-account" class="btn btn--danger" disabled data-i18n="privacy_center.delete_btn">Delete My Account</button>
+        </div>
+      </section>
+    </div>
+    <div class="modal__footer">
+      <button type="button" class="btn btn--secondary" data-close-modal="modal-privacy-center" data-i18n="modal.close">Close</button>
+    </div>
+  </dialog>
+
+  <!-- Accessibility Settings Modal (#modal-a11y) -->
+  <dialog id="modal-a11y" class="modal modal--wide" aria-labelledby="modal-a11y-title">
+    <div class="modal__header modal__header--top">
+      <div class="modal__title-group">
+        <h2 id="modal-a11y-title" data-i18n="a11y.modal_title">Accessibility Settings</h2>
+        <p class="modal__subtitle" data-i18n="a11y.modal_subtitle">
+          Customize contrast, text size, motion, and reading spacing. Shortcut: Alt+A.
+        </p>
+      </div>
+      <button type="button" class="btn btn--ghost modal__close" data-close-modal="modal-a11y" data-i18n-aria-label="modal.close_aria" aria-label="Close dialog">✕</button>
+    </div>
+    <div class="modal__body">
+      <div class="pref-list">
+        <div class="pref-card">
+          <div class="pref-card__copy">
+            <label for="toggle-a11y-contrast" class="pref-card__title" data-i18n="a11y.contrast_title">High Contrast Mode (AAA)</label>
+            <p class="pref-card__desc" data-i18n="a11y.contrast_desc">
+              Pure white canvas, 21:1 ink contrast, bold 2px borders, and high-visibility focus rings.
+            </p>
+          </div>
+          <span class="pref-card__control">
+            <input type="checkbox" id="toggle-a11y-contrast" class="pref-checkbox">
+          </span>
+        </div>
+
+        <div class="pref-card">
+          <div class="pref-card__copy">
+            <label for="select-a11y-font-scale" class="pref-card__title" data-i18n="a11y.font_scale_title">Text Size</label>
+            <p class="pref-card__desc" data-i18n="a11y.font_scale_desc">
+              Scale interface text smoothly without clipping or horizontal scrolling.
+            </p>
+          </div>
+          <select id="select-a11y-font-scale" class="select pref-card__select">
+            <option value="100" data-i18n="a11y.font_scale_100">100% — Default</option>
+            <option value="115" data-i18n="a11y.font_scale_115">115% — Large</option>
+            <option value="130" data-i18n="a11y.font_scale_130">130% — Extra Large</option>
+          </select>
+        </div>
+
+        <div class="pref-card">
+          <div class="pref-card__copy">
+            <label for="toggle-a11y-motion" class="pref-card__title" data-i18n="a11y.motion_title">Reduce Motion</label>
+            <p class="pref-card__desc" data-i18n="a11y.motion_desc">
+              Disables transitions, smooth scrolling, and animations across the interface.
+            </p>
+          </div>
+          <span class="pref-card__control">
+            <input type="checkbox" id="toggle-a11y-motion" class="pref-checkbox">
+          </span>
+        </div>
+
+        <div class="pref-card">
+          <div class="pref-card__copy">
+            <label for="toggle-a11y-reading" class="pref-card__title" data-i18n="a11y.reading_title">Dyslexia &amp; Reading Spacing</label>
+            <p class="pref-card__desc" data-i18n="a11y.reading_desc">
+              Increases line height, word spacing, and character breathing room (WCAG 1.4.12).
+            </p>
+          </div>
+          <span class="pref-card__control">
+            <input type="checkbox" id="toggle-a11y-reading" class="pref-checkbox">
+          </span>
+        </div>
+      </div>
+
+      <p class="field__hint" data-i18n="a11y.storage_note">
+        Settings apply immediately for this session. Enable Functional Preferences in Cookie Settings to remember them on future visits.
+      </p>
+    </div>
+    <div class="modal__footer">
+      <button type="button" id="btn-a11y-reset" class="btn btn--ghost" data-i18n="a11y.reset_btn">Reset Defaults</button>
+      <button type="button" class="btn btn--primary" data-close-modal="modal-a11y" data-i18n="modal.close">Close</button>
+    </div>
+  </dialog>
+
   <!-- Create Group Modal -->
   <dialog id="modal-create-group" class="modal" aria-labelledby="modal-create-group-title">
     <form id="form-create-group" method="dialog">
       <div class="modal__header">
-        <h2 id="modal-create-group-title">Create a gift circle</h2>
-        <button type="button" class="btn btn--ghost modal__close" data-close-modal="modal-create-group" aria-label="Close dialog">✕</button>
+        <h2 id="modal-create-group-title" data-i18n="modal.create_group.title">Create a gift circle</h2>
+        <button type="button" class="btn btn--ghost modal__close" data-close-modal="modal-create-group" data-i18n-aria-label="modal.close_aria" aria-label="Close dialog">✕</button>
       </div>
       <div class="modal__body">
         <div class="field">
-          <label for="input-group-name" class="field__label">Circle name <span aria-hidden="true">*</span></label>
+          <label for="input-group-name" class="field__label"><span data-i18n="modal.create_group.name_label">Circle name</span> <span aria-hidden="true">*</span></label>
           <input
             id="input-group-name"
             name="name"
             type="text"
             class="input"
+            data-i18n-placeholder="modal.create_group.name_placeholder"
             placeholder="e.g. Family Holidays 2026"
             required
             maxlength="100"
           >
         </div>
         <div class="field">
-          <label for="select-group-currency" class="field__label">Currency</label>
+          <label for="select-group-currency" class="field__label" data-i18n="modal.create_group.currency_label">Currency</label>
           <select id="select-group-currency" name="currency" class="select">
-            <option value="EUR" selected>EUR (€) — Euro</option>
-            <option value="USD">USD ($) — US Dollar</option>
-            <option value="GBP">GBP (£) — British Pound</option>
+            <option value="EUR" selected data-i18n="modal.create_group.currency_eur">EUR (€) — Euro</option>
+            <option value="USD" data-i18n="modal.create_group.currency_usd">USD ($) — US Dollar</option>
+            <option value="GBP" data-i18n="modal.create_group.currency_gbp">GBP (£) — British Pound</option>
           </select>
-          <span class="field__hint">Used for gift prices and private budgets in this circle.</span>
+          <span class="field__hint" data-i18n="modal.create_group.currency_hint">Used for gift prices and private budgets in this circle.</span>
         </div>
         <div class="field">
-          <label for="input-group-desc" class="field__label">Description (optional)</label>
+          <label for="input-group-desc" class="field__label" data-i18n="modal.create_group.desc_label">Description (optional)</label>
           <textarea
             id="input-group-desc"
             name="description"
             class="textarea"
+            data-i18n-placeholder="modal.create_group.desc_placeholder"
             placeholder="Occasion, exchange date, or gift note…"
             maxlength="500"
           ></textarea>
         </div>
       </div>
       <div class="modal__footer">
-        <button type="button" class="btn btn--secondary" data-close-modal="modal-create-group">Cancel</button>
-        <button type="submit" id="btn-submit-group" class="btn btn--primary">Create Group</button>
+        <button type="button" class="btn btn--secondary" data-close-modal="modal-create-group" data-i18n="modal.cancel">Cancel</button>
+        <button type="submit" id="btn-submit-group" class="btn btn--primary" data-i18n="modal.create_group.submit">Create Group</button>
       </div>
     </form>
   </dialog>
@@ -655,27 +1148,28 @@
   <dialog id="modal-join-group" class="modal" aria-labelledby="modal-join-group-title">
     <form id="form-join-group" method="dialog">
       <div class="modal__header">
-        <h2 id="modal-join-group-title">Join a gift circle</h2>
-        <button type="button" class="btn btn--ghost modal__close" data-close-modal="modal-join-group" aria-label="Close dialog">✕</button>
+        <h2 id="modal-join-group-title" data-i18n="modal.join_group.title">Join a gift circle</h2>
+        <button type="button" class="btn btn--ghost modal__close" data-close-modal="modal-join-group" data-i18n-aria-label="modal.close_aria" aria-label="Close dialog">✕</button>
       </div>
       <div class="modal__body">
         <div class="field">
-          <label for="input-invite-code" class="field__label">Invite code <span aria-hidden="true">*</span></label>
+          <label for="input-invite-code" class="field__label"><span data-i18n="modal.join_group.code_label">Invite code</span> <span aria-hidden="true">*</span></label>
           <input
             id="input-invite-code"
             name="invite_code"
             type="text"
             class="input"
+            data-i18n-placeholder="modal.join_group.code_placeholder"
             placeholder="Paste the circle invite code"
             required
             autocomplete="off"
           >
-          <span class="field__hint">Ask anyone already in the group to copy and share their invite code.</span>
+          <span class="field__hint" data-i18n="modal.join_group.code_hint">Ask anyone already in the group to copy and share their invite code.</span>
         </div>
       </div>
       <div class="modal__footer">
-        <button type="button" class="btn btn--secondary" data-close-modal="modal-join-group">Cancel</button>
-        <button type="submit" id="btn-submit-join" class="btn btn--primary">Join Group</button>
+        <button type="button" class="btn btn--secondary" data-close-modal="modal-join-group" data-i18n="modal.cancel">Cancel</button>
+        <button type="submit" id="btn-submit-join" class="btn btn--primary" data-i18n="modal.join_group.submit">Join Group</button>
       </div>
     </form>
   </dialog>
@@ -684,31 +1178,32 @@
   <dialog id="modal-edit-present" class="modal" aria-labelledby="modal-edit-present-title">
     <form id="form-edit-present" method="dialog">
       <div class="modal__header">
-        <h2 id="modal-edit-present-title">Edit wish</h2>
-        <button type="button" class="btn btn--ghost modal__close" data-close-modal="modal-edit-present" aria-label="Close dialog">✕</button>
+        <h2 id="modal-edit-present-title" data-i18n="modal.edit_present.title">Edit wish</h2>
+        <button type="button" class="btn btn--ghost modal__close" data-close-modal="modal-edit-present" data-i18n-aria-label="modal.close_aria" aria-label="Close dialog">✕</button>
       </div>
       <div class="modal__body">
         <input type="hidden" id="edit-present-id" name="id">
 
         <div class="composer-url-row">
           <div class="field">
-            <label for="edit-present-url" class="field__label">Product link <span aria-hidden="true">*</span></label>
+            <label for="edit-present-url" class="field__label"><span data-i18n="composer.url_label">Product link</span> <span aria-hidden="true">*</span></label>
             <input
               id="edit-present-url"
               name="url"
               type="url"
               class="input"
+              data-i18n-placeholder="modal.edit_present.url_placeholder"
               placeholder="https://example.com/product"
               required
               autocomplete="off"
             >
           </div>
-          <button type="button" id="btn-edit-fetch-url" class="btn btn--secondary">Fetch Details</button>
+          <button type="button" id="btn-edit-fetch-url" class="btn btn--secondary" data-i18n="composer.fetch_btn">Fetch Details</button>
         </div>
         <div id="edit-fetch-status" class="fetch-status" aria-live="polite"></div>
 
         <div class="field">
-          <label for="edit-present-name" class="field__label">Present name <span aria-hidden="true">*</span></label>
+          <label for="edit-present-name" class="field__label"><span data-i18n="composer.name_label">Present name</span> <span aria-hidden="true">*</span></label>
           <input
             id="edit-present-name"
             name="name"
@@ -720,7 +1215,7 @@
         </div>
 
         <div class="field">
-          <label for="edit-present-description" class="field__label">Description (notes, color, or size) <span aria-hidden="true">*</span></label>
+          <label for="edit-present-description" class="field__label"><span data-i18n="composer.desc_label">Description (notes, color, or size)</span> <span aria-hidden="true">*</span></label>
           <textarea
             id="edit-present-description"
             name="description"
@@ -731,7 +1226,7 @@
         </div>
 
         <div class="field">
-          <label for="input-edit-price" class="field__label">Price (optional)</label>
+          <label for="input-edit-price" class="field__label" data-i18n="composer.price_label">Price (optional)</label>
           <div class="input-currency">
             <span id="edit-currency-prefix" class="input-currency__symbol" aria-hidden="true">€</span>
             <input
@@ -740,6 +1235,7 @@
               type="text"
               inputmode="decimal"
               class="input input-currency__field"
+              data-i18n-placeholder="composer.price_placeholder"
               placeholder="49.99"
               autocomplete="off"
             >
@@ -747,7 +1243,7 @@
         </div>
 
         <div class="field">
-          <label for="edit-present-image-url" class="field__label">Image URL</label>
+          <label for="edit-present-image-url" class="field__label" data-i18n="modal.edit_present.image_label">Image URL</label>
           <input
             id="edit-present-image-url"
             name="image_url"
@@ -758,8 +1254,8 @@
         </div>
       </div>
       <div class="modal__footer">
-        <button type="button" class="btn btn--secondary" data-close-modal="modal-edit-present">Cancel</button>
-        <button type="submit" id="btn-save-present" class="btn btn--primary">Save Changes</button>
+        <button type="button" class="btn btn--secondary" data-close-modal="modal-edit-present" data-i18n="modal.cancel">Cancel</button>
+        <button type="submit" id="btn-save-present" class="btn btn--primary" data-i18n="modal.save_changes">Save Changes</button>
       </div>
     </form>
   </dialog>
@@ -769,12 +1265,12 @@
     <form id="form-add-target-present" method="dialog">
       <div class="modal__header modal__header--top">
         <div class="modal__title-group">
-          <h2 id="modal-add-target-present-title">Add a gift</h2>
-          <p id="modal-add-target-present-subtitle" class="modal__subtitle">
+          <h2 id="modal-add-target-present-title" data-i18n="modal.target_present.default_title">Add a gift</h2>
+          <p id="modal-add-target-present-subtitle" class="modal__subtitle" data-i18n="modal.target_present.default_subtitle">
             Paste a product link to auto-fill details, then review before adding.
           </p>
         </div>
-        <button type="button" class="btn btn--ghost modal__close" data-close-modal="modal-add-target-present" aria-label="Close dialog">✕</button>
+        <button type="button" class="btn btn--ghost modal__close" data-close-modal="modal-add-target-present" data-i18n-aria-label="modal.close_aria" aria-label="Close dialog">✕</button>
       </div>
       <div class="modal__body">
         <input type="hidden" id="target-present-kind" name="target_kind">
@@ -782,28 +1278,30 @@
 
         <div class="composer-url-row">
           <div class="field">
-            <label for="input-target-present-url" class="field__label">Product link <span aria-hidden="true">*</span></label>
+            <label for="input-target-present-url" class="field__label"><span data-i18n="composer.url_label">Product link</span> <span aria-hidden="true">*</span></label>
             <input
               id="input-target-present-url"
               name="url"
               type="url"
               class="input"
+              data-i18n-placeholder="modal.edit_present.url_placeholder"
               placeholder="https://example.com/product"
               required
               autocomplete="off"
             >
           </div>
-          <button type="button" id="btn-target-fetch-url" class="btn btn--secondary">Fetch Details</button>
+          <button type="button" id="btn-target-fetch-url" class="btn btn--secondary" data-i18n="composer.fetch_btn">Fetch Details</button>
         </div>
         <div id="target-fetch-status" class="fetch-status" aria-live="polite"></div>
 
         <div class="field">
-          <label for="input-target-present-name" class="field__label">Present name <span aria-hidden="true">*</span></label>
+          <label for="input-target-present-name" class="field__label"><span data-i18n="composer.name_label">Present name</span> <span aria-hidden="true">*</span></label>
           <input
             id="input-target-present-name"
             name="name"
             type="text"
             class="input"
+            data-i18n-placeholder="modal.target_present.name_placeholder"
             placeholder="e.g. Wooden Train Set or Board Game"
             required
             maxlength="200"
@@ -811,11 +1309,12 @@
         </div>
 
         <div class="field">
-          <label for="input-target-present-description" class="field__label">Description (notes, color, or size) <span aria-hidden="true">*</span></label>
+          <label for="input-target-present-description" class="field__label"><span data-i18n="composer.desc_label">Description (notes, color, or size)</span> <span aria-hidden="true">*</span></label>
           <textarea
             id="input-target-present-description"
             name="description"
             class="textarea"
+            data-i18n-placeholder="modal.target_present.desc_placeholder"
             placeholder="Preferred size, edition, or helpful gift notes…"
             required
             maxlength="2000"
@@ -823,7 +1322,7 @@
         </div>
 
         <div class="field">
-          <label for="input-target-present-price" class="field__label">Price (optional)</label>
+          <label for="input-target-present-price" class="field__label" data-i18n="composer.price_label">Price (optional)</label>
           <div class="input-currency">
             <span id="target-currency-prefix" class="input-currency__symbol" aria-hidden="true">€</span>
             <input
@@ -832,6 +1331,7 @@
               type="text"
               inputmode="decimal"
               class="input input-currency__field"
+              data-i18n-placeholder="modal.target_present.price_placeholder"
               placeholder="34.99"
               autocomplete="off"
             >
@@ -839,20 +1339,21 @@
         </div>
 
         <div class="field">
-          <label for="input-target-present-image-url" class="field__label">Image URL (optional)</label>
+          <label for="input-target-present-image-url" class="field__label" data-i18n="composer.image_label">Image URL (optional)</label>
           <input
             id="input-target-present-image-url"
             name="image_url"
             type="url"
             class="input"
+            data-i18n-placeholder="composer.image_placeholder"
             placeholder="Auto-filled from store link or paste an image URL"
             autocomplete="off"
           >
         </div>
       </div>
       <div class="modal__footer">
-        <button type="button" class="btn btn--secondary" data-close-modal="modal-add-target-present">Cancel</button>
-        <button type="submit" id="btn-submit-target-present" class="btn btn--primary">Add Gift</button>
+        <button type="button" class="btn btn--secondary" data-close-modal="modal-add-target-present" data-i18n="modal.cancel">Cancel</button>
+        <button type="submit" id="btn-submit-target-present" class="btn btn--primary" data-i18n="modal.target_present.submit">Add Gift</button>
       </div>
     </form>
   </dialog>
@@ -862,16 +1363,16 @@
     <form id="form-edit-budgets" method="dialog">
       <div class="modal__header modal__header--top">
         <div class="modal__title-group">
-          <h2 id="modal-edit-budgets-title">Your private gift budgets</h2>
-          <p class="modal__subtitle">
+          <h2 id="modal-edit-budgets-title" data-i18n="modal.budgets.title">Your private gift budgets</h2>
+          <p class="modal__subtitle" data-i18n="modal.budgets.subtitle">
             Only you can see these numbers. Leave any field blank for no cap.
           </p>
         </div>
-        <button type="button" class="btn btn--ghost modal__close" data-close-modal="modal-edit-budgets" aria-label="Close dialog">✕</button>
+        <button type="button" class="btn btn--ghost modal__close" data-close-modal="modal-edit-budgets" data-i18n-aria-label="modal.close_aria" aria-label="Close dialog">✕</button>
       </div>
       <div class="modal__body">
         <div class="field">
-          <label for="input-total-budget" class="field__label">Total group budget (optional)</label>
+          <label for="input-total-budget" class="field__label" data-i18n="modal.budgets.total_label">Total group budget (optional)</label>
           <div class="input-currency">
             <span id="budget-total-currency-prefix" class="input-currency__symbol" aria-hidden="true">€</span>
             <input
@@ -880,23 +1381,24 @@
               type="text"
               inputmode="decimal"
               class="input input-currency__field"
+              data-i18n-placeholder="modal.budgets.total_placeholder"
               placeholder="e.g. 300.00"
               autocomplete="off"
             >
           </div>
-          <span class="field__hint">Tracks your total committed and purchased gifts across this whole circle.</span>
+          <span class="field__hint" data-i18n="modal.budgets.total_hint">Tracks your total committed and purchased gifts across this whole circle.</span>
         </div>
 
         <div class="budget-modal-divider">
-          <h3 class="budget-modal-divider__title">Per-family / subgroup budgets</h3>
-          <p class="field__hint">Optional caps for each household or subgroup in this circle.</p>
+          <h3 class="budget-modal-divider__title" data-i18n="modal.budgets.family_heading">Per-family / subgroup budgets</h3>
+          <p class="field__hint" data-i18n="modal.budgets.family_hint">Optional caps for each household or subgroup in this circle.</p>
         </div>
 
         <div id="edit-subgroup-budgets-list" class="budget-modal-fields"></div>
       </div>
       <div class="modal__footer">
-        <button type="button" class="btn btn--secondary" data-close-modal="modal-edit-budgets">Cancel</button>
-        <button type="submit" id="btn-save-budgets" class="btn btn--primary">Save Budgets</button>
+        <button type="button" class="btn btn--secondary" data-close-modal="modal-edit-budgets" data-i18n="modal.cancel">Cancel</button>
+        <button type="submit" id="btn-save-budgets" class="btn btn--primary" data-i18n="modal.budgets.submit">Save Budgets</button>
       </div>
     </form>
   </dialog>
@@ -905,100 +1407,130 @@
   <dialog id="modal-subgroup" class="modal" aria-labelledby="modal-subgroup-title">
     <form id="form-subgroup" method="dialog">
       <div class="modal__header">
-        <h2 id="modal-subgroup-title">New family / subgroup</h2>
-        <button type="button" class="btn btn--ghost modal__close" data-close-modal="modal-subgroup" aria-label="Close dialog">✕</button>
+        <h2 id="modal-subgroup-title" data-i18n="modal.subgroup.new_title">New family / subgroup</h2>
+        <button type="button" class="btn btn--ghost modal__close" data-close-modal="modal-subgroup" data-i18n-aria-label="modal.close_aria" aria-label="Close dialog">✕</button>
       </div>
       <div class="modal__body">
         <input type="hidden" id="subgroup-id" name="id">
         <div class="field">
-          <label for="input-subgroup-name" class="field__label">Family or subgroup name <span aria-hidden="true">*</span></label>
+          <label for="input-subgroup-name" class="field__label"><span data-i18n="modal.subgroup.name_label">Family or subgroup name</span> <span aria-hidden="true">*</span></label>
           <input
             id="input-subgroup-name"
             name="name"
             type="text"
             class="input"
+            data-i18n-placeholder="modal.subgroup.name_placeholder"
             placeholder="e.g. The Chen Family"
             required
             maxlength="100"
           >
         </div>
         <div class="field">
-          <label for="input-subgroup-desc" class="field__label">Description (optional)</label>
+          <label for="input-subgroup-desc" class="field__label" data-i18n="modal.subgroup.desc_label">Description (optional)</label>
           <textarea
             id="input-subgroup-desc"
             name="description"
             class="textarea"
+            data-i18n-placeholder="modal.subgroup.desc_placeholder"
             placeholder="Household note, shared gift ideas, or members…"
             maxlength="500"
           ></textarea>
         </div>
       </div>
       <div class="modal__footer">
-        <button type="button" class="btn btn--secondary" data-close-modal="modal-subgroup">Cancel</button>
-        <button type="submit" id="btn-save-subgroup" class="btn btn--primary">Save Family</button>
+        <button type="button" class="btn btn--secondary" data-close-modal="modal-subgroup" data-i18n="modal.cancel">Cancel</button>
+        <button type="submit" id="btn-save-subgroup" class="btn btn--primary" data-i18n="modal.subgroup.save_btn">Save Family</button>
       </div>
     </form>
   </dialog>
 
-  <!-- Create / Edit Managed Person (No Login — e.g. Child) Modal -->
+  <!-- Create / Edit Managed Person (No Login — e.g. Child) Modal + COPPA/GDPR Art. 8 -->
   <dialog id="modal-managed-person" class="modal" aria-labelledby="modal-managed-person-title">
     <form id="form-managed-person" method="dialog">
       <div class="modal__header modal__header--top">
         <div class="modal__title-group">
-          <h2 id="modal-managed-person-title">Add person without login</h2>
-          <p class="modal__subtitle">
+          <h2 id="modal-managed-person-title" data-i18n="modal.person.add_title">Add person without login</h2>
+          <p class="modal__subtitle" data-i18n="modal.person.subtitle">
             Great for children or relatives who won’t sign in — everyone in the circle can add and coordinate their gifts.
           </p>
         </div>
-        <button type="button" class="btn btn--ghost modal__close" data-close-modal="modal-managed-person" aria-label="Close dialog">✕</button>
+        <button type="button" class="btn btn--ghost modal__close" data-close-modal="modal-managed-person" data-i18n-aria-label="modal.close_aria" aria-label="Close dialog">✕</button>
       </div>
       <div class="modal__body">
         <input type="hidden" id="person-id" name="id">
         <div class="field">
-          <label for="input-person-name" class="field__label">Name <span aria-hidden="true">*</span></label>
+          <label for="input-person-name" class="field__label"><span data-i18n="modal.person.name_label">Name</span> <span aria-hidden="true">*</span></label>
           <input
             id="input-person-name"
             name="name"
             type="text"
             class="input"
+            data-i18n-placeholder="modal.person.name_placeholder"
             placeholder="e.g. Leo Rivera"
             required
             maxlength="100"
           >
         </div>
+
+        <!-- COPPA / GDPR Art. 8 Minor Safeguards -->
+        <div class="minor-safeguard-box">
+          <label class="checkbox-row" for="input-person-is-minor">
+            <input type="checkbox" id="input-person-is-minor" name="is_minor">
+            <span class="checkbox-row__text" data-i18n="modal.person.is_minor_label">
+              This person is a minor (under 16 in EU / under 13 in US)
+            </span>
+          </label>
+
+          <div id="minor-guardian-wrap" class="minor-guardian-panel" hidden>
+            <label class="checkbox-row" for="input-person-guardian-confirmed">
+              <input type="checkbox" id="input-person-guardian-confirmed" name="guardian_confirmed">
+              <span class="checkbox-row__text">
+                <span data-i18n="modal.person.guardian_label">
+                  I confirm I am this minor's parent/legal guardian or have guardian authority to list their gift wishes.
+                </span>
+                <span class="field__hint" data-i18n="modal.person.guardian_hint">
+                  Required under GDPR Art. 8 &amp; COPPA to protect children’s privacy.
+                </span>
+              </span>
+            </label>
+          </div>
+        </div>
+
         <div class="field">
-          <label for="input-person-email" class="field__label">Email (optional)</label>
+          <label for="input-person-email" class="field__label" data-i18n="modal.person.email_label">Email (optional)</label>
           <input
             id="input-person-email"
             name="email"
             type="email"
             class="input"
+            data-i18n-placeholder="modal.person.email_placeholder"
             placeholder="e.g. parent@example.com (leave blank if none)"
             maxlength="254"
           >
-          <span class="field__hint">Optional — not needed for children. Never used to log in or send emails.</span>
+          <span id="person-email-hint" class="field__hint" data-i18n="modal.person.email_hint">Optional — not needed for children. Never used to log in or send emails.</span>
         </div>
         <div class="field">
-          <label for="input-person-notes" class="field__label">Age or notes (optional)</label>
+          <label for="input-person-notes" class="field__label" data-i18n="modal.person.notes_label">Age or notes (optional)</label>
           <input
             id="input-person-notes"
             name="notes"
             type="text"
             class="input"
+            data-i18n-placeholder="modal.person.notes_placeholder"
             placeholder="e.g. Age 6 · loves Lego, dinosaurs &amp; picture books"
             maxlength="300"
           >
         </div>
         <div class="field">
-          <label for="select-person-subgroup" class="field__label">Family / subgroup (optional)</label>
+          <label for="select-person-subgroup" class="field__label" data-i18n="modal.person.family_label">Family / subgroup (optional)</label>
           <select id="select-person-subgroup" name="subgroup_id" class="select">
-            <option value="">No family / Individual</option>
+            <option value="" data-i18n="people.no_family_option">No family / Individual</option>
           </select>
         </div>
       </div>
       <div class="modal__footer">
-        <button type="button" class="btn btn--secondary" data-close-modal="modal-managed-person">Cancel</button>
-        <button type="submit" id="btn-save-person" class="btn btn--primary">Save Person</button>
+        <button type="button" class="btn btn--secondary" data-close-modal="modal-managed-person" data-i18n="modal.cancel">Cancel</button>
+        <button type="submit" id="btn-save-person" class="btn btn--primary" data-i18n="modal.person.save_btn">Save Person</button>
       </div>
     </form>
   </dialog>
@@ -1008,31 +1540,32 @@
     <form id="form-member-email" method="dialog">
       <div class="modal__header modal__header--top">
         <div class="modal__title-group">
-          <h2 id="modal-member-email-title">Edit contact email</h2>
-          <p id="member-email-context" class="modal__subtitle">
+          <h2 id="modal-member-email-title" data-i18n="modal.member_email.title">Edit contact email</h2>
+          <p id="member-email-context" class="modal__subtitle" data-i18n="modal.member_email.default_context">
             Optional contact email shown to this gift circle.
           </p>
         </div>
-        <button type="button" class="btn btn--ghost modal__close" data-close-modal="modal-member-email" aria-label="Close dialog">✕</button>
+        <button type="button" class="btn btn--ghost modal__close" data-close-modal="modal-member-email" data-i18n-aria-label="modal.close_aria" aria-label="Close dialog">✕</button>
       </div>
       <div class="modal__body">
         <input type="hidden" id="member-email-user-id" name="user_id">
         <div class="field">
-          <label for="input-member-contact-email" class="field__label">Contact email (optional)</label>
+          <label for="input-member-contact-email" class="field__label" data-i18n="modal.member_email.label">Contact email (optional)</label>
           <input
             id="input-member-contact-email"
             name="email"
             type="email"
             class="input"
+            data-i18n-placeholder="modal.member_email.placeholder"
             placeholder="e.g. preferred@example.com"
             maxlength="254"
           >
-          <span class="field__hint">Leave blank to clear the optional contact email.</span>
+          <span class="field__hint" data-i18n="modal.member_email.hint">Leave blank to clear the optional contact email.</span>
         </div>
       </div>
       <div class="modal__footer">
-        <button type="button" class="btn btn--secondary" data-close-modal="modal-member-email">Cancel</button>
-        <button type="submit" id="btn-save-member-email" class="btn btn--primary">Save Email</button>
+        <button type="button" class="btn btn--secondary" data-close-modal="modal-member-email" data-i18n="modal.cancel">Cancel</button>
+        <button type="submit" id="btn-save-member-email" class="btn btn--primary" data-i18n="modal.member_email.submit">Save Email</button>
       </div>
     </form>
   </dialog>
@@ -1040,8 +1573,8 @@
   <!-- Confirm Delete Modal (Present, Family/Subgroup, or Non-Login Person) -->
   <dialog id="modal-confirm-delete" class="modal" aria-labelledby="modal-confirm-delete-title">
     <div class="modal__header">
-      <h2 id="modal-confirm-delete-title">Remove this wish?</h2>
-      <button type="button" class="btn btn--ghost modal__close" data-close-modal="modal-confirm-delete" aria-label="Close dialog">✕</button>
+      <h2 id="modal-confirm-delete-title" data-i18n="modal.delete.present_title">Remove this wish?</h2>
+      <button type="button" class="btn btn--ghost modal__close" data-close-modal="modal-confirm-delete" data-i18n-aria-label="modal.close_aria" aria-label="Close dialog">✕</button>
     </div>
     <div class="modal__body">
       <p id="confirm-delete-message">
@@ -1049,8 +1582,8 @@
       </p>
     </div>
     <div class="modal__footer">
-      <button type="button" id="btn-cancel-delete" class="btn btn--secondary" data-close-modal="modal-confirm-delete">Keep wish</button>
-      <button type="button" id="btn-confirm-delete" class="btn btn--danger">Remove wish</button>
+      <button type="button" id="btn-cancel-delete" class="btn btn--secondary" data-close-modal="modal-confirm-delete" data-i18n="modal.delete.present_cancel">Keep wish</button>
+      <button type="button" id="btn-confirm-delete" class="btn btn--danger" data-i18n="modal.delete.present_confirm">Remove wish</button>
     </div>
   </dialog>
 
@@ -1058,20 +1591,20 @@
   <dialog id="modal-deploy-fly" class="modal modal--wide" aria-labelledby="modal-deploy-fly-title" aria-describedby="modal-deploy-fly-subtitle">
     <div class="modal__header modal__header--top">
       <div class="modal__title-group">
-        <h2 id="modal-deploy-fly-title">Deploy to Fly.io</h2>
-        <p id="modal-deploy-fly-subtitle" class="modal__subtitle">
+        <h2 id="modal-deploy-fly-title" data-i18n="modal.fly.title">Deploy to Fly.io</h2>
+        <p id="modal-deploy-fly-subtitle" class="modal__subtitle" data-i18n="modal.fly.subtitle">
           Launch your own private instance on a single Fly Machine with a persistent /data volume.
         </p>
       </div>
-      <button type="button" id="btn-close-deploy-fly" class="btn btn--ghost modal__close" data-close-modal="modal-deploy-fly" aria-label="Close dialog">✕</button>
+      <button type="button" id="btn-close-deploy-fly" class="btn btn--ghost modal__close" data-close-modal="modal-deploy-fly" data-i18n-aria-label="modal.close_aria" aria-label="Close dialog">✕</button>
     </div>
 
     <div class="modal__body fly-modal__body">
       <!-- Option 1: One-Click GitHub Actions Deploy -->
       <section class="fly-section" aria-labelledby="fly-option-1-title">
-        <p class="fly-section__eyebrow">Option 1 · Recommended</p>
-        <h3 id="fly-option-1-title" class="fly-section__title">One-Click GitHub Actions Deploy</h3>
-        <p class="fly-section__desc">
+        <p class="fly-section__eyebrow" data-i18n="modal.fly.opt1_eyebrow">Option 1 · Recommended</p>
+        <h3 id="fly-option-1-title" class="fly-section__title" data-i18n="modal.fly.opt1_title">One-Click GitHub Actions Deploy</h3>
+        <p class="fly-section__desc" data-i18n="modal.fly.opt1_desc">
           Fork this repository, add the three repository secrets below in GitHub Settings → Secrets and variables → Actions, then click Run workflow.
         </p>
         <div class="fly-section__action">
@@ -1082,21 +1615,21 @@
             target="_blank"
             rel="noopener noreferrer"
           >
-            <span>Open Deploy to Fly.io Workflow</span>
-            <span aria-hidden="true">↗</span>
-            <span class="sr-only"> (opens in a new tab)</span>
+            <span data-i18n="modal.fly.opt1_cta">Open Deploy to Fly.io Workflow</span>
+            <span class="icon-directional" aria-hidden="true">↗</span>
+            <span class="sr-only" data-i18n="modal.fly.new_tab_sr"> (opens in a new tab)</span>
           </a>
         </div>
       </section>
 
       <!-- Option 2: Configure Your Instance (Live Generator) -->
       <section class="fly-section" aria-labelledby="fly-option-2-title">
-        <p class="fly-section__eyebrow">Option 2 · Local CLI &amp; OAuth Setup</p>
-        <h3 id="fly-option-2-title" class="fly-section__title">Configure Your Instance</h3>
+        <p class="fly-section__eyebrow" data-i18n="modal.fly.opt2_eyebrow">Option 2 · Local CLI &amp; OAuth Setup</p>
+        <h3 id="fly-option-2-title" class="fly-section__title" data-i18n="modal.fly.opt2_title">Configure Your Instance</h3>
 
         <div class="fly-config-grid">
           <div class="field">
-            <label for="input-fly-app-name" class="field__label">Fly.io App Name</label>
+            <label for="input-fly-app-name" class="field__label" data-i18n="modal.fly.app_name_label">Fly.io App Name</label>
             <input
               id="input-fly-app-name"
               name="fly_app_name"
@@ -1114,7 +1647,7 @@
           </div>
 
           <div class="field">
-            <label for="select-fly-region" class="field__label">Primary Region</label>
+            <label for="select-fly-region" class="field__label" data-i18n="modal.fly.region_label">Primary Region</label>
             <select id="select-fly-region" name="fly_region" class="select">
               <option value="iad" selected>iad — Ashburn (US-East)</option>
               <option value="ord">ord — Chicago</option>
@@ -1131,19 +1664,19 @@
 
         <div class="fly-generated-group">
           <div class="field">
-            <span class="field__label">Google OAuth2 Redirect URI</span>
+            <span class="field__label" data-i18n="modal.fly.redirect_label">Google OAuth2 Redirect URI</span>
             <div class="fly-copy-row">
               <code id="fly-redirect-uri-preview" class="fly-code-box">https://apresentforall.fly.dev/auth/google/callback</code>
-              <button type="button" id="btn-copy-fly-redirect" class="btn btn--secondary fly-copy-btn" aria-label="Copy Google OAuth2 Redirect URI">Copy</button>
+              <button type="button" id="btn-copy-fly-redirect" class="btn btn--secondary fly-copy-btn" data-i18n-aria-label="modal.fly.redirect_aria" aria-label="Copy Google OAuth2 Redirect URI" data-i18n="modal.copy">Copy</button>
             </div>
-            <span class="field__hint">Add this Authorized redirect URI in your Google Cloud OAuth 2.0 Web Client.</span>
+            <span class="field__hint" data-i18n="modal.fly.redirect_hint">Add this Authorized redirect URI in your Google Cloud OAuth 2.0 Web Client.</span>
           </div>
 
           <div class="field">
-            <span class="field__label">CLI Deploy Command</span>
+            <span class="field__label" data-i18n="modal.fly.cli_label">CLI Deploy Command</span>
             <div class="fly-copy-row">
               <code id="fly-cli-preview" class="fly-code-box">./scripts/deploy_fly.sh --app apresentforall --region iad</code>
-              <button type="button" id="btn-copy-fly-cli" class="btn btn--secondary fly-copy-btn" aria-label="Copy CLI Deploy Command">Copy</button>
+              <button type="button" id="btn-copy-fly-cli" class="btn btn--secondary fly-copy-btn" data-i18n-aria-label="modal.fly.cli_aria" aria-label="Copy CLI Deploy Command" data-i18n="modal.copy">Copy</button>
             </div>
           </div>
         </div>
@@ -1151,8 +1684,8 @@
 
       <!-- Required Secrets & Info Checklist -->
       <section class="fly-section" aria-labelledby="fly-secrets-title">
-        <h3 id="fly-secrets-title" class="fly-section__title">Required Secrets</h3>
-        <ul id="fly-secrets-list" class="fly-secrets-list" aria-label="Required deployment secrets"></ul>
+        <h3 id="fly-secrets-title" class="fly-section__title" data-i18n="modal.fly.secrets_title">Required Secrets</h3>
+        <ul id="fly-secrets-list" class="fly-secrets-list" data-i18n-aria-label="modal.fly.secrets_aria" aria-label="Required deployment secrets"></ul>
 
         <div class="fly-note" role="note">
           <span class="fly-note__icon" aria-hidden="true">
@@ -1162,7 +1695,7 @@
               <path d="M3 5v14c0 1.66 4 3 9 3s9-1.34 9-3V5"/>
             </svg>
           </span>
-          <p id="fly-storage-note" class="fly-note__text">
+          <p id="fly-storage-note" class="fly-note__text" data-i18n="modal.fly.storage_note">
             Single-machine stateful mode (--ha=false) keeps plain-file locks consistent on a 1 GB Fly Volume.
           </p>
         </div>
@@ -1170,7 +1703,7 @@
     </div>
 
     <div class="modal__footer">
-      <button type="button" class="btn btn--secondary" data-close-modal="modal-deploy-fly">Close</button>
+      <button type="button" class="btn btn--secondary" data-close-modal="modal-deploy-fly" data-i18n="modal.close">Close</button>
     </div>
   </dialog>
 

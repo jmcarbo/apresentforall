@@ -1,11 +1,20 @@
 /**
  * Centralized Application State — A Present For All
+ *
+ * Privacy-by-Design localStorage Gating:
+ * Optional preference keys (apfa_active_group_id, apfa_active_tab, apfa_locale,
+ * apfa_a11y) are NEVER written to localStorage unless consent.preferences === true,
+ * and are immediately erased whenever preferences consent is withdrawn.
  */
 
-const STORAGE_KEYS = {
+import { t } from './i18n/index.js';
+
+export const STORAGE_KEYS = Object.freeze({
   ACTIVE_GROUP_ID: 'apfa_active_group_id',
   ACTIVE_TAB: 'apfa_active_tab',
-};
+  LOCALE: 'apfa_locale',
+  A11Y: 'apfa_a11y',
+});
 
 const VALID_TABS = new Set([
   'my-wishlist',
@@ -14,7 +23,26 @@ const VALID_TABS = new Set([
   'people-families',
 ]);
 
-function readStorage(key) {
+export const DEFAULT_A11Y = Object.freeze({
+  contrast: 'default',
+  fontScale: '100',
+  motion: 'default',
+  reading: 'default',
+});
+
+function createDefaultConsent() {
+  return {
+    loaded: false,
+    saved: false,
+    preferences: false,
+    external_media: false,
+    gpc_detected: Boolean(typeof navigator !== 'undefined' && navigator.globalPrivacyControl === true),
+    policy_version: '2026-12-01',
+    updated_at: null,
+  };
+}
+
+function readRawStorage(key) {
   try {
     return window.localStorage.getItem(key);
   } catch {
@@ -22,7 +50,19 @@ function readStorage(key) {
   }
 }
 
-function writeStorage(key, value) {
+function removeRawStorage(key) {
+  try {
+    window.localStorage.removeItem(key);
+  } catch {
+    // Ignore private mode / storage quota errors
+  }
+}
+
+function writeConsentedStorage(key, value) {
+  if (!state.consent.preferences) {
+    removeRawStorage(key);
+    return;
+  }
   try {
     if (value == null || value === '') {
       window.localStorage.removeItem(key);
@@ -34,39 +74,187 @@ function writeStorage(key, value) {
   }
 }
 
+export function clearPreferenceStorage() {
+  removeRawStorage(STORAGE_KEYS.ACTIVE_GROUP_ID);
+  removeRawStorage(STORAGE_KEYS.ACTIVE_TAB);
+  removeRawStorage(STORAGE_KEYS.LOCALE);
+  removeRawStorage(STORAGE_KEYS.A11Y);
+}
+
 function createInitialState() {
-  const savedTab = readStorage(STORAGE_KEYS.ACTIVE_TAB);
   return {
     user: null,
     groups: [],
-    activeGroupId: readStorage(STORAGE_KEYS.ACTIVE_GROUP_ID) || null,
+    activeGroupId: null,
     activeGroupDetail: null,
-    activeTab: VALID_TABS.has(savedTab) ? savedTab : 'my-wishlist',
+    activeTab: 'my-wishlist',
     selectedMemberId: 'all',
     myWishlist: [],
     mySubgroupWishlist: [],
     mySubgroup: null,
     othersWishlists: [],      // [{ user: { id, name, avatar_url, subgroup_id, subgroup_name }, presents: [...] }]
-    othersManagedPersons: [], // [{ person: { id, name, email, notes, subgroup_id, subgroup_name }, presents: [...] }]
+    othersManagedPersons: [], // [{ person: { id, name, email, notes, subgroup_id, subgroup_name, is_minor }, presents: [...] }]
     othersSubgroups: [],      // [{ subgroup: { id, name, description }, presents: [...] }]
     myBuying: [],
     myBudget: null,
     pendingDeletePresent: null,
     pendingConfirmAction: null,
     busyPresentIds: new Set(),
+    consent: createDefaultConsent(),
+    complianceInfo: null,
+    a11y: { ...DEFAULT_A11Y },
   };
 }
 
 export const state = createInitialState();
 
-export function resetState() {
-  writeStorage(STORAGE_KEYS.ACTIVE_GROUP_ID, null);
-  writeStorage(STORAGE_KEYS.ACTIVE_TAB, null);
+export function resetState({ clearAllStorage = false } = {}) {
+  removeRawStorage(STORAGE_KEYS.ACTIVE_GROUP_ID);
+  removeRawStorage(STORAGE_KEYS.ACTIVE_TAB);
+  const prevConsent = { ...state.consent };
+  const prevComplianceInfo = state.complianceInfo;
+  const prevA11y = { ...state.a11y };
+
+  if (clearAllStorage) {
+    clearPreferenceStorage();
+  }
+
   const fresh = createInitialState();
   fresh.activeGroupId = null;
   fresh.activeTab = 'my-wishlist';
+  if (!clearAllStorage) {
+    fresh.consent = prevConsent;
+    fresh.complianceInfo = prevComplianceInfo;
+    fresh.a11y = prevA11y;
+  }
   Object.assign(state, fresh);
 }
+
+/* ==========================================================================
+   Consent, Compliance & Accessibility State
+   ========================================================================== */
+
+export function setComplianceInfo(info) {
+  state.complianceInfo = info || null;
+}
+
+export function isPreferencesStorageAllowed() {
+  return Boolean(state.consent?.preferences);
+}
+
+export function isExternalMediaAllowed() {
+  return Boolean(state.consent?.external_media);
+}
+
+export function setConsent(next = {}, { currentLocale = null } = {}) {
+  const prevPrefs = Boolean(state.consent.preferences);
+  const gpcBrowser = Boolean(typeof navigator !== 'undefined' && navigator.globalPrivacyControl === true);
+
+  state.consent = {
+    loaded: next.loaded !== undefined ? Boolean(next.loaded) : true,
+    saved: next.saved !== undefined ? Boolean(next.saved) : state.consent.saved,
+    preferences: Boolean(next.preferences),
+    external_media: Boolean(next.external_media),
+    gpc_detected: Boolean(next.gpc_detected || gpcBrowser),
+    policy_version: next.policy_version || state.consent.policy_version || '2026-12-01',
+    updated_at: next.updated_at !== undefined ? next.updated_at : state.consent.updated_at,
+  };
+
+  if (!state.consent.preferences) {
+    clearPreferenceStorage();
+  } else if (!prevPrefs) {
+    // User explicitly enabled Functional Preferences — persist current runtime choices
+    writeConsentedStorage(STORAGE_KEYS.ACTIVE_GROUP_ID, state.activeGroupId);
+    writeConsentedStorage(STORAGE_KEYS.ACTIVE_TAB, state.activeTab);
+    if (currentLocale) {
+      writeConsentedStorage(STORAGE_KEYS.LOCALE, currentLocale);
+    }
+    writeConsentedStorage(STORAGE_KEYS.A11Y, JSON.stringify(state.a11y));
+  }
+}
+
+/**
+ * Hydrate saved UI/locale/a11y preferences from localStorage ONLY when preferences consent is granted.
+ * @returns {{ locale: string | null, a11y: typeof DEFAULT_A11Y | null, activeGroupId: string | null, activeTab: string | null }}
+ */
+export function hydrateConsentedPreferences() {
+  if (!state.consent.preferences) {
+    clearPreferenceStorage();
+    return { locale: null, a11y: null, activeGroupId: null, activeTab: null };
+  }
+
+  const savedGroupId = readRawStorage(STORAGE_KEYS.ACTIVE_GROUP_ID);
+  if (savedGroupId && !state.activeGroupId) {
+    state.activeGroupId = savedGroupId;
+  }
+
+  const savedTab = readRawStorage(STORAGE_KEYS.ACTIVE_TAB);
+  if (savedTab && VALID_TABS.has(savedTab)) {
+    state.activeTab = savedTab;
+  }
+
+  const savedLocale = readRawStorage(STORAGE_KEYS.LOCALE);
+
+  let parsedA11y = null;
+  const rawA11y = readRawStorage(STORAGE_KEYS.A11Y);
+  if (rawA11y) {
+    try {
+      const obj = JSON.parse(rawA11y);
+      if (obj && typeof obj === 'object') {
+        parsedA11y = normalizeA11y(obj);
+        state.a11y = { ...parsedA11y };
+      }
+    } catch {
+      // Ignore malformed stored JSON
+    }
+  }
+
+  return {
+    locale: savedLocale || null,
+    a11y: parsedA11y,
+    activeGroupId: state.activeGroupId,
+    activeTab: state.activeTab,
+  };
+}
+
+export function saveLocalePreference(localeCode) {
+  if (!state.consent.preferences) return;
+  writeConsentedStorage(STORAGE_KEYS.LOCALE, localeCode);
+}
+
+function normalizeA11y(raw = {}) {
+  const fontScale = ['100', '115', '130'].includes(String(raw.fontScale))
+    ? String(raw.fontScale)
+    : '100';
+  const contrast =
+    raw.contrast === 'high' ? 'high' : raw.contrast === 'standard' ? 'standard' : 'default';
+  return {
+    contrast,
+    fontScale,
+    motion: raw.motion === 'reduced' ? 'reduced' : 'default',
+    reading: raw.reading === 'enhanced' ? 'enhanced' : 'default',
+  };
+}
+
+export function setA11ySettings(partial = {}) {
+  state.a11y = normalizeA11y({ ...state.a11y, ...partial });
+  if (state.consent.preferences) {
+    writeConsentedStorage(STORAGE_KEYS.A11Y, JSON.stringify(state.a11y));
+  }
+  return state.a11y;
+}
+
+export function resetA11ySettings() {
+  state.a11y = { ...DEFAULT_A11Y };
+  if (state.consent.preferences) {
+    writeConsentedStorage(STORAGE_KEYS.A11Y, JSON.stringify(state.a11y));
+  }
+  return state.a11y;
+}
+
+/* ==========================================================================
+   User & Workspace State Mutators
+   ========================================================================== */
 
 export function setUser(user) {
   state.user = user;
@@ -77,7 +265,7 @@ export function setGroups(groups) {
   if (state.groups.length === 0) {
     state.activeGroupId = null;
     state.activeGroupDetail = null;
-    writeStorage(STORAGE_KEYS.ACTIVE_GROUP_ID, null);
+    removeRawStorage(STORAGE_KEYS.ACTIVE_GROUP_ID);
     return;
   }
 
@@ -90,7 +278,7 @@ export function setGroups(groups) {
 export function setActiveGroupId(groupId) {
   state.activeGroupId = groupId != null ? String(groupId) : null;
   state.selectedMemberId = 'all';
-  writeStorage(STORAGE_KEYS.ACTIVE_GROUP_ID, state.activeGroupId);
+  writeConsentedStorage(STORAGE_KEYS.ACTIVE_GROUP_ID, state.activeGroupId);
 }
 
 export function setActiveGroupDetail(group) {
@@ -100,7 +288,7 @@ export function setActiveGroupDetail(group) {
 export function setActiveTab(tab) {
   if (VALID_TABS.has(tab)) {
     state.activeTab = tab;
-    writeStorage(STORAGE_KEYS.ACTIVE_TAB, tab);
+    writeConsentedStorage(STORAGE_KEYS.ACTIVE_TAB, tab);
   }
 }
 
@@ -222,7 +410,7 @@ export function getMySubgroup() {
   if (sg) return sg;
   return {
     id: me.subgroup_id,
-    name: me.subgroup_name || 'My Family',
+    name: me.subgroup_name || t('people.family_fallback'),
     description: '',
   };
 }

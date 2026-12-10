@@ -21,6 +21,12 @@ kill_timeout = 10
   COOKIE_SECURE = "true"
   ALLOW_PRIVATE_SCRAPE_URLS = "false"
   RUST_LOG = "apresentforall=info,tower_http=info"
+  # Optional multi-country legal notice & privacy operator metadata (Impressum / GDPR Art. 13):
+  # LEGAL_OPERATOR_NAME = "Your Name or Organization"
+  # LEGAL_OPERATOR_ADDRESS = "Street Address, City, Country"
+  # LEGAL_CONTACT_EMAIL = "privacy@yourdomain.example"
+  # LEGAL_DPO_EMAIL = "dpo@yourdomain.example"
+  # LEGAL_JURISDICTION = "EU/EEA (GDPR, ePrivacy, EAA), UK (UK GDPR, PECR), US (CCPA/CPRA, COPPA, ADA), Brazil (LGPD), Canada (PIPEDA/Law 25), Japan (APPI)"
 
 [mounts]
   source = "apfa_data"

@@ -7,8 +7,44 @@ use crate::adapters::outbound::oauth::google::{
     DEFAULT_GOOGLE_AUTH_URL, DEFAULT_GOOGLE_REDIRECT_URI, DEFAULT_GOOGLE_TOKEN_URL,
     DEFAULT_GOOGLE_USERINFO_URL, GoogleOAuthConfig,
 };
+pub use crate::domain::rules::{POLICY_VERSION, SUPPORTED_LOCALES, negotiate_locale};
 
 pub const DEFAULT_DEPLOY_REPO_URL: &str = "https://github.com/jmcarbo/apresentforall";
+pub const DEFAULT_LEGAL_OPERATOR_NAME: &str = "A Present For All (Self-Hosted Instance)";
+pub const DEFAULT_LEGAL_OPERATOR_ADDRESS: &str =
+    "Configured by instance operator via LEGAL_OPERATOR_ADDRESS";
+pub const DEFAULT_LEGAL_CONTACT_EMAIL: &str = "privacy@example.invalid";
+pub const DEFAULT_LEGAL_JURISDICTION: &str = "EU/EEA (GDPR, ePrivacy, EAA), UK (UK GDPR, PECR), US (CCPA/CPRA, COPPA, ADA), Brazil (LGPD), Canada (PIPEDA/Law 25), Japan (APPI)";
+
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct LegalOperatorConfig {
+    pub operator_name: String,
+    pub operator_address: String,
+    pub contact_email: String,
+    pub dpo_email: Option<String>,
+    pub jurisdiction: String,
+}
+
+impl Default for LegalOperatorConfig {
+    fn default() -> Self {
+        Self {
+            operator_name: DEFAULT_LEGAL_OPERATOR_NAME.to_owned(),
+            operator_address: DEFAULT_LEGAL_OPERATOR_ADDRESS.to_owned(),
+            contact_email: DEFAULT_LEGAL_CONTACT_EMAIL.to_owned(),
+            dpo_email: None,
+            jurisdiction: DEFAULT_LEGAL_JURISDICTION.to_owned(),
+        }
+    }
+}
+
+impl LegalOperatorConfig {
+    /// Returns `true` when the operator has replaced the placeholder defaults with real
+    /// contact details (non-placeholder email and non-default self-hosted operator name).
+    pub fn is_configured(&self) -> bool {
+        self.contact_email != DEFAULT_LEGAL_CONTACT_EMAIL
+            && !self.operator_name.contains("Self-Hosted Instance")
+    }
+}
 
 #[derive(Debug, Clone)]
 pub struct AppConfig {
@@ -22,6 +58,7 @@ pub struct AppConfig {
     pub cookie_secure: bool,
     pub deploy_repo_url: String,
     pub google_oauth: GoogleOAuthConfig,
+    pub legal: LegalOperatorConfig,
 }
 
 impl AppConfig {
@@ -79,6 +116,18 @@ impl AppConfig {
 
         let deploy_repo_url = sanitize_deploy_repo_url(get("DEPLOY_REPO_URL").as_deref());
 
+        let legal = LegalOperatorConfig {
+            operator_name: non_empty(&get, "LEGAL_OPERATOR_NAME")
+                .unwrap_or_else(|| DEFAULT_LEGAL_OPERATOR_NAME.to_owned()),
+            operator_address: non_empty(&get, "LEGAL_OPERATOR_ADDRESS")
+                .unwrap_or_else(|| DEFAULT_LEGAL_OPERATOR_ADDRESS.to_owned()),
+            contact_email: non_empty(&get, "LEGAL_CONTACT_EMAIL")
+                .unwrap_or_else(|| DEFAULT_LEGAL_CONTACT_EMAIL.to_owned()),
+            dpo_email: non_empty(&get, "LEGAL_DPO_EMAIL"),
+            jurisdiction: non_empty(&get, "LEGAL_JURISDICTION")
+                .unwrap_or_else(|| DEFAULT_LEGAL_JURISDICTION.to_owned()),
+        };
+
         Self {
             host,
             port,
@@ -90,6 +139,7 @@ impl AppConfig {
             cookie_secure,
             deploy_repo_url,
             google_oauth,
+            legal,
         }
     }
 
@@ -253,5 +303,44 @@ mod tests {
         assert_eq!(cfg_blank_fly.fly_app_name, None);
         assert_eq!(cfg_blank_fly.host, "127.0.0.1");
         assert_eq!(cfg_blank_fly.port, 3000);
+    }
+
+    #[test]
+    fn legal_operator_config_defaults_and_overrides() {
+        let defaults = AppConfig::from_lookup(lookup_from(&[]));
+        assert_eq!(defaults.legal, LegalOperatorConfig::default());
+        assert_eq!(defaults.legal.operator_name, DEFAULT_LEGAL_OPERATOR_NAME);
+        assert_eq!(
+            defaults.legal.operator_address,
+            DEFAULT_LEGAL_OPERATOR_ADDRESS
+        );
+        assert_eq!(defaults.legal.contact_email, DEFAULT_LEGAL_CONTACT_EMAIL);
+        assert_eq!(defaults.legal.dpo_email, None);
+        assert_eq!(defaults.legal.jurisdiction, DEFAULT_LEGAL_JURISDICTION);
+        assert!(!defaults.legal.is_configured());
+
+        let custom = AppConfig::from_lookup(lookup_from(&[
+            ("LEGAL_OPERATOR_NAME", "  Acme Family Circle  "),
+            ("LEGAL_OPERATOR_ADDRESS", "  Carrer Major 1, Barcelona  "),
+            ("LEGAL_CONTACT_EMAIL", "  privacy@acme.example  "),
+            ("LEGAL_DPO_EMAIL", "  dpo@acme.example  "),
+            ("LEGAL_JURISDICTION", "  Spain / EU (GDPR, LOPDGDD)  "),
+        ]));
+        assert_eq!(custom.legal.operator_name, "Acme Family Circle");
+        assert_eq!(custom.legal.operator_address, "Carrer Major 1, Barcelona");
+        assert_eq!(custom.legal.contact_email, "privacy@acme.example");
+        assert_eq!(
+            custom.legal.dpo_email.as_deref(),
+            Some("dpo@acme.example")
+        );
+        assert_eq!(custom.legal.jurisdiction, "Spain / EU (GDPR, LOPDGDD)");
+        assert!(custom.legal.is_configured());
+
+        // Whitespace-only DPO normalizes to None
+        let blank_dpo = AppConfig::from_lookup(lookup_from(&[("LEGAL_DPO_EMAIL", "   ")]));
+        assert_eq!(blank_dpo.legal.dpo_email, None);
+        assert_eq!(POLICY_VERSION, "2026-12-01");
+        assert_eq!(SUPPORTED_LOCALES, &["en", "es", "ca", "fr", "de", "ar"]);
+        assert_eq!(negotiate_locale(Some("es-ES,es;q=0.9")), "es");
     }
 }
