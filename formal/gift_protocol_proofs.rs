@@ -57,12 +57,28 @@
 //!    - `delete_group(s, actor, group_id)` atomically removes the group and all its
 //!      subgroups, managed persons, presents, and budgets with zero orphaned records and
 //!      100% preservation of every other group (`lemma_delete_group_preserves_wf_and_isolates_other_groups`).
-//! 9. **Inductive System Invariant Preservation & Verified Executable Refinement**:
+//! 9. **Third-Party Email Notification & Delivery Log Protocol (Theorems 20–24)**:
+//!    - Per-user `MailPreferences` (defaulting to all-enabled), 10 `MailEventKind`
+//!      variants, `MailDeliveryLogEntry`, and `MailDispatchOutcome`.
+//!    - Surprise-Shield recipient filtering: personal AND subgroup recipients are
+//!      NEVER notified for `ClaimedWishEdited`, `ClaimedWishRemoved`, or
+//!      `ClaimReleased` (`lemma_mail_surprise_shield_recipient_never_notified`).
+//!    - Opt-out enforcement across master toggle and category flags
+//!      (`lemma_mail_opt_out_respected`).
+//!    - Personal mail activity log non-interference: zero side-channel leak to
+//!      personal or subgroup recipients (`lemma_mail_activity_log_surprise_shield_non_interference`).
+//!    - Self-only, Surprise-Shield-blind shopping list mail
+//!      (`lemma_shopping_list_mail_self_only_and_blind`).
+//!    - Best-effort mail dispatch on `edit_present` / `remove_present` proving zero
+//!      buyer-discovery oracle regardless of provider success/skip/failure
+//!      (`lemma_claimed_wish_edit_delete_zero_mail_oracle`).
+//! 10. **Inductive System Invariant Preservation & Verified Executable Refinement**:
 //!    - `wf` holds for `init_state()`, is preserved by every transition, and holds
 //!      for every reachable state along any finite sequence of actions.
-//!    - Concrete executable Rust state machine (`ExecSystemState`) and
-//!      `exec_budget_status` provably refine the abstract specification with ZERO
-//!      shortcuts (`admit`, `assume`, `external_body`, `unsafe`).
+//!    - Concrete executable Rust state machine (`ExecSystemState`),
+//!      `exec_budget_status`, `exec_should_deliver_auto_mail`, and
+//!      `exec_select_mail_recipients_for_present_event` provably refine the abstract
+//!      specification with ZERO shortcuts (`admit`, `assume`, `external_body`, `unsafe`).
 
 use vstd::prelude::*;
 
@@ -168,6 +184,57 @@ pub ghost struct BudgetPlan {
     pub subgroup_budgets: Map<SubgroupId, nat>,
 }
 
+/// Per-user third-party email notification preferences.
+#[derive(Debug, PartialEq, Eq, Clone, Copy)]
+pub struct MailPreferences {
+    pub all_emails_enabled: bool,
+    pub notify_invites_and_membership: bool,
+    pub notify_wishlist_updates: bool,
+    pub notify_gift_coordination: bool,
+    pub notify_circle_lifecycle: bool,
+}
+
+/// All supported email notification & explicit mail event kinds.
+#[derive(Debug, PartialEq, Eq, Clone, Copy)]
+pub enum MailEventKind {
+    CircleInvite,
+    ShoppingListSummary,
+    WishlistReminder,
+    TestEmail,
+    MemberJoined,
+    WishAdded,
+    ClaimedWishEdited,
+    ClaimedWishRemoved,
+    ClaimReleased,
+    GroupDeleted,
+}
+
+/// Mail delivery log entry scoped strictly to `owner`.
+#[derive(Debug, PartialEq, Eq, Clone, Copy)]
+pub struct MailDeliveryLogEntry {
+    pub owner: UserId,
+    pub group_id: GroupId,
+    pub kind: MailEventKind,
+    pub reveals_claim_info: bool,
+    pub subject_present: Option<PresentId>,
+}
+
+/// Best-effort external mail provider dispatch outcome (e.g., Resend API).
+#[derive(Debug, PartialEq, Eq, Clone, Copy)]
+pub enum MailDispatchOutcome {
+    Sent,
+    Skipped,
+    Failed,
+}
+
+/// Abstract specification model of a self-only shopping list summary email.
+pub ghost struct ShoppingListMail {
+    pub recipient: UserId,
+    pub group_id: GroupId,
+    pub included_presents: Set<PresentId>,
+    pub log_entry: MailDeliveryLogEntry,
+}
+
 /// Abstract specification model of the entire gift-matching system state.
 pub ghost struct SystemState {
     pub groups: Map<GroupId, Group>,
@@ -175,6 +242,7 @@ pub ghost struct SystemState {
     pub subgroups: Map<SubgroupId, Subgroup>,
     pub presents: Map<PresentId, Present>,
     pub budgets: Map<(GroupId, UserId), BudgetPlan>,
+    pub mail_prefs: Map<UserId, MailPreferences>,
 }
 
 /// Viewer-projected view of a present (abstract specification model).
@@ -250,6 +318,7 @@ pub ghost enum Action {
         sg_id: SubgroupId,
         limit_cents: nat,
     },
+    SetMailPreferences { user: UserId, prefs: MailPreferences },
 }
 
 // ============================================================================
@@ -629,6 +698,7 @@ pub open spec fn states_differ_only_in_claim_status(
     &&& s1.managed_persons == s2.managed_persons
     &&& s1.subgroups == s2.subgroups
     &&& s1.budgets == s2.budgets
+    &&& s1.mail_prefs == s2.mail_prefs
     &&& s1.presents.dom() == s2.presents.dom()
     &&& s1.presents.contains_key(p_id)
     &&& (forall|q_id: PresentId|
@@ -785,6 +855,283 @@ pub open spec fn preview_delete_group(
 }
 
 // ============================================================================
+// 4b. Third-Party Email Notification & Delivery Log Specifications
+// ============================================================================
+
+/// Default mail preferences when a user has not explicitly customized settings
+/// (all email notifications enabled).
+pub open spec fn default_mail_preferences() -> MailPreferences {
+    MailPreferences {
+        all_emails_enabled: true,
+        notify_invites_and_membership: true,
+        notify_wishlist_updates: true,
+        notify_gift_coordination: true,
+        notify_circle_lifecycle: true,
+    }
+}
+
+/// Effective mail preferences for `user`, defaulting to all-enabled when absent.
+pub open spec fn user_mail_prefs(s: SystemState, user: UserId) -> MailPreferences {
+    if s.mail_prefs.contains_key(user) {
+        s.mail_prefs[user]
+    } else {
+        default_mail_preferences()
+    }
+}
+
+/// Category preference flag governing an email event kind.
+/// Explicit self-initiated actions (`ShoppingListSummary`, `TestEmail`) are never
+/// delivered as automatic background notifications.
+pub open spec fn mail_event_category_enabled(
+    prefs: MailPreferences,
+    kind: MailEventKind,
+) -> bool {
+    match kind {
+        MailEventKind::CircleInvite | MailEventKind::MemberJoined => {
+            prefs.notify_invites_and_membership
+        }
+        MailEventKind::WishAdded | MailEventKind::WishlistReminder => {
+            prefs.notify_wishlist_updates
+        }
+        MailEventKind::ClaimedWishEdited
+        | MailEventKind::ClaimedWishRemoved
+        | MailEventKind::ClaimReleased => prefs.notify_gift_coordination,
+        MailEventKind::GroupDeleted => prefs.notify_circle_lifecycle,
+        MailEventKind::ShoppingListSummary | MailEventKind::TestEmail => false,
+    }
+}
+
+/// Determines whether an automatic notification of `kind` should be delivered
+/// under `prefs` (requires master toggle AND event category flag).
+pub open spec fn should_deliver_auto_mail(
+    prefs: MailPreferences,
+    kind: MailEventKind,
+) -> bool {
+    prefs.all_emails_enabled && mail_event_category_enabled(prefs, kind)
+}
+
+/// Identifies mail event kinds whose payload or existence reveals claim/buyer state.
+pub open spec fn kind_reveals_claim_info(kind: MailEventKind) -> bool {
+    match kind {
+        MailEventKind::ClaimedWishEdited
+        | MailEventKind::ClaimedWishRemoved
+        | MailEventKind::ClaimReleased
+        | MailEventKind::ShoppingListSummary => true,
+        MailEventKind::CircleInvite
+        | MailEventKind::WishlistReminder
+        | MailEventKind::TestEmail
+        | MailEventKind::MemberJoined
+        | MailEventKind::WishAdded
+        | MailEventKind::GroupDeleted => false,
+    }
+}
+
+/// Computes the exact set of email recipients for a present-scoped automatic event:
+/// - `ClaimedWishEdited` / `ClaimedWishRemoved`: `{ buyer }` iff
+///   `p.claimed_by == Some(buyer)`, `buyer != actor`, `!is_recipient(s, p, buyer)`,
+///   `buyer` is a group member, and `should_deliver_auto_mail(prefs(buyer), kind)`.
+/// - `ClaimReleased`: all group members `u` such that `u != actor`,
+///   `!is_recipient(s, p, u)`, and `should_deliver_auto_mail(prefs(u), kind)`.
+/// - `WishAdded`: all group members `u` such that `u != actor` and
+///   `should_deliver_auto_mail(prefs(u), kind)`.
+pub open spec fn mail_recipients_for_present_event(
+    s: SystemState,
+    actor: UserId,
+    present_id: PresentId,
+    kind: MailEventKind,
+) -> Set<UserId> {
+    if !s.presents.contains_key(present_id) {
+        Set::empty()
+    } else {
+        let p = s.presents[present_id];
+        if !s.groups.contains_key(p.group_id) {
+            Set::empty()
+        } else {
+            let members = s.groups[p.group_id].members;
+            match kind {
+                MailEventKind::ClaimedWishEdited | MailEventKind::ClaimedWishRemoved => {
+                    match p.claimed_by {
+                        Some(buyer) => {
+                            if buyer != actor
+                                && !is_recipient(s, p, buyer)
+                                && members.contains(buyer)
+                                && should_deliver_auto_mail(user_mail_prefs(s, buyer), kind)
+                            {
+                                Set::empty().insert(buyer)
+                            } else {
+                                Set::empty()
+                            }
+                        }
+                        None => Set::empty(),
+                    }
+                }
+                MailEventKind::ClaimReleased => {
+                    members.filter(|u: UserId|
+                        u != actor
+                            && !is_recipient(s, p, u)
+                            && should_deliver_auto_mail(user_mail_prefs(s, u), kind)
+                    )
+                }
+                MailEventKind::WishAdded => {
+                    members.filter(|u: UserId|
+                        u != actor && should_deliver_auto_mail(user_mail_prefs(s, u), kind)
+                    )
+                }
+                MailEventKind::CircleInvite
+                | MailEventKind::ShoppingListSummary
+                | MailEventKind::WishlistReminder
+                | MailEventKind::TestEmail
+                | MailEventKind::MemberJoined
+                | MailEventKind::GroupDeleted => Set::empty(),
+            }
+        }
+    }
+}
+
+/// Computes the exact set of email recipients for a group-scoped automatic event:
+/// - `MemberJoined`: `{ g.created_by }` (the circle organizer) iff
+///   `g.created_by != actor`, `g.members.contains(g.created_by)`, and
+///   `should_deliver_auto_mail(user_mail_prefs(s, g.created_by), MailEventKind::MemberJoined)`
+///   (matches production `src/domain/rules.rs::select_mail_recipients_for_group_event`).
+/// - `GroupDeleted`: all group members `u` such that `u != actor` and
+///   `should_deliver_auto_mail(user_mail_prefs(s, u), MailEventKind::GroupDeleted)`.
+pub open spec fn mail_recipients_for_group_event(
+    s: SystemState,
+    actor: UserId,
+    group_id: GroupId,
+    kind: MailEventKind,
+) -> Set<UserId> {
+    if !s.groups.contains_key(group_id) {
+        Set::empty()
+    } else {
+        let g = s.groups[group_id];
+        match kind {
+            MailEventKind::MemberJoined => {
+                if g.created_by != actor
+                    && g.members.contains(g.created_by)
+                    && should_deliver_auto_mail(
+                        user_mail_prefs(s, g.created_by),
+                        MailEventKind::MemberJoined,
+                    )
+                {
+                    Set::empty().insert(g.created_by)
+                } else {
+                    Set::empty()
+                }
+            }
+            MailEventKind::GroupDeleted => {
+                g.members.filter(|u: UserId|
+                    u != actor && should_deliver_auto_mail(user_mail_prefs(s, u), kind)
+                )
+            }
+            MailEventKind::CircleInvite
+            | MailEventKind::ShoppingListSummary
+            | MailEventKind::WishlistReminder
+            | MailEventKind::TestEmail
+            | MailEventKind::WishAdded
+            | MailEventKind::ClaimedWishEdited
+            | MailEventKind::ClaimedWishRemoved
+            | MailEventKind::ClaimReleased => Set::empty(),
+        }
+    }
+}
+
+/// Projects the mail delivery log strictly to entries owned by `viewer`.
+pub open spec fn personal_mail_log_view(
+    logs: Seq<MailDeliveryLogEntry>,
+    viewer: UserId,
+) -> Seq<MailDeliveryLogEntry>
+    decreases logs.len(),
+{
+    if logs.len() == 0 {
+        Seq::empty()
+    } else {
+        let prefix = personal_mail_log_view(logs.drop_last(), viewer);
+        if logs.last().owner == viewer {
+            prefix.push(logs.last())
+        } else {
+            prefix
+        }
+    }
+}
+
+/// Emits mail delivery log entries for a present event across `candidate_users`.
+/// Every emitted entry has `owner` strictly in `mail_recipients_for_present_event(...)`
+/// (NEVER the actor, and for claim-sensitive events NEVER any personal or subgroup recipient).
+pub open spec fn emit_present_event_mail_logs(
+    s: SystemState,
+    actor: UserId,
+    present_id: PresentId,
+    kind: MailEventKind,
+    candidate_users: Seq<UserId>,
+) -> Seq<MailDeliveryLogEntry>
+    decreases candidate_users.len(),
+{
+    if !s.presents.contains_key(present_id) || candidate_users.len() == 0 {
+        Seq::empty()
+    } else {
+        let prefix = emit_present_event_mail_logs(
+            s,
+            actor,
+            present_id,
+            kind,
+            candidate_users.drop_last(),
+        );
+        let u = candidate_users.last();
+        if mail_recipients_for_present_event(s, actor, present_id, kind).contains(u) {
+            prefix.push(MailDeliveryLogEntry {
+                owner: u,
+                group_id: s.presents[present_id].group_id,
+                kind,
+                reveals_claim_info: kind_reveals_claim_info(kind),
+                subject_present: Some(present_id),
+            })
+        } else {
+            prefix
+        }
+    }
+}
+
+/// Set of presents in `group_id` included in `actor`'s self-only shopping list email:
+/// strictly presents claimed by `actor`.
+pub open spec fn shopping_list_mail_presents(
+    s: SystemState,
+    actor: UserId,
+    group_id: GroupId,
+) -> Set<PresentId> {
+    s.presents.dom().filter(|p_id: PresentId| {
+        let p = s.presents[p_id];
+        p.group_id == group_id && p.claimed_by == Some(actor)
+    })
+}
+
+/// Builds a self-only shopping list summary email addressed strictly to `actor`.
+pub open spec fn build_shopping_list_mail(
+    s: SystemState,
+    actor: UserId,
+    group_id: GroupId,
+) -> Result<ShoppingListMail, ProtocolError> {
+    if !s.groups.contains_key(group_id) {
+        Err(ProtocolError::GroupNotFound)
+    } else if !s.groups[group_id].members.contains(actor) {
+        Err(ProtocolError::NotGroupMember)
+    } else {
+        Ok(ShoppingListMail {
+            recipient: actor,
+            group_id,
+            included_presents: shopping_list_mail_presents(s, actor, group_id),
+            log_entry: MailDeliveryLogEntry {
+                owner: actor,
+                group_id,
+                kind: MailEventKind::ShoppingListSummary,
+                reveals_claim_info: true,
+                subject_present: None,
+            },
+        })
+    }
+}
+
+// ============================================================================
 // 5. Specification State Transitions
 // ============================================================================
 
@@ -795,6 +1142,7 @@ pub open spec fn init_state() -> SystemState {
         subgroups: Map::empty(),
         presents: Map::empty(),
         budgets: Map::empty(),
+        mail_prefs: Map::empty(),
     }
 }
 
@@ -874,6 +1222,7 @@ pub open spec fn delete_group(
             subgroups: s.subgroups.restrict(keep_sgs),
             presents: s.presents.restrict(keep_ps),
             budgets: s.budgets.restrict(keep_bs),
+            mail_prefs: s.mail_prefs,
         })
     }
 }
@@ -1386,6 +1735,78 @@ pub open spec fn set_subgroup_budget(
     }
 }
 
+/// Updates a user's per-account third-party email preferences.
+pub open spec fn set_mail_preferences(
+    s: SystemState,
+    user: UserId,
+    prefs: MailPreferences,
+) -> Result<SystemState, ProtocolError> {
+    Ok(SystemState {
+        mail_prefs: s.mail_prefs.insert(user, prefs),
+        ..s
+    })
+}
+
+/// Models best-effort mail dispatch on `edit_present`:
+/// Returns `(domain_result, mail_dispatch_outcome)` where external provider success,
+/// skip, or failure NEVER alters `domain_result`.
+pub open spec fn edit_present_with_best_effort_mail(
+    s: SystemState,
+    actor: UserId,
+    present_id: PresentId,
+    new_content_id: ContentId,
+    new_price_cents: Option<nat>,
+    provider_outcome: MailDispatchOutcome,
+) -> (Result<SystemState, ProtocolError>, MailDispatchOutcome) {
+    let domain_result = edit_present(s, actor, present_id, new_content_id, new_price_cents);
+    let outcome = match domain_result {
+        Ok(_) => {
+            let recipients = mail_recipients_for_present_event(
+                s,
+                actor,
+                present_id,
+                MailEventKind::ClaimedWishEdited,
+            );
+            if recipients =~= Set::empty() {
+                MailDispatchOutcome::Skipped
+            } else {
+                provider_outcome
+            }
+        }
+        Err(_) => MailDispatchOutcome::Skipped,
+    };
+    (domain_result, outcome)
+}
+
+/// Models best-effort mail dispatch on `remove_present` (`delete_present`):
+/// Returns `(domain_result, mail_dispatch_outcome)` where external provider success,
+/// skip, or failure NEVER alters `domain_result`.
+pub open spec fn remove_present_with_best_effort_mail(
+    s: SystemState,
+    actor: UserId,
+    present_id: PresentId,
+    provider_outcome: MailDispatchOutcome,
+) -> (Result<SystemState, ProtocolError>, MailDispatchOutcome) {
+    let domain_result = remove_present(s, actor, present_id);
+    let outcome = match domain_result {
+        Ok(_) => {
+            let recipients = mail_recipients_for_present_event(
+                s,
+                actor,
+                present_id,
+                MailEventKind::ClaimedWishRemoved,
+            );
+            if recipients =~= Set::empty() {
+                MailDispatchOutcome::Skipped
+            } else {
+                provider_outcome
+            }
+        }
+        Err(_) => MailDispatchOutcome::Skipped,
+    };
+    (domain_result, outcome)
+}
+
 pub open spec fn step(s: SystemState, action: Action) -> Result<SystemState, ProtocolError> {
     match action {
         Action::CreateGroup { group_id, creator } => create_group(s, group_id, creator),
@@ -1427,6 +1848,7 @@ pub open spec fn step(s: SystemState, action: Action) -> Result<SystemState, Pro
         Action::SetSubgroupBudget { actor, group_id, owner, sg_id, limit_cents } => {
             set_subgroup_budget(s, actor, group_id, owner, sg_id, limit_cents)
         }
+        Action::SetMailPreferences { user, prefs } => set_mail_preferences(s, user, prefs),
     }
 }
 
@@ -4433,7 +4855,20 @@ pub proof fn lemma_delete_group_preserves_wf_and_isolates_other_groups(
     }
 }
 
-/// Single-step inductive preservation theorem over ALL 17 protocol actions.
+pub proof fn lemma_set_mail_preferences_preserves_wf(
+    s: SystemState,
+    user: UserId,
+    prefs: MailPreferences,
+)
+    requires
+        wf(s),
+    ensures
+        set_mail_preferences(s, user, prefs).is_ok(),
+        wf(set_mail_preferences(s, user, prefs).unwrap()),
+{
+}
+
+/// Single-step inductive preservation theorem over ALL 18 protocol actions.
 pub proof fn lemma_step_preserves_wf(s: SystemState, action: Action)
     requires
         wf(s),
@@ -4501,14 +4936,18 @@ pub proof fn lemma_step_preserves_wf(s: SystemState, action: Action)
         Action::SetSubgroupBudget { actor, group_id, owner, sg_id, limit_cents } => {
             lemma_set_subgroup_budget_preserves_wf(s, actor, group_id, owner, sg_id, limit_cents);
         }
+        Action::SetMailPreferences { user, prefs } => {
+            lemma_set_mail_preferences_preserves_wf(s, user, prefs);
+        }
     }
 }
 
 /// Multi-step trace induction theorem:
 /// Starting from `init_state()`, ANY arbitrary sequence of protocol actions across
-/// groups, managed persons, subgroups, presents, claims, purchases, and budgets
-/// yields a well-formed state satisfying all generalized privacy, exclusivity,
-/// exclusive subgroup partitioning, price bound, and budget isolation invariants.
+/// groups, managed persons, subgroups, presents, claims, purchases, budgets, and
+/// mail preferences yields a well-formed state satisfying all generalized privacy,
+/// exclusivity, exclusive subgroup partitioning, price bound, budget isolation, and
+/// email Surprise Shield invariants.
 pub proof fn lemma_trace_preserves_wf(actions: Seq<Action>)
     ensures
         wf(run_trace(init_state(), actions)),
@@ -4525,6 +4964,770 @@ pub proof fn lemma_trace_preserves_wf(actions: Seq<Action>)
             }
             Err(_) => {}
         }
+    }
+}
+
+// ============================================================================
+// 8b. Formal Proofs of Third-Party Email Notification & Delivery Log Protocol
+//     (Theorems 20–24)
+// ============================================================================
+
+/// Helper: every entry returned by `personal_mail_log_view(logs, viewer)` is owned by `viewer`.
+pub proof fn lemma_personal_mail_log_view_only_owner(
+    logs: Seq<MailDeliveryLogEntry>,
+    viewer: UserId,
+)
+    ensures
+        forall|i: int|
+            0 <= i < personal_mail_log_view(logs, viewer).len()
+                ==> (#[trigger] personal_mail_log_view(logs, viewer)[i]).owner == viewer,
+    decreases logs.len(),
+{
+    if logs.len() > 0 {
+        lemma_personal_mail_log_view_only_owner(logs.drop_last(), viewer);
+    }
+}
+
+/// Helper: `personal_mail_log_view` distributes over sequence concatenation (`+`).
+pub proof fn lemma_personal_mail_log_view_concat(
+    a: Seq<MailDeliveryLogEntry>,
+    b: Seq<MailDeliveryLogEntry>,
+    viewer: UserId,
+)
+    ensures
+        personal_mail_log_view(a + b, viewer)
+            =~= personal_mail_log_view(a, viewer) + personal_mail_log_view(b, viewer),
+    decreases b.len(),
+{
+    if b.len() == 0 {
+        assert(a + b =~= a);
+    } else {
+        let b_prefix = b.drop_last();
+        assert((a + b).drop_last() =~= a + b_prefix);
+        assert((a + b).last() == b.last());
+        lemma_personal_mail_log_view_concat(a, b_prefix, viewer);
+        if b.last().owner == viewer {
+            assert((personal_mail_log_view(a, viewer) + personal_mail_log_view(b_prefix, viewer))
+                .push(b.last())
+                =~= personal_mail_log_view(a, viewer)
+                    + personal_mail_log_view(b_prefix, viewer).push(b.last()));
+        }
+    }
+}
+
+/// Helper: if no entry in `entries` is owned by `viewer`, `personal_mail_log_view` is empty.
+pub proof fn lemma_personal_mail_log_view_no_owner(
+    entries: Seq<MailDeliveryLogEntry>,
+    viewer: UserId,
+)
+    requires
+        forall|i: int| 0 <= i < entries.len() ==> (#[trigger] entries[i]).owner != viewer,
+    ensures
+        personal_mail_log_view(entries, viewer) =~= Seq::<MailDeliveryLogEntry>::empty(),
+    decreases entries.len(),
+{
+    if entries.len() > 0 {
+        let prefix = entries.drop_last();
+        assert forall|i: int| 0 <= i < prefix.len() implies (#[trigger] prefix[i]).owner != viewer by {
+            assert(prefix[i] == entries[i]);
+        }
+        lemma_personal_mail_log_view_no_owner(prefix, viewer);
+        assert(entries.last() == entries[entries.len() - 1]);
+        assert(entries.last().owner != viewer);
+    }
+}
+
+/// Helper: every entry emitted by `emit_present_event_mail_logs` has its `owner`
+/// strictly in `mail_recipients_for_present_event(s, actor, present_id, kind)`.
+pub proof fn lemma_emit_present_event_mail_logs_owners_in_recipients(
+    s: SystemState,
+    actor: UserId,
+    present_id: PresentId,
+    kind: MailEventKind,
+    candidate_users: Seq<UserId>,
+)
+    ensures
+        ({
+            let emitted = emit_present_event_mail_logs(s, actor, present_id, kind, candidate_users);
+            forall|i: int|
+                0 <= i < emitted.len() ==> {
+                    let e = #[trigger] emitted[i];
+                    &&& mail_recipients_for_present_event(s, actor, present_id, kind)
+                        .contains(e.owner)
+                    &&& e.owner != actor
+                    &&& e.kind == kind
+                    &&& e.subject_present == Some(present_id)
+                }
+        }),
+    decreases candidate_users.len(),
+{
+    if s.presents.contains_key(present_id) && candidate_users.len() > 0 {
+        lemma_emit_present_event_mail_logs_owners_in_recipients(
+            s,
+            actor,
+            present_id,
+            kind,
+            candidate_users.drop_last(),
+        );
+    }
+}
+
+/// Helper: when two states share the same group_id and recipient set for a present event,
+/// `emit_present_event_mail_logs` produces identical log sequences.
+pub proof fn lemma_emit_present_event_mail_logs_eq_when_recipients_eq(
+    s1: SystemState,
+    s2: SystemState,
+    actor: UserId,
+    present_id: PresentId,
+    kind: MailEventKind,
+    candidate_users: Seq<UserId>,
+)
+    requires
+        s1.presents.contains_key(present_id) == s2.presents.contains_key(present_id),
+        s1.presents.contains_key(present_id)
+            ==> s1.presents[present_id].group_id == s2.presents[present_id].group_id,
+        mail_recipients_for_present_event(s1, actor, present_id, kind)
+            =~= mail_recipients_for_present_event(s2, actor, present_id, kind),
+    ensures
+        emit_present_event_mail_logs(s1, actor, present_id, kind, candidate_users)
+            == emit_present_event_mail_logs(s2, actor, present_id, kind, candidate_users),
+    decreases candidate_users.len(),
+{
+    if s1.presents.contains_key(present_id) && candidate_users.len() > 0 {
+        lemma_emit_present_event_mail_logs_eq_when_recipients_eq(
+            s1,
+            s2,
+            actor,
+            present_id,
+            kind,
+            candidate_users.drop_last(),
+        );
+    }
+}
+
+/// Theorem 20 (Mail Surprise Shield — Recipient Never Notified):
+/// For ANY well-formed state `s`, ANY present `p_id`, ANY `actor`, and ANY user `u`
+/// satisfying `is_recipient(s, s.presents[p_id], u)` (covering BOTH `AccountUser(u)`
+/// personal wishes AND `Subgroup(sg)` shared wishes where `u` is in `sg.account_members`):
+/// - `u` is NEVER in `mail_recipients_for_present_event(s, actor, p_id, ClaimedWishEdited)`.
+/// - `u` is NEVER in `mail_recipients_for_present_event(s, actor, p_id, ClaimedWishRemoved)`.
+/// - `u` is NEVER in `mail_recipients_for_present_event(s, actor, p_id, ClaimReleased)`.
+/// - In fact, for ANY claim-revealing `MailEventKind`, `u` is NEVER notified and ZERO
+///   emitted delivery log entries are ever owned by `u`.
+pub proof fn lemma_mail_surprise_shield_recipient_never_notified(
+    s: SystemState,
+    actor: UserId,
+    p_id: PresentId,
+    u: UserId,
+    candidate_users: Seq<UserId>,
+)
+    requires
+        wf(s),
+        s.presents.contains_key(p_id),
+        is_recipient(s, s.presents[p_id], u),
+    ensures
+        !mail_recipients_for_present_event(
+            s,
+            actor,
+            p_id,
+            MailEventKind::ClaimedWishEdited,
+        ).contains(u),
+        !mail_recipients_for_present_event(
+            s,
+            actor,
+            p_id,
+            MailEventKind::ClaimedWishRemoved,
+        ).contains(u),
+        !mail_recipients_for_present_event(
+            s,
+            actor,
+            p_id,
+            MailEventKind::ClaimReleased,
+        ).contains(u),
+        forall|kind: MailEventKind|
+            kind_reveals_claim_info(kind)
+                ==> !mail_recipients_for_present_event(s, actor, p_id, kind).contains(u),
+        personal_mail_log_view(
+            emit_present_event_mail_logs(
+                s,
+                actor,
+                p_id,
+                MailEventKind::ClaimedWishEdited,
+                candidate_users,
+            ),
+            u,
+        ) == Seq::<MailDeliveryLogEntry>::empty(),
+        personal_mail_log_view(
+            emit_present_event_mail_logs(
+                s,
+                actor,
+                p_id,
+                MailEventKind::ClaimedWishRemoved,
+                candidate_users,
+            ),
+            u,
+        ) == Seq::<MailDeliveryLogEntry>::empty(),
+        personal_mail_log_view(
+            emit_present_event_mail_logs(
+                s,
+                actor,
+                p_id,
+                MailEventKind::ClaimReleased,
+                candidate_users,
+            ),
+            u,
+        ) == Seq::<MailDeliveryLogEntry>::empty(),
+{
+    let e_edit = emit_present_event_mail_logs(
+        s,
+        actor,
+        p_id,
+        MailEventKind::ClaimedWishEdited,
+        candidate_users,
+    );
+    lemma_emit_present_event_mail_logs_owners_in_recipients(
+        s,
+        actor,
+        p_id,
+        MailEventKind::ClaimedWishEdited,
+        candidate_users,
+    );
+    assert forall|i: int| 0 <= i < e_edit.len() implies (#[trigger] e_edit[i]).owner != u by {
+        assert(mail_recipients_for_present_event(
+            s,
+            actor,
+            p_id,
+            MailEventKind::ClaimedWishEdited,
+        ).contains(e_edit[i].owner));
+    }
+    lemma_personal_mail_log_view_no_owner(e_edit, u);
+
+    let e_rem = emit_present_event_mail_logs(
+        s,
+        actor,
+        p_id,
+        MailEventKind::ClaimedWishRemoved,
+        candidate_users,
+    );
+    lemma_emit_present_event_mail_logs_owners_in_recipients(
+        s,
+        actor,
+        p_id,
+        MailEventKind::ClaimedWishRemoved,
+        candidate_users,
+    );
+    assert forall|i: int| 0 <= i < e_rem.len() implies (#[trigger] e_rem[i]).owner != u by {
+        assert(mail_recipients_for_present_event(
+            s,
+            actor,
+            p_id,
+            MailEventKind::ClaimedWishRemoved,
+        ).contains(e_rem[i].owner));
+    }
+    lemma_personal_mail_log_view_no_owner(e_rem, u);
+
+    let e_rel = emit_present_event_mail_logs(
+        s,
+        actor,
+        p_id,
+        MailEventKind::ClaimReleased,
+        candidate_users,
+    );
+    lemma_emit_present_event_mail_logs_owners_in_recipients(
+        s,
+        actor,
+        p_id,
+        MailEventKind::ClaimReleased,
+        candidate_users,
+    );
+    assert forall|i: int| 0 <= i < e_rel.len() implies (#[trigger] e_rel[i]).owner != u by {
+        assert(mail_recipients_for_present_event(
+            s,
+            actor,
+            p_id,
+            MailEventKind::ClaimReleased,
+        ).contains(e_rel[i].owner));
+    }
+    lemma_personal_mail_log_view_no_owner(e_rel, u);
+}
+
+/// Theorem 21 (Mail Opt-Out Respected):
+/// If `!user_mail_prefs(s, u).all_emails_enabled` OR the event's category flag is
+/// `false` (`!mail_event_category_enabled(user_mail_prefs(s, u), kind)`), then
+/// `should_deliver_auto_mail` is `false` and `u` is NEVER in
+/// `mail_recipients_for_present_event` or `mail_recipients_for_group_event` for any
+/// automatic notification.
+pub proof fn lemma_mail_opt_out_respected(
+    s: SystemState,
+    u: UserId,
+    kind: MailEventKind,
+)
+    requires
+        !user_mail_prefs(s, u).all_emails_enabled
+            || !mail_event_category_enabled(user_mail_prefs(s, u), kind),
+    ensures
+        !should_deliver_auto_mail(user_mail_prefs(s, u), kind),
+        forall|actor: UserId, p_id: PresentId|
+            !mail_recipients_for_present_event(s, actor, p_id, kind).contains(u),
+        forall|actor: UserId, group_id: GroupId|
+            !mail_recipients_for_group_event(s, actor, group_id, kind).contains(u),
+{
+    assert(!should_deliver_auto_mail(user_mail_prefs(s, u), kind));
+    assert forall|actor: UserId, p_id: PresentId|
+        !mail_recipients_for_present_event(s, actor, p_id, kind).contains(u)
+    by {
+        if s.presents.contains_key(p_id) {
+            let p = s.presents[p_id];
+            if s.groups.contains_key(p.group_id) {
+                match kind {
+                    MailEventKind::ClaimedWishEdited | MailEventKind::ClaimedWishRemoved => {
+                        match p.claimed_by {
+                            Some(buyer) => {
+                                if buyer == u {
+                                    assert(!should_deliver_auto_mail(
+                                        user_mail_prefs(s, buyer),
+                                        kind,
+                                    ));
+                                }
+                            }
+                            None => {}
+                        }
+                    }
+                    MailEventKind::ClaimReleased | MailEventKind::WishAdded => {}
+                    _ => {}
+                }
+            }
+        }
+    }
+    assert forall|actor: UserId, group_id: GroupId|
+        !mail_recipients_for_group_event(s, actor, group_id, kind).contains(u)
+    by {
+        if s.groups.contains_key(group_id) {
+            let g = s.groups[group_id];
+            match kind {
+                MailEventKind::MemberJoined => {
+                    if g.created_by == u {
+                        assert(!should_deliver_auto_mail(
+                            user_mail_prefs(s, g.created_by),
+                            MailEventKind::MemberJoined,
+                        ));
+                    }
+                }
+                MailEventKind::GroupDeleted => {}
+                _ => {}
+            }
+        }
+    }
+}
+
+/// Corollary (Organizer-Only MemberJoined Notification):
+/// `MemberJoined` notifies strictly the circle organizer `g.created_by` (never non-organizer
+/// members and never the joining `actor`), and only when `g.created_by` is a member and
+/// opted in via `should_deliver_auto_mail`.
+pub proof fn lemma_member_joined_notifies_organizer_only(
+    s: SystemState,
+    actor: UserId,
+    group_id: GroupId,
+    u: UserId,
+)
+    ensures
+        mail_recipients_for_group_event(s, actor, group_id, MailEventKind::MemberJoined).contains(u)
+            <==> (s.groups.contains_key(group_id)
+                && u == s.groups[group_id].created_by
+                && u != actor
+                && s.groups[group_id].members.contains(u)
+                && should_deliver_auto_mail(user_mail_prefs(s, u), MailEventKind::MemberJoined)),
+{
+}
+
+/// Theorem 22 (Mail Activity Log Surprise-Shield Non-Interference):
+/// For any two well-formed states `s1` and `s2` differing ONLY in `claimed_by`/`purchased`
+/// on a present `p_id` where `is_recipient(s1, s1.presents[p_id], viewer)` (covering BOTH
+/// personal `AccountUser(viewer)` wishes AND `Subgroup(sg)` shared wishes):
+/// 1. Emitting `ClaimedWishEdited`, `ClaimedWishRemoved`, or `ClaimReleased` mail activity
+///    entries produces ZERO entries visible to `viewer` in both `s1` and `s2`.
+/// 2. Appending those emitted logs onto ANY existing `base_logs` produces the EXACT SAME
+///    `personal_mail_log_view(..., viewer)` (equal to `personal_mail_log_view(base_logs, viewer)`).
+/// 3. In fact, across EVERY present `q_id` and EVERY `MailEventKind` in the entire system,
+///    `personal_mail_log_view(base_logs + emit_present_event_mail_logs(s1, ...), viewer)`
+///    is 100% IDENTICAL to `personal_mail_log_view(base_logs + emit_present_event_mail_logs(s2, ...), viewer)`!
+/// Proves ZERO side-channel leakage to recipients via mail delivery logs.
+pub proof fn lemma_mail_activity_log_surprise_shield_non_interference(
+    s1: SystemState,
+    s2: SystemState,
+    p_id: PresentId,
+    viewer: UserId,
+    actor: UserId,
+    kind: MailEventKind,
+    base_logs: Seq<MailDeliveryLogEntry>,
+    candidate_users: Seq<UserId>,
+)
+    requires
+        wf(s1),
+        wf(s2),
+        states_differ_only_in_claim_status(s1, s2, p_id),
+        is_recipient(s1, s1.presents[p_id], viewer),
+    ensures
+        is_recipient(s2, s2.presents[p_id], viewer),
+        (kind == MailEventKind::ClaimedWishEdited
+            || kind == MailEventKind::ClaimedWishRemoved
+            || kind == MailEventKind::ClaimReleased) ==> (
+            personal_mail_log_view(
+                emit_present_event_mail_logs(s1, actor, p_id, kind, candidate_users),
+                viewer,
+            ) == Seq::<MailDeliveryLogEntry>::empty()
+                && personal_mail_log_view(
+                    emit_present_event_mail_logs(s2, actor, p_id, kind, candidate_users),
+                    viewer,
+                ) == Seq::<MailDeliveryLogEntry>::empty()
+                && personal_mail_log_view(
+                    base_logs
+                        + emit_present_event_mail_logs(s1, actor, p_id, kind, candidate_users),
+                    viewer,
+                ) == personal_mail_log_view(base_logs, viewer)
+        ),
+        personal_mail_log_view(
+            base_logs + emit_present_event_mail_logs(s1, actor, p_id, kind, candidate_users),
+            viewer,
+        ) == personal_mail_log_view(
+            base_logs + emit_present_event_mail_logs(s2, actor, p_id, kind, candidate_users),
+            viewer,
+        ),
+        forall|q_id: PresentId|
+            personal_mail_log_view(
+                base_logs + emit_present_event_mail_logs(s1, actor, q_id, kind, candidate_users),
+                viewer,
+            ) == personal_mail_log_view(
+                base_logs + emit_present_event_mail_logs(s2, actor, q_id, kind, candidate_users),
+                viewer,
+            ),
+{
+    assert(is_recipient(s2, s2.presents[p_id], viewer));
+
+    if kind == MailEventKind::ClaimedWishEdited
+        || kind == MailEventKind::ClaimedWishRemoved
+        || kind == MailEventKind::ClaimReleased
+    {
+        let e1 = emit_present_event_mail_logs(s1, actor, p_id, kind, candidate_users);
+        let e2 = emit_present_event_mail_logs(s2, actor, p_id, kind, candidate_users);
+        lemma_mail_surprise_shield_recipient_never_notified(
+            s1,
+            actor,
+            p_id,
+            viewer,
+            candidate_users,
+        );
+        lemma_mail_surprise_shield_recipient_never_notified(
+            s2,
+            actor,
+            p_id,
+            viewer,
+            candidate_users,
+        );
+        lemma_personal_mail_log_view_concat(base_logs, e1, viewer);
+        lemma_personal_mail_log_view_concat(base_logs, e2, viewer);
+        assert(personal_mail_log_view(e1, viewer) == Seq::<MailDeliveryLogEntry>::empty());
+        assert(personal_mail_log_view(e2, viewer) == Seq::<MailDeliveryLogEntry>::empty());
+        assert(personal_mail_log_view(base_logs, viewer) + Seq::<MailDeliveryLogEntry>::empty()
+            =~= personal_mail_log_view(base_logs, viewer));
+        assert(personal_mail_log_view(base_logs + e1, viewer)
+            == personal_mail_log_view(base_logs, viewer));
+        assert(personal_mail_log_view(base_logs + e2, viewer)
+            == personal_mail_log_view(base_logs, viewer));
+    }
+
+    assert forall|q_id: PresentId|
+        personal_mail_log_view(
+            base_logs + emit_present_event_mail_logs(s1, actor, q_id, kind, candidate_users),
+            viewer,
+        ) == personal_mail_log_view(
+            base_logs + emit_present_event_mail_logs(s2, actor, q_id, kind, candidate_users),
+            viewer,
+        )
+    by {
+        let e1 = emit_present_event_mail_logs(s1, actor, q_id, kind, candidate_users);
+        let e2 = emit_present_event_mail_logs(s2, actor, q_id, kind, candidate_users);
+        if q_id != p_id {
+            assert(s1.presents.contains_key(q_id) == s2.presents.contains_key(q_id));
+            if s1.presents.contains_key(q_id) {
+                assert(s1.presents[q_id] == s2.presents[q_id]);
+                assert(mail_recipients_for_present_event(s1, actor, q_id, kind)
+                    =~= mail_recipients_for_present_event(s2, actor, q_id, kind));
+            } else {
+                assert(mail_recipients_for_present_event(s1, actor, q_id, kind)
+                    =~= mail_recipients_for_present_event(s2, actor, q_id, kind));
+            }
+            lemma_emit_present_event_mail_logs_eq_when_recipients_eq(
+                s1,
+                s2,
+                actor,
+                q_id,
+                kind,
+                candidate_users,
+            );
+            assert(e1 == e2);
+        } else if kind == MailEventKind::ClaimedWishEdited
+            || kind == MailEventKind::ClaimedWishRemoved
+            || kind == MailEventKind::ClaimReleased
+        {
+            lemma_mail_surprise_shield_recipient_never_notified(
+                s1,
+                actor,
+                p_id,
+                viewer,
+                candidate_users,
+            );
+            lemma_mail_surprise_shield_recipient_never_notified(
+                s2,
+                actor,
+                p_id,
+                viewer,
+                candidate_users,
+            );
+            lemma_personal_mail_log_view_concat(base_logs, e1, viewer);
+            lemma_personal_mail_log_view_concat(base_logs, e2, viewer);
+            assert(personal_mail_log_view(e1, viewer) == Seq::<MailDeliveryLogEntry>::empty());
+            assert(personal_mail_log_view(e2, viewer) == Seq::<MailDeliveryLogEntry>::empty());
+            assert(personal_mail_log_view(base_logs, viewer)
+                + Seq::<MailDeliveryLogEntry>::empty()
+                =~= personal_mail_log_view(base_logs, viewer));
+        } else {
+            // WishAdded and all non-present kinds do not inspect claimed_by/purchased.
+            assert(mail_recipients_for_present_event(s1, actor, p_id, kind)
+                =~= mail_recipients_for_present_event(s2, actor, p_id, kind));
+            lemma_emit_present_event_mail_logs_eq_when_recipients_eq(
+                s1,
+                s2,
+                actor,
+                p_id,
+                kind,
+                candidate_users,
+            );
+            assert(e1 == e2);
+        }
+    }
+}
+
+/// Theorem 23 (Shopping List Mail Self-Only & Surprise-Shield Blind):
+/// For any well-formed state `s`, any `actor`, and any `group_id`:
+/// 1. Non-existent groups fail with `GroupNotFound`; non-members fail with `NotGroupMember`.
+/// 2. When `build_shopping_list_mail(s, actor, group_id)` succeeds with `Ok(mail)`:
+///    - Addressed strictly to `actor` (`mail.recipient == actor` and `mail.log_entry.owner == actor`),
+///      and invisible in any other user's `personal_mail_log_view`.
+///    - Includes ONLY presents in `group_id` where `p.claimed_by == Some(actor)`.
+///    - By `wf(s)`, for EVERY included present `p_id`, `!is_recipient(s, s.presents[p_id], actor)`
+///      (NEVER spoils `actor`'s personal OR subgroup wishes!).
+///    - NEVER includes any present claimed by another buyer `b != actor` or unclaimed.
+/// 3. Non-interference: for any well-formed `s2` differing from `s` ONLY in claim status
+///    of a present `spoil_p_id` where `is_recipient(s, s.presents[spoil_p_id], actor)`,
+///    `build_shopping_list_mail(s, actor, group_id) == build_shopping_list_mail(s2, actor, group_id)`.
+pub proof fn lemma_shopping_list_mail_self_only_and_blind(
+    s: SystemState,
+    s2: SystemState,
+    actor: UserId,
+    group_id: GroupId,
+    spoil_p_id: PresentId,
+)
+    requires
+        wf(s),
+    ensures
+        !s.groups.contains_key(group_id)
+            ==> build_shopping_list_mail(s, actor, group_id) == Err(ProtocolError::GroupNotFound),
+        (s.groups.contains_key(group_id) && !s.groups[group_id].members.contains(actor))
+            ==> build_shopping_list_mail(s, actor, group_id) == Err(ProtocolError::NotGroupMember),
+        (s.groups.contains_key(group_id) && s.groups[group_id].members.contains(actor)) ==> ({
+            let res = build_shopping_list_mail(s, actor, group_id);
+            &&& res.is_ok()
+            &&& ({
+                let mail = res.unwrap();
+                &&& mail.recipient == actor
+                &&& mail.log_entry.owner == actor
+                &&& (forall|other: UserId|
+                    other != actor ==> personal_mail_log_view(seq![mail.log_entry], other)
+                        == Seq::<MailDeliveryLogEntry>::empty())
+                &&& (forall|p_id: PresentId|
+                    #[trigger] mail.included_presents.contains(p_id) ==> (
+                        s.presents.contains_key(p_id)
+                            && s.presents[p_id].group_id == group_id
+                            && s.presents[p_id].claimed_by == Some(actor)
+                            && !is_recipient(s, s.presents[p_id], actor)
+                    ))
+                &&& (forall|p_id: PresentId|
+                    #[trigger] s.presents.contains_key(p_id)
+                        && s.presents[p_id].claimed_by != Some(actor)
+                        ==> !mail.included_presents.contains(p_id))
+            })
+        }),
+        (wf(s2)
+            && states_differ_only_in_claim_status(s, s2, spoil_p_id)
+            && is_recipient(s, s.presents[spoil_p_id], actor))
+            ==> build_shopping_list_mail(s, actor, group_id)
+                == build_shopping_list_mail(s2, actor, group_id),
+{
+    if s.groups.contains_key(group_id) && s.groups[group_id].members.contains(actor) {
+        let mail = build_shopping_list_mail(s, actor, group_id).unwrap();
+        assert forall|other: UserId|
+            other != actor implies personal_mail_log_view(seq![mail.log_entry], other)
+                == Seq::<MailDeliveryLogEntry>::empty()
+        by {
+            let singleton = seq![mail.log_entry];
+            assert forall|i: int| 0 <= i < singleton.len() implies (#[trigger] singleton[i]).owner != other by {
+                assert(i == 0);
+                assert(singleton[0] == mail.log_entry);
+            }
+            lemma_personal_mail_log_view_no_owner(singleton, other);
+        }
+        assert forall|p_id: PresentId|
+            #[trigger] mail.included_presents.contains(p_id) implies (
+                s.presents.contains_key(p_id)
+                    && s.presents[p_id].group_id == group_id
+                    && s.presents[p_id].claimed_by == Some(actor)
+                    && !is_recipient(s, s.presents[p_id], actor)
+            )
+        by {
+            assert(s.presents.contains_key(p_id));
+            assert(s.presents[p_id].claimed_by == Some(actor));
+            assert(!is_recipient(s, s.presents[p_id], actor));
+        }
+    }
+    if wf(s2)
+        && states_differ_only_in_claim_status(s, s2, spoil_p_id)
+        && is_recipient(s, s.presents[spoil_p_id], actor)
+    {
+        assert(is_recipient(s2, s2.presents[spoil_p_id], actor));
+        if s.groups.contains_key(group_id) && s.groups[group_id].members.contains(actor) {
+            assert(shopping_list_mail_presents(s, actor, group_id)
+                =~= shopping_list_mail_presents(s2, actor, group_id)) by {
+                assert forall|q_id: PresentId|
+                    shopping_list_mail_presents(s, actor, group_id).contains(q_id)
+                        == shopping_list_mail_presents(s2, actor, group_id).contains(q_id)
+                by {
+                    if s.presents.contains_key(q_id) {
+                        if q_id != spoil_p_id {
+                            assert(s.presents[q_id] == s2.presents[q_id]);
+                        } else {
+                            // By wf(s) and wf(s2), actor cannot claim a present they receive.
+                            assert(s.presents[spoil_p_id].claimed_by != Some(actor));
+                            assert(s2.presents[spoil_p_id].claimed_by != Some(actor));
+                        }
+                    }
+                }
+            }
+        }
+    }
+}
+
+/// Theorem 24 (Claimed Wish Edit / Delete Zero Mail Oracle):
+/// Models best-effort mail dispatch on `edit_present` and `remove_present`
+/// returning `(domain_result, mail_dispatch_outcome)` and proves:
+/// 1. **Provider-Outcome Invariance**: For ANY state `s` and ANY two provider outcomes
+///    `outcome_1, outcome_2` (`Sent`, `Skipped`, `Failed`), `domain_result` is 100%
+///    identical (`edit_present_with_best_effort_mail(...).0` and
+///    `remove_present_with_best_effort_mail(...).0` do not depend on `provider_outcome`).
+/// 2. **Zero Buyer-Discovery Oracle (Claimed vs Unclaimed Non-Interference)**:
+///    For any two well-formed states `s1` and `s2` differing ONLY in `claimed_by`/`purchased`
+///    on `p_id` where `is_recipient(s1, s1.presents[p_id], actor)`, and ANY provider
+///    outcomes `outcome_1, outcome_2` (e.g., `Failed` in `s1` when notifying buyer vs
+///    `Skipped` in `s2` when unclaimed):
+///    - `edit_present_with_best_effort_mail` returns the EXACT SAME success/error status
+///      AND identical `project_present(..., q_id, actor)` across the ENTIRE system!
+///    - `remove_present_with_best_effort_mail` succeeds in BOTH states and yields the
+///      EXACT SAME resulting `SystemState`!
+/// Proves email delivery failures can NEVER serve as a buyer-discovery oracle for recipients.
+pub proof fn lemma_claimed_wish_edit_delete_zero_mail_oracle(
+    s1: SystemState,
+    s2: SystemState,
+    p_id: PresentId,
+    actor: UserId,
+    new_content: ContentId,
+    new_price: Option<nat>,
+    outcome_1: MailDispatchOutcome,
+    outcome_2: MailDispatchOutcome,
+)
+    requires
+        wf(s1),
+        wf(s2),
+        states_differ_only_in_claim_status(s1, s2, p_id),
+        is_recipient(s1, s1.presents[p_id], actor),
+    ensures
+        // 1. Provider-outcome invariance on the same state (Sent vs Skipped vs Failed)
+        edit_present_with_best_effort_mail(s1, actor, p_id, new_content, new_price, outcome_1).0
+            == edit_present_with_best_effort_mail(s1, actor, p_id, new_content, new_price, outcome_2).0,
+        remove_present_with_best_effort_mail(s1, actor, p_id, outcome_1).0
+            == remove_present_with_best_effort_mail(s1, actor, p_id, outcome_2).0,
+        // 2. Zero buyer-discovery oracle across claimed vs unclaimed states for edit_present
+        ({
+            let r1 = edit_present_with_best_effort_mail(
+                s1,
+                actor,
+                p_id,
+                new_content,
+                new_price,
+                outcome_1,
+            ).0;
+            let r2 = edit_present_with_best_effort_mail(
+                s2,
+                actor,
+                p_id,
+                new_content,
+                new_price,
+                outcome_2,
+            ).0;
+            &&& r1.is_ok() == r2.is_ok()
+            &&& (r1.is_err() ==> r1 == r2)
+            &&& (r1.is_ok() ==> (forall|q_id: PresentId|
+                project_present(r1.unwrap(), q_id, actor)
+                    == project_present(r2.unwrap(), q_id, actor)))
+        }),
+        // 3. Zero buyer-discovery oracle across claimed vs unclaimed states for remove_present
+        ({
+            let d1 = remove_present_with_best_effort_mail(s1, actor, p_id, outcome_1).0;
+            let d2 = remove_present_with_best_effort_mail(s2, actor, p_id, outcome_2).0;
+            &&& d1.is_ok()
+            &&& d2.is_ok()
+            &&& d1.unwrap() == d2.unwrap()
+        }),
+{
+    lemma_recipient_non_interference_generalized(
+        s1,
+        s2,
+        p_id,
+        actor,
+        false,
+        new_content,
+        new_price,
+    );
+    let r1 = edit_present_with_best_effort_mail(
+        s1,
+        actor,
+        p_id,
+        new_content,
+        new_price,
+        outcome_1,
+    ).0;
+    let r2 = edit_present_with_best_effort_mail(
+        s2,
+        actor,
+        p_id,
+        new_content,
+        new_price,
+        outcome_2,
+    ).0;
+    if valid_price(new_price) {
+        assert(r1.is_ok() && r2.is_ok());
+        let st1 = r1.unwrap();
+        let st2 = r2.unwrap();
+        assert forall|q_id: PresentId|
+            project_present(st1, q_id, actor) == project_present(st2, q_id, actor)
+        by {
+            if q_id != p_id && st1.presents.contains_key(q_id) {
+                assert(s1.presents[q_id] == s2.presents[q_id]);
+                assert(st1.presents[q_id] == st2.presents[q_id]);
+            }
+        }
+    } else {
+        assert(r1 == Err(ProtocolError::PriceExceedsMax));
+        assert(r2 == Err(ProtocolError::PriceExceedsMax));
     }
 }
 
@@ -4552,6 +5755,102 @@ pub fn exec_budget_status(budget: u64, committed: u64) -> (res: BudgetStatus)
     } else {
         BudgetStatus::Under
     }
+}
+
+/// Executable default mail preferences (all enabled), refining `default_mail_preferences()`.
+pub fn exec_default_mail_preferences() -> (res: MailPreferences)
+    ensures
+        res == default_mail_preferences(),
+{
+    MailPreferences {
+        all_emails_enabled: true,
+        notify_invites_and_membership: true,
+        notify_wishlist_updates: true,
+        notify_gift_coordination: true,
+        notify_circle_lifecycle: true,
+    }
+}
+
+/// Executable category preference check, refining `mail_event_category_enabled`.
+pub fn exec_mail_event_category_enabled(
+    prefs: MailPreferences,
+    kind: MailEventKind,
+) -> (res: bool)
+    ensures
+        res == mail_event_category_enabled(prefs, kind),
+{
+    match kind {
+        MailEventKind::CircleInvite | MailEventKind::MemberJoined => {
+            prefs.notify_invites_and_membership
+        }
+        MailEventKind::WishAdded | MailEventKind::WishlistReminder => {
+            prefs.notify_wishlist_updates
+        }
+        MailEventKind::ClaimedWishEdited
+        | MailEventKind::ClaimedWishRemoved
+        | MailEventKind::ClaimReleased => prefs.notify_gift_coordination,
+        MailEventKind::GroupDeleted => prefs.notify_circle_lifecycle,
+        MailEventKind::ShoppingListSummary | MailEventKind::TestEmail => false,
+    }
+}
+
+/// Executable automatic mail delivery gate, refining `should_deliver_auto_mail`.
+pub fn exec_should_deliver_auto_mail(
+    prefs: MailPreferences,
+    kind: MailEventKind,
+) -> (res: bool)
+    ensures
+        res == should_deliver_auto_mail(prefs, kind),
+{
+    prefs.all_emails_enabled && exec_mail_event_category_enabled(prefs, kind)
+}
+
+/// Executable claim-sensitivity check, refining `kind_reveals_claim_info`.
+pub fn exec_kind_reveals_claim_info(kind: MailEventKind) -> (res: bool)
+    ensures
+        res == kind_reveals_claim_info(kind),
+{
+    match kind {
+        MailEventKind::ClaimedWishEdited
+        | MailEventKind::ClaimedWishRemoved
+        | MailEventKind::ClaimReleased
+        | MailEventKind::ShoppingListSummary => true,
+        MailEventKind::CircleInvite
+        | MailEventKind::WishlistReminder
+        | MailEventKind::TestEmail
+        | MailEventKind::MemberJoined
+        | MailEventKind::WishAdded
+        | MailEventKind::GroupDeleted => false,
+    }
+}
+
+/// Executable personal mail delivery log projection, refining `personal_mail_log_view`.
+pub fn exec_personal_mail_log_view(
+    logs: &Vec<MailDeliveryLogEntry>,
+    viewer: UserId,
+) -> (res: Vec<MailDeliveryLogEntry>)
+    ensures
+        res@ == personal_mail_log_view(logs@, viewer),
+{
+    let mut res: Vec<MailDeliveryLogEntry> = Vec::new();
+    let mut i: usize = 0;
+    while i < logs.len()
+        invariant
+            0 <= i <= logs.len(),
+            res@ == personal_mail_log_view(logs@.subrange(0, i as int), viewer),
+        decreases logs.len() - i,
+    {
+        let entry = logs[i];
+        let ghost next_prefix = logs@.subrange(0, (i + 1) as int);
+        assert(next_prefix.drop_last() =~= logs@.subrange(0, i as int));
+        assert(next_prefix.last() == entry);
+        if entry.owner == viewer {
+            res.push(entry);
+        }
+        i += 1;
+    }
+    assert(logs@.subrange(0, logs.len() as int) =~= logs@);
+    res
 }
 
 #[derive(Clone)]
@@ -4822,6 +6121,138 @@ pub open spec fn budgets_to_map(bs: Seq<ExecBudgetRecord>) -> Map<(GroupId, User
     } else {
         budgets_to_map(bs.drop_last()).insert((bs.last().group_id, bs.last().owner), bs.last()@)
     }
+}
+
+#[derive(Clone, Copy, PartialEq, Eq)]
+pub struct ExecMailPrefEntry {
+    pub user_id: UserId,
+    pub prefs: MailPreferences,
+}
+
+pub open spec fn unique_mail_pref_users(ms: Seq<ExecMailPrefEntry>) -> bool {
+    forall|i: int, j: int|
+        0 <= i < ms.len() && 0 <= j < ms.len() && i != j ==> ms[i].user_id != ms[j].user_id
+}
+
+pub open spec fn mail_prefs_to_map(ms: Seq<ExecMailPrefEntry>) -> Map<UserId, MailPreferences>
+    decreases ms.len(),
+{
+    if ms.len() == 0 {
+        Map::empty()
+    } else {
+        mail_prefs_to_map(ms.drop_last()).insert(ms.last().user_id, ms.last().prefs)
+    }
+}
+
+proof fn lemma_mail_prefs_to_map_lookup(ms: Seq<ExecMailPrefEntry>, user_id: UserId)
+    requires
+        unique_mail_pref_users(ms),
+    ensures
+        mail_prefs_to_map(ms).contains_key(user_id)
+            <==> (exists|i: int| 0 <= i < ms.len() && ms[i].user_id == user_id),
+        forall|i: int|
+            0 <= i < ms.len() && ms[i].user_id == user_id
+                ==> mail_prefs_to_map(ms).contains_key(user_id)
+                    && mail_prefs_to_map(ms)[user_id] == ms[i].prefs,
+    decreases ms.len(),
+{
+    if ms.len() > 0 {
+        let prefix = ms.drop_last();
+        assert(unique_mail_pref_users(prefix)) by {
+            assert forall|i: int, j: int|
+                0 <= i < prefix.len() && 0 <= j < prefix.len() && i != j
+                implies prefix[i].user_id != prefix[j].user_id
+            by {
+                assert(prefix[i] == ms[i]);
+                assert(prefix[j] == ms[j]);
+            }
+        }
+        lemma_mail_prefs_to_map_lookup(prefix, user_id);
+        let last_idx = ms.len() - 1;
+        if ms[last_idx].user_id == user_id {
+            assert(0 <= last_idx < ms.len() && ms[last_idx].user_id == user_id);
+            assert forall|i: int|
+                0 <= i < ms.len() && ms[i].user_id == user_id implies i == last_idx
+            by {
+                if i != last_idx {
+                    assert(ms[i].user_id != ms[last_idx].user_id);
+                }
+            }
+        } else {
+            if exists|i: int| 0 <= i < ms.len() && ms[i].user_id == user_id {
+                let i = choose|i: int| 0 <= i < ms.len() && ms[i].user_id == user_id;
+                assert(i < prefix.len());
+                assert(prefix[i] == ms[i]);
+            }
+            if mail_prefs_to_map(ms).contains_key(user_id) {
+                assert(mail_prefs_to_map(prefix).contains_key(user_id));
+                let i = choose|i: int| 0 <= i < prefix.len() && prefix[i].user_id == user_id;
+                assert(ms[i] == prefix[i]);
+            }
+        }
+    }
+}
+
+proof fn lemma_mail_prefs_to_map_update(
+    ms: Seq<ExecMailPrefEntry>,
+    idx: int,
+    new_e: ExecMailPrefEntry,
+)
+    requires
+        unique_mail_pref_users(ms),
+        0 <= idx < ms.len(),
+        new_e.user_id == ms[idx].user_id,
+    ensures
+        unique_mail_pref_users(ms.update(idx, new_e)),
+        mail_prefs_to_map(ms.update(idx, new_e))
+            =~= mail_prefs_to_map(ms).insert(new_e.user_id, new_e.prefs),
+{
+    let ms2 = ms.update(idx, new_e);
+    assert(unique_mail_pref_users(ms2)) by {
+        assert forall|i: int, j: int|
+            0 <= i < ms2.len() && 0 <= j < ms2.len() && i != j
+            implies ms2[i].user_id != ms2[j].user_id
+        by {
+            assert(ms2[i].user_id == ms[i].user_id);
+            assert(ms2[j].user_id == ms[j].user_id);
+        }
+    }
+    let m1 = mail_prefs_to_map(ms2);
+    let m2 = mail_prefs_to_map(ms).insert(new_e.user_id, new_e.prefs);
+    assert(m1.dom() =~= m2.dom()) by {
+        assert forall|k: UserId| m1.contains_key(k) == m2.contains_key(k) by {
+            lemma_mail_prefs_to_map_lookup(ms, k);
+            lemma_mail_prefs_to_map_lookup(ms2, k);
+            if k == new_e.user_id {
+                assert(ms2[idx].user_id == k);
+                assert(ms[idx].user_id == k);
+            } else {
+                if exists|i: int| 0 <= i < ms.len() && ms[i].user_id == k {
+                    let i = choose|i: int| 0 <= i < ms.len() && ms[i].user_id == k;
+                    assert(i != idx);
+                    assert(ms2[i] == ms[i]);
+                }
+                if exists|i: int| 0 <= i < ms2.len() && ms2[i].user_id == k {
+                    let i = choose|i: int| 0 <= i < ms2.len() && ms2[i].user_id == k;
+                    assert(i != idx);
+                    assert(ms[i] == ms2[i]);
+                }
+            }
+        }
+    }
+    assert forall|k: UserId| m1.contains_key(k) implies m1[k] == m2[k] by {
+        lemma_mail_prefs_to_map_lookup(ms, k);
+        lemma_mail_prefs_to_map_lookup(ms2, k);
+        if k == new_e.user_id {
+            assert(ms2[idx].user_id == k);
+            assert(ms[idx].user_id == k);
+        } else {
+            let i = choose|i: int| 0 <= i < ms2.len() && ms2[i].user_id == k;
+            assert(i != idx);
+            assert(ms[i] == ms2[i]);
+        }
+    }
+    assert(m1 =~= m2);
 }
 
 // --- Refinement helper lemmas for Vec-backed maps ---
@@ -5824,6 +7255,7 @@ pub struct ExecSystemState {
     pub subgroups: Vec<ExecSubgroup>,
     pub presents: Vec<ExecPresent>,
     pub budgets: Vec<ExecBudgetRecord>,
+    pub mail_prefs: Vec<ExecMailPrefEntry>,
 }
 
 impl View for ExecSystemState {
@@ -5836,6 +7268,7 @@ impl View for ExecSystemState {
             subgroups: subgroups_to_map(self.subgroups@),
             presents: presents_to_map(self.presents@),
             budgets: budgets_to_map(self.budgets@),
+            mail_prefs: mail_prefs_to_map(self.mail_prefs@),
         }
     }
 }
@@ -5849,6 +7282,7 @@ impl ExecSystemState {
         &&& unique_subgroup_ids(self.subgroups@)
         &&& unique_present_ids(self.presents@)
         &&& unique_budget_keys(self.budgets@)
+        &&& unique_mail_pref_users(self.mail_prefs@)
         &&& wf(self@)
     }
 
@@ -5864,6 +7298,7 @@ impl ExecSystemState {
             subgroups: Vec::new(),
             presents: Vec::new(),
             budgets: Vec::new(),
+            mail_prefs: Vec::new(),
         };
         proof {
             lemma_init_state_wf();
@@ -8714,6 +10149,480 @@ impl ExecSystemState {
         }
         Ok(())
     }
+
+    fn find_mail_pref_idx(&self, user_id: UserId) -> (res: Option<usize>)
+        requires
+            unique_mail_pref_users(self.mail_prefs@),
+        ensures
+            match res {
+                Some(idx) => {
+                    &&& (idx as int) < self.mail_prefs@.len()
+                    &&& self.mail_prefs@[idx as int].user_id == user_id
+                    &&& self@.mail_prefs.contains_key(user_id)
+                    &&& self@.mail_prefs[user_id] == self.mail_prefs@[idx as int].prefs
+                }
+                None => !self@.mail_prefs.contains_key(user_id),
+            },
+    {
+        let mut i: usize = 0;
+        while i < self.mail_prefs.len()
+            invariant
+                0 <= i <= self.mail_prefs.len(),
+                unique_mail_pref_users(self.mail_prefs@),
+                forall|j: int| 0 <= j < i ==> self.mail_prefs@[j].user_id != user_id,
+            decreases self.mail_prefs.len() - i,
+        {
+            if self.mail_prefs[i].user_id == user_id {
+                proof {
+                    lemma_mail_prefs_to_map_lookup(self.mail_prefs@, user_id);
+                }
+                return Some(i);
+            }
+            i += 1;
+        }
+        proof {
+            lemma_mail_prefs_to_map_lookup(self.mail_prefs@, user_id);
+        }
+        None
+    }
+
+    /// Executable lookup of a user's effective mail preferences (defaulting to all-enabled).
+    pub fn get_mail_preferences(&self, user_id: UserId) -> (res: MailPreferences)
+        requires
+            self.exec_wf(),
+        ensures
+            res == user_mail_prefs(self@, user_id),
+    {
+        match self.find_mail_pref_idx(user_id) {
+            Some(idx) => self.mail_prefs[idx].prefs,
+            None => exec_default_mail_preferences(),
+        }
+    }
+
+    /// Executable update of a user's third-party email notification preferences.
+    pub fn set_mail_preferences(
+        &mut self,
+        user_id: UserId,
+        prefs: MailPreferences,
+    )
+        requires
+            old(self).exec_wf(),
+        ensures
+            final(self).exec_wf(),
+            Ok(final(self)@) == set_mail_preferences(old(self)@, user_id, prefs),
+    {
+        let entry = ExecMailPrefEntry { user_id, prefs };
+        match self.find_mail_pref_idx(user_id) {
+            Some(idx) => {
+                let ghost old_ms = self.mail_prefs@;
+                self.mail_prefs.set(idx, entry);
+                proof {
+                    lemma_mail_prefs_to_map_update(old_ms, idx as int, entry);
+                    lemma_set_mail_preferences_preserves_wf(old(self)@, user_id, prefs);
+                    assert(self@.mail_prefs =~= old(self)@.mail_prefs.insert(user_id, prefs));
+                    assert(self@ == set_mail_preferences(old(self)@, user_id, prefs).unwrap());
+                }
+            }
+            None => {
+                let ghost old_ms = self.mail_prefs@;
+                self.mail_prefs.push(entry);
+                proof {
+                    assert(unique_mail_pref_users(self.mail_prefs@)) by {
+                        assert forall|i: int, j: int|
+                            0 <= i < self.mail_prefs@.len()
+                                && 0 <= j < self.mail_prefs@.len()
+                                && i != j
+                            implies self.mail_prefs@[i].user_id != self.mail_prefs@[j].user_id
+                        by {
+                            if i == old_ms.len() {
+                                lemma_mail_prefs_to_map_lookup(old_ms, user_id);
+                                assert(old_ms[j].user_id != user_id);
+                            } else if j == old_ms.len() {
+                                lemma_mail_prefs_to_map_lookup(old_ms, user_id);
+                                assert(old_ms[i].user_id != user_id);
+                            }
+                        }
+                    }
+                    assert(self.mail_prefs@.drop_last() =~= old_ms);
+                    assert(self.mail_prefs@.last() == entry);
+                    assert(self@.mail_prefs =~= old(self)@.mail_prefs.insert(user_id, prefs));
+                    lemma_set_mail_preferences_preserves_wf(old(self)@, user_id, prefs);
+                    assert(self@ == set_mail_preferences(old(self)@, user_id, prefs).unwrap());
+                }
+            }
+        }
+    }
+
+    fn exec_is_mail_recipient_for_present_event(
+        &self,
+        actor: UserId,
+        present_id: PresentId,
+        p_idx: usize,
+        g_idx: usize,
+        kind: MailEventKind,
+        u: UserId,
+    ) -> (res: bool)
+        requires
+            self.exec_wf(),
+            (p_idx as int) < self.presents@.len(),
+            self.presents@[p_idx as int].id == present_id,
+            self@.presents.contains_key(present_id),
+            self@.presents[present_id] == self.presents@[p_idx as int]@,
+            (g_idx as int) < self.groups@.len(),
+            self.groups@[g_idx as int].id == self.presents@[p_idx as int].group_id,
+            self@.groups.contains_key(self.presents@[p_idx as int].group_id),
+            self@.groups[self.presents@[p_idx as int].group_id] == self.groups@[g_idx as int]@,
+            self@.groups[self.presents@[p_idx as int].group_id].members.contains(u),
+        ensures
+            res == mail_recipients_for_present_event(self@, actor, present_id, kind).contains(u),
+    {
+        let p = self.presents[p_idx];
+        match kind {
+            MailEventKind::ClaimedWishEdited | MailEventKind::ClaimedWishRemoved => {
+                match p.claimed_by {
+                    Some(buyer) => {
+                        if u == buyer && buyer != actor && !self.is_recipient_exec(p, buyer) {
+                            exec_should_deliver_auto_mail(self.get_mail_preferences(buyer), kind)
+                        } else {
+                            false
+                        }
+                    }
+                    None => false,
+                }
+            }
+            MailEventKind::ClaimReleased => {
+                if u != actor && !self.is_recipient_exec(p, u) {
+                    exec_should_deliver_auto_mail(self.get_mail_preferences(u), kind)
+                } else {
+                    false
+                }
+            }
+            MailEventKind::WishAdded => {
+                if u != actor {
+                    exec_should_deliver_auto_mail(self.get_mail_preferences(u), kind)
+                } else {
+                    false
+                }
+            }
+            MailEventKind::CircleInvite
+            | MailEventKind::ShoppingListSummary
+            | MailEventKind::WishlistReminder
+            | MailEventKind::TestEmail
+            | MailEventKind::MemberJoined
+            | MailEventKind::GroupDeleted => false,
+        }
+    }
+
+    /// Executable recipient selector for present-scoped automatic emails,
+    /// refined 1-to-1 against `mail_recipients_for_present_event`.
+    pub fn exec_select_mail_recipients_for_present_event(
+        &self,
+        actor: UserId,
+        present_id: PresentId,
+        kind: MailEventKind,
+    ) -> (res: Vec<UserId>)
+        requires
+            self.exec_wf(),
+        ensures
+            unique_u64(res@),
+            res@.to_set() =~= mail_recipients_for_present_event(self@, actor, present_id, kind),
+            forall|i: int|
+                0 <= i < res@.len()
+                    ==> mail_recipients_for_present_event(self@, actor, present_id, kind)
+                        .contains(res@[i]),
+    {
+        let p_idx = match self.find_present_idx(present_id) {
+            Some(idx) => idx,
+            None => return Vec::new(),
+        };
+        let group_id = self.presents[p_idx].group_id;
+        let g_idx = match self.find_group_idx(group_id) {
+            Some(idx) => idx,
+            None => return Vec::new(),
+        };
+        let mut res: Vec<UserId> = Vec::new();
+        let mut i: usize = 0;
+        let members_len = self.groups[g_idx].members.len();
+        while i < members_len
+            invariant
+                0 <= i <= members_len,
+                members_len == self.groups@[g_idx as int].members@.len(),
+                self.exec_wf(),
+                (p_idx as int) < self.presents@.len(),
+                self.presents@[p_idx as int].id == present_id,
+                self@.presents.contains_key(present_id),
+                self@.presents[present_id] == self.presents@[p_idx as int]@,
+                (g_idx as int) < self.groups@.len(),
+                self.groups@[g_idx as int].id == group_id,
+                group_id == self.presents@[p_idx as int].group_id,
+                self@.groups.contains_key(group_id),
+                self@.groups[group_id] == self.groups@[g_idx as int]@,
+                unique_u64(res@),
+                forall|u: UserId|
+                    res@.to_set().contains(u) <==> (
+                        self.groups@[g_idx as int].members@.subrange(0, i as int).to_set()
+                            .contains(u)
+                            && mail_recipients_for_present_event(self@, actor, present_id, kind)
+                                .contains(u)
+                    ),
+            decreases members_len - i,
+        {
+            let u = self.groups[g_idx].members[i];
+            assert(self.groups@[g_idx as int].members@[i as int] == u);
+            assert(self@.groups[group_id].members.contains(u));
+            let selected = self.exec_is_mail_recipient_for_present_event(
+                actor,
+                present_id,
+                p_idx,
+                g_idx,
+                kind,
+                u,
+            );
+            let ghost prev_prefix = self.groups@[g_idx as int].members@.subrange(0, i as int);
+            let ghost next_prefix = self.groups@[g_idx as int].members@.subrange(0, (i + 1) as int);
+            assert(next_prefix =~= prev_prefix.push(u));
+            assert(next_prefix.to_set() =~= prev_prefix.to_set().insert(u)) by {
+                assert forall|x: UserId|
+                    next_prefix.to_set().contains(x) == prev_prefix.to_set().insert(u).contains(x)
+                by {
+                    if next_prefix.to_set().contains(x) {
+                        let idx = choose|k: int| 0 <= k < next_prefix.len() && next_prefix[k] == x;
+                        if idx < prev_prefix.len() {
+                            assert(prev_prefix[idx] == x);
+                            assert(prev_prefix.to_set().contains(x));
+                        } else {
+                            assert(next_prefix[idx] == u);
+                        }
+                    }
+                    if prev_prefix.to_set().contains(x) {
+                        let idx = choose|k: int| 0 <= k < prev_prefix.len() && prev_prefix[k] == x;
+                        assert(next_prefix[idx] == x);
+                        assert(next_prefix.to_set().contains(x));
+                    }
+                    if x == u {
+                        assert(next_prefix[prev_prefix.len() as int] == u);
+                        assert(next_prefix.to_set().contains(u));
+                    }
+                }
+            }
+            assert(!prev_prefix.to_set().contains(u)) by {
+                if prev_prefix.to_set().contains(u) {
+                    let j = choose|j: int| 0 <= j < prev_prefix.len() && prev_prefix[j] == u;
+                    assert(self.groups@[g_idx as int].members@[j] == u);
+                    assert(j < (i as int));
+                    assert(unique_u64(self.groups@[g_idx as int].members@));
+                    assert(self.groups@[g_idx as int].members@[j]
+                        != self.groups@[g_idx as int].members@[i as int]);
+                }
+            }
+            if selected {
+                let ghost old_res = res@;
+                assert(!old_res.to_set().contains(u));
+                res.push(u);
+                assert(res@.to_set() =~= old_res.to_set().insert(u)) by {
+                    assert forall|x: UserId|
+                        res@.to_set().contains(x) == old_res.to_set().insert(u).contains(x)
+                    by {
+                        if res@.to_set().contains(x) {
+                            let idx = choose|k: int| 0 <= k < res@.len() && res@[k] == x;
+                            if idx < old_res.len() {
+                                assert(old_res[idx] == x);
+                                assert(old_res.to_set().contains(x));
+                            } else {
+                                assert(res@[idx] == u);
+                            }
+                        }
+                        if old_res.to_set().contains(x) {
+                            let idx = choose|k: int| 0 <= k < old_res.len() && old_res[k] == x;
+                            assert(res@[idx] == x);
+                            assert(res@.to_set().contains(x));
+                        }
+                        if x == u {
+                            assert(res@[old_res.len() as int] == u);
+                            assert(res@.to_set().contains(u));
+                        }
+                    }
+                }
+                assert(unique_u64(res@)) by {
+                    assert forall|a: int, b: int|
+                        0 <= a < res@.len() && 0 <= b < res@.len() && a != b
+                        implies res@[a] != res@[b]
+                    by {
+                        if a == old_res.len() {
+                            assert(res@[b] == old_res[b]);
+                            assert(old_res.to_set().contains(old_res[b]));
+                            assert(old_res[b] != u);
+                        } else if b == old_res.len() {
+                            assert(res@[a] == old_res[a]);
+                            assert(old_res.to_set().contains(old_res[a]));
+                            assert(old_res[a] != u);
+                        }
+                    }
+                }
+                assert forall|x: UserId|
+                    res@.to_set().contains(x) <==> (
+                        next_prefix.to_set().contains(x)
+                            && mail_recipients_for_present_event(self@, actor, present_id, kind)
+                                .contains(x)
+                    )
+                by {
+                    assert(res@.to_set().contains(x) <==> (old_res.to_set().contains(x) || x == u));
+                    assert(next_prefix.to_set().contains(x)
+                        <==> (prev_prefix.to_set().contains(x) || x == u));
+                }
+            } else {
+                assert forall|x: UserId|
+                    res@.to_set().contains(x) <==> (
+                        next_prefix.to_set().contains(x)
+                            && mail_recipients_for_present_event(self@, actor, present_id, kind)
+                                .contains(x)
+                    )
+                by {
+                    assert(next_prefix.to_set().contains(x)
+                        <==> (prev_prefix.to_set().contains(x) || x == u));
+                }
+            }
+            i += 1;
+        }
+        assert(self.groups@[g_idx as int].members@.subrange(0, members_len as int)
+            =~= self.groups@[g_idx as int].members@);
+        assert(res@.to_set() =~= mail_recipients_for_present_event(self@, actor, present_id, kind))
+        by {
+            assert forall|u: UserId|
+                res@.to_set().contains(u)
+                    == mail_recipients_for_present_event(self@, actor, present_id, kind).contains(u)
+            by {
+                if mail_recipients_for_present_event(self@, actor, present_id, kind).contains(u) {
+                    assert(self@.groups[group_id].members.contains(u));
+                    assert(self.groups@[g_idx as int].members@.to_set().contains(u));
+                }
+            }
+        }
+        assert forall|k: int|
+            0 <= k < res@.len()
+            implies mail_recipients_for_present_event(self@, actor, present_id, kind)
+                .contains(res@[k])
+        by {
+            assert(res@.to_set().contains(res@[k]));
+        }
+        res
+    }
+
+    /// Executable delivery log emitter for present-scoped automatic emails,
+    /// refined 1-to-1 against `emit_present_event_mail_logs`.
+    pub fn exec_emit_present_event_mail_logs(
+        &self,
+        actor: UserId,
+        present_id: PresentId,
+        kind: MailEventKind,
+    ) -> (res: Vec<MailDeliveryLogEntry>)
+        requires
+            self.exec_wf(),
+        ensures
+            forall|i: int|
+                0 <= i < res@.len() ==> {
+                    let e = #[trigger] res@[i];
+                    &&& mail_recipients_for_present_event(self@, actor, present_id, kind)
+                        .contains(e.owner)
+                    &&& e.owner != actor
+                    &&& e.kind == kind
+                    &&& e.subject_present == Some(present_id)
+                },
+            forall|g_idx: int|
+                0 <= g_idx < self.groups@.len()
+                    && self@.presents.contains_key(present_id)
+                    && self.groups@[g_idx].id == self@.presents[present_id].group_id
+                    ==> res@ == emit_present_event_mail_logs(
+                        self@,
+                        actor,
+                        present_id,
+                        kind,
+                        self.groups@[g_idx].members@,
+                    ),
+    {
+        let p_idx = match self.find_present_idx(present_id) {
+            Some(idx) => idx,
+            None => return Vec::new(),
+        };
+        let group_id = self.presents[p_idx].group_id;
+        let g_idx = match self.find_group_idx(group_id) {
+            Some(idx) => idx,
+            None => return Vec::new(),
+        };
+        let reveals = exec_kind_reveals_claim_info(kind);
+        let mut res: Vec<MailDeliveryLogEntry> = Vec::new();
+        let mut i: usize = 0;
+        let members_len = self.groups[g_idx].members.len();
+        while i < members_len
+            invariant
+                0 <= i <= members_len,
+                members_len == self.groups@[g_idx as int].members@.len(),
+                self.exec_wf(),
+                (p_idx as int) < self.presents@.len(),
+                self.presents@[p_idx as int].id == present_id,
+                self@.presents.contains_key(present_id),
+                self@.presents[present_id] == self.presents@[p_idx as int]@,
+                (g_idx as int) < self.groups@.len(),
+                self.groups@[g_idx as int].id == group_id,
+                group_id == self.presents@[p_idx as int].group_id,
+                self@.groups.contains_key(group_id),
+                self@.groups[group_id] == self.groups@[g_idx as int]@,
+                reveals == kind_reveals_claim_info(kind),
+                res@ == emit_present_event_mail_logs(
+                    self@,
+                    actor,
+                    present_id,
+                    kind,
+                    self.groups@[g_idx as int].members@.subrange(0, i as int),
+                ),
+            decreases members_len - i,
+        {
+            let u = self.groups[g_idx].members[i];
+            assert(self.groups@[g_idx as int].members@[i as int] == u);
+            assert(self@.groups[group_id].members.contains(u));
+            let selected = self.exec_is_mail_recipient_for_present_event(
+                actor,
+                present_id,
+                p_idx,
+                g_idx,
+                kind,
+                u,
+            );
+            let ghost next_prefix =
+                self.groups@[g_idx as int].members@.subrange(0, (i + 1) as int);
+            assert(next_prefix.drop_last()
+                =~= self.groups@[g_idx as int].members@.subrange(0, i as int));
+            assert(next_prefix.last() == u);
+            if selected {
+                res.push(MailDeliveryLogEntry {
+                    owner: u,
+                    group_id,
+                    kind,
+                    reveals_claim_info: reveals,
+                    subject_present: Some(present_id),
+                });
+            }
+            i += 1;
+        }
+        assert(self.groups@[g_idx as int].members@.subrange(0, members_len as int)
+            =~= self.groups@[g_idx as int].members@);
+        proof {
+            lemma_emit_present_event_mail_logs_owners_in_recipients(
+                self@,
+                actor,
+                present_id,
+                kind,
+                self.groups@[g_idx as int].members@,
+            );
+            assert forall|other_g: int|
+                0 <= other_g < self.groups@.len() && self.groups@[other_g].id == group_id
+                implies other_g == (g_idx as int)
+            by {
+                assert(unique_group_ids(self.groups@));
+            }
+        }
+        res
+    }
 }
 
 // ============================================================================
@@ -9201,12 +11110,282 @@ fn scenario_safe_group_deletion() {
     scenario_delete_group_atomic_cleanup_and_isolation();
 }
 
+fn append_mail_logs(
+    base: &mut Vec<MailDeliveryLogEntry>,
+    extra: &Vec<MailDeliveryLogEntry>,
+)
+    ensures
+        final(base)@ =~= old(base)@ + extra@,
+{
+    let mut i: usize = 0;
+    while i < extra.len()
+        invariant
+            0 <= i <= extra.len(),
+            base@ =~= old(base)@ + extra@.subrange(0, i as int),
+        decreases extra.len() - i,
+    {
+        let entry = extra[i];
+        assert(extra@.subrange(0, (i + 1) as int) =~= extra@.subrange(0, i as int).push(entry));
+        base.push(entry);
+        i += 1;
+    }
+    assert(extra@.subrange(0, extra.len() as int) =~= extra@);
+}
+
+fn setup_mail_scenario_state() -> (res: ExecSystemState)
+    ensures
+        res.exec_wf(),
+        res@.groups.contains_key(100),
+        res@.groups[100].members.contains(1),
+        res@.groups[100].members.contains(2),
+        res@.groups[100].members.contains(3),
+        res@.groups[100].members.contains(4),
+        res@.subgroups.contains_key(300),
+        res@.subgroups[300].group_id == 100,
+        res@.subgroups[300].account_members.contains(1),
+        !res@.subgroups[300].account_members.contains(2),
+        !res@.subgroups[300].account_members.contains(3),
+        !res@.subgroups[300].account_members.contains(4),
+        res@.presents.contains_key(1001),
+        res@.presents[1001].group_id == 100,
+        res@.presents[1001].target == RecipientTarget::AccountUser(1),
+        res@.presents[1001].claimed_by == Some(2u64),
+        res@.presents.contains_key(1002),
+        res@.presents[1002].group_id == 100,
+        res@.presents[1002].target == RecipientTarget::Subgroup(300),
+        res@.presents[1002].claimed_by == Some(2u64),
+        user_mail_prefs(res@, 1) == default_mail_preferences(),
+        user_mail_prefs(res@, 2) == default_mail_preferences(),
+        user_mail_prefs(res@, 3) == default_mail_preferences(),
+        !user_mail_prefs(res@, 4).notify_gift_coordination,
+{
+    let alice: UserId = 1;
+    let bob: UserId = 2;
+    let carol: UserId = 3;
+    let dave: UserId = 4;
+    let circle: GroupId = 100;
+    let rivera_sg: SubgroupId = 300;
+    let alice_wish: PresentId = 1001;
+    let rivera_wish: PresentId = 1002;
+
+    let mut state = ExecSystemState::new();
+    let r = state.create_group(circle, alice);
+    assert(r.is_ok());
+    let r = state.join_group(circle, bob);
+    assert(r.is_ok());
+    let r = state.join_group(circle, carol);
+    assert(r.is_ok());
+    let r = state.join_group(circle, dave);
+    assert(r.is_ok());
+    let r = state.create_subgroup(alice, circle, rivera_sg);
+    assert(r.is_ok());
+    let r = state.assign_member_to_subgroup(alice, circle, rivera_sg, alice);
+    assert(r.is_ok());
+
+    let r = state.add_present(
+        alice,
+        alice_wish,
+        circle,
+        RecipientTarget::AccountUser(alice),
+        10,
+        Some(4_500),
+    );
+    assert(r.is_ok());
+    let r = state.add_present(
+        alice,
+        rivera_wish,
+        circle,
+        RecipientTarget::Subgroup(rivera_sg),
+        20,
+        Some(9_000),
+    );
+    assert(r.is_ok());
+
+    // Dave opts out of gift coordination emails; Bob & Carol keep defaults (all enabled).
+    let dave_prefs = MailPreferences {
+        all_emails_enabled: true,
+        notify_invites_and_membership: true,
+        notify_wishlist_updates: true,
+        notify_gift_coordination: false,
+        notify_circle_lifecycle: true,
+    };
+    state.set_mail_preferences(dave, dave_prefs);
+
+    // Bob claims both Alice's personal wish and the Rivera subgroup shared wish.
+    let r = state.claim_present(bob, alice_wish);
+    assert(r.is_ok());
+    let r = state.claim_present(bob, rivera_wish);
+    assert(r.is_ok());
+    state
+}
+
+/// Concrete verified scenario demonstrating Third-Party Email Surprise Shield:
+/// Alice (member of the Rivera subgroup), Bob (active buyer of Alice's personal
+/// and Rivera subgroup wishes), Carol (other circle member, opted in), and
+/// Dave (other circle member, opted out of gift coordination).
+/// When Alice edits her claimed wish or Bob releases a claim, Bob/Carol are
+/// notified per preferences while Dave is skipped per opt-out, Alice is NEVER
+/// notified, and Alice's personal mail delivery log view is 100% unchanged!
+fn scenario_third_party_mail_surprise_shield() {
+    let alice: UserId = 1;
+    let bob: UserId = 2;
+    let carol: UserId = 3;
+    let dave: UserId = 4;
+    let circle: GroupId = 100;
+    let alice_wish: PresentId = 1001;
+    let rivera_wish: PresentId = 1002;
+
+    let mut state = setup_mail_scenario_state();
+
+    // Seed delivery log with a non-claim entry belonging to Alice (e.g., TestEmail).
+    let mut all_logs: Vec<MailDeliveryLogEntry> = Vec::new();
+    all_logs.push(MailDeliveryLogEntry {
+        owner: alice,
+        group_id: circle,
+        kind: MailEventKind::TestEmail,
+        reveals_claim_info: false,
+        subject_present: None,
+    });
+    let alice_log_before = exec_personal_mail_log_view(&all_logs, alice);
+    proof {
+        assert(all_logs@.len() == 1);
+        assert(all_logs@.drop_last() =~= Seq::<MailDeliveryLogEntry>::empty());
+        assert(all_logs@.last().owner == alice);
+        assert(personal_mail_log_view(all_logs@.drop_last(), alice)
+            =~= Seq::<MailDeliveryLogEntry>::empty());
+    }
+    assert(alice_log_before.len() == 1);
+
+    // 1. Alice edits her claimed personal wish: Bob is notified, Alice is NEVER notified.
+    let edit_recipients = state.exec_select_mail_recipients_for_present_event(
+        alice,
+        alice_wish,
+        MailEventKind::ClaimedWishEdited,
+    );
+    assert(edit_recipients@.to_set().contains(bob));
+    assert(!edit_recipients@.to_set().contains(alice));
+    assert(!edit_recipients@.to_set().contains(carol));
+    assert(!edit_recipients@.to_set().contains(dave));
+
+    let edit_logs = state.exec_emit_present_event_mail_logs(
+        alice,
+        alice_wish,
+        MailEventKind::ClaimedWishEdited,
+    );
+    let ghost base_logs_1 = all_logs@;
+    append_mail_logs(&mut all_logs, &edit_logs);
+    proof {
+        assert(is_recipient(state@, state@.presents[alice_wish], alice));
+        assert forall|i: int| 0 <= i < edit_logs@.len() implies (#[trigger] edit_logs@[i]).owner != alice by {
+            assert(mail_recipients_for_present_event(
+                state@,
+                alice,
+                alice_wish,
+                MailEventKind::ClaimedWishEdited,
+            ).contains(edit_logs@[i].owner));
+        }
+        lemma_personal_mail_log_view_no_owner(edit_logs@, alice);
+        lemma_personal_mail_log_view_concat(base_logs_1, edit_logs@, alice);
+    }
+    let alice_log_after_edit = exec_personal_mail_log_view(&all_logs, alice);
+    assert(alice_log_after_edit@ == alice_log_before@);
+    let r_edit = state.edit_present(alice, alice_wish, 11, Some(4_800));
+    assert(r_edit.is_ok());
+
+    // 2. Alice edits the claimed Rivera subgroup wish: Bob is notified, Alice (subgroup recipient!) is NEVER notified.
+    let sg_edit_recipients = state.exec_select_mail_recipients_for_present_event(
+        alice,
+        rivera_wish,
+        MailEventKind::ClaimedWishEdited,
+    );
+    assert(sg_edit_recipients@.to_set().contains(bob));
+    assert(!sg_edit_recipients@.to_set().contains(alice));
+
+    let sg_edit_logs = state.exec_emit_present_event_mail_logs(
+        alice,
+        rivera_wish,
+        MailEventKind::ClaimedWishEdited,
+    );
+    let ghost base_logs_2 = all_logs@;
+    append_mail_logs(&mut all_logs, &sg_edit_logs);
+    proof {
+        assert(is_recipient(state@, state@.presents[rivera_wish], alice));
+        assert forall|i: int| 0 <= i < sg_edit_logs@.len() implies (#[trigger] sg_edit_logs@[i]).owner != alice by {
+            assert(mail_recipients_for_present_event(
+                state@,
+                alice,
+                rivera_wish,
+                MailEventKind::ClaimedWishEdited,
+            ).contains(sg_edit_logs@[i].owner));
+        }
+        lemma_personal_mail_log_view_no_owner(sg_edit_logs@, alice);
+        lemma_personal_mail_log_view_concat(base_logs_2, sg_edit_logs@, alice);
+    }
+    let alice_log_after_sg_edit = exec_personal_mail_log_view(&all_logs, alice);
+    assert(alice_log_after_sg_edit@ == alice_log_before@);
+
+    // 3. Bob releases his claim on the Rivera subgroup wish:
+    //    Carol IS notified, Dave is skipped (opted out), Bob is skipped (actor),
+    //    and Alice (Rivera subgroup recipient!) is NEVER notified!
+    let rel_recipients = state.exec_select_mail_recipients_for_present_event(
+        bob,
+        rivera_wish,
+        MailEventKind::ClaimReleased,
+    );
+    assert(rel_recipients@.to_set().contains(carol));
+    assert(!rel_recipients@.to_set().contains(alice));
+    assert(!rel_recipients@.to_set().contains(bob));
+    assert(!rel_recipients@.to_set().contains(dave));
+
+    let rel_logs = state.exec_emit_present_event_mail_logs(
+        bob,
+        rivera_wish,
+        MailEventKind::ClaimReleased,
+    );
+    let ghost base_logs_3 = all_logs@;
+    append_mail_logs(&mut all_logs, &rel_logs);
+    proof {
+        assert(is_recipient(state@, state@.presents[rivera_wish], alice));
+        assert forall|i: int| 0 <= i < rel_logs@.len() implies (#[trigger] rel_logs@[i]).owner != alice by {
+            assert(mail_recipients_for_present_event(
+                state@,
+                bob,
+                rivera_wish,
+                MailEventKind::ClaimReleased,
+            ).contains(rel_logs@[i].owner));
+        }
+        lemma_personal_mail_log_view_no_owner(rel_logs@, alice);
+        lemma_personal_mail_log_view_concat(base_logs_3, rel_logs@, alice);
+    }
+    let alice_log_after_release = exec_personal_mail_log_view(&all_logs, alice);
+    assert(alice_log_after_release@ == alice_log_before@);
+
+    let r_unclaim = state.unclaim_present(bob, rivera_wish);
+    assert(r_unclaim.is_ok());
+
+    // Confirm Bob's opt-out gate respects master toggle and category flags directly.
+    let muted_prefs = MailPreferences {
+        all_emails_enabled: false,
+        notify_invites_and_membership: true,
+        notify_wishlist_updates: true,
+        notify_gift_coordination: true,
+        notify_circle_lifecycle: true,
+    };
+    let muted_rel = exec_should_deliver_auto_mail(muted_prefs, MailEventKind::ClaimReleased);
+    assert(!muted_rel);
+    let muted_wish = exec_should_deliver_auto_mail(muted_prefs, MailEventKind::WishAdded);
+    assert(!muted_wish);
+    let muted_del = exec_should_deliver_auto_mail(muted_prefs, MailEventKind::GroupDeleted);
+    assert(!muted_del);
+}
+
 fn main() {
     scenario_individual_privacy();
     scenario_managed_person_visibility();
     scenario_subgroup_privacy_and_conflict();
     scenario_private_budgets();
     scenario_safe_group_deletion();
+    scenario_third_party_mail_surprise_shield();
 }
 
 } // verus!

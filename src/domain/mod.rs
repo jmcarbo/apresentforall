@@ -1,5 +1,6 @@
 pub mod entities;
 pub mod errors;
 pub mod ids;
+pub mod mail_templates;
 pub mod rules;
 pub mod views;

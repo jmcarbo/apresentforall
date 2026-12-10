@@ -1,0 +1,180 @@
+{
+  "suite": "PR #6 Third-Party Email Capabilities via Resend E2E",
+  "tests": [
+    {
+      "name": "1. Resend Configured Server Boot + Status + Deploy-to-Fly Modal",
+      "status": "PASS",
+      "detail": "Badge='Configured \u00b7 Resend', optional secrets=['APP_PUBLIC_URL', 'MAIL_FROM', 'MAIL_REPLY_TO', 'RESEND_API_KEY']"
+    },
+    {
+      "name": "2. Alice Sign-in + Mail Settings Modal + Live Test Email",
+      "status": "PASS",
+      "detail": "Delivered re_mock_0001 (Bearer verified, Idempotency-Key=test_email-mlog_e7997760f88c49768c8309fabe3b15ec)"
+    },
+    {
+      "name": "3. Email Invite + /?invite= Deep-Link Auto-Fill + MemberJoined Auto-Email",
+      "status": "PASS",
+      "detail": "Invite=re_mock_0002, deep-link=http://127.0.0.1:59829/?invite=GIFT-BCEU-CVJ3, MemberJoined=re_mock_0003"
+    },
+    {
+      "name": "4. Auto WishAdded + Non-Login Contact Quick-Pick Invite",
+      "status": "PASS",
+      "detail": "Bob WishAdded=re_mock_0004, Alice self-emails=0, Grandma Elena invite=re_mock_0008"
+    },
+    {
+      "name": "5. Organizer Wishlist Reminder (zero_wishes & Non-Organizer 403 Guard)",
+      "status": "PASS",
+      "detail": "Bob DOM hidden + API 403; Carol reminder=re_mock_0012 (Alice/Bob excluded, 0 claim data)"
+    },
+    {
+      "name": "6. Bob Claims Wishes + Private Shopping List & Budget Email",
+      "status": "PASS",
+      "detail": "ShoppingList=re_mock_0013 strictly to bob.chen@example.com (items + \u20ac200.00 budget)"
+    },
+    {
+      "name": "7. Surprise Shield Buyer Alerts (Edited, Released, Removed \u2014 ZERO Leak)",
+      "status": "PASS",
+      "detail": "Bob got Edited=re_mock_0014 & Removed=re_mock_0016; Carol got Released=re_mock_0015; Alice secret emails=0, leaked logs=0"
+    },
+    {
+      "name": "8. Notification Preferences Opt-Out & Plain-File Persistence Across Restart",
+      "status": "PASS",
+      "detail": "Verified usr_a25579f6fb95428290de3f199149425a.json + 3 mail_logs JSON files persisted across restart; Bob suppressed wish_added while Carol received re_mock_0017"
+    },
+    {
+      "name": "9. Safe Group Deletion Auto-Notice (GroupDeleted)",
+      "status": "PASS",
+      "detail": "Bob=re_mock_0018, Carol=re_mock_0019 (Alice excluded, 0 claim/buyer leaks)"
+    },
+    {
+      "name": "10. Disabled Mail Mode + Responsive (1440 & 390) + Fitts (>=44px) + WCAG Contrast",
+      "status": "PASS",
+      "detail": "Disabled mode clean; 0px overflow across 9 views; min Fitts=44.0px; min WCAG=5.48:1; 0 console/page errors"
+    }
+  ],
+  "passed": 10,
+  "failed": 0,
+  "metrics": {
+    "total_resend_deliveries": 19,
+    "resend_auth_failures": 0,
+    "event_counts": {
+      "circle_invite": 2,
+      "claim_released": 1,
+      "claimed_wish_edited": 1,
+      "claimed_wish_removed": 1,
+      "group_deleted": 2,
+      "member_joined": 2,
+      "shopping_list_summary": 1,
+      "test_email": 1,
+      "wish_added": 7,
+      "wishlist_reminder": 1
+    },
+    "fitts_heights_px": {
+      "header_mail_btn": 44.0,
+      "circle_email_invite_btn": 44.0,
+      "send_test_email_btn": 44.0,
+      "save_mail_prefs_btn": 44.0,
+      "submit_email_invite_btn": 44.0,
+      "open_email_reminder_btn": 44.0,
+      "submit_email_reminder_btn": 44.0,
+      "email_shopping_list_btn": 44.0,
+      "mobile_header_mail_btn": 44.0
+    },
+    "wcag_contrast": [
+      {
+        "label": "Resend Connected Pill",
+        "selector": "#mail-provider-pill",
+        "contrast_ratio": 6.35,
+        "wcag_grade": "AA",
+        "wcag_pass": true,
+        "font_size_px": 12
+      },
+      {
+        "label": "Mail Provider Detail",
+        "selector": "#mail-provider-detail",
+        "contrast_ratio": 7.19,
+        "wcag_grade": "AAA",
+        "wcag_pass": true,
+        "font_size_px": 14
+      },
+      {
+        "label": "Save Preferences CTA",
+        "selector": "#btn-save-mail-prefs",
+        "contrast_ratio": 5.48,
+        "wcag_grade": "AA",
+        "wcag_pass": true,
+        "font_size_px": 14
+      },
+      {
+        "label": "Mail Surprise Shield Note",
+        "selector": "#modal-mail-settings .delete-group-shield-note__text",
+        "contrast_ratio": 8.75,
+        "wcag_grade": "AAA",
+        "wcag_pass": true,
+        "font_size_px": 12
+      },
+      {
+        "label": "Send Invite Email CTA",
+        "selector": "#btn-submit-email-invite",
+        "contrast_ratio": 5.48,
+        "wcag_grade": "AA",
+        "wcag_pass": true,
+        "font_size_px": 14
+      },
+      {
+        "label": "Send Reminder CTA",
+        "selector": "#btn-submit-email-reminder",
+        "contrast_ratio": 5.48,
+        "wcag_grade": "AA",
+        "wcag_pass": true,
+        "font_size_px": 14
+      },
+      {
+        "label": "Email Shopping List Button",
+        "selector": "#btn-email-shopping-list",
+        "contrast_ratio": 17.14,
+        "wcag_grade": "AAA",
+        "wcag_pass": true,
+        "font_size_px": 14
+      }
+    ],
+    "overflow_checks": [
+      {
+        "view": "desktop-1440-workspace",
+        "overflow_px": 0
+      },
+      {
+        "view": "desktop-1440-mail-settings",
+        "overflow_px": 0
+      },
+      {
+        "view": "desktop-1440-email-invite",
+        "overflow_px": 0
+      },
+      {
+        "view": "desktop-1440-email-reminder",
+        "overflow_px": 0
+      },
+      {
+        "view": "mobile-390-workspace",
+        "overflow_px": 0
+      },
+      {
+        "view": "mobile-390-mail-settings",
+        "overflow_px": 0
+      },
+      {
+        "view": "mobile-390-email-invite",
+        "overflow_px": 0
+      },
+      {
+        "view": "mobile-390-email-reminder",
+        "overflow_px": 0
+      },
+      {
+        "view": "mobile-390-shopping-budgets",
+        "overflow_px": 0
+      }
+    ]
+  }
+}

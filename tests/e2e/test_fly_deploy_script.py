@@ -19,8 +19,15 @@ Exercises:
  11. Strict input validation (app names, regions, orgs incl. trailing hyphen, volume sizes,
      redirect URIs, health-check retry env vars, shell metacharacters, unknown/incomplete flags)
  12. Missing secret rejection on real deploy (before invoking flyctl)
- 13. Static security & configuration checks on fly-deploy.yml (SHA pinning, timeout, summary guard),
-     fly.toml (auto_extend_size_limit), Dockerfile (root:root /app), and docker-entrypoint.sh (chown -RP)
+ 13. Static security & configuration checks on fly-deploy.yml (SHA pinning, timeout, summary guard,
+     optional Resend secret forwarding without echoing), fly.toml (auto_extend_size_limit),
+     Dockerfile (root:root /app), and docker-entrypoint.sh (chown -RP)
+ 14. Optional Resend email env vars (RESEND_API_KEY, MAIL_FROM, MAIL_REPLY_TO, APP_PUBLIC_URL):
+     - --check-env reports NOT SET (optional) when omitted and SET when configured (zero leakage)
+     - --dry-run notes whether optional Resend secrets will be staged (redacted, zero leakage)
+     - Real deploy stages optional Resend secrets via stdin only when explicitly set (omitting
+       unset APP_PUBLIC_URL so src/config.rs derives it from GOOGLE_REDIRECT_URI or FLY_APP_NAME)
+     - Embedded newline/CR in optional mail vars is rejected before invoking flyctl
 """
 
 from __future__ import annotations
@@ -49,7 +56,16 @@ SVG_BADGE = REPO_ROOT / "static" / "assets" / "deploy-to-fly.svg"
 TEST_FLY_TOKEN = "test-fly-api-token-placeholder-987654"
 TEST_GOOGLE_CLIENT_ID = "test-oauth-client-id-placeholder-123456"
 TEST_GOOGLE_CLIENT_SECRET = "test-oauth-client-secret-placeholder-xyz"
-ALL_SECRETS = (TEST_FLY_TOKEN, TEST_GOOGLE_CLIENT_ID, TEST_GOOGLE_CLIENT_SECRET)
+TEST_RESEND_API_KEY = "fake-test-resend-key-for-unit-test"
+TEST_MAIL_FROM = "A Present For All <gifts@example.invalid>"
+TEST_MAIL_REPLY_TO = "reply@example.invalid"
+TEST_APP_PUBLIC_URL = "https://gifts.example.invalid"
+ALL_SECRETS = (
+    TEST_FLY_TOKEN,
+    TEST_GOOGLE_CLIENT_ID,
+    TEST_GOOGLE_CLIENT_SECRET,
+    TEST_RESEND_API_KEY,
+)
 
 MOCK_FLYCTL_SCRIPT = r"""#!/usr/bin/env python3
 import json
@@ -662,6 +678,197 @@ class TestFlyDeployScript(unittest.TestCase):
         entrypoint_src = ENTRYPOINT.read_text(encoding="utf-8")
         self.assertIn("chown -RP appuser:appuser", entrypoint_src)
         self.assertIn("stat -c '%u:%g'", entrypoint_src)
+
+    def test_check_env_optional_resend_vars_unset_and_set_without_leaking(self) -> None:
+        # 1. Omitted Resend vars: passes with NOT SET (optional)
+        proc_unset, records_unset = self._run(
+            ["--app", "my-gift-app", "--region", "iad", "--check-env"],
+            include_secrets=True,
+        )
+        self.assertEqual(proc_unset.returncode, 0, proc_unset.stderr)
+        self.assertEqual(records_unset, [])
+        self.assertIn("Optional email (Resend) secrets:", proc_unset.stdout)
+        for var_name in ("RESEND_API_KEY", "MAIL_FROM", "MAIL_REPLY_TO", "APP_PUBLIC_URL"):
+            self.assertRegex(
+                proc_unset.stdout,
+                rf"{var_name}:\s+NOT SET \(optional\)",
+                f"Expected {var_name} to report NOT SET (optional)",
+            )
+        self.assertNotIn("MISSING", proc_unset.stdout)
+        self._assert_no_secrets_leaked(proc_unset, records_unset)
+
+        # 2. Provided Resend vars: passes with SET and NEVER leaks any value
+        proc_set, records_set = self._run(
+            ["--app", "my-gift-app", "--region", "iad", "--check-env"],
+            include_secrets=True,
+            extra_env={
+                "RESEND_API_KEY": TEST_RESEND_API_KEY,
+                "MAIL_FROM": TEST_MAIL_FROM,
+                "MAIL_REPLY_TO": TEST_MAIL_REPLY_TO,
+                "APP_PUBLIC_URL": TEST_APP_PUBLIC_URL,
+            },
+        )
+        self.assertEqual(proc_set.returncode, 0, proc_set.stderr)
+        self.assertEqual(records_set, [])
+        for var_name in ("RESEND_API_KEY", "MAIL_FROM", "MAIL_REPLY_TO", "APP_PUBLIC_URL"):
+            self.assertRegex(
+                proc_set.stdout,
+                rf"{var_name}:\s+SET\b",
+                f"Expected {var_name} to report SET",
+            )
+        combined = proc_set.stdout + "\n" + proc_set.stderr
+        for sensitive in (TEST_RESEND_API_KEY, TEST_MAIL_FROM, TEST_MAIL_REPLY_TO, TEST_APP_PUBLIC_URL):
+            self.assertNotIn(sensitive, combined)
+        self._assert_no_secrets_leaked(proc_set, records_set)
+
+    def test_dry_run_reports_optional_resend_staging_without_leaking(self) -> None:
+        # Without Resend vars
+        proc_off, records_off = self._run(
+            ["--app", "family-gifts-2026", "--region", "fra", "--dry-run"],
+            include_secrets=True,
+        )
+        self.assertEqual(proc_off.returncode, 0, proc_off.stderr)
+        self.assertEqual(records_off, [])
+        self.assertIn("Optional Resend email secrets not configured", proc_off.stdout)
+        self.assertNotIn("RESEND_API_KEY=<REDACTED>", proc_off.stdout)
+
+        # With RESEND_API_KEY only (no APP_PUBLIC_URL): APP_PUBLIC_URL must NOT be auto-staged
+        proc_key_only, records_key_only = self._run(
+            [
+                "--app",
+                "family-gifts-2026",
+                "--region",
+                "fra",
+                "--redirect-uri",
+                "https://gifts.example.com/auth/google/callback",
+                "--dry-run",
+            ],
+            include_secrets=True,
+            extra_env={"RESEND_API_KEY": TEST_RESEND_API_KEY},
+        )
+        self.assertEqual(proc_key_only.returncode, 0, proc_key_only.stderr)
+        self.assertEqual(records_key_only, [])
+        self.assertIn("Optional Resend email secrets will be staged via stdin", proc_key_only.stdout)
+        self.assertIn("RESEND_API_KEY=<REDACTED>", proc_key_only.stdout)
+        self.assertNotIn("APP_PUBLIC_URL=", proc_key_only.stdout)
+        self._assert_no_secrets_leaked(proc_key_only, records_key_only)
+
+        # With all 4 Resend vars explicitly set
+        proc_on, records_on = self._run(
+            ["--app", "family-gifts-2026", "--region", "fra", "--dry-run"],
+            include_secrets=True,
+            extra_env={
+                "RESEND_API_KEY": TEST_RESEND_API_KEY,
+                "MAIL_FROM": TEST_MAIL_FROM,
+                "MAIL_REPLY_TO": TEST_MAIL_REPLY_TO,
+                "APP_PUBLIC_URL": TEST_APP_PUBLIC_URL,
+            },
+        )
+        self.assertEqual(proc_on.returncode, 0, proc_on.stderr)
+        self.assertEqual(records_on, [])
+        self.assertIn("Optional Resend email secrets will be staged via stdin", proc_on.stdout)
+        self.assertIn("RESEND_API_KEY=<REDACTED>", proc_on.stdout)
+        self.assertIn("MAIL_FROM=<REDACTED>", proc_on.stdout)
+        self.assertIn("MAIL_REPLY_TO=<REDACTED>", proc_on.stdout)
+        self.assertIn("APP_PUBLIC_URL=<REDACTED>", proc_on.stdout)
+        combined = proc_on.stdout + "\n" + proc_on.stderr
+        for sensitive in (TEST_RESEND_API_KEY, TEST_MAIL_FROM, TEST_MAIL_REPLY_TO, TEST_APP_PUBLIC_URL):
+            self.assertNotIn(sensitive, combined)
+        self._assert_no_secrets_leaked(proc_on, records_on)
+
+    def test_deploy_stages_optional_resend_secrets_via_stdin_and_omits_unset_public_url(self) -> None:
+        # Case A: All 4 Resend env vars explicitly provided
+        proc_full, records_full = self._run(
+            ["--app", "circle-mail-full", "--region", "mad", "--skip-health-check"],
+            include_secrets=True,
+            extra_env={
+                "MOCK_APP_EXISTS": "false",
+                "MOCK_VOLUMES_JSON": "[]",
+                "RESEND_API_KEY": TEST_RESEND_API_KEY,
+                "MAIL_FROM": TEST_MAIL_FROM,
+                "MAIL_REPLY_TO": TEST_MAIL_REPLY_TO,
+                "APP_PUBLIC_URL": TEST_APP_PUBLIC_URL,
+            },
+        )
+        self.assertEqual(proc_full.returncode, 0, f"stdout:\n{proc_full.stdout}\nstderr:\n{proc_full.stderr}")
+        self._assert_no_secrets_leaked(proc_full, records_full)
+        combined_full = proc_full.stdout + "\n" + proc_full.stderr
+        for sensitive in (TEST_RESEND_API_KEY, TEST_MAIL_FROM, TEST_MAIL_REPLY_TO):
+            self.assertNotIn(sensitive, combined_full)
+        self.assertIn("Email Notifications (Resend):       ENABLED", proc_full.stdout)
+
+        secrets_rec = [r for r in records_full if r["argv"][:2] == ["secrets", "import"]][0]
+        expected_stdin_full = (
+            f"GOOGLE_CLIENT_ID={TEST_GOOGLE_CLIENT_ID}\n"
+            f"GOOGLE_CLIENT_SECRET={TEST_GOOGLE_CLIENT_SECRET}\n"
+            "GOOGLE_REDIRECT_URI=https://circle-mail-full.fly.dev/auth/google/callback\n"
+            f"RESEND_API_KEY={TEST_RESEND_API_KEY}\n"
+            f"MAIL_FROM={TEST_MAIL_FROM}\n"
+            f"MAIL_REPLY_TO={TEST_MAIL_REPLY_TO}\n"
+            f"APP_PUBLIC_URL={TEST_APP_PUBLIC_URL}\n"
+        )
+        self.assertEqual(secrets_rec["stdin"], expected_stdin_full)
+
+        # Case B: RESEND_API_KEY set without APP_PUBLIC_URL (with custom --redirect-uri) ->
+        # omits APP_PUBLIC_URL so src/config.rs derives it from GOOGLE_REDIRECT_URI -> FLY_APP_NAME fallback
+        if self.log_file.exists():
+            self.log_file.unlink()
+        proc_omitted, records_omitted = self._run(
+            [
+                "--app",
+                "circle-mail-def",
+                "--region",
+                "iad",
+                "--redirect-uri",
+                "https://gifts.example.com/auth/google/callback",
+                "--skip-health-check",
+            ],
+            include_secrets=True,
+            extra_env={
+                "MOCK_APP_EXISTS": "false",
+                "MOCK_VOLUMES_JSON": "[]",
+                "RESEND_API_KEY": TEST_RESEND_API_KEY,
+            },
+        )
+        self.assertEqual(proc_omitted.returncode, 0, proc_omitted.stderr)
+        self._assert_no_secrets_leaked(proc_omitted, records_omitted)
+        secrets_rec_omitted = [r for r in records_omitted if r["argv"][:2] == ["secrets", "import"]][0]
+        expected_stdin_omitted = (
+            f"GOOGLE_CLIENT_ID={TEST_GOOGLE_CLIENT_ID}\n"
+            f"GOOGLE_CLIENT_SECRET={TEST_GOOGLE_CLIENT_SECRET}\n"
+            "GOOGLE_REDIRECT_URI=https://gifts.example.com/auth/google/callback\n"
+            f"RESEND_API_KEY={TEST_RESEND_API_KEY}\n"
+        )
+        self.assertEqual(secrets_rec_omitted["stdin"], expected_stdin_omitted)
+        self.assertNotIn("APP_PUBLIC_URL=", secrets_rec_omitted["stdin"])
+
+    def test_optional_mail_vars_with_embedded_newlines_rejected_cleanly(self) -> None:
+        for mail_var in ("RESEND_API_KEY", "MAIL_FROM", "MAIL_REPLY_TO", "APP_PUBLIC_URL"):
+            for bad_val in ("fake-val\nINJECTED=1", "fake-val\rINJECTED=1"):
+                with self.subTest(var=mail_var, bad_val=repr(bad_val)):
+                    if self.log_file.exists():
+                        self.log_file.unlink()
+                    proc, records = self._run(
+                        ["--app", "apresentforall", "--region", "iad", "--skip-health-check"],
+                        include_secrets=True,
+                        extra_env={mail_var: bad_val},
+                    )
+                    self.assertNotEqual(proc.returncode, 0)
+                    self.assertEqual(records, [], f"flyctl must not be called when {mail_var} has embedded CR/LF")
+                    self.assertNotIn("INJECTED", proc.stdout + proc.stderr)
+                    self._assert_no_secrets_leaked(proc, records)
+
+    def test_workflow_passes_optional_resend_secrets_without_echoing(self) -> None:
+        workflow = WORKFLOW_FILE.read_text(encoding="utf-8")
+        for secret_var in ("RESEND_API_KEY", "MAIL_FROM", "MAIL_REPLY_TO", "APP_PUBLIC_URL"):
+            self.assertIn(
+                f"{secret_var}: ${{{{ secrets.{secret_var} }}}}",
+                workflow,
+                f"Expected fly-deploy.yml to pass optional secret {secret_var} via step env",
+            )
+            # Ensure none of the optional mail secrets are echoed or referenced inside run: blocks
+            self.assertNotIn(f"${secret_var}", workflow)
+            self.assertNotIn(f"${{{secret_var}}}", workflow)
 
 
 if __name__ == "__main__":

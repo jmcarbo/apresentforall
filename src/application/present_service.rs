@@ -1,6 +1,7 @@
 use std::collections::HashMap;
-use std::sync::Arc;
+use std::sync::{Arc, Mutex as StdMutex};
 
+use crate::application::mail_service::MailService;
 use crate::application::ports::{
     Clock, GroupLock, GroupRepository, IdGenerator, PresentRepository, UserRepository,
 };
@@ -25,6 +26,7 @@ pub struct PresentService {
     group_lock: Arc<dyn GroupLock>,
     id_gen: Arc<dyn IdGenerator>,
     clock: Arc<dyn Clock>,
+    mail: Option<Arc<MailService>>,
 }
 
 impl PresentService {
@@ -43,7 +45,13 @@ impl PresentService {
             group_lock,
             id_gen,
             clock,
+            mail: None,
         }
+    }
+
+    pub fn with_mail_service(mut self, mail: Arc<MailService>) -> Self {
+        self.mail = Some(mail);
+        self
     }
 
     #[allow(clippy::too_many_arguments)]
@@ -107,6 +115,9 @@ impl PresentService {
         };
 
         self.presents.create(&present).await?;
+        if let Some(ref mail) = self.mail {
+            mail.spawn_notify_wish_added(group.clone(), actor.clone(), present.clone());
+        }
         let users_map = self.load_group_users_map(&group).await?;
         let target_name = resolve_target_name(&present, &group, &users_map);
         project_for_recipient(&present, actor, &group, target_name)
@@ -131,15 +142,36 @@ impl PresentService {
         let actor_owned = actor.clone();
         let group_for_mutation = group.clone();
 
+        let previous_snapshot = Arc::new(StdMutex::new(None::<Present>));
+        let previous_capture = Arc::clone(&previous_snapshot);
+
         let updated = self
             .presents
             .mutate_present(
                 present_id,
                 Box::new(move |present| {
-                    apply_edit_present(present, &actor_owned, &group_for_mutation, input, now)
+                    let before = present.clone();
+                    apply_edit_present(present, &actor_owned, &group_for_mutation, input, now)?;
+                    if let Ok(mut guard) = previous_capture.lock() {
+                        *guard = Some(before);
+                    }
+                    Ok(())
                 }),
             )
             .await?;
+
+        if let Some(ref mail) = self.mail
+            && let Ok(mut guard) = previous_snapshot.lock()
+            && let Some(previous) = guard.take()
+            && previous.claimed_by.is_some()
+        {
+            mail.spawn_notify_claimed_wish_edited(
+                group.clone(),
+                actor.clone(),
+                previous,
+                updated.clone(),
+            );
+        }
 
         let users_map = self.load_group_users_map(&group).await?;
         let target_name = resolve_target_name(&updated, &group, &users_map);
@@ -167,7 +199,15 @@ impl PresentService {
             return Err(DomainError::Forbidden);
         }
 
-        self.presents.delete(present_id).await
+        self.presents.delete(present_id).await?;
+
+        if let Some(ref mail) = self.mail
+            && present.claimed_by.is_some()
+        {
+            mail.spawn_notify_claimed_wish_removed(group, actor.clone(), present);
+        }
+
+        Ok(())
     }
 
     /// Returns the authenticated user's own wishlist and (if in a subgroup) their subgroup's
@@ -433,6 +473,10 @@ impl PresentService {
                 Box::new(move |present| apply_unclaim(present, &actor_owned, &group_for_mutation)),
             )
             .await?;
+
+        if let Some(ref mail) = self.mail {
+            mail.spawn_notify_claim_released(group.clone(), actor.clone(), updated.clone());
+        }
 
         self.project_single_for_group_member(&updated, actor, &group)
             .await

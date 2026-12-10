@@ -29,6 +29,9 @@ pub enum DomainError {
     #[error("validation error: {0}")]
     ValidationError(String),
 
+    #[error("rate limited: {0}")]
+    RateLimited(String),
+
     #[error("external service error: {0}")]
     ExternalServiceError(String),
 

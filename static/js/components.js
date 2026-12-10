@@ -1911,6 +1911,23 @@ export function buildPeopleList(
           svgIcon('plus', 15),
           el('span', { text: 'Add gift' })
         ),
+        person.email
+          ? el(
+              'button',
+              {
+                type: 'button',
+                className: 'btn btn--secondary',
+                dataset: {
+                  action: 'email-invite-person',
+                  personId: person.id,
+                  personEmail: person.email,
+                  personName: person.name || '',
+                },
+              },
+              svgIcon('mail', 15),
+              el('span', { text: 'Email Invite' })
+            )
+          : null,
         el(
           'button',
           {
@@ -2152,4 +2169,176 @@ export function showToast(container, message, type = 'info', durationMs = 4200) 
   window.setTimeout(() => {
     toast.remove();
   }, durationMs);
+}
+
+/* ==========================================================================
+   Email & Notifications (Resend) Builders
+   ========================================================================== */
+
+const MAIL_EVENT_LABELS = Object.freeze({
+  circle_invite: 'Circle Invite',
+  shopping_list_summary: 'Shopping List',
+  wishlist_reminder: 'Wishlist Reminder',
+  test_email: 'Test Email',
+  member_joined: 'New Member Joined',
+  wish_added: 'New Wish Added',
+  claimed_wish_edited: 'Claimed Wish Updated',
+  claimed_wish_removed: 'Claimed Wish Removed',
+  claim_released: 'Wish Released',
+  group_deleted: 'Circle Closed',
+});
+
+/**
+ * Map a snake_case MailEventKind value to a warm human-readable label.
+ * @param {string | null | undefined} kind
+ * @returns {string}
+ */
+export function formatMailEventLabel(kind) {
+  if (typeof kind !== 'string' || !kind.trim()) return 'Email';
+  const normalized = kind.trim().toLowerCase();
+  if (Object.hasOwn(MAIL_EVENT_LABELS, normalized)) {
+    return MAIL_EVENT_LABELS[normalized];
+  }
+  return normalized
+    .split('_')
+    .filter(Boolean)
+    .map((word) => word.charAt(0).toUpperCase() + word.slice(1))
+    .join(' ');
+}
+
+function formatActivityTimestamp(isoString) {
+  if (!isoString) return '';
+  try {
+    const date = new Date(isoString);
+    if (Number.isNaN(date.getTime())) return '';
+    return date.toLocaleString(undefined, {
+      month: 'short',
+      day: 'numeric',
+      hour: '2-digit',
+      minute: '2-digit',
+    });
+  } catch {
+    return '';
+  }
+}
+
+/**
+ * Build the chronological Personal Email Activity feed for #mail-activity-list.
+ * @param {Array<object>} activity
+ * @returns {DocumentFragment}
+ */
+export function buildMailActivityList(activity = []) {
+  const frag = document.createDocumentFragment();
+  if (!Array.isArray(activity) || activity.length === 0) {
+    frag.appendChild(
+      el('p', {
+        className: 'mail-activity-empty',
+        text: 'No email activity yet. Invites you send, shopping list exports, and notifications delivered to you will appear here.',
+      })
+    );
+    return frag;
+  }
+
+  for (const entry of activity) {
+    if (!entry || typeof entry !== 'object') continue;
+    const eventLabel = formatMailEventLabel(entry.event_kind);
+    const directionLabel = entry.direction === 'delivered_to_me' ? 'Received' : 'Sent';
+    const rawStatus = String(entry.status || '').toLowerCase();
+
+    let statusClass = 'status-badge status-badge--neutral';
+    let statusIcon = 'mail';
+    let statusLabel = 'Skipped';
+    if (rawStatus === 'sent') {
+      statusClass = 'status-badge status-badge--on-track';
+      statusIcon = 'check-circle';
+      statusLabel = 'Delivered';
+    } else if (rawStatus === 'failed') {
+      statusClass = 'status-badge status-badge--over-budget';
+      statusIcon = 'alert-triangle';
+      statusLabel = 'Failed';
+    } else if (rawStatus === 'skipped_disabled') {
+      statusClass = 'status-badge status-badge--near-limit';
+      statusIcon = 'alert-circle';
+      statusLabel = 'Disabled';
+    }
+
+    const badges = el(
+      'div',
+      { className: 'mail-activity-item__badges' },
+      el('span', { className: 'mail-chip mail-chip--event', text: eventLabel }),
+      el('span', { className: 'mail-chip mail-chip--direction', text: directionLabel }),
+      el('span', { className: statusClass }, svgIcon(statusIcon, 12), el('span', { text: statusLabel }))
+    );
+
+    const timeText = formatActivityTimestamp(entry.created_at);
+    const topRow = el(
+      'div',
+      { className: 'mail-activity-item__top' },
+      badges,
+      timeText ? el('span', { className: 'mail-activity-item__time', text: timeText }) : null
+    );
+
+    const metaParts = [];
+    const recipientDisplay = entry.recipient_name
+      ? `${entry.recipient_name} <${entry.recipient_email}>`
+      : entry.recipient_email || '';
+    if (recipientDisplay) {
+      metaParts.push(el('span', { text: `To: ${recipientDisplay}` }));
+    }
+    if (entry.group_name) {
+      metaParts.push(el('span', { text: `· ${entry.group_name}` }));
+    }
+    if (entry.provider_message_id) {
+      metaParts.push(
+        el('code', {
+          className: 'mail-activity-item__msgid',
+          text: entry.provider_message_id,
+        })
+      );
+    }
+
+    const item = el(
+      'article',
+      { className: 'mail-activity-item' },
+      topRow,
+      el('p', { className: 'mail-activity-item__subject', text: entry.subject || eventLabel }),
+      metaParts.length > 0 ? el('div', { className: 'mail-activity-item__meta' }, ...metaParts) : null,
+      entry.error_summary
+        ? el('p', { className: 'mail-activity-item__error', text: entry.error_summary })
+        : null
+    );
+    frag.appendChild(item);
+  }
+
+  return frag;
+}
+
+/**
+ * Build quick-pick buttons for non-login managed persons who have an optional email.
+ * @param {Array<{ id: string, name: string, email?: string | null }>} managedPersons
+ * @returns {DocumentFragment}
+ */
+export function buildInviteQuickPicks(managedPersons = []) {
+  const frag = document.createDocumentFragment();
+  for (const person of managedPersons) {
+    const email = String(person?.email || '').trim();
+    if (!email) continue;
+    const name = String(person?.name || 'Contact').trim();
+    frag.appendChild(
+      el(
+        'button',
+        {
+          type: 'button',
+          className: 'mail-quickpick-chip',
+          dataset: {
+            quickpickEmail: email,
+            quickpickName: name,
+          },
+        },
+        svgIcon('mail', 13),
+        el('span', { text: `${name} (${email})` })
+      )
+    );
+  }
+  return frag;
 }

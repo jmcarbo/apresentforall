@@ -6,9 +6,10 @@ set -euo pipefail
 #
 # Provisions (if needed) a single-machine stateful Fly.io app backed by a
 # persistent Fly Volume ("apfa_data" -> "/data"), stages Google OAuth2 secrets
-# via stdin (never exposed in CLI argv or logs), renders a region/app-specific
-# temporary fly.toml, deploys with --remote-only --ha=false, and verifies the
-# live /api/health endpoint.
+# (and optional Resend email secrets when configured) via stdin (never exposed
+# in CLI argv or logs), renders a region/app-specific temporary fly.toml,
+# deploys with --remote-only --ha=false, and verifies the live /api/health
+# endpoint.
 # ==============================================================================
 
 SCRIPT_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
@@ -58,6 +59,13 @@ Required Environment Variables (never printed to stdout/stderr):
   FLY_API_TOKEN           Fly.io API / deploy token
   GOOGLE_CLIENT_ID        Google OAuth 2.0 Web Client ID
   GOOGLE_CLIENT_SECRET    Google OAuth 2.0 Web Client Secret
+
+Optional Email (Resend) Environment Variables (never printed to stdout/stderr):
+  RESEND_API_KEY              Resend API key (enables optional transactional email notifications)
+  MAIL_FROM                   Sender address, e.g. 'A Present For All <gifts@yourdomain.com>'
+  MAIL_REPLY_TO               Optional Reply-To email address
+  APP_PUBLIC_URL              Optional public app base URL for email links
+                              (omitted when unset so the app derives it from GOOGLE_REDIRECT_URI or FLY_APP_NAME)
 
 Optional Environment Variables:
   FLYCTL_BIN                  Override flyctl binary path (defaults to flyctl, fallback: fly)
@@ -202,15 +210,51 @@ check_secrets_status() {
     return "$missing"
 }
 
+check_optional_mail_status() {
+    local var_name
+    for var_name in RESEND_API_KEY MAIL_FROM MAIL_REPLY_TO APP_PUBLIC_URL; do
+        if [[ -n "${!var_name:-}" ]]; then
+            printf '  %-22s SET\n' "${var_name}:"
+        else
+            printf '  %-22s NOT SET (optional)\n' "${var_name}:"
+        fi
+    done
+}
+
 validate_secret_values() {
     local var_name val
-    for var_name in FLY_API_TOKEN GOOGLE_CLIENT_ID GOOGLE_CLIENT_SECRET; do
+    for var_name in \
+        FLY_API_TOKEN \
+        GOOGLE_CLIENT_ID \
+        GOOGLE_CLIENT_SECRET \
+        RESEND_API_KEY \
+        MAIL_FROM \
+        MAIL_REPLY_TO \
+        APP_PUBLIC_URL; do
         val="${!var_name:-}"
         if [[ "$val" == *$'\n'* || "$val" == *$'\r'* ]]; then
-            log_error "Secret environment variable ${var_name} must not contain newline or carriage return characters."
+            log_error "Environment variable ${var_name} must not contain newline or carriage return characters."
             exit 2
         fi
     done
+}
+
+emit_secrets_payload() {
+    printf 'GOOGLE_CLIENT_ID=%s\n' "$GOOGLE_CLIENT_ID"
+    printf 'GOOGLE_CLIENT_SECRET=%s\n' "$GOOGLE_CLIENT_SECRET"
+    printf 'GOOGLE_REDIRECT_URI=%s\n' "$REDIRECT_URI"
+    if [[ -n "${RESEND_API_KEY:-}" ]]; then
+        printf 'RESEND_API_KEY=%s\n' "$RESEND_API_KEY"
+    fi
+    if [[ -n "${MAIL_FROM:-}" ]]; then
+        printf 'MAIL_FROM=%s\n' "$MAIL_FROM"
+    fi
+    if [[ -n "${MAIL_REPLY_TO:-}" ]]; then
+        printf 'MAIL_REPLY_TO=%s\n' "$MAIL_REPLY_TO"
+    fi
+    if [[ -n "${APP_PUBLIC_URL:-}" ]]; then
+        printf 'APP_PUBLIC_URL=%s\n' "$APP_PUBLIC_URL"
+    fi
 }
 
 resolve_flyctl() {
@@ -324,8 +368,29 @@ print_dry_run_plan() {
     printf '  Organization:  %s\n' "$ORG"
     printf '  Volume:        %s (%s GB -> /data, max auto-extend %s GB)\n' "$VOLUME_NAME" "$VOLUME_SIZE" "$auto_extend_limit"
     printf '  Redirect URI:  %s\n' "$REDIRECT_URI"
-    log_info "Environment secret status (values are never printed):"
+    log_info "Required environment secrets (values are never printed):"
     check_secrets_status || true
+    log_info "Optional email (Resend) secrets (values are never printed):"
+    check_optional_mail_status
+
+    local secret_preview="GOOGLE_CLIENT_ID=<REDACTED>\\nGOOGLE_CLIENT_SECRET=<REDACTED>\\nGOOGLE_REDIRECT_URI=${REDIRECT_URI}\\n"
+    local mail_staged=false
+    if [[ -n "${RESEND_API_KEY:-}" ]]; then
+        secret_preview+="RESEND_API_KEY=<REDACTED>\\n"
+        mail_staged=true
+    fi
+    if [[ -n "${MAIL_FROM:-}" ]]; then
+        secret_preview+="MAIL_FROM=<REDACTED>\\n"
+        mail_staged=true
+    fi
+    if [[ -n "${MAIL_REPLY_TO:-}" ]]; then
+        secret_preview+="MAIL_REPLY_TO=<REDACTED>\\n"
+        mail_staged=true
+    fi
+    if [[ -n "${APP_PUBLIC_URL:-}" ]]; then
+        secret_preview+="APP_PUBLIC_URL=<REDACTED>\\n"
+        mail_staged=true
+    fi
 
     printf '\nPlanned commands:\n'
     printf '  1. flyctl status --app %s --json\n' "$APP_NAME"
@@ -335,7 +400,12 @@ print_dry_run_plan() {
     printf '     # Abort if an active "%s" volume exists in another region (prevents split-brain)\n' "$VOLUME_NAME"
     printf '     # If no active "%s" volume exists:\n' "$VOLUME_NAME"
     printf '     flyctl volumes create %s --app %s --region %s --size %s --yes\n' "$VOLUME_NAME" "$APP_NAME" "$REGION" "$VOLUME_SIZE"
-    printf '  3. printf '\''GOOGLE_CLIENT_ID=<REDACTED>\\nGOOGLE_CLIENT_SECRET=<REDACTED>\\nGOOGLE_REDIRECT_URI=%s\\n'\'' | flyctl secrets import --app %s --stage\n' "$REDIRECT_URI" "$APP_NAME"
+    if [[ "$mail_staged" == "true" ]]; then
+        printf '     # Optional Resend email secrets will be staged via stdin (values redacted)\n'
+    else
+        printf '     # Optional Resend email secrets not configured (email notifications disabled)\n'
+    fi
+    printf '  3. printf '\''%s'\'' | flyctl secrets import --app %s --stage\n' "$secret_preview" "$APP_NAME"
     printf '  4. Generate temporary fly.toml with app="%s", primary_region="%s", initial_size="%sgb", auto_extend_size_limit="%sgb"\n' "$APP_NAME" "$REGION" "$VOLUME_SIZE" "$auto_extend_limit"
     printf '     flyctl deploy --config <generated-fly.toml> --dockerfile Dockerfile --app %s --remote-only --ha=false --yes\n' "$APP_NAME"
     if [[ "$SKIP_HEALTH_CHECK" == "true" ]]; then
@@ -378,7 +448,13 @@ main() {
         printf '  Volume:        %s (%s GB)\n' "$VOLUME_NAME" "$VOLUME_SIZE"
         printf '  Redirect URI:  %s\n' "$REDIRECT_URI"
         log_info "Required environment secrets:"
-        if check_secrets_status; then
+        local required_ok=true
+        if ! check_secrets_status; then
+            required_ok=false
+        fi
+        log_info "Optional email (Resend) secrets:"
+        check_optional_mail_status
+        if [[ "$required_ok" == "true" ]]; then
             validate_secret_values
             log_info "All required environment secrets are SET."
             exit 0
@@ -389,12 +465,19 @@ main() {
     fi
 
     if [[ "$DRY_RUN" == "true" ]]; then
+        validate_secret_values
         print_dry_run_plan
         exit 0
     fi
 
     log_info "Checking required environment secrets..."
+    local deploy_required_ok=true
     if ! check_secrets_status; then
+        deploy_required_ok=false
+    fi
+    log_info "Optional email (Resend) secrets:"
+    check_optional_mail_status
+    if [[ "$deploy_required_ok" != "true" ]]; then
         log_error "Missing one or more required secrets (FLY_API_TOKEN, GOOGLE_CLIENT_ID, GOOGLE_CLIENT_SECRET)."
         exit 1
     fi
@@ -442,12 +525,26 @@ main() {
     fi
 
     # 3. Stage runtime secrets via stdin (never exposed in process argv or logs)
-    log_info "Staging OAuth2 secrets via stdin for '${APP_NAME}' (redirect URI: ${REDIRECT_URI})..."
-    printf 'GOOGLE_CLIENT_ID=%s\nGOOGLE_CLIENT_SECRET=%s\nGOOGLE_REDIRECT_URI=%s\n' \
-        "$GOOGLE_CLIENT_ID" \
-        "$GOOGLE_CLIENT_SECRET" \
-        "$REDIRECT_URI" \
-        | "$flyctl" secrets import --app "$APP_NAME" --stage
+    local staged_mail_keys=()
+    if [[ -n "${RESEND_API_KEY:-}" ]]; then
+        staged_mail_keys+=("RESEND_API_KEY")
+    fi
+    if [[ -n "${MAIL_FROM:-}" ]]; then
+        staged_mail_keys+=("MAIL_FROM")
+    fi
+    if [[ -n "${MAIL_REPLY_TO:-}" ]]; then
+        staged_mail_keys+=("MAIL_REPLY_TO")
+    fi
+    if [[ -n "${APP_PUBLIC_URL:-}" ]]; then
+        staged_mail_keys+=("APP_PUBLIC_URL")
+    fi
+
+    if (( ${#staged_mail_keys[@]} > 0 )); then
+        log_info "Staging OAuth2 + optional Resend email secrets (${staged_mail_keys[*]}) via stdin for '${APP_NAME}' (redirect URI: ${REDIRECT_URI})..."
+    else
+        log_info "Staging OAuth2 secrets via stdin for '${APP_NAME}' (redirect URI: ${REDIRECT_URI})..."
+    fi
+    emit_secrets_payload | "$flyctl" secrets import --app "$APP_NAME" --stage
 
     # 4. Generate temporary fly.toml with target app, primary_region, and initial_size,
     #    then deploy single-machine stateful app (--ha=false prevents volume split-brain)
@@ -478,6 +575,11 @@ main() {
     printf 'Health Check Endpoint:              %s/api/health\n' "$app_url"
     printf 'Primary Region:                     %s\n' "$REGION"
     printf 'Persistent Volume:                  %s -> /data (%s GB)\n' "$VOLUME_NAME" "$VOLUME_SIZE"
+    if [[ -n "${RESEND_API_KEY:-}" ]]; then
+        printf 'Email Notifications (Resend):       ENABLED\n'
+    else
+        printf 'Email Notifications (Resend):       Disabled (optional; set RESEND_API_KEY to enable)\n'
+    fi
     printf '\n'
     printf 'Google Cloud Console OAuth 2.0 Settings (must match exactly):\n'
     printf '  Authorized JavaScript Origin:     %s\n' "$app_url"

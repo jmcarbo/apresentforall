@@ -48,7 +48,10 @@ data/
 ├── users/<user_id>.json
 ├── groups/<group_id>.json
 ├── presents/<present_id>.json
-└── sessions/<session_id>.json
+├── sessions/<session_id>.json
+├── budgets/<group_id>/<user_id>.json
+├── mail_prefs/<user_id>.json
+└── mail_logs/<user_id>.json          # Bounded 100-entry ring buffer per user
 ```
 
 Writes use atomic temporary-file creation (`0600` on Unix) + `fsync` + `rename` + parent-directory `fsync`, serialized with async read-write locks so concurrent requests can never double-claim a present.
@@ -98,7 +101,20 @@ Deploy **A Present For All** to Fly.io as an HTTPS-enforced, single-machine (`--
 - **Tiny actual disk usage (< 1 MB for typical circles)**: ~500 bytes per plain JSON file, product images are linked by URL (never stored on disk), expired sessions and stale temp files are pruned automatically on startup and every 6 hours, and built-in domain quotas bound growth (`500` presents/group, `100` members/group, `50` groups/user).
 - **Lean runtime**: Runs on a `256mb` `shared-cpu-1x` Fly Machine (~15 MB RSS for the stripped `7.7 MB` Rust binary, `153 MB` container image) with `auto_stop_machines = "stop"` so idle compute scales to zero.
 
-See the complete guides in [`docs/GOOGLE_CLOUD_SETUP.md`](docs/GOOGLE_CLOUD_SETUP.md) (step-by-step Google Cloud & OAuth 2.0 setup) and [`docs/DEPLOY_FLY.md`](docs/DEPLOY_FLY.md) (Fly.io token setup, persistent volume architecture, and backup/restore commands).
+See the complete guides in [`docs/GOOGLE_CLOUD_SETUP.md`](docs/GOOGLE_CLOUD_SETUP.md) (step-by-step Google Cloud & OAuth 2.0 setup), [`docs/DEPLOY_FLY.md`](docs/DEPLOY_FLY.md) (Fly.io token setup, persistent volume architecture, and backup/restore commands), and [`docs/EMAIL_RESEND_SETUP.md`](docs/EMAIL_RESEND_SETUP.md) (optional Resend email notifications).
+
+## Third-Party Email (Resend — Optional)
+
+Transactional email notifications (circle invites, shopping list summaries, wishlist reminders, and Surprise-Shield-protected wishlist/coordination/lifecycle updates with per-user preferences) are **100% opt-in** via [Resend](https://resend.com). Leave `RESEND_API_KEY` unset to run without email.
+
+| Optional Environment Variable | Purpose |
+| --- | --- |
+| `RESEND_API_KEY` | Scoped Resend **Sending access** API key (enables email delivery when set) |
+| `MAIL_FROM` | Verified sender address, e.g. `A Present For All <gifts@yourdomain.com>` (omitting it defaults to `A Present For All <onboarding@resend.dev>` sandbox mode) |
+| `MAIL_REPLY_TO` | Optional `Reply-To` address for recipient replies |
+| `APP_PUBLIC_URL` | Optional public base URL for email links (omitted unless set so the app derives it from `GOOGLE_REDIRECT_URI` with fallback to `FLY_APP_NAME`) |
+
+Both `./scripts/deploy_fly.sh` (via stdin `flyctl secrets import --stage`) and `.github/workflows/fly-deploy.yml` (via optional repository **Actions secrets**) forward these variables automatically when set and omit them cleanly when unset. Follow the complete setup walkthrough—including SPF/DKIM domain verification, least-privilege API keys, and all 9 Surprise-Shield email capabilities—in [`docs/EMAIL_RESEND_SETUP.md`](docs/EMAIL_RESEND_SETUP.md).
 
 ## Verification & Proofs
 
