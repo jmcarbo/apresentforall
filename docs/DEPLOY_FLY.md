@@ -48,28 +48,33 @@ Before clicking **Deploy to Fly.io** or running `./scripts/deploy_fly.sh`, gathe
 
 **A Present For All** uses standard Google OAuth 2.0 **Authorization Code + PKCE (S256)**.
 
-1. Open [Google Cloud Console → APIs & Services → Credentials](https://console.cloud.google.com/apis/credentials).
-2. Configure the **OAuth consent screen** (External or Internal) with scopes `openid`, `email`, and `profile`.
-   - If the consent screen is in **Testing** mode, add your gift-circle participants under **Test users** (or publish the app for general Google accounts).
-3. Click **Create Credentials → OAuth client ID → Web application**.
+> **New to Google Cloud Console?** Follow the dedicated step-by-step walkthrough in [`docs/GOOGLE_CLOUD_SETUP.md`](./GOOGLE_CLOUD_SETUP.md) for project creation, **Google Auth Platform** (Branding, Audience, Data Access, Clients), Testing vs. Production mode, secret rotation, and full OAuth troubleshooting.
+
+Quick checklist if you already have a Google Cloud project:
+
+1. Open [Google Cloud Console → Google Auth Platform](https://console.cloud.google.com/auth/overview) (or legacy **APIs & Services → OAuth consent screen / Credentials**) and verify your intended project is selected in the top **Project Picker**.
+2. Configure **Google Auth Platform** (**External** or **Internal**) with non-sensitive scopes `openid`, `email`, and `profile`.
+   - If the app is in **Testing** mode, add your own Google account and your gift-circle participants under **Audience → Test users** (or click **Publish app** for general Google accounts — no sensitive-scope review is required).
+   - When using `*.fly.dev`, leave **App logo** and Branding links blank so you don't trigger Google Search Console Brand Verification.
+3. Go to **Clients → Create client → Web application**.
 4. Add the exact URLs matching your chosen `<your-app-name>`:
-   - **Authorized JavaScript origins**:
+   - **Authorized JavaScript origins** *(optional — not required for server-side redirect flow)*:
      ```text
      https://<your-app-name>.fly.dev
      ```
-   - **Authorized redirect URIs**:
+   - **Authorized redirect URIs** *(required)*:
      ```text
      https://<your-app-name>.fly.dev/auth/google/callback
      ```
-5. Click **Create** and copy the **Client ID** (`GOOGLE_CLIENT_ID`) and **Client Secret** (`GOOGLE_CLIENT_SECRET`).
+5. Click **Create** and immediately copy the **Client ID** (`GOOGLE_CLIENT_ID`) and **Client Secret** (`GOOGLE_CLIENT_SECRET`) — Google displays the full Client Secret only once at creation.
 
-> If you later attach a custom domain (e.g. `https://gifts.example.com`), add both `https://gifts.example.com` and `https://gifts.example.com/auth/google/callback` in Google Cloud Console and re-deploy with `--redirect-uri https://gifts.example.com/auth/google/callback`.
+> If you later attach a custom domain (e.g. `https://gifts.example.com`), add `https://gifts.example.com/auth/google/callback` (and optionally `https://gifts.example.com`) in Google Cloud Console and re-deploy with `./scripts/deploy_fly.sh --redirect-uri https://gifts.example.com/auth/google/callback` (see [`docs/GOOGLE_CLOUD_SETUP.md#migrating-from-flydev-to-a-custom-domain`](./GOOGLE_CLOUD_SETUP.md#migrating-from-flydev-to-a-custom-domain)).
 
 ---
 
 ## Option A: 1-Click Deploy via GitHub Actions
 
-1. Fork or open this repository on GitHub.
+1. Fork this repository to your own GitHub account, then open the **Actions** tab and click **"I understand my workflows, go ahead and enable them"** if workflows are paused on the new fork.
 2. Go to **Settings → Secrets and variables → Actions → New repository secret** and add:
    - `FLY_API_TOKEN`
    - `GOOGLE_CLIENT_ID`
@@ -89,11 +94,12 @@ Before clicking **Deploy to Fly.io** or running `./scripts/deploy_fly.sh`, gathe
 
 The deployment script is fully idempotent: it creates the app and `apfa_data` volume only if they do not already exist, stages secrets without printing them, deploys with `--remote-only --ha=false`, and verifies `/api/health`.
 
-1. Export your secrets (never commit them):
+1. Export your secrets without saving them into shell history (never commit them):
    ```bash
-   export FLY_API_TOKEN="fm2_..."
    export GOOGLE_CLIENT_ID="your-client-id.apps.googleusercontent.com"
-   export GOOGLE_CLIENT_SECRET="your-client-secret"
+   printf 'FLY_API_TOKEN: ' && IFS= read -rs FLY_API_TOKEN && printf '\n'
+   printf 'GOOGLE_CLIENT_SECRET: ' && IFS= read -rs GOOGLE_CLIENT_SECRET && printf '\n'
+   export FLY_API_TOKEN GOOGLE_CLIENT_SECRET
    ```
 2. Validate your environment and preview the deployment plan:
    ```bash
@@ -154,7 +160,7 @@ fly deploy --config fly.toml --app my-family-presents --remote-only --ha=false -
 - **No split-brain**: Each Fly Volume is a local NVMe block device attached to a single Fly Machine. Deploying with `--ha=false` guarantees exactly **one** machine owns `apfa_data`, so in-process async `RwLock` + atomic `temp+fsync+rename` writes preserve strict exclusivity (no double-buying) across concurrent requests.
 - **Privilege separation**: The Docker image keeps `/app/apresentforall` and `/app/static` owned by `root:root` (read-only to `appuser`). On boot, `docker-entrypoint.sh` ensures `/data` is owned by `appuser` (UID `1000`) with strict `0700` permissions (using `chown -RP` without following symlinks) and immediately drops root privileges via `exec gosu appuser /app/apresentforall`. The Rust server runs strictly as non-root `appuser` as PID 1 and handles `SIGTERM` cleanly within `kill_timeout = 10` seconds.
 - **Auto-stop & conservative auto-extend**: `fly.toml` stops the `256mb` machine automatically when idle (`auto_stop_machines = "stop"`, `min_machines_running = 0`), cold-starts cleanly on incoming HTTPS traffic (`auto_start_machines = true`), and extends the `1gb` volume by `1gb` only if disk usage ever reaches `90%`, capped at a strict `auto_extend_size_limit = "2gb"` (`initial_size + 1gb` when deployed via `./scripts/deploy_fly.sh`).
-- **In-memory OAuth PKCE state + auto-stop note**: Short-lived OAuth2 PKCE challenge/state tokens are kept in `InMemoryOAuthStateRepository`. If the machine happens to auto-stop while a user leaves the Google consent screen open for several minutes before clicking Allow, the callback will safely reject the expired state — simply click **Sign in with Google** again to complete login seamlessly (once signed in, user sessions are persisted on `/data/sessions/` and survive restarts).
+- **In-memory OAuth PKCE state + auto-stop note**: Short-lived OAuth2 PKCE challenge/state tokens are kept in `InMemoryOAuthStateRepository`. If the machine happens to auto-stop while a user leaves the Google consent screen open for several minutes before clicking Allow, the callback will safely reject the expired state — simply click **Continue with Google** again to complete login seamlessly (once signed in, user sessions are persisted on `/data/sessions/` and survive restarts).
 
 ### Small Persistent Disk Budget & Footprint
 
@@ -181,13 +187,16 @@ fly volumes snapshots list <volume-id> --app my-family-presents
 ```
 
 ### Plain-File Offsite Backup via `fly ssh sftp` / `fly ssh console`
-Because all data is plain JSON, you can archive `/data` cleanly at any time (pass `--pty=false` when streaming binary `tar` archives over `fly ssh console`, or use `fly ssh sftp` directly):
+Because all data is plain JSON, you can archive `/data` cleanly at any time (pass `--pty=false` when streaming binary `tar` archives over `fly ssh console`, or use `fly ssh sftp` directly). Because `/data/sessions/` contains active session tokens and `/data/users/` contains emails, create backups with restrictive permissions (`umask 077`) and keep `./backups` out of Git:
 
 ```bash
-# Create a local timestamped backup of /data
-mkdir -p ./backups
-fly ssh console --pty=false --app my-family-presents \
-  -C "tar -czf - -C /data ." > "./backups/apfa-data-$(date -u +%Y%m%dT%H%M%SZ).tar.gz"
+# Create a local timestamped backup of /data (0600 permissions)
+(
+  umask 077
+  mkdir -p ./backups
+  fly ssh console --pty=false --app my-family-presents \
+    -C "tar -czf - -C /data ." > "./backups/apfa-data-$(date -u +%Y%m%dT%H%M%SZ).tar.gz"
+)
 ```
 
 Or pull individual files interactively with `fly ssh sftp shell --app my-family-presents`:
@@ -213,9 +222,16 @@ fly apps restart my-family-presents
 ```bash
 fly status --app my-family-presents
 fly logs --app my-family-presents
+```
 
-# Rotate Google OAuth secret (restarts machine cleanly)
-fly secrets set --app my-family-presents GOOGLE_CLIENT_SECRET="new-secret"
+To rotate `GOOGLE_CLIENT_SECRET` with zero downtime: add a new secret in **Google Auth Platform → Clients → + Add secret**, import it into Fly.io via stdin (avoiding shell history and `ps` exposure), verify login, and then **Disable → Delete** the old secret (see [`docs/GOOGLE_CLOUD_SETUP.md#zero-downtime-client-secret-rotation`](./GOOGLE_CLOUD_SETUP.md#zero-downtime-client-secret-rotation)):
+
+```bash
+printf 'New GOOGLE_CLIENT_SECRET: ' && IFS= read -rs NEW_GOOGLE_CLIENT_SECRET && printf '\n'
+test -n "$NEW_GOOGLE_CLIENT_SECRET" && \
+  printf 'GOOGLE_CLIENT_SECRET=%s\n' "$NEW_GOOGLE_CLIENT_SECRET" \
+    | fly secrets import --app my-family-presents
+unset NEW_GOOGLE_CLIENT_SECRET
 ```
 
 ---
@@ -223,7 +239,7 @@ fly secrets set --app my-family-presents GOOGLE_CLIENT_SECRET="new-secret"
 ## Troubleshooting
 
 - **`Error 400: redirect_uri_mismatch` during Google sign-in**:
-  Verify that the **Authorized redirect URI** in Google Cloud Console matches `GOOGLE_REDIRECT_URI` character-for-character (including `https://` and no trailing slash): `https://<your-app-name>.fly.dev/auth/google/callback`.
+  Verify that the **Authorized redirect URI** in Google Cloud Console matches `GOOGLE_REDIRECT_URI` character-for-character (including `https://` and no trailing slash): `https://<your-app-name>.fly.dev/auth/google/callback`. For other OAuth errors (`403 access_denied`, `401 unauthorized`, `502 external_service_error`, secret rotation, etc.), see [`docs/GOOGLE_CLOUD_SETUP.md#troubleshooting`](./GOOGLE_CLOUD_SETUP.md#troubleshooting).
 - **Login loop or missing session cookie**:
   Ensure you access the app over `https://` (`force_https = true` and `COOKIE_SECURE = "true"` are enabled in `fly.toml` so session cookies carry the `Secure` attribute).
 - **Volume creation / region mismatch**:

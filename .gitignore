@@ -1,7 +1,9 @@
 /target
 /data
+/backups
 .env
+.env.*
+client_secret_*.json
 *.tmp-*
 __pycache__/
 *.pyc
-
