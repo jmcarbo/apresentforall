@@ -54,6 +54,9 @@ function createInitialState() {
     pendingDeletePresent: null,
     pendingConfirmAction: null,
     busyPresentIds: new Set(),
+    mailStatus: null,
+    mailPreferences: null,
+    mailActivity: [],
   };
 }
 
@@ -70,6 +73,18 @@ export function resetState() {
 
 export function setUser(user) {
   state.user = user;
+}
+
+export function setMailStatus(status) {
+  state.mailStatus = status || null;
+}
+
+export function setMailPreferences(preferences) {
+  state.mailPreferences = preferences || null;
+}
+
+export function setMailActivity(activity) {
+  state.mailActivity = Array.isArray(activity) ? activity : [];
 }
 
 export function clearActiveGroupWorkspace() {
@@ -360,4 +375,14 @@ export function findSubgroupBudget(subgroupId) {
   return (
     list.find((entry) => String(entry.subgroup_id ?? entry.id ?? '') === target) || null
   );
+}
+
+export function isMailConfigured() {
+  return Boolean(state.mailStatus?.configured);
+}
+
+export function getMailPublicUrl() {
+  const configuredUrl = String(state.mailStatus?.app_public_url || '').trim().replace(/\/+$/, '');
+  if (configuredUrl) return configuredUrl;
+  return window.location.origin.replace(/\/+$/, '');
 }

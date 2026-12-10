@@ -4,7 +4,7 @@ use chrono::{DateTime, Utc};
 use serde::{Deserialize, Serialize};
 
 use crate::domain::ids::{
-    GroupId, InviteCode, ManagedPersonId, PresentId, SessionId, SubgroupId, UserId,
+    GroupId, InviteCode, MailActivityId, ManagedPersonId, PresentId, SessionId, SubgroupId, UserId,
 };
 
 pub fn default_currency() -> String {
@@ -236,4 +236,116 @@ pub struct ValidatedPresentInput {
     pub url: String,
     pub image_url: Option<String>,
     pub price_cents: Option<u64>,
+}
+
+/// Per-user email notification preferences.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct MailPreferences {
+    pub user_id: UserId,
+    pub all_emails_enabled: bool,
+    pub notify_invites_and_membership: bool,
+    pub notify_wishlist_updates: bool,
+    pub notify_gift_coordination: bool,
+    pub notify_circle_lifecycle: bool,
+    pub updated_at: DateTime<Utc>,
+}
+
+impl MailPreferences {
+    /// Default opt-in preferences for a user who has not customized settings yet.
+    pub fn default_for(user_id: UserId, now: DateTime<Utc>) -> Self {
+        Self {
+            user_id,
+            all_emails_enabled: true,
+            notify_invites_and_membership: true,
+            notify_wishlist_updates: true,
+            notify_gift_coordination: true,
+            notify_circle_lifecycle: true,
+            updated_at: now,
+        }
+    }
+}
+
+/// All supported gifting email event kinds (manual and automatic).
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum MailEventKind {
+    CircleInvite,
+    ShoppingListSummary,
+    WishlistReminder,
+    TestEmail,
+    MemberJoined,
+    WishAdded,
+    ClaimedWishEdited,
+    ClaimedWishRemoved,
+    ClaimReleased,
+    GroupDeleted,
+}
+
+impl MailEventKind {
+    pub fn as_str(&self) -> &'static str {
+        match self {
+            Self::CircleInvite => "circle_invite",
+            Self::ShoppingListSummary => "shopping_list_summary",
+            Self::WishlistReminder => "wishlist_reminder",
+            Self::TestEmail => "test_email",
+            Self::MemberJoined => "member_joined",
+            Self::WishAdded => "wish_added",
+            Self::ClaimedWishEdited => "claimed_wish_edited",
+            Self::ClaimedWishRemoved => "claimed_wish_removed",
+            Self::ClaimReleased => "claim_released",
+            Self::GroupDeleted => "group_deleted",
+        }
+    }
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum MailDirection {
+    SentByMe,
+    DeliveredToMe,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum MailDeliveryStatus {
+    Sent,
+    SkippedDisabled,
+    Failed,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(tag = "kind", content = "id", rename_all = "snake_case")]
+pub enum ReminderScope {
+    AllMembers,
+    ZeroWishes,
+    Member(UserId),
+    ManagedPerson(ManagedPersonId),
+}
+
+/// Per-user owned email activity log record.
+///
+/// SURPRISE SHIELD INVARIANT: Records are stored strictly under `owner_user_id`.
+/// Buyer-only notifications (`ClaimedWishEdited`, `ClaimedWishRemoved`) and `ClaimReleased`
+/// alerts are NEVER appended to the present recipient's activity log.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct MailActivityRecord {
+    pub id: MailActivityId,
+    pub owner_user_id: UserId,
+    #[serde(default)]
+    pub group_id: Option<GroupId>,
+    #[serde(default)]
+    pub group_name: Option<String>,
+    pub event_kind: MailEventKind,
+    pub direction: MailDirection,
+    pub recipient_email: String,
+    #[serde(default)]
+    pub recipient_name: Option<String>,
+    pub subject: String,
+    pub status: MailDeliveryStatus,
+    pub provider: String,
+    #[serde(default)]
+    pub provider_message_id: Option<String>,
+    #[serde(default)]
+    pub error_summary: Option<String>,
+    pub created_at: DateTime<Utc>,
 }

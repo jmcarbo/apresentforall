@@ -58,6 +58,16 @@
               Share what you wish for, organize families and kids, and set private gift budgets — so no two people buy the same gift while every recipient stays blissfully surprised.
             </p>
 
+            <div id="auth-invite-banner" class="auth-invite-banner" role="note" hidden>
+              <span class="auth-invite-banner__icon" aria-hidden="true">
+                <svg width="18" height="18" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round">
+                  <rect x="2" y="4" width="20" height="16" rx="2"/>
+                  <polyline points="22,6 12,13 2,6"/>
+                </svg>
+              </span>
+              <p id="auth-invite-banner-text" class="auth-invite-banner__text"></p>
+            </div>
+
             <div class="auth-hero__cta">
               <a id="btn-google-signin" href="/auth/google" class="btn-google">
                 <svg class="btn-google__icon" viewBox="0 0 24 24" aria-hidden="true">
@@ -191,6 +201,19 @@
         </div>
 
         <div class="app-header__right">
+          <button
+            type="button"
+            id="btn-mail-settings"
+            class="btn btn--ghost btn-mail-trigger"
+            aria-label="Email and notifications settings"
+          >
+            <svg width="17" height="17" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
+              <rect x="2" y="4" width="20" height="16" rx="2"/>
+              <polyline points="22,6 12,13 2,6"/>
+            </svg>
+            <span class="btn-mail-trigger__label">Mail</span>
+            <span id="mail-status-dot" class="mail-status-dot mail-status-dot--off" aria-hidden="true"></span>
+          </button>
           <div class="user-pill">
             <span id="user-profile-avatar" class="avatar avatar--sm" aria-hidden="true"></span>
             <span id="user-profile-name" class="user-pill__name">Signed in</span>
@@ -263,7 +286,16 @@
               <span class="group-bar__invite-label">Invite Code</span>
               <div class="invite-box">
                 <code id="group-invite-code" class="invite-box__code">------</code>
-                <button type="button" id="btn-copy-invite" class="btn btn--secondary">Copy code</button>
+                <div class="invite-box__actions">
+                  <button type="button" id="btn-copy-invite" class="btn btn--secondary">Copy code</button>
+                  <button type="button" id="btn-email-invite" class="btn btn--secondary">
+                    <svg width="15" height="15" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
+                      <rect x="2" y="4" width="20" height="16" rx="2"/>
+                      <polyline points="22,6 12,13 2,6"/>
+                    </svg>
+                    <span>Email Invite</span>
+                  </button>
+                </div>
               </div>
             </div>
           </section>
@@ -542,6 +574,24 @@
             </section>
 
             <!-- Shopping List Header & Summary -->
+            <div class="section-head buying-section-head">
+              <div class="section-head__title-group">
+                <h2>Presents I’m buying</h2>
+              </div>
+              <div class="buying-section-head__actions">
+                <button type="button" id="btn-email-shopping-list" class="btn btn--secondary">
+                  <svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
+                    <rect x="2" y="4" width="20" height="16" rx="2"/>
+                    <polyline points="22,6 12,13 2,6"/>
+                  </svg>
+                  <span id="btn-email-shopping-list-label">Email My Shopping List</span>
+                </button>
+                <span id="shopping-list-mail-hint" class="mail-inline-hint" hidden>
+                  Configure Resend in Mail settings to enable email export.
+                </span>
+              </div>
+            </div>
+
             <div id="my-buying-summary" class="buying-summary">
               <p id="my-buying-stats" class="buying-summary__stats">0 gifts committed · 0 purchased</p>
               <span class="buying-summary__privacy">
@@ -590,7 +640,16 @@
                   <h2 id="people-section-title">People in This Circle</h2>
                   <span id="people-count" class="section-head__count">0 people</span>
                 </div>
-                <button type="button" id="btn-add-managed-person" class="btn btn--secondary">+ Add Person (No Login)</button>
+                <div class="section-head__actions">
+                  <button type="button" id="btn-email-reminder" class="btn btn--secondary" hidden>
+                    <svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
+                      <rect x="2" y="4" width="20" height="16" rx="2"/>
+                      <polyline points="22,6 12,13 2,6"/>
+                    </svg>
+                    <span>Send Wishlist Reminder</span>
+                  </button>
+                  <button type="button" id="btn-add-managed-person" class="btn btn--secondary">+ Add Person (No Login)</button>
+                </div>
               </div>
               <div id="people-list" class="people-groups" aria-live="polite"></div>
             </section>
@@ -996,7 +1055,7 @@
             placeholder="e.g. parent@example.com (leave blank if none)"
             maxlength="254"
           >
-          <span class="field__hint">Optional — not needed for children. Never used to log in or send emails.</span>
+          <span class="field__hint">Optional — not needed for children. Never used to log in; can be used if you send an invite or wishlist reminder.</span>
         </div>
         <div class="field">
           <label for="input-person-notes" class="field__label">Age or notes (optional)</label>
@@ -1245,10 +1304,21 @@
         </div>
       </section>
 
-      <!-- Required Secrets & Info Checklist -->
+      <!-- Required & Optional Secrets Checklist -->
       <section class="fly-section" aria-labelledby="fly-secrets-title">
-        <h3 id="fly-secrets-title" class="fly-section__title">Required Secrets</h3>
+        <div class="fly-section__head-row">
+          <h3 id="fly-secrets-title" class="fly-section__title">Required Secrets</h3>
+          <div class="fly-mail-status">
+            <span class="fly-mail-status__label">Email (Resend)</span>
+            <span id="fly-mail-status-badge" class="status-badge status-badge--neutral">Optional · Not configured</span>
+          </div>
+        </div>
         <ul id="fly-secrets-list" class="fly-secrets-list" aria-label="Required deployment secrets"></ul>
+
+        <div class="fly-optional-secrets">
+          <h4 id="fly-optional-secrets-title" class="fly-section__subtitle">Optional Email (Resend) Secrets</h4>
+          <ul id="fly-optional-secrets-list" class="fly-secrets-list" aria-label="Optional Email (Resend) secrets"></ul>
+        </div>
 
         <div class="fly-note" role="note">
           <span class="fly-note__icon" aria-hidden="true">
@@ -1268,6 +1338,332 @@
     <div class="modal__footer">
       <button type="button" class="btn btn--secondary" data-close-modal="modal-deploy-fly">Close</button>
     </div>
+  </dialog>
+
+  <!-- Email & Notifications Modal (#modal-mail-settings) -->
+  <dialog id="modal-mail-settings" class="modal modal--wide" aria-labelledby="modal-mail-settings-title" aria-describedby="modal-mail-settings-subtitle">
+    <div class="modal__header modal__header--top">
+      <div class="modal__title-group">
+        <h2 id="modal-mail-settings-title">Email &amp; Notifications</h2>
+        <p id="modal-mail-settings-subtitle" class="modal__subtitle">
+          Check Resend delivery status, customize automatic notifications, and review your private email activity.
+        </p>
+      </div>
+      <button type="button" class="btn btn--ghost modal__close" data-close-modal="modal-mail-settings" aria-label="Close dialog">✕</button>
+    </div>
+
+    <div class="modal__body mail-modal__body">
+      <!-- Section A: Provider Status & Test Delivery -->
+      <section class="mail-section" aria-labelledby="mail-provider-section-title">
+        <div class="mail-section__header">
+          <h3 id="mail-provider-section-title" class="mail-section__title">Email Delivery</h3>
+          <span id="mail-provider-pill" class="status-badge status-badge--neutral">Checking…</span>
+        </div>
+
+        <div id="mail-provider-banner" class="mail-status-card">
+          <div class="mail-status-card__info">
+            <p id="mail-provider-detail" class="mail-status-card__detail">
+              Loading email delivery configuration…
+            </p>
+          </div>
+          <button type="button" id="btn-send-test-email" class="btn btn--secondary" disabled>
+            <svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
+              <line x1="22" y1="2" x2="11" y2="13"/>
+              <polygon points="22 2 15 22 11 13 2 9 22 2"/>
+            </svg>
+            <span>Send Test Email to Myself</span>
+          </button>
+        </div>
+
+        <div id="mail-test-result" class="mail-result-banner" role="status" aria-live="polite" hidden></div>
+      </section>
+
+      <!-- Section B: Your Notification Preferences -->
+      <section class="mail-section" aria-labelledby="mail-prefs-section-title">
+        <div class="mail-section__header">
+          <h3 id="mail-prefs-section-title" class="mail-section__title">Your Notification Preferences</h3>
+        </div>
+
+        <form id="form-mail-preferences" class="mail-prefs-form" novalidate>
+          <label for="pref-all-emails-enabled" class="mail-toggle-row mail-toggle-row--master">
+            <input
+              id="pref-all-emails-enabled"
+              name="all_emails_enabled"
+              type="checkbox"
+              class="mail-toggle-row__checkbox"
+              checked
+            >
+            <span class="mail-toggle-row__copy">
+              <span class="mail-toggle-row__title">Receive automatic emails</span>
+              <span class="mail-toggle-row__desc">
+                Turn off to pause all automatic circle notifications. Manual exports like your shopping list will still send when you ask.
+              </span>
+            </span>
+          </label>
+
+          <div id="mail-pref-categories" class="mail-pref-categories">
+            <label for="pref-notify-invites" class="mail-toggle-row">
+              <input
+                id="pref-notify-invites"
+                name="notify_invites_and_membership"
+                type="checkbox"
+                class="mail-toggle-row__checkbox"
+                checked
+              >
+              <span class="mail-toggle-row__copy">
+                <span class="mail-toggle-row__title">Circle invites &amp; new members</span>
+                <span class="mail-toggle-row__desc">When someone joins a circle you organize</span>
+              </span>
+            </label>
+
+            <label for="pref-notify-wishlist" class="mail-toggle-row">
+              <input
+                id="pref-notify-wishlist"
+                name="notify_wishlist_updates"
+                type="checkbox"
+                class="mail-toggle-row__checkbox"
+                checked
+              >
+              <span class="mail-toggle-row__copy">
+                <span class="mail-toggle-row__title">New circle wishes</span>
+                <span class="mail-toggle-row__desc">When someone adds a wish in your circle</span>
+              </span>
+            </label>
+
+            <label for="pref-notify-coordination" class="mail-toggle-row">
+              <input
+                id="pref-notify-coordination"
+                name="notify_gift_coordination"
+                type="checkbox"
+                class="mail-toggle-row__checkbox"
+                checked
+              >
+              <span class="mail-toggle-row__copy">
+                <span class="mail-toggle-row__title">Buyer coordination alerts</span>
+                <span class="mail-toggle-row__desc">
+                  If a gift you claimed is edited/removed, or another member’s wish opens up — Surprise Shield always protects your own wishes
+                </span>
+              </span>
+            </label>
+
+            <label for="pref-notify-lifecycle" class="mail-toggle-row">
+              <input
+                id="pref-notify-lifecycle"
+                name="notify_circle_lifecycle"
+                type="checkbox"
+                class="mail-toggle-row__checkbox"
+                checked
+              >
+              <span class="mail-toggle-row__copy">
+                <span class="mail-toggle-row__title">Circle closure notices</span>
+                <span class="mail-toggle-row__desc">If an organizer permanently deletes a circle</span>
+              </span>
+            </label>
+          </div>
+
+          <div class="delete-group-shield-note" role="note">
+            <span class="delete-group-shield-note__icon" aria-hidden="true">
+              <svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round">
+                <path d="M12 22s8-4 8-10V5l-8-3-8 3v7c0 6 8 10 8 10z"/>
+                <path d="m9 12 2 2 4-4"/>
+              </svg>
+            </span>
+            <p class="delete-group-shield-note__text">
+              Automatic coordination emails never reveal who claimed your own or your family’s wishes.
+            </p>
+          </div>
+
+          <div class="mail-prefs-actions">
+            <button type="submit" id="btn-save-mail-prefs" class="btn btn--primary">Save Preferences</button>
+          </div>
+        </form>
+      </section>
+
+      <!-- Section C: Personal Email Activity -->
+      <section class="mail-section" aria-labelledby="mail-activity-section-title">
+        <div class="mail-section__header mail-section__header--activity">
+          <div class="mail-section__title-group">
+            <h3 id="mail-activity-section-title" class="mail-section__title">Personal Email Activity</h3>
+            <span class="shield-pill">
+              <svg width="13" height="13" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
+                <path d="M12 22s8-4 8-10V5l-8-3-8 3v7c0 6 8 10 8 10z"/>
+              </svg>
+              <span>Private to you</span>
+            </span>
+          </div>
+          <button type="button" id="btn-refresh-mail-activity" class="btn btn--ghost">Refresh</button>
+        </div>
+
+        <div id="mail-activity-list" class="mail-activity-list" aria-live="polite"></div>
+      </section>
+    </div>
+
+    <div class="modal__footer">
+      <button type="button" class="btn btn--secondary" data-close-modal="modal-mail-settings">Close</button>
+    </div>
+  </dialog>
+
+  <!-- Invite to Circle by Email Modal (#modal-email-invite) -->
+  <dialog id="modal-email-invite" class="modal" aria-labelledby="modal-email-invite-title" aria-describedby="modal-email-invite-subtitle">
+    <form id="form-email-invite" method="dialog" novalidate>
+      <div class="modal__header modal__header--top">
+        <div class="modal__title-group">
+          <h2 id="modal-email-invite-title">Invite to Circle by Email</h2>
+          <p id="modal-email-invite-subtitle" class="modal__subtitle">
+            Send a warm invitation with your circle’s invite code and one-click join link.
+          </p>
+        </div>
+        <button type="button" class="btn btn--ghost modal__close" data-close-modal="modal-email-invite" aria-label="Close dialog">✕</button>
+      </div>
+
+      <div class="modal__body">
+        <div class="mail-invite-summary">
+          <div class="mail-invite-summary__top">
+            <span id="email-invite-group-name" class="mail-invite-summary__group">Gift Circle</span>
+            <code id="email-invite-code-pill" class="invite-box__code mail-invite-summary__code">------</code>
+          </div>
+          <div class="mail-invite-summary__link-row">
+            <span class="field__hint">Join link included in email:</span>
+            <code id="email-invite-link-preview" class="mail-invite-summary__link">https://example.com/?invite=------</code>
+          </div>
+        </div>
+
+        <div id="email-invite-disabled-banner" class="mail-warning-banner" role="note" hidden>
+          <span class="mail-warning-banner__icon" aria-hidden="true">
+            <svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round">
+              <circle cx="12" cy="12" r="10"/>
+              <line x1="12" y1="8" x2="12" y2="12"/>
+              <line x1="12" y1="16" x2="12.01" y2="16"/>
+            </svg>
+          </span>
+          <p class="mail-warning-banner__text">
+            Email delivery is not configured on this server yet. Copy the invite code above to share manually, or configure Resend in your environment.
+          </p>
+        </div>
+
+        <div id="email-invite-quickpicks" class="mail-quickpicks" hidden>
+          <span class="field__label">Quick-fill from non-login contacts</span>
+          <div id="email-invite-quickpicks-list" class="mail-quickpicks__list"></div>
+        </div>
+
+        <div class="field">
+          <label for="input-invite-email" class="field__label">Recipient email <span aria-hidden="true">*</span></label>
+          <input
+            id="input-invite-email"
+            name="email"
+            type="email"
+            class="input"
+            placeholder="e.g. friend@example.com"
+            required
+            maxlength="254"
+            autocomplete="email"
+          >
+        </div>
+
+        <div class="field">
+          <label for="input-invite-recipient-name" class="field__label">Recipient name (optional)</label>
+          <input
+            id="input-invite-recipient-name"
+            name="recipient_name"
+            type="text"
+            class="input"
+            placeholder="e.g. Aunt Clara"
+            maxlength="120"
+            autocomplete="name"
+          >
+        </div>
+
+        <div class="field">
+          <label for="input-invite-note" class="field__label">Personal note (optional)</label>
+          <textarea
+            id="input-invite-note"
+            name="note"
+            class="textarea"
+            placeholder="Add a warm note about the occasion or exchange date…"
+            maxlength="500"
+          ></textarea>
+        </div>
+      </div>
+
+      <div class="modal__footer">
+        <button type="button" class="btn btn--secondary" data-close-modal="modal-email-invite">Cancel</button>
+        <button type="submit" id="btn-submit-email-invite" class="btn btn--primary">Send Invite Email</button>
+      </div>
+    </form>
+  </dialog>
+
+  <!-- Organizer Send Wishlist Reminder Modal (#modal-email-reminder) -->
+  <dialog id="modal-email-reminder" class="modal" aria-labelledby="modal-email-reminder-title" aria-describedby="modal-email-reminder-subtitle">
+    <form id="form-email-reminder" method="dialog" novalidate>
+      <div class="modal__header modal__header--top">
+        <div class="modal__title-group">
+          <h2 id="modal-email-reminder-title">Send Wishlist Reminder</h2>
+          <p id="modal-email-reminder-subtitle" class="modal__subtitle">
+            Nudge your circle to add gift ideas so everyone has plenty of time to shop thoughtfully.
+          </p>
+        </div>
+        <button type="button" class="btn btn--ghost modal__close" data-close-modal="modal-email-reminder" aria-label="Close dialog">✕</button>
+      </div>
+
+      <div class="modal__body">
+        <div id="email-reminder-disabled-banner" class="mail-warning-banner" role="note" hidden>
+          <span class="mail-warning-banner__icon" aria-hidden="true">
+            <svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round">
+              <circle cx="12" cy="12" r="10"/>
+              <line x1="12" y1="8" x2="12" y2="12"/>
+              <line x1="12" y1="16" x2="12.01" y2="16"/>
+            </svg>
+          </span>
+          <p class="mail-warning-banner__text">
+            Email delivery is not configured on this server yet. Configure Resend to send wishlist reminders.
+          </p>
+        </div>
+
+        <div class="delete-group-shield-note" role="note">
+          <span class="delete-group-shield-note__icon" aria-hidden="true">
+            <svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round">
+              <path d="M12 22s8-4 8-10V5l-8-3-8 3v7c0 6 8 10 8 10z"/>
+              <path d="m9 12 2 2 4-4"/>
+            </svg>
+          </span>
+          <p class="delete-group-shield-note__text">
+            Reminder emails encourage members to add wishes — they never mention whether any gifts are claimed or bought.
+          </p>
+        </div>
+
+        <div class="field">
+          <label for="select-reminder-scope" class="field__label">Who should receive this reminder?</label>
+          <select id="select-reminder-scope" name="scope" class="select">
+            <option value="zero_wishes" selected>Members who haven’t added wishes yet</option>
+            <option value="all_members">All circle members</option>
+            <option value="member">A specific circle member</option>
+            <option value="managed_person">A non-login contact with email</option>
+          </select>
+        </div>
+
+        <div id="field-reminder-target" class="field" hidden>
+          <label id="label-reminder-target" for="select-reminder-target" class="field__label">Select recipient</label>
+          <select id="select-reminder-target" name="target_id" class="select"></select>
+          <span id="hint-reminder-target" class="field__hint" hidden></span>
+        </div>
+
+        <div class="field">
+          <label for="input-reminder-note" class="field__label">Custom message (optional)</label>
+          <textarea
+            id="input-reminder-note"
+            name="note"
+            class="textarea"
+            placeholder="e.g. Please add 2–3 gift ideas by Friday so everyone can coordinate!"
+            maxlength="500"
+          ></textarea>
+        </div>
+      </div>
+
+      <div class="modal__footer">
+        <button type="button" class="btn btn--secondary" data-close-modal="modal-email-reminder">Cancel</button>
+        <button type="submit" id="btn-submit-email-reminder" class="btn btn--primary">Send Reminder</button>
+      </div>
+    </form>
   </dialog>
 
   <!-- Toast Notification Live Region -->

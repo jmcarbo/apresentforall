@@ -3,12 +3,12 @@ use chrono::{DateTime, Utc};
 use url::Url;
 
 use crate::domain::entities::{
-    BudgetPlan, ExtractedPresentMetadata, Group, OAuthPendingState, OAuthUserProfile, Present,
-    RecipientTarget, Session, User,
+    BudgetPlan, ExtractedPresentMetadata, Group, MailActivityRecord, MailPreferences,
+    OAuthPendingState, OAuthUserProfile, Present, RecipientTarget, Session, User,
 };
 use crate::domain::errors::DomainError;
 use crate::domain::ids::{
-    GroupId, InviteCode, ManagedPersonId, PresentId, SessionId, SubgroupId, UserId,
+    GroupId, InviteCode, MailActivityId, ManagedPersonId, PresentId, SessionId, SubgroupId, UserId,
 };
 
 pub type PresentMutator = Box<dyn FnOnce(&mut Present) -> Result<(), DomainError> + Send>;
@@ -142,6 +142,46 @@ pub trait UrlMetadataFetcher: Send + Sync {
     async fn fetch_metadata(&self, url: &Url) -> Result<ExtractedPresentMetadata, DomainError>;
 }
 
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct OutboundEmail {
+    pub to: String,
+    pub subject: String,
+    pub html: String,
+    pub text: String,
+    pub idempotency_key: String,
+    pub tags: Vec<(String, String)>,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct EmailSendReceipt {
+    pub provider: String,
+    pub provider_message_id: String,
+}
+
+#[async_trait]
+pub trait EmailGateway: Send + Sync {
+    fn is_configured(&self) -> bool;
+    fn provider_name(&self) -> &'static str;
+    fn sender_address(&self) -> Option<&str>;
+    async fn send(&self, email: &OutboundEmail) -> Result<EmailSendReceipt, DomainError>;
+}
+
+#[async_trait]
+pub trait MailPreferencesRepository: Send + Sync {
+    async fn find(&self, user_id: &UserId) -> Result<Option<MailPreferences>, DomainError>;
+    async fn save(&self, prefs: &MailPreferences) -> Result<(), DomainError>;
+}
+
+#[async_trait]
+pub trait MailActivityRepository: Send + Sync {
+    async fn append(&self, record: &MailActivityRecord) -> Result<(), DomainError>;
+    async fn list_for_user(
+        &self,
+        user_id: &UserId,
+        limit: usize,
+    ) -> Result<Vec<MailActivityRecord>, DomainError>;
+}
+
 pub trait IdGenerator: Send + Sync {
     fn next_user_id(&self) -> UserId;
     fn next_group_id(&self) -> GroupId;
@@ -150,6 +190,7 @@ pub trait IdGenerator: Send + Sync {
     fn next_subgroup_id(&self) -> SubgroupId;
     fn next_session_id(&self) -> SessionId;
     fn next_invite_code(&self) -> InviteCode;
+    fn next_mail_activity_id(&self) -> MailActivityId;
     fn next_secret_token(&self) -> String;
 }
 

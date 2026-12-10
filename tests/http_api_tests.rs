@@ -20,7 +20,7 @@ use url::Url;
 
 use apresentforall::adapters::outbound::oauth::google::GoogleOAuthConfig;
 use apresentforall::build_app;
-use apresentforall::config::{AppConfig, DEFAULT_DEPLOY_REPO_URL};
+use apresentforall::config::{AppConfig, DEFAULT_DEPLOY_REPO_URL, MailConfig};
 
 #[derive(Clone)]
 struct MockIdpState {
@@ -306,6 +306,7 @@ async fn full_end_to_end_http_api_privacy_oauth_pkce_and_coordination() {
             client_secret: "test-client-secret".to_owned(),
             redirect_uri: "http://127.0.0.1:3000/auth/google/callback".to_owned(),
         },
+        mail: MailConfig::default(),
     };
 
     let app = build_app(&config).unwrap();
@@ -853,6 +854,7 @@ async fn fly_deploy_info_returns_public_metadata_and_never_leaks_secrets() {
             client_secret: secret_client_secret.to_owned(),
             redirect_uri: "http://127.0.0.1:3000/auth/google/callback".to_owned(),
         },
+        mail: MailConfig::default(),
     };
 
     let local_app = build_app(&local_config).unwrap();
@@ -923,6 +925,7 @@ async fn fly_deploy_info_returns_public_metadata_and_never_leaks_secrets() {
             client_secret: String::new(),
             redirect_uri: "https://family-gifts-prod.fly.dev/auth/google/callback".to_owned(),
         },
+        mail: MailConfig::default(),
     };
 
     let fly_app = build_app(&fly_config).unwrap();
@@ -976,6 +979,7 @@ async fn prices_budgets_optional_emails_children_and_subgroups_end_to_end() {
             client_secret: "test-client-secret".to_owned(),
             redirect_uri: "http://127.0.0.1:3000/auth/google/callback".to_owned(),
         },
+        mail: MailConfig::default(),
     };
 
     let app = build_app(&config).unwrap();
@@ -1770,6 +1774,7 @@ async fn safe_group_deletion_http_api_authorization_surprise_shield_csrf_and_dis
             client_secret: "test-client-secret".to_owned(),
             redirect_uri: "http://127.0.0.1:3000/auth/google/callback".to_owned(),
         },
+        mail: MailConfig::default(),
     };
     let app = build_app(&config).unwrap();
 

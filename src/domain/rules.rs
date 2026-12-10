@@ -4,8 +4,8 @@ use chrono::{DateTime, Utc};
 use url::Url;
 
 use crate::domain::entities::{
-    BudgetPlan, BudgetStatus, Group, ManagedPerson, Present, RecipientTarget, Subgroup,
-    ValidatedPresentInput,
+    BudgetPlan, BudgetStatus, Group, MailEventKind, MailPreferences, ManagedPerson, Present,
+    RecipientTarget, Subgroup, User, ValidatedPresentInput,
 };
 use crate::domain::errors::DomainError;
 use crate::domain::ids::{SubgroupId, UserId};
@@ -33,6 +33,7 @@ pub const MAX_PRICE_CENTS: u64 = 100_000_000;
 pub const MAX_SUBGROUPS_PER_GROUP: usize = 50;
 pub const MAX_MANAGED_PERSONS_PER_GROUP: usize = 100;
 pub const MAX_NOTES_LEN: usize = 300;
+pub const MAX_MAIL_NOTE_LEN: usize = 500;
 
 /// Ensures a user does not exceed `MAX_GROUPS_PER_USER` memberships.
 pub fn ensure_user_group_limit(current_group_count: usize) -> Result<(), DomainError> {
@@ -925,11 +926,8 @@ pub fn validate_http_url(raw: &str, field_name: &str) -> Result<Url, DomainError
     Ok(parsed)
 }
 
-/// Ensures `actor` is authorized to preview or execute deletion of `group`.
-///
-/// Only the circle organizer (`group.created_by == *actor`) who is a member of `group`
-/// may delete the circle.
-pub fn ensure_can_delete_group(group: &Group, actor: &UserId) -> Result<(), DomainError> {
+/// Ensures `actor` is the circle organizer (`group.created_by == *actor`) and a member of `group`.
+pub fn ensure_group_organizer(group: &Group, actor: &UserId) -> Result<(), DomainError> {
     if !group.is_member(actor) {
         return Err(DomainError::NotGroupMember);
     }
@@ -937,6 +935,14 @@ pub fn ensure_can_delete_group(group: &Group, actor: &UserId) -> Result<(), Doma
         return Err(DomainError::Forbidden);
     }
     Ok(())
+}
+
+/// Ensures `actor` is authorized to preview or execute deletion of `group`.
+///
+/// Only the circle organizer (`group.created_by == *actor`) who is a member of `group`
+/// may delete the circle.
+pub fn ensure_can_delete_group(group: &Group, actor: &UserId) -> Result<(), DomainError> {
+    ensure_group_organizer(group, actor)
 }
 
 /// Validates that the typed confirmation string matches the circle's exact name (after trimming).
@@ -999,6 +1005,204 @@ pub fn compute_delete_group_preview(
         my_active_claims_count,
         visible_other_claims_count,
     })
+}
+
+/// Resolves the outbound email delivery address for an authenticated member.
+///
+/// SECURITY / SURPRISE SHIELD INVARIANT:
+/// ALWAYS resolves strictly to the member's Google-OAuth-verified `user.email` (trimmed &
+/// validated) — NEVER reads organizer-writable `group.member_contact_emails`, which is
+/// strictly a circle contact directory field. This structurally guarantees that a circle
+/// organizer can NEVER hijack another member's private shopping list, budgets, or buyer alerts.
+pub fn resolve_member_email(user: &User) -> Option<String> {
+    validate_optional_email(Some(&user.email)).ok().flatten()
+}
+
+/// Pure preference evaluation for automatic notification emails and organizer wishlist reminders.
+pub fn should_deliver_auto_mail(prefs: &MailPreferences, kind: MailEventKind) -> bool {
+    if !prefs.all_emails_enabled {
+        return false;
+    }
+    match kind {
+        MailEventKind::MemberJoined => prefs.notify_invites_and_membership,
+        MailEventKind::WishAdded | MailEventKind::WishlistReminder => {
+            prefs.notify_wishlist_updates
+        }
+        MailEventKind::ClaimedWishEdited
+        | MailEventKind::ClaimedWishRemoved
+        | MailEventKind::ClaimReleased => prefs.notify_gift_coordination,
+        MailEventKind::GroupDeleted => prefs.notify_circle_lifecycle,
+        MailEventKind::CircleInvite
+        | MailEventKind::ShoppingListSummary
+        | MailEventKind::TestEmail => true,
+    }
+}
+
+/// SURPRISE SHIELD RECIPIENT SELECTION FOR PRESENT EVENTS.
+///
+/// Guarantees that a present's recipient (personal OR subgroup co-member) NEVER receives
+/// any buyer/claim-correlated email:
+/// - `ClaimedWishEdited` | `ClaimedWishRemoved`: ONLY `present.claimed_by` if present,
+///   `!= actor_id`, member of `group`, and `!is_present_recipient(present, buyer_id, group)`.
+/// - `ClaimReleased`: all group members `u != actor_id` where `!is_present_recipient(present, u, group)`.
+/// - `WishAdded`: all group members `u != actor_id`.
+pub fn select_mail_recipients_for_present_event(
+    group: &Group,
+    present: &Present,
+    actor_id: &UserId,
+    kind: MailEventKind,
+) -> Vec<UserId> {
+    if present.group_id != group.id {
+        return Vec::new();
+    }
+
+    match kind {
+        MailEventKind::ClaimedWishEdited | MailEventKind::ClaimedWishRemoved => {
+            match present.claimed_by.as_ref() {
+                Some(buyer_id)
+                    if buyer_id != actor_id
+                        && group.is_member(buyer_id)
+                        && !is_present_recipient(present, buyer_id, group) =>
+                {
+                    vec![buyer_id.clone()]
+                }
+                _ => Vec::new(),
+            }
+        }
+        MailEventKind::ClaimReleased => {
+            let mut out = Vec::new();
+            for member_id in &group.member_ids {
+                if member_id != actor_id
+                    && !is_present_recipient(present, member_id, group)
+                    && !out.contains(member_id)
+                {
+                    out.push(member_id.clone());
+                }
+            }
+            out
+        }
+        MailEventKind::WishAdded => {
+            let mut out = Vec::new();
+            for member_id in &group.member_ids {
+                if member_id != actor_id && !out.contains(member_id) {
+                    out.push(member_id.clone());
+                }
+            }
+            out
+        }
+        _ => Vec::new(),
+    }
+}
+
+/// Selects notification recipients for group-level lifecycle events.
+/// - `MemberJoined`: `[group.created_by]` if `group.created_by != actor_id` and still a member.
+/// - `GroupDeleted`: all group members `u != actor_id`.
+pub fn select_mail_recipients_for_group_event(
+    group: &Group,
+    actor_id: &UserId,
+    kind: MailEventKind,
+) -> Vec<UserId> {
+    match kind {
+        MailEventKind::MemberJoined => {
+            if &group.created_by != actor_id && group.is_member(&group.created_by) {
+                vec![group.created_by.clone()]
+            } else {
+                Vec::new()
+            }
+        }
+        MailEventKind::GroupDeleted => {
+            let mut out = Vec::new();
+            for member_id in &group.member_ids {
+                if member_id != actor_id && !out.contains(member_id) {
+                    out.push(member_id.clone());
+                }
+            }
+            out
+        }
+        _ => Vec::new(),
+    }
+}
+
+/// Sanitizes untrusted text destined for an email header (such as `Subject`):
+/// strips CR/LF and control characters, collapses whitespace runs, trims, and bounds to `max_len` chars.
+pub fn sanitize_header_text(raw: &str, max_len: usize) -> String {
+    let mut cleaned = String::with_capacity(raw.len().min(max_len));
+    let mut prev_space = true;
+    for ch in raw.chars() {
+        if ch == '\r' || ch == '\n' || ch == '\t' || ch.is_control() {
+            if !prev_space {
+                cleaned.push(' ');
+                prev_space = true;
+            }
+            continue;
+        }
+        if ch.is_whitespace() {
+            if !prev_space {
+                cleaned.push(' ');
+                prev_space = true;
+            }
+        } else {
+            cleaned.push(ch);
+            prev_space = false;
+        }
+    }
+    let trimmed = cleaned.trim();
+    if trimmed.chars().count() <= max_len {
+        trimmed.to_owned()
+    } else {
+        trimmed.chars().take(max_len).collect::<String>().trim_end().to_owned()
+    }
+}
+
+/// Validates an optional user-provided email note (trimmed, max 500 characters).
+pub fn validate_optional_note(raw: Option<&str>) -> Result<Option<String>, DomainError> {
+    let Some(text) = raw else {
+        return Ok(None);
+    };
+    let trimmed = text.trim();
+    if trimmed.is_empty() {
+        return Ok(None);
+    }
+    if trimmed.chars().count() > MAX_MAIL_NOTE_LEN {
+        return Err(DomainError::ValidationError(format!(
+            "note must be at most {MAX_MAIL_NOTE_LEN} characters"
+        )));
+    }
+    Ok(Some(trimmed.to_owned()))
+}
+
+/// Escapes HTML special characters (`&`, `<`, `>`, `"`, `'`) to prevent HTML/XSS injection
+/// inside rendered email templates.
+pub fn escape_html(input: &str) -> String {
+    let mut out = String::with_capacity(input.len());
+    for ch in input.chars() {
+        match ch {
+            '&' => out.push_str("&amp;"),
+            '<' => out.push_str("&lt;"),
+            '>' => out.push_str("&gt;"),
+            '"' => out.push_str("&quot;"),
+            '\'' => out.push_str("&#39;"),
+            other => out.push(other),
+        }
+    }
+    out
+}
+
+/// Formats an integer minor-unit price (`cents`) with a clean human-readable currency symbol.
+pub fn format_price_cents_display(cents: u64, currency: &str) -> String {
+    let upper = currency.trim().to_ascii_uppercase();
+    if upper == "JPY" {
+        return format!("¥{cents}");
+    }
+    let whole = cents / 100;
+    let frac = cents % 100;
+    match upper.as_str() {
+        "EUR" => format!("€{whole}.{frac:02}"),
+        "USD" => format!("${whole}.{frac:02}"),
+        "GBP" => format!("£{whole}.{frac:02}"),
+        other if !other.is_empty() => format!("{other} {whole}.{frac:02}"),
+        _ => format!("{whole}.{frac:02}"),
+    }
 }
 
 #[cfg(test)]
@@ -1766,5 +1970,171 @@ mod tests {
                 .unwrap_err(),
             DomainError::NotGroupMember
         );
+    }
+
+    #[test]
+    fn resolve_member_email_uses_verified_account_email_and_ignores_directory_overrides() {
+        let now = Utc::now();
+        let bob_user = User {
+            id: UserId::new("bob"),
+            google_sub: "sub-bob".to_owned(),
+            email: "  Bob@Google.Example  ".to_owned(),
+            name: "Bob".to_owned(),
+            avatar_url: None,
+            created_at: now,
+            updated_at: now,
+        };
+        assert_eq!(
+            resolve_member_email(&bob_user).as_deref(),
+            Some("bob@google.example")
+        );
+
+        let invalid_user = User {
+            email: "not-an-email".to_owned(),
+            ..bob_user
+        };
+        assert_eq!(resolve_member_email(&invalid_user), None);
+    }
+
+    #[test]
+    fn auto_mail_preferences_respect_master_and_category_toggles() {
+        let now = Utc::now();
+        let mut prefs = MailPreferences::default_for(UserId::new("alice"), now);
+        assert!(should_deliver_auto_mail(&prefs, MailEventKind::MemberJoined));
+        assert!(should_deliver_auto_mail(&prefs, MailEventKind::WishAdded));
+        assert!(should_deliver_auto_mail(
+            &prefs,
+            MailEventKind::WishlistReminder
+        ));
+        assert!(should_deliver_auto_mail(
+            &prefs,
+            MailEventKind::ClaimedWishEdited
+        ));
+        assert!(should_deliver_auto_mail(&prefs, MailEventKind::GroupDeleted));
+
+        prefs.notify_wishlist_updates = false;
+        assert!(!should_deliver_auto_mail(&prefs, MailEventKind::WishAdded));
+        assert!(!should_deliver_auto_mail(
+            &prefs,
+            MailEventKind::WishlistReminder
+        ));
+        assert!(should_deliver_auto_mail(
+            &prefs,
+            MailEventKind::ClaimReleased
+        ));
+
+        prefs.notify_gift_coordination = false;
+        assert!(!should_deliver_auto_mail(
+            &prefs,
+            MailEventKind::ClaimedWishEdited
+        ));
+        assert!(!should_deliver_auto_mail(
+            &prefs,
+            MailEventKind::ClaimedWishRemoved
+        ));
+        assert!(!should_deliver_auto_mail(
+            &prefs,
+            MailEventKind::ClaimReleased
+        ));
+
+        prefs.all_emails_enabled = false;
+        assert!(!should_deliver_auto_mail(&prefs, MailEventKind::MemberJoined));
+        assert!(!should_deliver_auto_mail(&prefs, MailEventKind::GroupDeleted));
+        assert!(!should_deliver_auto_mail(
+            &prefs,
+            MailEventKind::WishlistReminder
+        ));
+    }
+
+    #[test]
+    fn select_mail_recipients_enforces_surprise_shield_for_personal_and_subgroup_wishes() {
+        let now = Utc::now();
+        let mut group = sample_group(&["alice", "dave", "bob", "carol"]);
+        let sg_home = SubgroupId::new("sg-home");
+        group.subgroups.push(Subgroup {
+            id: sg_home.clone(),
+            name: "Alice & Dave".to_owned(),
+            description: String::new(),
+            created_by: UserId::new("alice"),
+            created_at: now,
+        });
+        group
+            .member_subgroups
+            .insert(UserId::new("alice"), sg_home.clone());
+        group
+            .member_subgroups
+            .insert(UserId::new("dave"), sg_home.clone());
+
+        // Shared subgroup wish for Alice & Dave, claimed by Bob
+        let mut shared_wish = sample_present("alice");
+        shared_wish.recipient_target = Some(RecipientTarget::Subgroup(sg_home));
+        shared_wish.claimed_by = Some(UserId::new("bob"));
+
+        // Alice edits the wish -> ONLY Bob (buyer) receives ClaimedWishEdited
+        let edit_recipients = select_mail_recipients_for_present_event(
+            &group,
+            &shared_wish,
+            &UserId::new("alice"),
+            MailEventKind::ClaimedWishEdited,
+        );
+        assert_eq!(edit_recipients, vec![UserId::new("bob")]);
+
+        // Bob unclaims the wish -> ONLY Carol (non-recipient, non-actor) receives ClaimReleased;
+        // NEITHER Alice NOR her subgroup co-member Dave may receive it!
+        let mut released_wish = shared_wish.clone();
+        released_wish.claimed_by = None;
+        let release_recipients = select_mail_recipients_for_present_event(
+            &group,
+            &released_wish,
+            &UserId::new("bob"),
+            MailEventKind::ClaimReleased,
+        );
+        assert_eq!(release_recipients, vec![UserId::new("carol")]);
+
+        // Group lifecycle events
+        assert_eq!(
+            select_mail_recipients_for_group_event(
+                &group,
+                &UserId::new("bob"),
+                MailEventKind::MemberJoined
+            ),
+            vec![UserId::new("alice")]
+        );
+        assert_eq!(
+            select_mail_recipients_for_group_event(
+                &group,
+                &UserId::new("alice"),
+                MailEventKind::GroupDeleted
+            ),
+            vec![UserId::new("dave"), UserId::new("bob"), UserId::new("carol")]
+        );
+    }
+
+    #[test]
+    fn sanitize_header_escape_html_note_and_price_display() {
+        assert_eq!(
+            sanitize_header_text("Hello\r\nBcc: evil@x.com\tWorld", 100),
+            "Hello Bcc: evil@x.com World"
+        );
+        assert_eq!(sanitize_header_text("abcdef", 4), "abcd");
+        assert_eq!(
+            escape_html(r#"<script>alert("x" & 'y')</script>"#),
+            "&lt;script&gt;alert(&quot;x&quot; &amp; &#39;y&#39;)&lt;/script&gt;"
+        );
+        assert_eq!(validate_optional_note(Some("   ")).unwrap(), None);
+        assert_eq!(
+            validate_optional_note(Some("  Bring cheer!  ")).unwrap(),
+            Some("Bring cheer!".to_owned())
+        );
+        let too_long = "a".repeat(501);
+        assert!(matches!(
+            validate_optional_note(Some(&too_long)),
+            Err(DomainError::ValidationError(_))
+        ));
+        assert_eq!(format_price_cents_display(6800, "EUR"), "€68.00");
+        assert_eq!(format_price_cents_display(4999, "USD"), "$49.99");
+        assert_eq!(format_price_cents_display(3500, "GBP"), "£35.00");
+        assert_eq!(format_price_cents_display(5000, "JPY"), "¥5000");
+        assert_eq!(format_price_cents_display(1234, "CAD"), "CAD 12.34");
     }
 }

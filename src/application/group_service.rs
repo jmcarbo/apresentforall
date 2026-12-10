@@ -1,6 +1,8 @@
 use std::collections::BTreeMap;
 use std::sync::Arc;
+use std::sync::atomic::{AtomicBool, Ordering};
 
+use crate::application::mail_service::MailService;
 use crate::application::ports::{
     BudgetRepository, Clock, GroupLock, GroupRepository, IdGenerator, PresentRepository,
     UserRepository,
@@ -33,6 +35,7 @@ pub struct GroupService {
     group_lock: Arc<dyn GroupLock>,
     id_gen: Arc<dyn IdGenerator>,
     clock: Arc<dyn Clock>,
+    mail: Option<Arc<MailService>>,
 }
 
 impl GroupService {
@@ -54,7 +57,13 @@ impl GroupService {
             group_lock,
             id_gen,
             clock,
+            mail: None,
         }
+    }
+
+    pub fn with_mail_service(mut self, mail: Arc<MailService>) -> Self {
+        self.mail = Some(mail);
+        self
     }
 
     pub async fn create_group(
@@ -123,17 +132,28 @@ impl GroupService {
         }
 
         let actor_id = actor.clone();
+        let newly_added = Arc::new(AtomicBool::new(false));
+        let newly_added_flag = Arc::clone(&newly_added);
         let updated = self
             .groups
             .mutate_group(
                 &fresh.id,
                 Box::new(move |group| {
                     ensure_group_member_limit(group, &actor_id)?;
-                    group.add_member(actor_id);
+                    if group.add_member(actor_id) {
+                        newly_added_flag.store(true, Ordering::SeqCst);
+                    }
                     Ok(())
                 }),
             )
             .await?;
+
+        if newly_added.load(Ordering::SeqCst)
+            && let Some(ref mail) = self.mail
+            && let Ok(Some(joined_user)) = self.users.find_by_id(actor).await
+        {
+            mail.spawn_notify_member_joined(updated.clone(), joined_user);
+        }
 
         self.hydrate_group_detail(&updated, actor).await
     }
@@ -233,11 +253,23 @@ impl GroupService {
         let deleted_subgroups = group.subgroups.len();
         let deleted_managed_persons = group.managed_persons.len();
         let group_name = group.name.clone();
+        let members_for_mail = if self.mail.is_some() {
+            self.users
+                .find_many_by_ids(&group.member_ids)
+                .await
+                .unwrap_or_default()
+        } else {
+            Vec::new()
+        };
 
         // Delete dependent aggregates BEFORE removing the group file
         let deleted_presents = self.presents.delete_by_group(group_id).await?;
         let deleted_budgets = self.budgets.delete_by_group(group_id).await?;
         self.groups.delete(group_id).await?;
+
+        if let Some(ref mail) = self.mail {
+            mail.spawn_notify_group_deleted(group.clone(), actor.clone(), members_for_mail);
+        }
 
         Ok(GroupDeleteResultView {
             group_id: group.id,

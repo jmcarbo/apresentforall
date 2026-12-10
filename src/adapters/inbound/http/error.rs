@@ -60,6 +60,7 @@ impl IntoResponse for ApiError {
             ),
             DomainError::Conflict(msg) => (StatusCode::CONFLICT, "conflict", msg),
             DomainError::ValidationError(msg) => (StatusCode::BAD_REQUEST, "validation_error", msg),
+            DomainError::RateLimited(msg) => (StatusCode::TOO_MANY_REQUESTS, "rate_limited", msg),
             DomainError::ExternalServiceError(msg) => {
                 tracing::warn!(error = %msg, "external service error");
                 (

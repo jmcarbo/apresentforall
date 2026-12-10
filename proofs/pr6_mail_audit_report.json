@@ -1,0 +1,223 @@
+{
+  "contrast_checks": [
+    {
+      "label": "Resend Connected Pill",
+      "selector": "#mail-provider-pill",
+      "sample_text": "Resend Connected",
+      "fg_hex": "#246342",
+      "bg_hex": "#EAF4EE",
+      "contrast_ratio": 6.35,
+      "wcag_grade": "AA",
+      "wcag_pass": true,
+      "font_size_px": 12
+    },
+    {
+      "label": "Resend Sender Detail",
+      "selector": "#mail-provider-detail",
+      "sample_text": "Sending via Resend from A Present For All <g",
+      "fg_hex": "#59524B",
+      "bg_hex": "#FAF7F2",
+      "contrast_ratio": 7.19,
+      "wcag_grade": "AAA",
+      "wcag_pass": true,
+      "font_size_px": 14
+    },
+    {
+      "label": "Send Test Email Button",
+      "selector": "#btn-send-test-email",
+      "sample_text": "Send Test Email to Myself",
+      "fg_hex": "#1E1B18",
+      "bg_hex": "#FFFFFF",
+      "contrast_ratio": 17.14,
+      "wcag_grade": "AAA",
+      "wcag_pass": true,
+      "font_size_px": 14
+    },
+    {
+      "label": "Save Preferences Primary CTA",
+      "selector": "#btn-save-mail-prefs",
+      "sample_text": "Save Preferences",
+      "fg_hex": "#FFFFFF",
+      "bg_hex": "#B8421B",
+      "contrast_ratio": 5.48,
+      "wcag_grade": "AA",
+      "wcag_pass": true,
+      "font_size_px": 14
+    },
+    {
+      "label": "Surprise Shield Notice",
+      "selector": "#modal-mail-settings .delete-group-shield-note__text",
+      "sample_text": "Automatic coordination emails never reveal w",
+      "fg_hex": "#2C436E",
+      "bg_hex": "#EEF2F8",
+      "contrast_ratio": 8.75,
+      "wcag_grade": "AAA",
+      "wcag_pass": true,
+      "font_size_px": 12
+    },
+    {
+      "label": "Send Invite Email CTA",
+      "selector": "#btn-submit-email-invite",
+      "sample_text": "Send Invite Email",
+      "fg_hex": "#FFFFFF",
+      "bg_hex": "#B8421B",
+      "contrast_ratio": 5.48,
+      "wcag_grade": "AA",
+      "wcag_pass": true,
+      "font_size_px": 14
+    },
+    {
+      "label": "Send Reminder CTA",
+      "selector": "#btn-submit-email-reminder",
+      "sample_text": "Send Reminder",
+      "fg_hex": "#FFFFFF",
+      "bg_hex": "#B8421B",
+      "contrast_ratio": 5.48,
+      "wcag_grade": "AA",
+      "wcag_pass": true,
+      "font_size_px": 14
+    },
+    {
+      "label": "Email Shopping List Button",
+      "selector": "#btn-email-shopping-list",
+      "sample_text": "Email My Shopping List",
+      "fg_hex": "#1E1B18",
+      "bg_hex": "#FFFFFF",
+      "contrast_ratio": 17.14,
+      "wcag_grade": "AAA",
+      "wcag_pass": true,
+      "font_size_px": 14
+    }
+  ],
+  "fitts_targets": [
+    {
+      "label": "Header Mail Trigger (#btn-mail-settings)",
+      "desktop_px": 44.0,
+      "mobile_px": 44.0
+    },
+    {
+      "label": "Send Test Email (#btn-send-test-email)",
+      "desktop_px": 44.0,
+      "mobile_px": 44.0
+    },
+    {
+      "label": "Save Preferences CTA (#btn-save-mail-prefs)",
+      "desktop_px": 44.0,
+      "mobile_px": 44.0
+    },
+    {
+      "label": "Circle Email Invite (#btn-email-invite)",
+      "desktop_px": 44.0,
+      "mobile_px": 44.0
+    },
+    {
+      "label": "Send Invite CTA (#btn-submit-email-invite)",
+      "desktop_px": 44.0,
+      "mobile_px": 44.0
+    },
+    {
+      "label": "Send Reminder CTA (#btn-submit-email-reminder)",
+      "desktop_px": 44.0,
+      "mobile_px": 44.0
+    },
+    {
+      "label": "Email Shopping List (#btn-email-shopping-list)",
+      "desktop_px": 44.0,
+      "mobile_px": 44.0
+    }
+  ],
+  "overflow_checks": [
+    {
+      "view": "Desktop 1440\u00d7900 Workspace",
+      "overflow_px": 0
+    },
+    {
+      "view": "Desktop 1440\u00d7900 Mail Settings Modal",
+      "overflow_px": 0
+    },
+    {
+      "view": "Mobile 390\u00d7844 Mail Settings Modal",
+      "overflow_px": 0
+    },
+    {
+      "view": "Mobile 390\u00d7844 Email Invite Modal",
+      "overflow_px": 0
+    },
+    {
+      "view": "Mobile 390\u00d7844 Reminder Modal",
+      "overflow_px": 0
+    },
+    {
+      "view": "Mobile 390\u00d7844 Shopping & Budgets",
+      "overflow_px": 0
+    }
+  ],
+  "resend_summary": {
+    "total_deliveries": 11,
+    "auth_failures": 0,
+    "sample_envelope": {
+      "id": "re_mock_0002",
+      "endpoint": "/emails",
+      "idempotency_key": "circle_invite-mlog_81eb185110c6498ebc1539f4070ea116",
+      "user_agent": "apresentforall/0.1",
+      "from": "A Present For All <gifts@example.com>",
+      "to": [
+        "bob.chen@example.com"
+      ],
+      "reply_to": "support@example.com",
+      "subject": "Alice Rivera invited you to join \"Winter Holiday Circle\" on A Present For All",
+      "tags": [
+        {
+          "name": "event",
+          "value": "circle_invite"
+        },
+        {
+          "name": "group_id",
+          "value": "grp_a8cc59940dd644db980c1705307ac86e"
+        }
+      ],
+      "html_bytes": 3548,
+      "text_bytes": 356
+    },
+    "delivery_lines": [
+      "re_mock_0001  test_email            -> alice.rivera@example.com",
+      "re_mock_0002  circle_invite         -> bob.chen@example.com",
+      "re_mock_0003  member_joined         -> alice.rivera@example.com",
+      "re_mock_0007  wishlist_reminder     -> carol.patel@example.com",
+      "re_mock_0008  shopping_list_summary -> bob.chen@example.com",
+      "re_mock_0009  claimed_wish_edited   -> bob.chen@example.com",
+      "re_mock_0010  claim_released        -> carol.patel@example.com",
+      "re_mock_0011  claimed_wish_removed  -> bob.chen@example.com"
+    ]
+  },
+  "surprise_shield": {
+    "bob_edited_id": "re_mock_0009",
+    "bob_removed_id": "re_mock_0011",
+    "bob_shopping_id": "re_mock_0008",
+    "carol_released_id": "re_mock_0010",
+    "carol_reminder_id": "re_mock_0007",
+    "bob_reminder_403_status": 403,
+    "alice_secret_emails": 0,
+    "alice_leaked_logs": 0,
+    "alice_wishlist_leaked_keys": 0,
+    "bob_activity_events": [
+      "claimed_wish_edited",
+      "claimed_wish_removed",
+      "shopping_list_summary"
+    ],
+    "alice_activity_events": [
+      "circle_invite",
+      "member_joined",
+      "test_email",
+      "wish_added",
+      "wishlist_reminder"
+    ]
+  },
+  "artifacts": {
+    "video_mp4": "/home/antigravity/jmcarbo/apresentforall/proofs/demo_third_party_mail.mp4",
+    "video_webm": "/home/antigravity/jmcarbo/apresentforall/proofs/demo_third_party_mail.webm",
+    "storyboard_png": "/home/antigravity/jmcarbo/apresentforall/proofs/pr6_mail_storyboard.png",
+    "proof_1_png": "/home/antigravity/jmcarbo/apresentforall/proofs/pr6_proof_1_mail_settings_and_actions.png",
+    "proof_2_png": "/home/antigravity/jmcarbo/apresentforall/proofs/pr6_proof_2_rendered_emails_and_surprise_shield.png"
+  }
+}

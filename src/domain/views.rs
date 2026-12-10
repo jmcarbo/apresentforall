@@ -1,7 +1,7 @@
 use chrono::{DateTime, Utc};
 use serde::{Deserialize, Serialize};
 
-use crate::domain::entities::{BudgetStatus, Group, User};
+use crate::domain::entities::{BudgetStatus, Group, MailDeliveryStatus, User};
 use crate::domain::ids::{GroupId, InviteCode, ManagedPersonId, PresentId, SubgroupId, UserId};
 
 /// Strictly blind projection of a present for its recipient (individual or subgroup co-member).
@@ -272,4 +272,31 @@ pub struct BudgetSummaryView {
     pub subgroups: Vec<BudgetBucketView>,
     pub unassigned: UnassignedSpendView,
     pub updated_at: Option<DateTime<Utc>>,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct MailStatusView {
+    pub configured: bool,
+    pub provider: String,
+    pub from_address: Option<String>,
+    pub app_public_url: String,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct MailDeliveryResultView {
+    pub status: MailDeliveryStatus,
+    pub provider: String,
+    pub provider_message_id: Option<String>,
+    pub recipient_email: String,
+    pub subject: String,
+    pub error_summary: Option<String>,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct MailBatchDeliveryResultView {
+    pub attempted: usize,
+    pub sent: usize,
+    pub skipped: usize,
+    pub failed: usize,
+    pub results: Vec<MailDeliveryResultView>,
 }

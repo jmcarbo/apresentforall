@@ -193,11 +193,19 @@ pub fn entity_file_path(dir: &Path, id: &str) -> Result<PathBuf, DomainError> {
     Ok(dir.join(format!("{id}.json")))
 }
 
-const DATA_COLLECTIONS: [&str; 5] = ["users", "groups", "presents", "sessions", "budgets"];
+const DATA_COLLECTIONS: [&str; 7] = [
+    "users",
+    "groups",
+    "presents",
+    "sessions",
+    "budgets",
+    "mail_prefs",
+    "mail_logs",
+];
 
-/// Scans `{users,groups,presents,sessions,budgets}` (including nested subdirectories such as
-/// `budgets/<group_id>/`) under `data_dir` and removes any orphaned `.tmp-*` crash-recovery file
-/// whose modification timestamp is older than `max_age`.
+/// Scans `{users,groups,presents,sessions,budgets,mail_prefs,mail_logs}` (including nested
+/// subdirectories such as `budgets/<group_id>/`) under `data_dir` and removes any orphaned `.tmp-*`
+/// crash-recovery file whose modification timestamp is older than `max_age`.
 /// Fresh in-flight temp files and normal `.json` entity files are left untouched.
 pub fn cleanup_stale_temp_files(data_dir: &Path, max_age: Duration) -> Result<usize, DomainError> {
     let now = SystemTime::now();

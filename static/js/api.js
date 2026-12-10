@@ -368,6 +368,84 @@ export function setPurchaseStatus(groupId, presentId, purchased) {
 }
 
 /* ==========================================================================
+   Email & Notifications (Resend)
+   ========================================================================== */
+
+export function getMailStatus() {
+  return request('/api/mail/status', { method: 'GET' });
+}
+
+export function getMailPreferences() {
+  return request('/api/mail/preferences', { method: 'GET' });
+}
+
+export function updateMailPreferences({
+  all_emails_enabled,
+  notify_invites_and_membership,
+  notify_wishlist_updates,
+  notify_gift_coordination,
+  notify_circle_lifecycle,
+}) {
+  return request('/api/mail/preferences', {
+    method: 'PUT',
+    json: {
+      all_emails_enabled: Boolean(all_emails_enabled),
+      notify_invites_and_membership: Boolean(notify_invites_and_membership),
+      notify_wishlist_updates: Boolean(notify_wishlist_updates),
+      notify_gift_coordination: Boolean(notify_gift_coordination),
+      notify_circle_lifecycle: Boolean(notify_circle_lifecycle),
+    },
+  });
+}
+
+export function getMailActivity(limit = 30) {
+  const safeLimit = Number.isFinite(Number(limit)) ? Math.max(1, Math.min(100, Number(limit))) : 30;
+  return request(`/api/mail/activity?limit=${encodeURIComponent(safeLimit)}`, {
+    method: 'GET',
+  });
+}
+
+export function sendTestEmail() {
+  return request('/api/mail/test', {
+    method: 'POST',
+  });
+}
+
+export function sendGroupInviteEmail(groupId, { email, recipient_name, note }) {
+  const body = {
+    email: String(email || '').trim(),
+  };
+  const trimmedName = recipient_name != null ? String(recipient_name).trim() : '';
+  const trimmedNote = note != null ? String(note).trim() : '';
+  if (trimmedName) body.recipient_name = trimmedName;
+  if (trimmedNote) body.note = trimmedNote;
+
+  return request(`/api/groups/${encodeURIComponent(groupId)}/mail/invite`, {
+    method: 'POST',
+    json: body,
+  });
+}
+
+export function sendShoppingListEmail(groupId) {
+  return request(`/api/groups/${encodeURIComponent(groupId)}/mail/shopping-list`, {
+    method: 'POST',
+  });
+}
+
+export function sendWishlistReminderEmail(groupId, { scope, target_id, note }) {
+  const body = {
+    scope: String(scope || 'zero_wishes').trim(),
+    target_id: target_id ? String(target_id).trim() : null,
+    note: note && String(note).trim() ? String(note).trim() : null,
+  };
+
+  return request(`/api/groups/${encodeURIComponent(groupId)}/mail/reminder`, {
+    method: 'POST',
+    json: body,
+  });
+}
+
+/* ==========================================================================
    Self-Hosting / Fly.io Deployment Info
    ========================================================================== */
 

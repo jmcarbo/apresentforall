@@ -64,6 +64,10 @@ jobs:
           FLY_API_TOKEN: ${{ secrets.FLY_API_TOKEN }}
           GOOGLE_CLIENT_ID: ${{ secrets.GOOGLE_CLIENT_ID }}
           GOOGLE_CLIENT_SECRET: ${{ secrets.GOOGLE_CLIENT_SECRET }}
+          RESEND_API_KEY: ${{ secrets.RESEND_API_KEY }}
+          MAIL_FROM: ${{ secrets.MAIL_FROM }}
+          MAIL_REPLY_TO: ${{ secrets.MAIL_REPLY_TO }}
+          APP_PUBLIC_URL: ${{ secrets.APP_PUBLIC_URL }}
           APP_NAME: ${{ inputs.app_name }}
           REGION: ${{ inputs.region }}
           VOLUME_SIZE_GB: ${{ inputs.volume_size_gb }}

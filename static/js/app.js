@@ -9,6 +9,9 @@ import {
   resetState,
   clearActiveGroupWorkspace,
   setUser,
+  setMailStatus,
+  setMailPreferences,
+  setMailActivity,
   setGroups,
   setActiveGroupId,
   setActiveTab,
@@ -29,6 +32,8 @@ import {
   getBuyingCounts,
   findMyPresentById,
   findSubgroupBudget,
+  isMailConfigured,
+  getMailPublicUrl,
 } from './state.js';
 import {
   el,
@@ -55,6 +60,8 @@ import {
   buildDeleteGroupClaimsWarning,
   buildEmptyState,
   showToast,
+  buildMailActivityList,
+  buildInviteQuickPicks,
 } from './components.js';
 
 /* ==========================================================================
@@ -69,10 +76,14 @@ const dom = {
 
   heroImg: document.getElementById('hero-gifts-img'),
   heroFallback: document.getElementById('hero-gifts-fallback'),
+  authInviteBanner: document.getElementById('auth-invite-banner'),
+  authInviteBannerText: document.getElementById('auth-invite-banner-text'),
 
   groupSelect: document.getElementById('group-select'),
   btnNewGroup: document.getElementById('btn-new-group'),
   btnJoinGroup: document.getElementById('btn-join-group'),
+  btnMailSettings: document.getElementById('btn-mail-settings'),
+  mailStatusDot: document.getElementById('mail-status-dot'),
   userAvatar: document.getElementById('user-profile-avatar'),
   userName: document.getElementById('user-profile-name'),
   btnLogout: document.getElementById('btn-logout'),
@@ -88,6 +99,7 @@ const dom = {
   groupMembersList: document.getElementById('group-members-list'),
   groupInviteCode: document.getElementById('group-invite-code'),
   btnCopyInvite: document.getElementById('btn-copy-invite'),
+  btnEmailInvite: document.getElementById('btn-email-invite'),
 
   tabs: Array.from(document.querySelectorAll('[role="tab"]')),
   badgeMyWishlist: document.getElementById('badge-my-wishlist'),
@@ -131,12 +143,16 @@ const dom = {
   btnEditBudgets: document.getElementById('btn-edit-budgets'),
   budgetTotalSummary: document.getElementById('budget-total-summary'),
   budgetSubgroupsGrid: document.getElementById('budget-subgroups-grid'),
+  btnEmailShoppingList: document.getElementById('btn-email-shopping-list'),
+  btnEmailShoppingListLabel: document.getElementById('btn-email-shopping-list-label'),
+  shoppingListMailHint: document.getElementById('shopping-list-mail-hint'),
   myBuyingStats: document.getElementById('my-buying-stats'),
   myBuyingList: document.getElementById('my-buying-list'),
 
   btnNewSubgroup: document.getElementById('btn-new-subgroup'),
   subgroupsCount: document.getElementById('subgroups-count'),
   subgroupsGrid: document.getElementById('subgroups-grid'),
+  btnEmailReminder: document.getElementById('btn-email-reminder'),
   btnAddManagedPerson: document.getElementById('btn-add-managed-person'),
   peopleCount: document.getElementById('people-count'),
   peopleList: document.getElementById('people-list'),
@@ -252,7 +268,49 @@ const dom = {
   flyCliPreview: document.getElementById('fly-cli-preview'),
   btnCopyFlyCli: document.getElementById('btn-copy-fly-cli'),
   flySecretsList: document.getElementById('fly-secrets-list'),
+  flyMailStatusBadge: document.getElementById('fly-mail-status-badge'),
+  flyOptionalSecretsList: document.getElementById('fly-optional-secrets-list'),
   flyStorageNote: document.getElementById('fly-storage-note'),
+
+  modalMailSettings: document.getElementById('modal-mail-settings'),
+  mailProviderPill: document.getElementById('mail-provider-pill'),
+  mailProviderDetail: document.getElementById('mail-provider-detail'),
+  btnSendTestEmail: document.getElementById('btn-send-test-email'),
+  mailTestResult: document.getElementById('mail-test-result'),
+  formMailPreferences: document.getElementById('form-mail-preferences'),
+  prefAllEmailsEnabled: document.getElementById('pref-all-emails-enabled'),
+  mailPrefCategories: document.getElementById('mail-pref-categories'),
+  prefNotifyInvites: document.getElementById('pref-notify-invites'),
+  prefNotifyWishlist: document.getElementById('pref-notify-wishlist'),
+  prefNotifyCoordination: document.getElementById('pref-notify-coordination'),
+  prefNotifyLifecycle: document.getElementById('pref-notify-lifecycle'),
+  btnSaveMailPrefs: document.getElementById('btn-save-mail-prefs'),
+  btnRefreshMailActivity: document.getElementById('btn-refresh-mail-activity'),
+  mailActivityList: document.getElementById('mail-activity-list'),
+
+  modalEmailInvite: document.getElementById('modal-email-invite'),
+  formEmailInvite: document.getElementById('form-email-invite'),
+  emailInviteGroupName: document.getElementById('email-invite-group-name'),
+  emailInviteCodePill: document.getElementById('email-invite-code-pill'),
+  emailInviteLinkPreview: document.getElementById('email-invite-link-preview'),
+  emailInviteDisabledBanner: document.getElementById('email-invite-disabled-banner'),
+  emailInviteQuickpicks: document.getElementById('email-invite-quickpicks'),
+  emailInviteQuickpicksList: document.getElementById('email-invite-quickpicks-list'),
+  inputInviteEmail: document.getElementById('input-invite-email'),
+  inputInviteRecipientName: document.getElementById('input-invite-recipient-name'),
+  inputInviteNote: document.getElementById('input-invite-note'),
+  btnSubmitEmailInvite: document.getElementById('btn-submit-email-invite'),
+
+  modalEmailReminder: document.getElementById('modal-email-reminder'),
+  formEmailReminder: document.getElementById('form-email-reminder'),
+  emailReminderDisabledBanner: document.getElementById('email-reminder-disabled-banner'),
+  selectReminderScope: document.getElementById('select-reminder-scope'),
+  fieldReminderTarget: document.getElementById('field-reminder-target'),
+  labelReminderTarget: document.getElementById('label-reminder-target'),
+  selectReminderTarget: document.getElementById('select-reminder-target'),
+  hintReminderTarget: document.getElementById('hint-reminder-target'),
+  inputReminderNote: document.getElementById('input-reminder-note'),
+  btnSubmitEmailReminder: document.getElementById('btn-submit-email-reminder'),
 
   toastContainer: document.getElementById('toast-container'),
 };
@@ -415,6 +473,9 @@ function setupModals() {
     dom.modalConfirmDelete,
     dom.modalDeleteGroup,
     dom.modalDeployFly,
+    dom.modalMailSettings,
+    dom.modalEmailInvite,
+    dom.modalEmailReminder,
   ];
 
   for (const dialog of dialogs) {
@@ -442,6 +503,67 @@ function setupModals() {
 }
 
 /* ==========================================================================
+   Deep-Link Invite Persistence (sessionStorage)
+   ========================================================================== */
+
+const PENDING_INVITE_STORAGE_KEY = 'apfa_pending_invite_code';
+
+function sanitizeInviteCode(raw) {
+  if (typeof raw !== 'string') return '';
+  return raw.trim().toUpperCase().replace(/[^A-Z0-9_-]/g, '').slice(0, 64);
+}
+
+function getPendingInviteCode() {
+  try {
+    return sanitizeInviteCode(window.sessionStorage.getItem(PENDING_INVITE_STORAGE_KEY) || '');
+  } catch {
+    return '';
+  }
+}
+
+function setPendingInviteCode(code) {
+  const clean = sanitizeInviteCode(code);
+  try {
+    if (clean) {
+      window.sessionStorage.setItem(PENDING_INVITE_STORAGE_KEY, clean);
+    } else {
+      window.sessionStorage.removeItem(PENDING_INVITE_STORAGE_KEY);
+    }
+  } catch {
+    // Ignore storage quota / private mode errors
+  }
+}
+
+function clearPendingInviteCode() {
+  try {
+    window.sessionStorage.removeItem(PENDING_INVITE_STORAGE_KEY);
+  } catch {
+    // Ignore storage errors
+  }
+}
+
+function renderAuthInviteBanner() {
+  if (!dom.authInviteBanner || !dom.authInviteBannerText) return;
+  const code = getPendingInviteCode();
+  if (code) {
+    dom.authInviteBannerText.textContent = `You've been invited to join a gift circle (code ${code}). Sign in with Google to join.`;
+    dom.authInviteBanner.hidden = false;
+  } else {
+    dom.authInviteBannerText.textContent = '';
+    dom.authInviteBanner.hidden = true;
+  }
+}
+
+function consumePendingInviteIfAny() {
+  const code = getPendingInviteCode();
+  if (!code || !dom.modalJoinGroup || !dom.inputInviteCode) return;
+  clearPendingInviteCode();
+  dom.inputInviteCode.value = code;
+  openModal(dom.modalJoinGroup);
+  dom.inputInviteCode.focus();
+}
+
+/* ==========================================================================
    View Switching & Rendering
    ========================================================================== */
 
@@ -451,6 +573,7 @@ function showAuthView() {
   dom.appView.setAttribute('aria-hidden', 'true');
   dom.authView.hidden = false;
   dom.authView.removeAttribute('aria-hidden');
+  renderAuthInviteBanner();
   if (dom.skipLink) {
     dom.skipLink.setAttribute('href', '#main-content');
   }
@@ -821,6 +944,10 @@ function renderPeopleAndFamilies() {
     })
   );
 
+  if (dom.btnEmailReminder) {
+    dom.btnEmailReminder.hidden = !isActiveGroupCreator();
+  }
+
   renderDangerZone();
 }
 
@@ -908,6 +1035,8 @@ function closeAllGroupScopedModals() {
     dom.modalManagedPerson,
     dom.modalMemberEmail,
     dom.modalConfirmDelete,
+    dom.modalEmailInvite,
+    dom.modalEmailReminder,
   ];
   for (const modal of groupModals) {
     closeModal(modal);
@@ -1153,6 +1282,28 @@ const FLY_DEPLOY_DEFAULTS = Object.freeze({
       description: 'OAuth 2.0 Web Client Secret paired with your Client ID.',
     },
   ],
+  optional_secrets: [
+    {
+      name: 'RESEND_API_KEY',
+      scope: 'Fly.io / GitHub Actions',
+      description: 'Resend API key enabling circle invites, shopping lists, reminders, and automatic gifting alerts.',
+    },
+    {
+      name: 'MAIL_FROM',
+      scope: 'Fly.io / GitHub Actions',
+      description: 'Verified Resend sender address (e.g. A Present For All <gifts@yourdomain.com>).',
+    },
+    {
+      name: 'MAIL_REPLY_TO',
+      scope: 'Fly.io / GitHub Actions',
+      description: 'Optional Reply-To email address for outgoing notifications.',
+    },
+    {
+      name: 'APP_PUBLIC_URL',
+      scope: 'Fly.io / GitHub Actions',
+      description: 'Public HTTPS origin used for links inside outgoing emails.',
+    },
+  ],
   storage_note:
     'Single-machine stateful mode (--ha=false) keeps plain-file locks consistent on a 1 GB Fly Volume.',
 });
@@ -1167,19 +1318,16 @@ const flyDeployState = {
   fetchSeq: 0,
 };
 
-function renderFlySecretsList(secrets) {
-  if (!dom.flySecretsList) return;
-  const items =
-    Array.isArray(secrets) && secrets.length > 0
-      ? secrets
-      : FLY_DEPLOY_DEFAULTS.required_secrets;
+function renderFlySecretsInto(listEl, secrets, fallbackItems, defaultScope) {
+  if (!listEl) return;
+  const items = Array.isArray(secrets) && secrets.length > 0 ? secrets : fallbackItems;
 
   const frag = document.createDocumentFragment();
   for (const item of items) {
     if (!item || typeof item !== 'object') continue;
     const name = String(item.name || item.key || '').trim();
     if (!name) continue;
-    const scope = String(item.scope || item.required_in || item.target || 'Required secret').trim();
+    const scope = String(item.scope || item.required_in || item.target || defaultScope).trim();
     const description = String(item.description || '').trim();
 
     const li = el(
@@ -1196,7 +1344,47 @@ function renderFlySecretsList(secrets) {
     frag.appendChild(li);
   }
 
-  dom.flySecretsList.replaceChildren(frag);
+  listEl.replaceChildren(frag);
+}
+
+function renderFlySecretsList(secrets) {
+  renderFlySecretsInto(
+    dom.flySecretsList,
+    secrets,
+    FLY_DEPLOY_DEFAULTS.required_secrets,
+    'Required secret'
+  );
+}
+
+function renderFlyOptionalSecretsList(secrets) {
+  renderFlySecretsInto(
+    dom.flyOptionalSecretsList,
+    secrets,
+    FLY_DEPLOY_DEFAULTS.optional_secrets,
+    'Optional secret'
+  );
+}
+
+function renderFlyMailStatusBadge(info) {
+  if (!dom.flyMailStatusBadge) return;
+  const configured = Boolean(info?.mail_configured);
+  const provider = String(info?.mail_provider || '').trim();
+  const providerLabel = provider && provider !== 'disabled'
+    ? provider.charAt(0).toUpperCase() + provider.slice(1)
+    : 'Resend';
+
+  dom.flyMailStatusBadge.replaceChildren();
+  if (configured) {
+    dom.flyMailStatusBadge.className = 'status-badge status-badge--on-track';
+    dom.flyMailStatusBadge.appendChild(svgIcon('check-circle', 13));
+    dom.flyMailStatusBadge.appendChild(
+      el('span', { text: `Configured · ${providerLabel}` })
+    );
+  } else {
+    dom.flyMailStatusBadge.className = 'status-badge status-badge--neutral';
+    dom.flyMailStatusBadge.appendChild(svgIcon('mail', 13));
+    dom.flyMailStatusBadge.appendChild(el('span', { text: 'Optional · Not configured' }));
+  }
 }
 
 function renderFlyRegionOptions(regions) {
@@ -1324,6 +1512,10 @@ function applyFlyDeployInfo(info) {
   const secrets = info?.required_secrets || info?.secrets || FLY_DEPLOY_DEFAULTS.required_secrets;
   renderFlySecretsList(secrets);
 
+  const optionalSecrets = info?.optional_secrets || FLY_DEPLOY_DEFAULTS.optional_secrets;
+  renderFlyOptionalSecretsList(optionalSecrets);
+  renderFlyMailStatusBadge(info);
+
   const note = String(info?.storage_note || info?.note || '').trim();
   if (note && dom.flyStorageNote) {
     dom.flyStorageNote.textContent = note;
@@ -1353,6 +1545,562 @@ async function openDeployFlyModal() {
     }
   } catch {
     // Offline or endpoint unavailable: static defaults remain seamlessly active
+  }
+}
+
+/* ==========================================================================
+   Email & Notifications (Resend) — Status, Preferences, Activity & Sending
+   ========================================================================== */
+
+let mailSettingsLoadSeq = 0;
+
+function renderMailStatusIndicators() {
+  const status = state.mailStatus;
+  const configured = Boolean(status?.configured);
+  const fromAddr = String(status?.from_address || '').trim();
+
+  if (dom.mailStatusDot) {
+    dom.mailStatusDot.className = configured
+      ? 'mail-status-dot mail-status-dot--on'
+      : 'mail-status-dot mail-status-dot--off';
+  }
+  if (dom.btnMailSettings) {
+    const label = configured
+      ? 'Email and notifications settings — Resend connected'
+      : 'Email and notifications settings — Email not configured';
+    dom.btnMailSettings.setAttribute('aria-label', label);
+    dom.btnMailSettings.title = configured
+      ? `Resend connected (${fromAddr || 'configured'})`
+      : 'Email delivery is not configured yet';
+  }
+
+  if (dom.mailProviderPill) {
+    dom.mailProviderPill.replaceChildren();
+    if (configured) {
+      dom.mailProviderPill.className = 'status-badge status-badge--on-track';
+      dom.mailProviderPill.appendChild(svgIcon('check-circle', 13));
+      dom.mailProviderPill.appendChild(el('span', { text: 'Resend Connected' }));
+    } else {
+      dom.mailProviderPill.className = 'status-badge status-badge--near-limit';
+      dom.mailProviderPill.appendChild(svgIcon('alert-circle', 13));
+      dom.mailProviderPill.appendChild(el('span', { text: 'Email Not Configured' }));
+    }
+  }
+
+  if (dom.mailProviderDetail) {
+    dom.mailProviderDetail.textContent = configured
+      ? fromAddr
+        ? `Sending via Resend from ${fromAddr}`
+        : 'Sending via Resend is active for this server.'
+      : 'Set RESEND_API_KEY & MAIL_FROM to enable email delivery.';
+  }
+
+  if (dom.btnSendTestEmail) {
+    dom.btnSendTestEmail.disabled = !configured;
+    dom.btnSendTestEmail.title = configured
+      ? 'Send a verification test email to your address'
+      : 'Set RESEND_API_KEY and MAIL_FROM to enable test emails';
+  }
+
+  if (dom.btnEmailShoppingList) {
+    dom.btnEmailShoppingList.disabled = !configured;
+    dom.btnEmailShoppingList.title = configured
+      ? 'Email a private copy of your shopping list to yourself'
+      : 'Email delivery is not configured on this server yet';
+  }
+  if (dom.shoppingListMailHint) {
+    dom.shoppingListMailHint.hidden = configured;
+  }
+
+  if (dom.emailInviteDisabledBanner) {
+    dom.emailInviteDisabledBanner.hidden = configured;
+  }
+  if (dom.btnSubmitEmailInvite) {
+    dom.btnSubmitEmailInvite.disabled = !configured;
+  }
+
+  if (dom.emailReminderDisabledBanner) {
+    dom.emailReminderDisabledBanner.hidden = configured;
+  }
+  syncReminderSubmitButton();
+}
+
+function setMailTestResult(mode, message) {
+  if (!dom.mailTestResult) return;
+  dom.mailTestResult.replaceChildren();
+  if (!message) {
+    dom.mailTestResult.hidden = true;
+    dom.mailTestResult.className = 'mail-result-banner';
+    return;
+  }
+  const modifier =
+    mode === 'success'
+      ? ' mail-result-banner--success'
+      : mode === 'error'
+        ? ' mail-result-banner--error'
+        : ' mail-result-banner--warning';
+  dom.mailTestResult.className = `mail-result-banner${modifier}`;
+  dom.mailTestResult.appendChild(
+    svgIcon(mode === 'success' ? 'check-circle' : mode === 'error' ? 'alert-triangle' : 'alert-circle', 16)
+  );
+  dom.mailTestResult.appendChild(el('span', { text: message }));
+  dom.mailTestResult.hidden = false;
+}
+
+function syncMailPrefSubtoggles() {
+  const masterEnabled = Boolean(dom.prefAllEmailsEnabled?.checked);
+  const subCheckboxes = [
+    dom.prefNotifyInvites,
+    dom.prefNotifyWishlist,
+    dom.prefNotifyCoordination,
+    dom.prefNotifyLifecycle,
+  ];
+  if (dom.mailPrefCategories) {
+    dom.mailPrefCategories.classList.toggle('mail-pref-categories--paused', !masterEnabled);
+  }
+  for (const cb of subCheckboxes) {
+    if (!cb) continue;
+    cb.disabled = !masterEnabled;
+    const row = cb.closest('.mail-toggle-row');
+    if (row) {
+      row.classList.toggle('mail-toggle-row--disabled', !masterEnabled);
+    }
+  }
+}
+
+function applyMailPreferencesToForm(prefs) {
+  if (!prefs) return;
+  if (dom.prefAllEmailsEnabled) {
+    dom.prefAllEmailsEnabled.checked = Boolean(prefs.all_emails_enabled);
+  }
+  if (dom.prefNotifyInvites) {
+    dom.prefNotifyInvites.checked = Boolean(prefs.notify_invites_and_membership);
+  }
+  if (dom.prefNotifyWishlist) {
+    dom.prefNotifyWishlist.checked = Boolean(prefs.notify_wishlist_updates);
+  }
+  if (dom.prefNotifyCoordination) {
+    dom.prefNotifyCoordination.checked = Boolean(prefs.notify_gift_coordination);
+  }
+  if (dom.prefNotifyLifecycle) {
+    dom.prefNotifyLifecycle.checked = Boolean(prefs.notify_circle_lifecycle);
+  }
+  syncMailPrefSubtoggles();
+}
+
+function renderMailActivity() {
+  if (!dom.mailActivityList) return;
+  dom.mailActivityList.replaceChildren(buildMailActivityList(state.mailActivity));
+}
+
+async function loadMailStatus() {
+  try {
+    const res = await api.getMailStatus();
+    setMailStatus(res?.mail || null);
+  } catch {
+    setMailStatus(null);
+  }
+  renderMailStatusIndicators();
+}
+
+async function refreshMailActivity({ silent = false } = {}) {
+  if (dom.btnRefreshMailActivity && !silent) {
+    dom.btnRefreshMailActivity.disabled = true;
+    dom.btnRefreshMailActivity.textContent = 'Refreshing…';
+  }
+  try {
+    const res = await api.getMailActivity(30);
+    setMailActivity(res?.activity || []);
+    renderMailActivity();
+  } catch (err) {
+    if (!silent) {
+      notify(err.message || 'Could not load email activity.', 'error');
+    }
+  } finally {
+    if (dom.btnRefreshMailActivity && !silent) {
+      dom.btnRefreshMailActivity.disabled = false;
+      dom.btnRefreshMailActivity.textContent = 'Refresh';
+    }
+  }
+}
+
+async function openMailSettingsModal() {
+  if (!dom.modalMailSettings) return;
+  setMailTestResult('', '');
+  renderMailStatusIndicators();
+  if (state.mailPreferences) {
+    applyMailPreferencesToForm(state.mailPreferences);
+  }
+  renderMailActivity();
+  openModal(dom.modalMailSettings);
+
+  const seq = ++mailSettingsLoadSeq;
+  try {
+    const [statusRes, prefsRes, activityRes] = await Promise.all([
+      api.getMailStatus().catch(() => null),
+      api.getMailPreferences().catch(() => null),
+      api.getMailActivity(30).catch(() => null),
+    ]);
+    if (seq !== mailSettingsLoadSeq) return;
+
+    if (statusRes?.mail) {
+      setMailStatus(statusRes.mail);
+      renderMailStatusIndicators();
+    }
+    if (prefsRes?.preferences) {
+      setMailPreferences(prefsRes.preferences);
+      applyMailPreferencesToForm(prefsRes.preferences);
+    }
+    if (activityRes?.activity) {
+      setMailActivity(activityRes.activity);
+      renderMailActivity();
+    }
+  } catch (err) {
+    if (seq === mailSettingsLoadSeq) {
+      notify(err.message || 'Could not load email settings.', 'error');
+    }
+  }
+}
+
+async function handleSendTestEmail() {
+  if (!dom.btnSendTestEmail || !isMailConfigured()) return;
+  dom.btnSendTestEmail.disabled = true;
+  const origNodes = Array.from(dom.btnSendTestEmail.childNodes);
+  dom.btnSendTestEmail.replaceChildren(
+    el('span', { className: 'spinner', 'aria-hidden': 'true' }),
+    el('span', { text: 'Sending test email…' })
+  );
+  setMailTestResult('', '');
+
+  try {
+    const res = await api.sendTestEmail();
+    const delivery = res?.delivery || {};
+    if (delivery.status === 'sent') {
+      const idSuffix = delivery.provider_message_id
+        ? ` · ID ${delivery.provider_message_id}`
+        : '';
+      const recipientSuffix = delivery.recipient_email ? ` to ${delivery.recipient_email}` : '';
+      setMailTestResult('success', `Delivered via Resend${recipientSuffix}${idSuffix}`);
+      notify(`Test email sent${recipientSuffix}.`, 'success');
+    } else if (delivery.status === 'skipped_disabled') {
+      setMailTestResult('warning', 'Email delivery is currently disabled on this server.');
+    } else {
+      const reason = delivery.error_summary || 'Email provider reported a delivery failure.';
+      setMailTestResult('error', reason);
+      notify(reason, 'error');
+    }
+    await refreshMailActivity({ silent: true });
+  } catch (err) {
+    const msg = err.message || 'Could not send test email.';
+    setMailTestResult('error', msg);
+    notify(msg, 'error');
+  } finally {
+    dom.btnSendTestEmail.replaceChildren(...origNodes);
+    dom.btnSendTestEmail.disabled = !isMailConfigured();
+  }
+}
+
+async function handleSaveMailPreferences(event) {
+  event.preventDefault();
+  if (!dom.btnSaveMailPrefs) return;
+
+  const payload = {
+    all_emails_enabled: Boolean(dom.prefAllEmailsEnabled?.checked),
+    notify_invites_and_membership: Boolean(dom.prefNotifyInvites?.checked),
+    notify_wishlist_updates: Boolean(dom.prefNotifyWishlist?.checked),
+    notify_gift_coordination: Boolean(dom.prefNotifyCoordination?.checked),
+    notify_circle_lifecycle: Boolean(dom.prefNotifyLifecycle?.checked),
+  };
+
+  dom.btnSaveMailPrefs.disabled = true;
+  dom.btnSaveMailPrefs.textContent = 'Saving…';
+
+  try {
+    const res = await api.updateMailPreferences(payload);
+    if (res?.preferences) {
+      setMailPreferences(res.preferences);
+      applyMailPreferencesToForm(res.preferences);
+    }
+    notify('Email notification preferences saved.', 'success');
+  } catch (err) {
+    notify(err.message || 'Could not save email preferences.', 'error');
+  } finally {
+    dom.btnSaveMailPrefs.disabled = false;
+    dom.btnSaveMailPrefs.textContent = 'Save Preferences';
+  }
+}
+
+function openEmailInviteModal({ prefillEmail = '', prefillName = '' } = {}) {
+  if (!dom.modalEmailInvite || !state.activeGroupId) return;
+
+  const detail = state.activeGroupDetail;
+  const summary = getActiveGroupSummary();
+  const group = detail || summary;
+  const code = String(group?.invite_code || dom.groupInviteCode?.textContent || '').trim();
+
+  if (dom.emailInviteGroupName) {
+    dom.emailInviteGroupName.textContent = group?.name || 'Gift Circle';
+  }
+  if (dom.emailInviteCodePill) {
+    dom.emailInviteCodePill.textContent = code || '------';
+  }
+  if (dom.emailInviteLinkPreview) {
+    const baseUrl = getMailPublicUrl();
+    dom.emailInviteLinkPreview.textContent = code
+      ? `${baseUrl}/?invite=${encodeURIComponent(code)}`
+      : baseUrl;
+  }
+
+  if (dom.formEmailInvite) {
+    dom.formEmailInvite.reset();
+  }
+  if (dom.inputInviteEmail) {
+    dom.inputInviteEmail.value = prefillEmail ? String(prefillEmail).trim() : '';
+  }
+  if (dom.inputInviteRecipientName) {
+    dom.inputInviteRecipientName.value = prefillName ? String(prefillName).trim() : '';
+  }
+
+  // Quick-picks from non-login managed persons with optional email
+  if (dom.emailInviteQuickpicks && dom.emailInviteQuickpicksList) {
+    const managedWithEmail = getManagedPersons().filter((p) => String(p?.email || '').trim());
+    dom.emailInviteQuickpicksList.replaceChildren();
+    if (managedWithEmail.length > 0) {
+      dom.emailInviteQuickpicksList.appendChild(buildInviteQuickPicks(managedWithEmail));
+      dom.emailInviteQuickpicks.hidden = false;
+    } else {
+      dom.emailInviteQuickpicks.hidden = true;
+    }
+  }
+
+  renderMailStatusIndicators();
+  openModal(dom.modalEmailInvite);
+  if (prefillEmail && dom.inputInviteNote) {
+    dom.inputInviteNote.focus();
+  } else if (dom.inputInviteEmail) {
+    dom.inputInviteEmail.focus();
+  }
+}
+
+async function handleEmailInviteSubmit(event) {
+  event.preventDefault();
+  const groupId = state.activeGroupId;
+  if (!groupId || !isMailConfigured()) return;
+
+  const email = dom.inputInviteEmail?.value.trim() || '';
+  const recipient_name = dom.inputInviteRecipientName?.value.trim() || '';
+  const note = dom.inputInviteNote?.value.trim() || '';
+
+  if (!email || !/^[^\s@]+@[^\s@]+\.[^\s@]+$/.test(email)) {
+    dom.inputInviteEmail?.focus();
+    notify('Please enter a valid recipient email address.', 'error');
+    return;
+  }
+
+  if (note.length > 500) {
+    dom.inputInviteNote?.focus();
+    notify('Personal note must be 500 characters or fewer.', 'error');
+    return;
+  }
+
+  dom.btnSubmitEmailInvite.disabled = true;
+  dom.btnSubmitEmailInvite.textContent = 'Sending…';
+
+  try {
+    const res = await api.sendGroupInviteEmail(groupId, { email, recipient_name, note });
+    const delivery = res?.delivery || {};
+    if (delivery.status === 'sent') {
+      closeModal(dom.modalEmailInvite);
+      dom.formEmailInvite?.reset();
+      const idNote = delivery.provider_message_id
+        ? ` (Resend ID ${delivery.provider_message_id})`
+        : '';
+      notify(`Invitation emailed to ${delivery.recipient_email || email}${idNote}.`, 'success');
+      refreshMailActivity({ silent: true });
+    } else if (delivery.status === 'skipped_disabled') {
+      notify('Email delivery is not configured on this server.', 'info');
+    } else {
+      notify(delivery.error_summary || 'Could not deliver invitation email.', 'error');
+    }
+  } catch (err) {
+    if (await handlePossibleDeletedGroupError(err, groupId)) return;
+    notify(err.message || 'Could not send invitation email.', 'error');
+  } finally {
+    dom.btnSubmitEmailInvite.disabled = !isMailConfigured();
+    dom.btnSubmitEmailInvite.textContent = 'Send Invite Email';
+  }
+}
+
+async function handleEmailShoppingList() {
+  const groupId = state.activeGroupId;
+  if (!groupId || !dom.btnEmailShoppingList || !isMailConfigured()) return;
+
+  dom.btnEmailShoppingList.disabled = true;
+  if (dom.btnEmailShoppingListLabel) {
+    dom.btnEmailShoppingListLabel.textContent = 'Sending…';
+  }
+
+  try {
+    const res = await api.sendShoppingListEmail(groupId);
+    const delivery = res?.delivery || {};
+    if (delivery.status === 'sent') {
+      const targetEmail = delivery.recipient_email || state.user?.email || 'your email';
+      const idNote = delivery.provider_message_id
+        ? ` (Resend ID ${delivery.provider_message_id})`
+        : '';
+      notify(`Sent your private shopping list to ${targetEmail}${idNote}.`, 'success');
+      refreshMailActivity({ silent: true });
+    } else if (delivery.status === 'skipped_disabled') {
+      notify('Email delivery is not configured on this server.', 'info');
+    } else {
+      notify(delivery.error_summary || 'Could not email your shopping list.', 'error');
+    }
+  } catch (err) {
+    if (await handlePossibleDeletedGroupError(err, groupId)) return;
+    notify(err.message || 'Could not email your shopping list.', 'error');
+  } finally {
+    if (dom.btnEmailShoppingListLabel) {
+      dom.btnEmailShoppingListLabel.textContent = 'Email My Shopping List';
+    }
+    dom.btnEmailShoppingList.disabled = !isMailConfigured();
+  }
+}
+
+function syncReminderSubmitButton() {
+  if (!dom.btnSubmitEmailReminder) return;
+  if (!isMailConfigured()) {
+    dom.btnSubmitEmailReminder.disabled = true;
+    return;
+  }
+  const scope = dom.selectReminderScope?.value || 'zero_wishes';
+  if (scope === 'member' || scope === 'managed_person') {
+    const hasTarget = Boolean(dom.selectReminderTarget?.value);
+    dom.btnSubmitEmailReminder.disabled = !hasTarget;
+  } else {
+    dom.btnSubmitEmailReminder.disabled = false;
+  }
+}
+
+function syncReminderTargetField() {
+  if (!dom.selectReminderScope || !dom.fieldReminderTarget || !dom.selectReminderTarget) return;
+  const scope = dom.selectReminderScope.value;
+
+  dom.selectReminderTarget.replaceChildren();
+  if (dom.hintReminderTarget) {
+    dom.hintReminderTarget.textContent = '';
+    dom.hintReminderTarget.hidden = true;
+  }
+
+  if (scope === 'member') {
+    dom.fieldReminderTarget.hidden = false;
+    if (dom.labelReminderTarget) dom.labelReminderTarget.textContent = 'Select circle member';
+    const members = getMembers();
+    if (members.length === 0) {
+      dom.selectReminderTarget.appendChild(el('option', { value: '', text: 'No members available' }));
+      if (dom.hintReminderTarget) {
+        dom.hintReminderTarget.textContent = 'No signed-in members found in this circle.';
+        dom.hintReminderTarget.hidden = false;
+      }
+    } else {
+      for (const m of members) {
+        const emailLabel = m.contact_email || m.email || '';
+        const text = emailLabel ? `${m.name} (${emailLabel})` : m.name;
+        dom.selectReminderTarget.appendChild(el('option', { value: String(m.id), text }));
+      }
+    }
+  } else if (scope === 'managed_person') {
+    dom.fieldReminderTarget.hidden = false;
+    if (dom.labelReminderTarget) {
+      dom.labelReminderTarget.textContent = 'Select non-login contact';
+    }
+    const eligible = getManagedPersons().filter((p) => String(p?.email || '').trim());
+    if (eligible.length === 0) {
+      dom.selectReminderTarget.appendChild(
+        el('option', { value: '', text: 'No non-login contacts with email' })
+      );
+      if (dom.hintReminderTarget) {
+        dom.hintReminderTarget.textContent =
+          'Add an optional email to a non-login person first to send them a reminder.';
+        dom.hintReminderTarget.hidden = false;
+      }
+    } else {
+      for (const p of eligible) {
+        dom.selectReminderTarget.appendChild(
+          el('option', { value: String(p.id), text: `${p.name} (${p.email})` })
+        );
+      }
+    }
+  } else {
+    dom.fieldReminderTarget.hidden = true;
+  }
+
+  syncReminderSubmitButton();
+}
+
+function openEmailReminderModal() {
+  if (!dom.modalEmailReminder || !state.activeGroupId || !isActiveGroupCreator()) return;
+  if (dom.formEmailReminder) dom.formEmailReminder.reset();
+  if (dom.selectReminderScope) dom.selectReminderScope.value = 'zero_wishes';
+  syncReminderTargetField();
+  renderMailStatusIndicators();
+  openModal(dom.modalEmailReminder);
+  dom.selectReminderScope?.focus();
+}
+
+async function handleEmailReminderSubmit(event) {
+  event.preventDefault();
+  const groupId = state.activeGroupId;
+  if (!groupId || !isActiveGroupCreator() || !isMailConfigured()) return;
+
+  const scope = dom.selectReminderScope?.value || 'zero_wishes';
+  const needsTarget = scope === 'member' || scope === 'managed_person';
+  const target_id = needsTarget ? dom.selectReminderTarget?.value || '' : null;
+  const note = dom.inputReminderNote?.value.trim() || null;
+
+  if (needsTarget && !target_id) {
+    notify('Please choose a recipient for this reminder.', 'error');
+    return;
+  }
+
+  if (note && note.length > 500) {
+    dom.inputReminderNote?.focus();
+    notify('Custom message must be 500 characters or fewer.', 'error');
+    return;
+  }
+
+  dom.btnSubmitEmailReminder.disabled = true;
+  dom.btnSubmitEmailReminder.textContent = 'Sending…';
+
+  try {
+    const res = await api.sendWishlistReminderEmail(groupId, { scope, target_id, note });
+    const batch = res?.batch || { attempted: 0, sent: 0, skipped: 0, failed: 0 };
+    closeModal(dom.modalEmailReminder);
+    dom.formEmailReminder?.reset();
+
+    const sent = Number(batch.sent) || 0;
+    const skipped = Number(batch.skipped) || 0;
+    const failed = Number(batch.failed) || 0;
+
+    if (sent === 0 && skipped === 0 && failed === 0) {
+      notify('No matching members needed a wishlist reminder.', 'info');
+    } else if (failed > 0) {
+      notify(
+        `Sent ${sent} ${sent === 1 ? 'reminder' : 'reminders'}, ${skipped} skipped, ${failed} failed.`,
+        sent > 0 ? 'info' : 'error'
+      );
+    } else {
+      notify(
+        `Sent ${sent} ${sent === 1 ? 'reminder' : 'reminders'}, ${skipped} skipped.`,
+        sent > 0 ? 'success' : 'info'
+      );
+    }
+    refreshMailActivity({ silent: true });
+  } catch (err) {
+    if (await handlePossibleDeletedGroupError(err, groupId)) return;
+    notify(err.message || 'Could not send wishlist reminder.', 'error');
+  } finally {
+    dom.btnSubmitEmailReminder.textContent = 'Send Reminder';
+    syncReminderSubmitButton();
   }
 }
 
@@ -2837,6 +3585,57 @@ function bindEvents() {
     });
   }
 
+  // Email & Notifications (Resend) triggers & modals
+  if (dom.btnMailSettings) {
+    dom.btnMailSettings.addEventListener('click', openMailSettingsModal);
+  }
+  if (dom.btnSendTestEmail) {
+    dom.btnSendTestEmail.addEventListener('click', handleSendTestEmail);
+  }
+  if (dom.prefAllEmailsEnabled) {
+    dom.prefAllEmailsEnabled.addEventListener('change', syncMailPrefSubtoggles);
+  }
+  if (dom.formMailPreferences) {
+    dom.formMailPreferences.addEventListener('submit', handleSaveMailPreferences);
+  }
+  if (dom.btnRefreshMailActivity) {
+    dom.btnRefreshMailActivity.addEventListener('click', () => refreshMailActivity({ silent: false }));
+  }
+  if (dom.btnEmailInvite) {
+    dom.btnEmailInvite.addEventListener('click', () => openEmailInviteModal());
+  }
+  if (dom.emailInviteQuickpicksList) {
+    dom.emailInviteQuickpicksList.addEventListener('click', (event) => {
+      const chip = event.target.closest('[data-quickpick-email]');
+      if (!chip) return;
+      if (dom.inputInviteEmail) {
+        dom.inputInviteEmail.value = chip.dataset.quickpickEmail || '';
+      }
+      if (dom.inputInviteRecipientName) {
+        dom.inputInviteRecipientName.value = chip.dataset.quickpickName || '';
+      }
+      dom.inputInviteNote?.focus();
+    });
+  }
+  if (dom.formEmailInvite) {
+    dom.formEmailInvite.addEventListener('submit', handleEmailInviteSubmit);
+  }
+  if (dom.btnEmailShoppingList) {
+    dom.btnEmailShoppingList.addEventListener('click', handleEmailShoppingList);
+  }
+  if (dom.btnEmailReminder) {
+    dom.btnEmailReminder.addEventListener('click', openEmailReminderModal);
+  }
+  if (dom.selectReminderScope) {
+    dom.selectReminderScope.addEventListener('change', syncReminderTargetField);
+  }
+  if (dom.selectReminderTarget) {
+    dom.selectReminderTarget.addEventListener('change', syncReminderSubmitButton);
+  }
+  if (dom.formEmailReminder) {
+    dom.formEmailReminder.addEventListener('submit', handleEmailReminderSubmit);
+  }
+
   // Delegated click actions across all 4 workspace panels
   dom.workspaceView.addEventListener('click', (event) => {
     const actionEl = event.target.closest('[data-action]');
@@ -2893,6 +3692,12 @@ function bindEvents() {
       case 'delete-managed-person':
         openDeleteManagedPersonConfirmModal(actionEl.dataset.personId);
         break;
+      case 'email-invite-person':
+        openEmailInviteModal({
+          prefillEmail: actionEl.dataset.personEmail || '',
+          prefillName: actionEl.dataset.personName || '',
+        });
+        break;
       case 'edit-member-email':
         openMemberEmailModal(actionEl.dataset.userId);
         break;
@@ -2937,9 +3742,13 @@ async function bootstrap() {
 
   const params = new URLSearchParams(window.location.search);
   const authError = params.get('auth_error');
-  const inviteParam = params.get('invite');
+  const inviteParam = sanitizeInviteCode(params.get('invite') || '');
 
-  if (authError || inviteParam) {
+  if (inviteParam) {
+    setPendingInviteCode(inviteParam);
+  }
+
+  if (authError || params.has('invite')) {
     const cleanUrl = window.location.pathname + window.location.hash;
     window.history.replaceState({}, document.title, cleanUrl);
   }
@@ -2957,13 +3766,12 @@ async function bootstrap() {
     renderUserProfile();
     showAppView();
 
-    await loadGroupsAndWorkspace();
+    await Promise.all([
+      loadGroupsAndWorkspace(),
+      loadMailStatus(),
+    ]);
 
-    if (inviteParam) {
-      dom.inputInviteCode.value = inviteParam;
-      openModal(dom.modalJoinGroup);
-      dom.inputInviteCode.focus();
-    }
+    consumePendingInviteIfAny();
   } catch (err) {
     if (err.status === 401) {
       showAuthView();

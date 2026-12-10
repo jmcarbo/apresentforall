@@ -5,13 +5,15 @@ use serde::{Deserialize, Serialize};
 
 use crate::config::sanitize_deploy_repo_url;
 use crate::domain::entities::{
-    BudgetStatus, ExtractedPresentMetadata, RecipientTarget, SubgroupAssignmentTarget, User,
+    BudgetStatus, ExtractedPresentMetadata, MailActivityRecord, MailDeliveryStatus, MailDirection,
+    MailEventKind, MailPreferences, RecipientTarget, ReminderScope, SubgroupAssignmentTarget, User,
 };
 use crate::domain::errors::DomainError;
 use crate::domain::ids::{ManagedPersonId, SubgroupId, UserId};
 use crate::domain::views::{
     BudgetBucketView, BudgetSummaryView, BuyingPresentView, GroupDeletePreviewView,
-    GroupDeleteResultView, GroupDetailView, GroupPresentView, GroupSummaryView, ManagedPersonView,
+    GroupDeleteResultView, GroupDetailView, GroupPresentView, GroupSummaryView,
+    MailBatchDeliveryResultView, MailDeliveryResultView, MailStatusView, ManagedPersonView,
     ManagedPersonWishlistView, MemberSummaryView, MemberWishlistView, MyBuyingView, MyWishlistView,
     OthersWishlistsView, RecipientPresentView, SubgroupView, SubgroupWishlistView,
     UnassignedSpendView,
@@ -30,7 +32,7 @@ pub struct FlySecretSpecDto {
 }
 
 /// Public, non-secret Fly.io deployment metadata exposed by `GET /api/deploy/fly-info`.
-/// Intentionally stores only a boolean `oauth_configured` flag and NEVER secret values.
+/// Intentionally stores only boolean configured flags and NEVER secret values.
 #[derive(Debug, Clone, Serialize)]
 pub struct FlyDeployInfoDto {
     pub repo_url: String,
@@ -43,7 +45,10 @@ pub struct FlyDeployInfoDto {
     pub running_on_fly: bool,
     pub fly_app_name: Option<String>,
     pub oauth_configured: bool,
+    pub mail_configured: bool,
+    pub mail_provider: String,
     pub required_secrets: Vec<FlySecretSpecDto>,
+    pub optional_secrets: Vec<FlySecretSpecDto>,
 }
 
 impl FlyDeployInfoDto {
@@ -52,6 +57,8 @@ impl FlyDeployInfoDto {
         fly_app_name: Option<String>,
         fly_region: Option<String>,
         oauth_configured: bool,
+        mail_configured: bool,
+        mail_provider: String,
     ) -> Self {
         let repo_url = sanitize_deploy_repo_url(Some(deploy_repo_url));
         let workflow_url = format!("{repo_url}/actions/workflows/fly-deploy.yml");
@@ -72,6 +79,8 @@ impl FlyDeployInfoDto {
             running_on_fly,
             fly_app_name,
             oauth_configured,
+            mail_configured,
+            mail_provider,
             required_secrets: vec![
                 FlySecretSpecDto {
                     name: "FLY_API_TOKEN",
@@ -87,6 +96,28 @@ impl FlyDeployInfoDto {
                     name: "GOOGLE_CLIENT_SECRET",
                     scope: "Fly.io / GitHub Actions",
                     description: "Google OAuth 2.0 Web Application Client Secret.",
+                },
+            ],
+            optional_secrets: vec![
+                FlySecretSpecDto {
+                    name: "RESEND_API_KEY",
+                    scope: "Fly.io / GitHub Actions",
+                    description: "Resend API key enabling circle invites, shopping lists, reminders, and automatic gifting alerts.",
+                },
+                FlySecretSpecDto {
+                    name: "MAIL_FROM",
+                    scope: "Fly.io / GitHub Actions",
+                    description: "Verified Resend sender address (e.g. A Present For All <gifts@yourdomain.com>).",
+                },
+                FlySecretSpecDto {
+                    name: "MAIL_REPLY_TO",
+                    scope: "Fly.io / GitHub Actions",
+                    description: "Optional Reply-To email address for outgoing notifications.",
+                },
+                FlySecretSpecDto {
+                    name: "APP_PUBLIC_URL",
+                    scope: "Fly.io / GitHub Actions",
+                    description: "Public HTTPS origin used for links inside outgoing emails.",
                 },
             ],
         }
@@ -901,6 +932,226 @@ impl From<BudgetSummaryView> for BudgetSummaryDto {
 #[derive(Debug, Serialize)]
 pub struct BudgetResponse {
     pub budget: BudgetSummaryDto,
+}
+
+#[derive(Debug, Serialize)]
+pub struct MailStatusDto {
+    pub configured: bool,
+    pub provider: String,
+    pub from_address: Option<String>,
+    pub app_public_url: String,
+}
+
+impl From<MailStatusView> for MailStatusDto {
+    fn from(v: MailStatusView) -> Self {
+        Self {
+            configured: v.configured,
+            provider: v.provider,
+            from_address: v.from_address,
+            app_public_url: v.app_public_url,
+        }
+    }
+}
+
+#[derive(Debug, Serialize)]
+pub struct MailStatusResponse {
+    pub mail: MailStatusDto,
+}
+
+#[derive(Debug, Serialize)]
+pub struct MailPreferencesDto {
+    pub user_id: String,
+    pub all_emails_enabled: bool,
+    pub notify_invites_and_membership: bool,
+    pub notify_wishlist_updates: bool,
+    pub notify_gift_coordination: bool,
+    pub notify_circle_lifecycle: bool,
+    pub updated_at: DateTime<Utc>,
+}
+
+impl From<MailPreferences> for MailPreferencesDto {
+    fn from(p: MailPreferences) -> Self {
+        Self {
+            user_id: p.user_id.into_string(),
+            all_emails_enabled: p.all_emails_enabled,
+            notify_invites_and_membership: p.notify_invites_and_membership,
+            notify_wishlist_updates: p.notify_wishlist_updates,
+            notify_gift_coordination: p.notify_gift_coordination,
+            notify_circle_lifecycle: p.notify_circle_lifecycle,
+            updated_at: p.updated_at,
+        }
+    }
+}
+
+#[derive(Debug, Serialize)]
+pub struct MailPreferencesResponse {
+    pub preferences: MailPreferencesDto,
+}
+
+#[derive(Debug, Deserialize)]
+pub struct UpdateMailPreferencesRequest {
+    pub all_emails_enabled: bool,
+    pub notify_invites_and_membership: bool,
+    pub notify_wishlist_updates: bool,
+    pub notify_gift_coordination: bool,
+    pub notify_circle_lifecycle: bool,
+}
+
+#[derive(Debug, Serialize)]
+pub struct MailActivityDto {
+    pub id: String,
+    pub group_id: Option<String>,
+    pub group_name: Option<String>,
+    pub event_kind: MailEventKind,
+    pub direction: MailDirection,
+    pub recipient_email: String,
+    pub recipient_name: Option<String>,
+    pub subject: String,
+    pub status: MailDeliveryStatus,
+    pub provider: String,
+    pub provider_message_id: Option<String>,
+    pub error_summary: Option<String>,
+    pub created_at: DateTime<Utc>,
+}
+
+impl From<MailActivityRecord> for MailActivityDto {
+    fn from(r: MailActivityRecord) -> Self {
+        Self {
+            id: r.id.into_string(),
+            group_id: r.group_id.map(IntoString::into_string),
+            group_name: r.group_name,
+            event_kind: r.event_kind,
+            direction: r.direction,
+            recipient_email: r.recipient_email,
+            recipient_name: r.recipient_name,
+            subject: r.subject,
+            status: r.status,
+            provider: r.provider,
+            provider_message_id: r.provider_message_id,
+            error_summary: r.error_summary,
+            created_at: r.created_at,
+        }
+    }
+}
+
+#[derive(Debug, Serialize)]
+pub struct MailActivityResponse {
+    pub activity: Vec<MailActivityDto>,
+}
+
+#[derive(Debug, Serialize)]
+pub struct MailDeliveryResultDto {
+    pub status: MailDeliveryStatus,
+    pub provider: String,
+    pub provider_message_id: Option<String>,
+    pub recipient_email: String,
+    pub subject: String,
+    pub error_summary: Option<String>,
+}
+
+impl From<MailDeliveryResultView> for MailDeliveryResultDto {
+    fn from(v: MailDeliveryResultView) -> Self {
+        Self {
+            status: v.status,
+            provider: v.provider,
+            provider_message_id: v.provider_message_id,
+            recipient_email: v.recipient_email,
+            subject: v.subject,
+            error_summary: v.error_summary,
+        }
+    }
+}
+
+#[derive(Debug, Serialize)]
+pub struct MailDeliveryResponse {
+    pub delivery: MailDeliveryResultDto,
+}
+
+#[derive(Debug, Serialize)]
+pub struct MailBatchDeliveryResultDto {
+    pub attempted: usize,
+    pub sent: usize,
+    pub skipped: usize,
+    pub failed: usize,
+    pub results: Vec<MailDeliveryResultDto>,
+}
+
+impl From<MailBatchDeliveryResultView> for MailBatchDeliveryResultDto {
+    fn from(v: MailBatchDeliveryResultView) -> Self {
+        Self {
+            attempted: v.attempted,
+            sent: v.sent,
+            skipped: v.skipped,
+            failed: v.failed,
+            results: v
+                .results
+                .into_iter()
+                .map(MailDeliveryResultDto::from)
+                .collect(),
+        }
+    }
+}
+
+#[derive(Debug, Serialize)]
+pub struct MailBatchDeliveryResponse {
+    pub batch: MailBatchDeliveryResultDto,
+}
+
+#[derive(Debug, Deserialize)]
+pub struct SendInviteEmailRequest {
+    pub email: String,
+    #[serde(default)]
+    pub recipient_name: Option<String>,
+    #[serde(default)]
+    pub note: Option<String>,
+}
+
+#[derive(Debug, Deserialize)]
+pub struct SendWishlistReminderRequest {
+    pub scope: String,
+    #[serde(default)]
+    pub target_id: Option<String>,
+    #[serde(default)]
+    pub note: Option<String>,
+}
+
+impl SendWishlistReminderRequest {
+    pub fn resolve_scope(&self) -> Result<ReminderScope, DomainError> {
+        match self.scope.trim().to_ascii_lowercase().as_str() {
+            "all_members" => Ok(ReminderScope::AllMembers),
+            "zero_wishes" => Ok(ReminderScope::ZeroWishes),
+            "member" => {
+                let id = self
+                    .target_id
+                    .as_deref()
+                    .map(str::trim)
+                    .filter(|s| !s.is_empty())
+                    .ok_or_else(|| {
+                        DomainError::ValidationError(
+                            "target_id is required when scope is 'member'".to_owned(),
+                        )
+                    })?;
+                Ok(ReminderScope::Member(UserId::new(id)))
+            }
+            "managed_person" => {
+                let id = self
+                    .target_id
+                    .as_deref()
+                    .map(str::trim)
+                    .filter(|s| !s.is_empty())
+                    .ok_or_else(|| {
+                        DomainError::ValidationError(
+                            "target_id is required when scope is 'managed_person'".to_owned(),
+                        )
+                    })?;
+                Ok(ReminderScope::ManagedPerson(ManagedPersonId::new(id)))
+            }
+            _ => Err(DomainError::ValidationError(
+                "scope must be one of all_members, zero_wishes, member, or managed_person"
+                    .to_owned(),
+            )),
+        }
+    }
 }
 
 trait IntoString {

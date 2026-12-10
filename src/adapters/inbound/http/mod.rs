@@ -18,10 +18,13 @@ use tower_http::trace::TraceLayer;
 use crate::adapters::inbound::http::csrf::{OriginTuple, csrf_protect};
 use crate::adapters::inbound::http::dto::FlyDeployInfoDto;
 use crate::adapters::inbound::http::error::ApiErrorBody;
-use crate::adapters::inbound::http::handlers::{auth, budgets, deploy, groups, health, presents};
+use crate::adapters::inbound::http::handlers::{
+    auth, budgets, deploy, groups, health, mail, presents,
+};
 use crate::application::auth_service::AuthService;
 use crate::application::budget_service::BudgetService;
 use crate::application::group_service::GroupService;
+use crate::application::mail_service::MailService;
 use crate::application::metadata_service::MetadataService;
 use crate::application::present_service::PresentService;
 
@@ -34,6 +37,7 @@ pub struct AppState {
     pub present_service: Arc<PresentService>,
     pub budget_service: Arc<BudgetService>,
     pub metadata_service: Arc<MetadataService>,
+    pub mail_service: Arc<MailService>,
     pub cookie_secure: bool,
     pub allowed_origin: Option<OriginTuple>,
     pub fly_deploy_info: Arc<FlyDeployInfoDto>,
@@ -104,6 +108,25 @@ pub fn build_router(state: AppState, static_dir: PathBuf) -> Router {
         .route(
             "/groups/{group_id}/presents/{present_id}/purchase",
             post(presents::mark_purchased),
+        )
+        .route("/mail/status", get(mail::get_mail_status))
+        .route(
+            "/mail/preferences",
+            get(mail::get_mail_preferences).put(mail::update_mail_preferences),
+        )
+        .route("/mail/activity", get(mail::list_mail_activity))
+        .route("/mail/test", post(mail::send_test_email))
+        .route(
+            "/groups/{group_id}/mail/invite",
+            post(mail::send_group_invite),
+        )
+        .route(
+            "/groups/{group_id}/mail/shopping-list",
+            post(mail::send_shopping_list),
+        )
+        .route(
+            "/groups/{group_id}/mail/reminder",
+            post(mail::send_wishlist_reminder),
         )
         .fallback(api_not_found)
         .layer(middleware::from_fn_with_state(state.clone(), csrf_protect))

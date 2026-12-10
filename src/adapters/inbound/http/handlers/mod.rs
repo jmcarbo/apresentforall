@@ -3,4 +3,5 @@ pub mod budgets;
 pub mod deploy;
 pub mod groups;
 pub mod health;
+pub mod mail;
 pub mod presents;
