@@ -10,10 +10,11 @@ use crate::domain::entities::{
 use crate::domain::errors::DomainError;
 use crate::domain::ids::{ManagedPersonId, SubgroupId, UserId};
 use crate::domain::views::{
-    BudgetBucketView, BudgetSummaryView, BuyingPresentView, GroupDetailView, GroupPresentView,
-    GroupSummaryView, ManagedPersonView, ManagedPersonWishlistView, MemberSummaryView,
-    MemberWishlistView, MyBuyingView, MyWishlistView, OthersWishlistsView, RecipientPresentView,
-    SubgroupView, SubgroupWishlistView, UnassignedSpendView,
+    BudgetBucketView, BudgetSummaryView, BuyingPresentView, GroupDeletePreviewView,
+    GroupDeleteResultView, GroupDetailView, GroupPresentView, GroupSummaryView, ManagedPersonView,
+    ManagedPersonWishlistView, MemberSummaryView, MemberWishlistView, MyBuyingView, MyWishlistView,
+    OthersWishlistsView, RecipientPresentView, SubgroupView, SubgroupWishlistView,
+    UnassignedSpendView,
 };
 
 #[derive(Debug, Serialize)]
@@ -209,6 +210,11 @@ pub struct JoinGroupRequest {
 }
 
 #[derive(Debug, Deserialize)]
+pub struct DeleteGroupRequest {
+    pub confirm_name: String,
+}
+
+#[derive(Debug, Deserialize)]
 pub struct UpdateMemberEmailRequest {
     #[serde(default)]
     pub email: Option<String>,
@@ -271,6 +277,7 @@ pub struct GroupSummaryDto {
     pub currency: String,
     pub invite_code: String,
     pub created_by: String,
+    pub is_creator: bool,
     pub member_count: usize,
     pub subgroup_count: usize,
     pub managed_person_count: usize,
@@ -286,6 +293,7 @@ impl From<GroupSummaryView> for GroupSummaryDto {
             currency: g.currency,
             invite_code: g.invite_code.into_string(),
             created_by: g.created_by.into_string(),
+            is_creator: g.is_creator,
             member_count: g.member_count,
             subgroup_count: g.subgroup_count,
             managed_person_count: g.managed_person_count,
@@ -302,6 +310,8 @@ pub struct GroupDetailDto {
     pub currency: String,
     pub invite_code: String,
     pub created_by: String,
+    pub creator_name: String,
+    pub is_creator: bool,
     pub member_count: usize,
     pub members: Vec<MemberSummaryDto>,
     pub subgroups: Vec<SubgroupDto>,
@@ -318,6 +328,8 @@ impl From<GroupDetailView> for GroupDetailDto {
             currency: g.currency,
             invite_code: g.invite_code.into_string(),
             created_by: g.created_by.into_string(),
+            creator_name: g.creator_name,
+            is_creator: g.is_creator,
             member_count: g.member_count,
             members: g.members.into_iter().map(MemberSummaryDto::from).collect(),
             subgroups: g.subgroups.into_iter().map(SubgroupDto::from).collect(),
@@ -339,6 +351,68 @@ pub struct GroupsListResponse {
 #[derive(Debug, Serialize)]
 pub struct GroupResponse {
     pub group: GroupDetailDto,
+}
+
+#[derive(Debug, Serialize)]
+pub struct GroupDeletePreviewDto {
+    pub group_id: String,
+    pub group_name: String,
+    pub member_count: usize,
+    pub managed_person_count: usize,
+    pub subgroup_count: usize,
+    pub present_count: usize,
+    pub my_active_claims_count: usize,
+    pub visible_other_claims_count: usize,
+}
+
+impl From<GroupDeletePreviewView> for GroupDeletePreviewDto {
+    fn from(v: GroupDeletePreviewView) -> Self {
+        Self {
+            group_id: v.group_id.into_string(),
+            group_name: v.group_name,
+            member_count: v.member_count,
+            managed_person_count: v.managed_person_count,
+            subgroup_count: v.subgroup_count,
+            present_count: v.present_count,
+            my_active_claims_count: v.my_active_claims_count,
+            visible_other_claims_count: v.visible_other_claims_count,
+        }
+    }
+}
+
+#[derive(Debug, Serialize)]
+pub struct GroupDeletePreviewResponse {
+    pub preview: GroupDeletePreviewDto,
+}
+
+/// Strictly non-spoiler HTTP DTO returned after deleting a group.
+/// Contains ZERO claim, buyer, or purchase count fields.
+#[derive(Debug, Serialize)]
+pub struct GroupDeleteResultDto {
+    pub group_id: String,
+    pub group_name: String,
+    pub deleted_presents: usize,
+    pub deleted_budgets: usize,
+    pub deleted_subgroups: usize,
+    pub deleted_managed_persons: usize,
+}
+
+impl From<GroupDeleteResultView> for GroupDeleteResultDto {
+    fn from(v: GroupDeleteResultView) -> Self {
+        Self {
+            group_id: v.group_id.into_string(),
+            group_name: v.group_name,
+            deleted_presents: v.deleted_presents,
+            deleted_budgets: v.deleted_budgets,
+            deleted_subgroups: v.deleted_subgroups,
+            deleted_managed_persons: v.deleted_managed_persons,
+        }
+    }
+}
+
+#[derive(Debug, Serialize)]
+pub struct GroupDeleteResultResponse {
+    pub deleted: GroupDeleteResultDto,
 }
 
 #[derive(Debug, Deserialize)]

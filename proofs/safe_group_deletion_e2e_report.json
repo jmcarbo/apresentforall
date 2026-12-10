@@ -1,0 +1,46 @@
+{
+  "tests": [
+    {
+      "name": "1. Multi-Circle Setup (Alice 2 Circles + Bob Join)",
+      "status": "PASS",
+      "detail": "Winter=grp_24f763a4ff68410b961d6f6f53f1b615, Summer=grp_d3975a0801714785802102b6d5dbf74a (control wish=prs_791f0d1016f148a6a753541b52277856), Bob joined Winter"
+    },
+    {
+      "name": "2. Rich Circle State",
+      "status": "PASS",
+      "detail": "1 subgroup (sg_97e5f94c23414a2aa32bbf1b4a07bf46), 1 child (Leo), 4 wishes (\u20ac68/\u20ac55/\u20ac42.50/\u20ac145), Bob budgets \u20ac250/\u20ac150, 4 claims (3 Bob + 1 Alice)"
+    },
+    {
+      "name": "3. Non-Organizer Safety Guard (Bob)",
+      "status": "PASS",
+      "detail": "0 delete button in DOM, read-only organizer note visible, API GET /delete-preview=403 & DELETE=403"
+    },
+    {
+      "name": "4. Organizer Impact Preview + Surprise Shield Non-Interference + Multi-Step Confirmation",
+      "status": "PASS",
+      "detail": "preview=(2 members, 1 child, 1 subgroup, 4 wishes, my_claims=1, visible_other_claims=1 excluding 2 secret Alice/Rivera claims); gating verified; API wrong_name=400 & CSRF=403"
+    },
+    {
+      "name": "5. Responsive (1440x900 & 390x844) + Fitts (>= 44px) + WCAG AA/AAA",
+      "status": "PASS",
+      "detail": "Desktop min=44.0px, Mobile min=44.0px, Armed CTA contrast=7.18:1 (AAA), 0px overflow"
+    },
+    {
+      "name": "6. Safe Atomic Deletion + Plain-File Disk Wipe + Cross-Group Isolation + Restart",
+      "status": "PASS",
+      "detail": "DELETE 200 OK (0 claim/buyer/purchased keys), Winter group/4 presents/budgets wiped on disk, Summer Birthdays + wish intact across restart (PID 191323->191562)"
+    },
+    {
+      "name": "7. Peer 404 Recovery (Bob)",
+      "status": "PASS",
+      "detail": "Bob action on deleted circle gracefully caught 404, displayed organizer-removed toast, landed on #empty-groups-view with 0 page errors"
+    },
+    {
+      "name": "8. Deleting the Last Circle -> Smooth Empty Onboarding",
+      "status": "PASS",
+      "detail": "Alice transitioned cleanly to #empty-groups-view, apfa_active_group_id cleared, Summer files wiped, 0 console/page errors"
+    }
+  ],
+  "passed": 8,
+  "failed": 0
+}

@@ -47,7 +47,17 @@
 //!    - `total_purchased_cents <= total_committed_cents` (and per-bucket).
 //!    - Exact integer `budget_status(budget, committed)` soundness (zero float drift).
 //!    - Strict `view_budget` / budget mutation privacy isolation (`viewer == owner`).
-//! 8. **Inductive System Invariant Preservation & Verified Executable Refinement**:
+//! 8. **Safe Group Deletion (Ownership, Surprise-Shield Preview & Cross-Group Isolation)**:
+//!    - Every `Group` tracks its creator (`created_by: UserId`), with invariant
+//!      `g.members.contains(g.created_by)` preserved across all transitions.
+//!    - `preview_delete_group(s, actor, group_id)` authorizes only the group creator
+//!      and computes impact counts where `visible_other_claimed_count` strictly excludes
+//!      claims on presents where `is_recipient(s, p, actor)` (both personal AND subgroup
+//!      wishes), proven non-interfering (`lemma_delete_group_preview_non_interference`).
+//!    - `delete_group(s, actor, group_id)` atomically removes the group and all its
+//!      subgroups, managed persons, presents, and budgets with zero orphaned records and
+//!      100% preservation of every other group (`lemma_delete_group_preserves_wf_and_isolates_other_groups`).
+//! 9. **Inductive System Invariant Preservation & Verified Executable Refinement**:
 //!    - `wf` holds for `init_state()`, is preserved by every transition, and holds
 //!      for every reachable state along any finite sequence of actions.
 //!    - Concrete executable Rust state machine (`ExecSystemState`) and
@@ -114,6 +124,7 @@ pub enum ProtocolError {
     ActiveClaimConflict,
     PriceExceedsMax,
     NotBudgetOwner,
+    Forbidden,
 }
 
 /// Abstract specification model of a gift wishlist item.
@@ -131,6 +142,7 @@ pub ghost struct Present {
 /// Abstract specification model of a gift-exchange group.
 pub ghost struct Group {
     pub id: GroupId,
+    pub created_by: UserId,
     pub members: Set<UserId>,
 }
 
@@ -176,10 +188,21 @@ pub ghost struct PresentView {
     pub purchased: bool,
 }
 
+/// Surprise-Shield-safe delete impact preview (abstract specification model).
+pub ghost struct DeleteGroupPreview {
+    pub member_count: nat,
+    pub managed_person_count: nat,
+    pub subgroup_count: nat,
+    pub present_count: nat,
+    pub actor_claimed_count: nat,
+    pub visible_other_claimed_count: nat,
+}
+
 /// All protocol actions for inductive trace verification.
 pub ghost enum Action {
     CreateGroup { group_id: GroupId, creator: UserId },
     JoinGroup { group_id: GroupId, user: UserId },
+    DeleteGroup { actor: UserId, group_id: GroupId },
     CreateManagedPerson { actor: UserId, group_id: GroupId, mp_id: ManagedPersonId },
     CreateSubgroup { actor: UserId, group_id: GroupId, sg_id: SubgroupId },
     AssignMemberToSubgroup { actor: UserId, group_id: GroupId, sg_id: SubgroupId, user: UserId },
@@ -488,7 +511,11 @@ pub open spec fn sum_subgroup_buckets_purchased(
 
 pub open spec fn wf_groups(s: SystemState) -> bool {
     forall|g_id: GroupId|
-        #[trigger] s.groups.contains_key(g_id) ==> s.groups[g_id].id == g_id
+        #[trigger] s.groups.contains_key(g_id) ==> {
+            let g = s.groups[g_id];
+            &&& g.id == g_id
+            &&& g.members.contains(g.created_by)
+        }
 }
 
 pub open spec fn wf_managed_persons(s: SystemState) -> bool {
@@ -682,6 +709,81 @@ pub open spec fn view_budget(
     }
 }
 
+/// Domain of managed persons belonging to `group_id`.
+pub open spec fn group_managed_persons_dom(s: SystemState, group_id: GroupId) -> Set<ManagedPersonId> {
+    s.managed_persons.dom().filter(
+        |mp_id: ManagedPersonId| s.managed_persons[mp_id].group_id == group_id,
+    )
+}
+
+/// Domain of subgroups belonging to `group_id`.
+pub open spec fn group_subgroups_dom(s: SystemState, group_id: GroupId) -> Set<SubgroupId> {
+    s.subgroups.dom().filter(|sg_id: SubgroupId| s.subgroups[sg_id].group_id == group_id)
+}
+
+/// Domain of presents belonging to `group_id`.
+pub open spec fn group_presents_dom(s: SystemState, group_id: GroupId) -> Set<PresentId> {
+    s.presents.dom().filter(|p_id: PresentId| s.presents[p_id].group_id == group_id)
+}
+
+/// Domain of presents in `group_id` claimed by `actor`.
+pub open spec fn group_actor_claimed_presents_dom(
+    s: SystemState,
+    group_id: GroupId,
+    actor: UserId,
+) -> Set<PresentId> {
+    s.presents.dom().filter(|p_id: PresentId| {
+        let p = s.presents[p_id];
+        p.group_id == group_id && p.claimed_by == Some(actor)
+    })
+}
+
+/// Domain of presents in `group_id` claimed by someone OTHER than `actor` where
+/// `!is_recipient(s, p, actor)` (strictly excluding claims on `actor`'s own
+/// personal wishes AND `actor`'s own subgroup shared wishes).
+pub open spec fn group_visible_other_claimed_presents_dom(
+    s: SystemState,
+    group_id: GroupId,
+    actor: UserId,
+) -> Set<PresentId> {
+    s.presents.dom().filter(|p_id: PresentId| {
+        let p = s.presents[p_id];
+        p.group_id == group_id
+            && !is_recipient(s, p, actor)
+            && p.claimed_by.is_some()
+            && p.claimed_by != Some(actor)
+    })
+}
+
+/// Surprise-Shield-safe delete impact preview.
+/// - Rejects non-existent group (`GroupNotFound`), non-member (`NotGroupMember`),
+///   and non-creator (`Forbidden`).
+/// - Counts claimed presents by others ONLY when `!is_recipient(s, p, actor)`,
+///   never leaking claims on `actor`'s personal OR subgroup shared wishes.
+pub open spec fn preview_delete_group(
+    s: SystemState,
+    actor: UserId,
+    group_id: GroupId,
+) -> Result<DeleteGroupPreview, ProtocolError> {
+    if !s.groups.contains_key(group_id) {
+        Err(ProtocolError::GroupNotFound)
+    } else if !s.groups[group_id].members.contains(actor) {
+        Err(ProtocolError::NotGroupMember)
+    } else if s.groups[group_id].created_by != actor {
+        Err(ProtocolError::Forbidden)
+    } else {
+        Ok(DeleteGroupPreview {
+            member_count: s.groups[group_id].members.len(),
+            managed_person_count: group_managed_persons_dom(s, group_id).len(),
+            subgroup_count: group_subgroups_dom(s, group_id).len(),
+            present_count: group_presents_dom(s, group_id).len(),
+            actor_claimed_count: group_actor_claimed_presents_dom(s, group_id, actor).len(),
+            visible_other_claimed_count:
+                group_visible_other_claimed_presents_dom(s, group_id, actor).len(),
+        })
+    }
+}
+
 // ============================================================================
 // 5. Specification State Transitions
 // ============================================================================
@@ -706,6 +808,7 @@ pub open spec fn create_group(
     } else {
         let g = Group {
             id: group_id,
+            created_by: creator,
             members: Set::empty().insert(creator),
         };
         Ok(SystemState {
@@ -726,11 +829,51 @@ pub open spec fn join_group(
         let old_g = s.groups[group_id];
         let new_g = Group {
             id: old_g.id,
+            created_by: old_g.created_by,
             members: old_g.members.insert(user),
         };
         Ok(SystemState {
             groups: s.groups.insert(group_id, new_g),
             ..s
+        })
+    }
+}
+
+/// Safe atomic group deletion.
+/// - Checks `GroupNotFound`, `NotGroupMember`, and `Forbidden` (`created_by != actor`).
+/// - Atomically removes `group_id` from `groups` and removes all `managed_persons`,
+///   `subgroups`, `presents`, and `budgets` belonging to `group_id`, leaving every
+///   other group completely untouched.
+pub open spec fn delete_group(
+    s: SystemState,
+    actor: UserId,
+    group_id: GroupId,
+) -> Result<SystemState, ProtocolError> {
+    if !s.groups.contains_key(group_id) {
+        Err(ProtocolError::GroupNotFound)
+    } else if !s.groups[group_id].members.contains(actor) {
+        Err(ProtocolError::NotGroupMember)
+    } else if s.groups[group_id].created_by != actor {
+        Err(ProtocolError::Forbidden)
+    } else {
+        let keep_mps = s.managed_persons.dom().filter(
+            |mp_id: ManagedPersonId| s.managed_persons[mp_id].group_id != group_id,
+        );
+        let keep_sgs = s.subgroups.dom().filter(
+            |sg_id: SubgroupId| s.subgroups[sg_id].group_id != group_id,
+        );
+        let keep_ps = s.presents.dom().filter(
+            |p_id: PresentId| s.presents[p_id].group_id != group_id,
+        );
+        let keep_bs = s.budgets.dom().filter(
+            |key: (GroupId, UserId)| key.0 != group_id,
+        );
+        Ok(SystemState {
+            groups: s.groups.remove(group_id),
+            managed_persons: s.managed_persons.restrict(keep_mps),
+            subgroups: s.subgroups.restrict(keep_sgs),
+            presents: s.presents.restrict(keep_ps),
+            budgets: s.budgets.restrict(keep_bs),
         })
     }
 }
@@ -1247,6 +1390,7 @@ pub open spec fn step(s: SystemState, action: Action) -> Result<SystemState, Pro
     match action {
         Action::CreateGroup { group_id, creator } => create_group(s, group_id, creator),
         Action::JoinGroup { group_id, user } => join_group(s, group_id, user),
+        Action::DeleteGroup { actor, group_id } => delete_group(s, actor, group_id),
         Action::CreateManagedPerson { actor, group_id, mp_id } => {
             create_managed_person(s, actor, group_id, mp_id)
         }
@@ -2310,6 +2454,139 @@ pub proof fn lemma_managed_person_group_management(
     }
 }
 
+/// Theorem 17 (Delete Group Preview Surprise-Shield Non-Interference):
+/// For any two well-formed states `s1` and `s2` differing ONLY in `claimed_by`/`purchased`
+/// on ANY present `p_id` where `is_recipient(s1, s1.presents[p_id], actor)` (covering both
+/// `AccountUser(actor)` personal wishes AND `Subgroup(sg)` shared wishes where `actor` is
+/// a subgroup member), `preview_delete_group(s1, actor, group_id)` and
+/// `preview_delete_group(s2, actor, group_id)` return the EXACT SAME result.
+/// Proves ZERO Surprise Shield leakage in the delete impact preview.
+pub proof fn lemma_delete_group_preview_non_interference(
+    s1: SystemState,
+    s2: SystemState,
+    p_id: PresentId,
+    actor: UserId,
+    group_id: GroupId,
+)
+    requires
+        wf(s1),
+        wf(s2),
+        states_differ_only_in_claim_status(s1, s2, p_id),
+        is_recipient(s1, s1.presents[p_id], actor),
+    ensures
+        is_recipient(s2, s2.presents[p_id], actor),
+        preview_delete_group(s1, actor, group_id) == preview_delete_group(s2, actor, group_id),
+{
+    assert(is_recipient(s2, s2.presents[p_id], actor));
+    if s1.groups.contains_key(group_id)
+        && s1.groups[group_id].members.contains(actor)
+        && s1.groups[group_id].created_by == actor
+    {
+        assert(group_managed_persons_dom(s1, group_id)
+            =~= group_managed_persons_dom(s2, group_id));
+        assert(group_subgroups_dom(s1, group_id) =~= group_subgroups_dom(s2, group_id));
+        assert(group_presents_dom(s1, group_id) =~= group_presents_dom(s2, group_id)) by {
+            assert forall|q_id: PresentId|
+                group_presents_dom(s1, group_id).contains(q_id)
+                    == group_presents_dom(s2, group_id).contains(q_id)
+            by {
+                if s1.presents.contains_key(q_id) {
+                    if q_id != p_id {
+                        assert(s1.presents[q_id] == s2.presents[q_id]);
+                    } else {
+                        assert(s1.presents[p_id].group_id == s2.presents[p_id].group_id);
+                    }
+                }
+            }
+        }
+        assert(group_actor_claimed_presents_dom(s1, group_id, actor)
+            =~= group_actor_claimed_presents_dom(s2, group_id, actor)) by {
+            assert forall|q_id: PresentId|
+                group_actor_claimed_presents_dom(s1, group_id, actor).contains(q_id)
+                    == group_actor_claimed_presents_dom(s2, group_id, actor).contains(q_id)
+            by {
+                if s1.presents.contains_key(q_id) {
+                    if q_id != p_id {
+                        assert(s1.presents[q_id] == s2.presents[q_id]);
+                    } else {
+                        // By wf(s1) and wf(s2), a recipient can never be the claimant of p_id.
+                        assert(s1.presents[p_id].claimed_by != Some(actor));
+                        assert(s2.presents[p_id].claimed_by != Some(actor));
+                    }
+                }
+            }
+        }
+        assert(group_visible_other_claimed_presents_dom(s1, group_id, actor)
+            =~= group_visible_other_claimed_presents_dom(s2, group_id, actor)) by {
+            assert forall|q_id: PresentId|
+                group_visible_other_claimed_presents_dom(s1, group_id, actor).contains(q_id)
+                    == group_visible_other_claimed_presents_dom(s2, group_id, actor).contains(q_id)
+            by {
+                if s1.presents.contains_key(q_id) {
+                    if q_id != p_id {
+                        assert(s1.presents[q_id] == s2.presents[q_id]);
+                        assert(is_recipient(s1, s1.presents[q_id], actor)
+                            == is_recipient(s2, s2.presents[q_id], actor));
+                    } else {
+                        // Since actor is a recipient of p_id in both states, !is_recipient is false.
+                        assert(is_recipient(s1, s1.presents[p_id], actor));
+                        assert(is_recipient(s2, s2.presents[p_id], actor));
+                    }
+                }
+            }
+        }
+    }
+}
+
+/// Theorem 18 (Safe Group Deletion Authorization):
+/// - Non-existent groups fail with `GroupNotFound`.
+/// - Non-members fail with `NotGroupMember`.
+/// - Non-creator members fail with `Forbidden`.
+/// - Any non-creator attempt fails on `delete_group` and leaves the state unchanged in `run_trace`.
+/// - The creator of an existing group is always a member (by `wf`) and authorized for both
+///   `preview_delete_group` and `delete_group`.
+pub proof fn lemma_delete_group_authorization(
+    s: SystemState,
+    actor: UserId,
+    group_id: GroupId,
+)
+    requires
+        wf(s),
+    ensures
+        !s.groups.contains_key(group_id) ==> (
+            preview_delete_group(s, actor, group_id) == Err(ProtocolError::GroupNotFound)
+                && delete_group(s, actor, group_id) == Err(ProtocolError::GroupNotFound)
+                && run_trace(s, seq![Action::DeleteGroup { actor, group_id }]) == s
+        ),
+        (s.groups.contains_key(group_id) && !s.groups[group_id].members.contains(actor)) ==> (
+            preview_delete_group(s, actor, group_id) == Err(ProtocolError::NotGroupMember)
+                && delete_group(s, actor, group_id) == Err(ProtocolError::NotGroupMember)
+                && run_trace(s, seq![Action::DeleteGroup { actor, group_id }]) == s
+        ),
+        (s.groups.contains_key(group_id)
+            && s.groups[group_id].members.contains(actor)
+            && s.groups[group_id].created_by != actor) ==> (
+            preview_delete_group(s, actor, group_id) == Err(ProtocolError::Forbidden)
+                && delete_group(s, actor, group_id) == Err(ProtocolError::Forbidden)
+                && run_trace(s, seq![Action::DeleteGroup { actor, group_id }]) == s
+        ),
+        (s.groups.contains_key(group_id) && s.groups[group_id].created_by != actor) ==> (
+            delete_group(s, actor, group_id).is_err()
+                && run_trace(s, seq![Action::DeleteGroup { actor, group_id }]) == s
+        ),
+        (s.groups.contains_key(group_id) && s.groups[group_id].created_by == actor) ==> (
+            s.groups[group_id].members.contains(actor)
+                && preview_delete_group(s, actor, group_id).is_ok()
+                && delete_group(s, actor, group_id).is_ok()
+        ),
+{
+    let actions = seq![Action::DeleteGroup { actor, group_id }];
+    assert(actions.len() == 1);
+    assert(actions.drop_last() =~= Seq::<Action>::empty());
+    assert(actions.last() == Action::DeleteGroup { actor, group_id });
+    assert(run_trace(s, actions.drop_last()) == s);
+}
+
 // ============================================================================
 // 7. Gift Prices & Private Budget Arithmetic & Privacy Theorems
 // ============================================================================
@@ -2747,9 +3024,11 @@ pub proof fn lemma_create_group_preserves_wf(
 {
     let s_next = create_group(s, group_id, creator).unwrap();
     assert(wf_groups(s_next)) by {
-        assert forall|g_id: GroupId| #[trigger] s_next.groups.contains_key(g_id) implies
-            s_next.groups[g_id].id == g_id
-        by {
+        assert forall|g_id: GroupId| #[trigger] s_next.groups.contains_key(g_id) implies {
+            let g = s_next.groups[g_id];
+            &&& g.id == g_id
+            &&& g.members.contains(g.created_by)
+        } by {
             if g_id != group_id {
                 assert(s.groups.contains_key(g_id));
                 assert(s_next.groups[g_id] == s.groups[g_id]);
@@ -2855,10 +3134,13 @@ pub proof fn lemma_join_group_preserves_wf(
 {
     let s_next = join_group(s, group_id, user).unwrap();
     assert(wf_groups(s_next)) by {
-        assert forall|g_id: GroupId| #[trigger] s_next.groups.contains_key(g_id) implies
-            s_next.groups[g_id].id == g_id
-        by {
+        assert forall|g_id: GroupId| #[trigger] s_next.groups.contains_key(g_id) implies {
+            let g = s_next.groups[g_id];
+            &&& g.id == g_id
+            &&& g.members.contains(g.created_by)
+        } by {
             assert(s.groups.contains_key(g_id));
+            assert(s.groups[g_id].members.contains(s.groups[g_id].created_by));
         }
     }
     assert(wf_managed_persons(s_next)) by {
@@ -3869,7 +4151,289 @@ pub proof fn lemma_set_subgroup_budget_preserves_wf(
     }
 }
 
-/// Single-step inductive preservation theorem over ALL 16 protocol actions.
+/// Theorem 19 (Safe Group Deletion Preserves Well-Formedness, Leaves Zero Orphans &
+/// Strictly Isolates All Other Groups):
+/// When `delete_group(s, actor, group_id)` succeeds yielding `s_next`:
+/// 1. `wf(s_next)` holds!
+/// 2. `!s_next.groups.contains_key(group_id)`
+/// 3. ZERO remaining subgroups, managed persons, presents, or budgets belong to `group_id`.
+/// 4. Every OTHER group `g2 != group_id` and ALL its subgroups, managed persons, presents,
+///    budgets, present projections, and budget views are 100% IDENTICAL between `s` and `s_next`.
+pub proof fn lemma_delete_group_preserves_wf_and_isolates_other_groups(
+    s: SystemState,
+    actor: UserId,
+    group_id: GroupId,
+)
+    requires
+        wf(s),
+        delete_group(s, actor, group_id).is_ok(),
+    ensures
+        ({
+            let s_next = delete_group(s, actor, group_id).unwrap();
+            &&& wf(s_next)
+            &&& !s_next.groups.contains_key(group_id)
+            // Zero orphaned records belonging to deleted group_id
+            &&& (forall|mp_id: ManagedPersonId|
+                #[trigger] s_next.managed_persons.contains_key(mp_id)
+                    ==> s_next.managed_persons[mp_id].group_id != group_id)
+            &&& (forall|sg_id: SubgroupId|
+                #[trigger] s_next.subgroups.contains_key(sg_id)
+                    ==> s_next.subgroups[sg_id].group_id != group_id)
+            &&& (forall|p_id: PresentId|
+                #[trigger] s_next.presents.contains_key(p_id)
+                    ==> s_next.presents[p_id].group_id != group_id)
+            &&& (forall|key: (GroupId, UserId)|
+                #[trigger] s_next.budgets.contains_key(key) ==> key.0 != group_id)
+            // Strict cross-group isolation: every other group g2 != group_id is 100% identical
+            &&& (forall|g2: GroupId|
+                g2 != group_id ==> (
+                    s_next.groups.contains_key(g2) == s.groups.contains_key(g2)
+                        && (s.groups.contains_key(g2) ==> s_next.groups[g2] == s.groups[g2])
+                ))
+            &&& (forall|mp_id: ManagedPersonId|
+                (s.managed_persons.contains_key(mp_id)
+                    && s.managed_persons[mp_id].group_id != group_id)
+                    <==> #[trigger] s_next.managed_persons.contains_key(mp_id))
+            &&& (forall|mp_id: ManagedPersonId|
+                #[trigger] s_next.managed_persons.contains_key(mp_id)
+                    ==> s_next.managed_persons[mp_id] == s.managed_persons[mp_id])
+            &&& (forall|sg_id: SubgroupId|
+                (s.subgroups.contains_key(sg_id)
+                    && s.subgroups[sg_id].group_id != group_id)
+                    <==> #[trigger] s_next.subgroups.contains_key(sg_id))
+            &&& (forall|sg_id: SubgroupId|
+                #[trigger] s_next.subgroups.contains_key(sg_id)
+                    ==> s_next.subgroups[sg_id] == s.subgroups[sg_id])
+            &&& (forall|p_id: PresentId|
+                (s.presents.contains_key(p_id)
+                    && s.presents[p_id].group_id != group_id)
+                    <==> #[trigger] s_next.presents.contains_key(p_id))
+            &&& (forall|p_id: PresentId|
+                #[trigger] s_next.presents.contains_key(p_id)
+                    ==> s_next.presents[p_id] == s.presents[p_id])
+            &&& (forall|key: (GroupId, UserId)|
+                (s.budgets.contains_key(key) && key.0 != group_id)
+                    <==> #[trigger] s_next.budgets.contains_key(key))
+            &&& (forall|key: (GroupId, UserId)|
+                #[trigger] s_next.budgets.contains_key(key)
+                    ==> s_next.budgets[key] == s.budgets[key])
+            // Observational preservation for every other group
+            &&& (forall|p_id: PresentId, viewer: UserId|
+                s.presents.contains_key(p_id) && s.presents[p_id].group_id != group_id
+                    ==> project_present(s_next, p_id, viewer) == project_present(s, p_id, viewer))
+            &&& (forall|g2: GroupId, owner: UserId, viewer: UserId|
+                g2 != group_id
+                    ==> view_budget(s_next, g2, owner, viewer)
+                        == view_budget(s, g2, owner, viewer))
+        }),
+{
+    let s_next = delete_group(s, actor, group_id).unwrap();
+    assert(wf_groups(s_next)) by {
+        assert forall|g_id: GroupId| #[trigger] s_next.groups.contains_key(g_id) implies {
+            let g = s_next.groups[g_id];
+            &&& g.id == g_id
+            &&& g.members.contains(g.created_by)
+        } by {
+            assert(g_id != group_id);
+            assert(s.groups.contains_key(g_id));
+            assert(s_next.groups[g_id] == s.groups[g_id]);
+        }
+    }
+    assert(wf_managed_persons(s_next)) by {
+        assert forall|mp_id: ManagedPersonId|
+            #[trigger] s_next.managed_persons.contains_key(mp_id)
+        implies {
+            let mp = s_next.managed_persons[mp_id];
+            &&& mp.id == mp_id
+            &&& s_next.groups.contains_key(mp.group_id)
+            &&& s_next.groups[mp.group_id].members.contains(mp.created_by)
+        } by {
+            assert(s.managed_persons.contains_key(mp_id));
+            let mp = s.managed_persons[mp_id];
+            assert(mp.group_id != group_id);
+            assert(s_next.groups.contains_key(mp.group_id));
+            assert(s_next.groups[mp.group_id] == s.groups[mp.group_id]);
+        }
+    }
+    assert(wf_subgroups(s_next)) by {
+        assert forall|sg_id: SubgroupId| #[trigger] s_next.subgroups.contains_key(sg_id) implies {
+            let sg = s_next.subgroups[sg_id];
+            &&& sg.id == sg_id
+            &&& s_next.groups.contains_key(sg.group_id)
+            &&& (forall|u: UserId|
+                #[trigger] sg.account_members.contains(u)
+                    ==> s_next.groups[sg.group_id].members.contains(u))
+            &&& (forall|mp_id: ManagedPersonId|
+                #[trigger] sg.managed_members.contains(mp_id)
+                    ==> s_next.managed_persons.contains_key(mp_id)
+                        && s_next.managed_persons[mp_id].group_id == sg.group_id)
+        } by {
+            assert(s.subgroups.contains_key(sg_id));
+            let sg = s.subgroups[sg_id];
+            assert(sg.group_id != group_id);
+            assert(s_next.groups.contains_key(sg.group_id));
+            assert(s_next.groups[sg.group_id] == s.groups[sg.group_id]);
+            assert forall|mp_id: ManagedPersonId|
+                #[trigger] sg.managed_members.contains(mp_id)
+            implies
+                s_next.managed_persons.contains_key(mp_id)
+                    && s_next.managed_persons[mp_id].group_id == sg.group_id
+            by {
+                assert(s.managed_persons.contains_key(mp_id));
+                assert(s.managed_persons[mp_id].group_id == sg.group_id);
+                assert(s.managed_persons[mp_id].group_id != group_id);
+            }
+        }
+    }
+    assert(wf_subgroup_partition(s_next)) by {
+        assert forall|sg1: SubgroupId, sg2: SubgroupId, u: UserId|
+            s_next.subgroups.contains_key(sg1)
+                && s_next.subgroups.contains_key(sg2)
+                && s_next.subgroups[sg1].group_id == s_next.subgroups[sg2].group_id
+                && #[trigger] s_next.subgroups[sg1].account_members.contains(u)
+                && #[trigger] s_next.subgroups[sg2].account_members.contains(u)
+            implies sg1 == sg2
+        by {
+            assert(s.subgroups.contains_key(sg1));
+            assert(s.subgroups.contains_key(sg2));
+            assert(s.subgroups[sg1] == s_next.subgroups[sg1]);
+            assert(s.subgroups[sg2] == s_next.subgroups[sg2]);
+        }
+        assert forall|sg1: SubgroupId, sg2: SubgroupId, mp_id: ManagedPersonId|
+            s_next.subgroups.contains_key(sg1)
+                && s_next.subgroups.contains_key(sg2)
+                && #[trigger] s_next.subgroups[sg1].managed_members.contains(mp_id)
+                && #[trigger] s_next.subgroups[sg2].managed_members.contains(mp_id)
+            implies sg1 == sg2
+        by {
+            assert(s.subgroups.contains_key(sg1));
+            assert(s.subgroups.contains_key(sg2));
+            assert(s.subgroups[sg1] == s_next.subgroups[sg1]);
+            assert(s.subgroups[sg2] == s_next.subgroups[sg2]);
+        }
+    }
+    assert(wf_presents(s_next)) by {
+        assert forall|p_id: PresentId| #[trigger] s_next.presents.contains_key(p_id) implies {
+            let p = s_next.presents[p_id];
+            &&& p.id == p_id
+            &&& s_next.groups.contains_key(p.group_id)
+            &&& s_next.groups[p.group_id].members.contains(p.created_by)
+            &&& valid_price(p.price_cents)
+            &&& match p.target {
+                RecipientTarget::AccountUser(u) => {
+                    s_next.groups[p.group_id].members.contains(u) && p.created_by == u
+                }
+                RecipientTarget::ManagedPerson(mp_id) => {
+                    s_next.managed_persons.contains_key(mp_id)
+                        && s_next.managed_persons[mp_id].group_id == p.group_id
+                }
+                RecipientTarget::Subgroup(sg_id) => {
+                    s_next.subgroups.contains_key(sg_id)
+                        && s_next.subgroups[sg_id].group_id == p.group_id
+                }
+            }
+            &&& match p.claimed_by {
+                Some(buyer) => {
+                    !is_recipient(s_next, p, buyer)
+                        && s_next.groups[p.group_id].members.contains(buyer)
+                }
+                None => true,
+            }
+            &&& (p.purchased ==> p.claimed_by.is_some())
+        } by {
+            assert(s.presents.contains_key(p_id));
+            let p = s.presents[p_id];
+            assert(p.group_id != group_id);
+            assert(s_next.groups.contains_key(p.group_id));
+            assert(s_next.groups[p.group_id] == s.groups[p.group_id]);
+            match p.target {
+                RecipientTarget::AccountUser(_) => {}
+                RecipientTarget::ManagedPerson(mp_id) => {
+                    assert(s.managed_persons.contains_key(mp_id));
+                    assert(s.managed_persons[mp_id].group_id == p.group_id);
+                    assert(s.managed_persons[mp_id].group_id != group_id);
+                    assert(s_next.managed_persons.contains_key(mp_id));
+                }
+                RecipientTarget::Subgroup(sg_id) => {
+                    assert(s.subgroups.contains_key(sg_id));
+                    assert(s.subgroups[sg_id].group_id == p.group_id);
+                    assert(s.subgroups[sg_id].group_id != group_id);
+                    assert(s_next.subgroups.contains_key(sg_id));
+                    assert(s_next.subgroups[sg_id] == s.subgroups[sg_id]);
+                }
+            }
+            match p.claimed_by {
+                Some(buyer) => {
+                    assert(is_recipient(s_next, p, buyer) == is_recipient(s, p, buyer));
+                }
+                None => {}
+            }
+        }
+    }
+    assert(wf_budgets(s_next)) by {
+        assert forall|key: (GroupId, UserId)| #[trigger] s_next.budgets.contains_key(key) implies {
+            let b = s_next.budgets[key];
+            &&& b.owner == key.1
+            &&& s_next.groups.contains_key(key.0)
+            &&& s_next.groups[key.0].members.contains(key.1)
+            &&& (forall|sg_id: SubgroupId|
+                #[trigger] b.subgroup_budgets.contains_key(sg_id)
+                    ==> s_next.subgroups.contains_key(sg_id)
+                        && s_next.subgroups[sg_id].group_id == key.0)
+        } by {
+            assert(s.budgets.contains_key(key));
+            assert(key.0 != group_id);
+            assert(s_next.groups.contains_key(key.0));
+            assert(s_next.groups[key.0] == s.groups[key.0]);
+            let b = s.budgets[key];
+            assert forall|sg_id: SubgroupId|
+                #[trigger] b.subgroup_budgets.contains_key(sg_id)
+            implies
+                s_next.subgroups.contains_key(sg_id)
+                    && s_next.subgroups[sg_id].group_id == key.0
+            by {
+                assert(s.subgroups.contains_key(sg_id));
+                assert(s.subgroups[sg_id].group_id == key.0);
+                assert(s.subgroups[sg_id].group_id != group_id);
+            }
+        }
+    }
+    assert forall|p_id: PresentId, viewer: UserId|
+        s.presents.contains_key(p_id) && s.presents[p_id].group_id != group_id
+        implies project_present(s_next, p_id, viewer) == project_present(s, p_id, viewer)
+    by {
+        let p = s.presents[p_id];
+        assert(s_next.presents.contains_key(p_id));
+        assert(s_next.presents[p_id] == p);
+        assert(s_next.groups.contains_key(p.group_id));
+        assert(s_next.groups[p.group_id] == s.groups[p.group_id]);
+        match p.target {
+            RecipientTarget::AccountUser(_) => {}
+            RecipientTarget::ManagedPerson(_) => {}
+            RecipientTarget::Subgroup(sg_id) => {
+                assert(s.subgroups.contains_key(sg_id));
+                assert(s.subgroups[sg_id].group_id == p.group_id);
+                assert(s_next.subgroups.contains_key(sg_id));
+                assert(s_next.subgroups[sg_id] == s.subgroups[sg_id]);
+            }
+        }
+        assert(is_recipient(s_next, p, viewer) == is_recipient(s, p, viewer));
+    }
+    assert forall|g2: GroupId, owner: UserId, viewer: UserId|
+        g2 != group_id
+        implies view_budget(s_next, g2, owner, viewer) == view_budget(s, g2, owner, viewer)
+    by {
+        if s.groups.contains_key(g2) {
+            assert(s_next.groups[g2] == s.groups[g2]);
+        }
+        if s.budgets.contains_key((g2, owner)) {
+            assert(s_next.budgets.contains_key((g2, owner)));
+            assert(s_next.budgets[(g2, owner)] == s.budgets[(g2, owner)]);
+        }
+    }
+}
+
+/// Single-step inductive preservation theorem over ALL 17 protocol actions.
 pub proof fn lemma_step_preserves_wf(s: SystemState, action: Action)
     requires
         wf(s),
@@ -3883,6 +4447,9 @@ pub proof fn lemma_step_preserves_wf(s: SystemState, action: Action)
         }
         Action::JoinGroup { group_id, user } => {
             lemma_join_group_preserves_wf(s, group_id, user);
+        }
+        Action::DeleteGroup { actor, group_id } => {
+            lemma_delete_group_preserves_wf_and_isolates_other_groups(s, actor, group_id);
         }
         Action::CreateManagedPerson { actor, group_id, mp_id } => {
             lemma_create_managed_person_preserves_wf(s, actor, group_id, mp_id);
@@ -3990,6 +4557,7 @@ pub fn exec_budget_status(budget: u64, committed: u64) -> (res: BudgetStatus)
 #[derive(Clone)]
 pub struct ExecGroup {
     pub id: GroupId,
+    pub created_by: UserId,
     pub members: Vec<UserId>,
 }
 
@@ -3999,7 +4567,33 @@ impl View for ExecGroup {
     open spec fn view(&self) -> Group {
         Group {
             id: self.id,
+            created_by: self.created_by,
             members: self.members@.to_set(),
+        }
+    }
+}
+
+#[derive(Clone, Copy, PartialEq, Eq)]
+pub struct ExecDeleteGroupPreview {
+    pub member_count: usize,
+    pub managed_person_count: usize,
+    pub subgroup_count: usize,
+    pub present_count: usize,
+    pub actor_claimed_count: usize,
+    pub visible_other_claimed_count: usize,
+}
+
+impl View for ExecDeleteGroupPreview {
+    type V = DeleteGroupPreview;
+
+    open spec fn view(&self) -> DeleteGroupPreview {
+        DeleteGroupPreview {
+            member_count: self.member_count as nat,
+            managed_person_count: self.managed_person_count as nat,
+            subgroup_count: self.subgroup_count as nat,
+            present_count: self.present_count as nat,
+            actor_claimed_count: self.actor_claimed_count as nat,
+            visible_other_claimed_count: self.visible_other_claimed_count as nat,
         }
     }
 }
@@ -4142,9 +4736,18 @@ impl View for ExecBudgetRecord {
     }
 }
 
+pub open spec fn unique_u64(v: Seq<u64>) -> bool {
+    forall|i: int, j: int|
+        0 <= i < v.len() && 0 <= j < v.len() && i != j ==> v[i] != v[j]
+}
+
 pub open spec fn unique_group_ids(gs: Seq<ExecGroup>) -> bool {
     forall|i: int, j: int|
         0 <= i < gs.len() && 0 <= j < gs.len() && i != j ==> gs[i].id != gs[j].id
+}
+
+pub open spec fn unique_group_members(gs: Seq<ExecGroup>) -> bool {
+    forall|i: int| 0 <= i < gs.len() ==> unique_u64(#[trigger] gs[i].members@)
 }
 
 pub open spec fn unique_managed_person_ids(mps: Seq<ExecManagedPerson>) -> bool {
@@ -4911,6 +5514,309 @@ proof fn lemma_seq_push_to_set<T>(s: Seq<T>, x: T)
     }
 }
 
+proof fn lemma_unique_u64_to_set_len(v: Seq<u64>)
+    requires
+        unique_u64(v),
+    ensures
+        v.to_set().len() == v.len(),
+    decreases v.len(),
+{
+    if v.len() == 0 {
+        assert(v.to_set() =~= Set::<u64>::empty());
+    } else {
+        let prefix = v.drop_last();
+        let last = v.last();
+        assert(unique_u64(prefix)) by {
+            assert forall|i: int, j: int|
+                0 <= i < prefix.len() && 0 <= j < prefix.len() && i != j
+                implies prefix[i] != prefix[j]
+            by {
+                assert(prefix[i] == v[i]);
+                assert(prefix[j] == v[j]);
+            }
+        }
+        lemma_unique_u64_to_set_len(prefix);
+        assert(prefix.push(last) =~= v);
+        lemma_seq_push_to_set(prefix, last);
+        assert(!prefix.to_set().contains(last)) by {
+            if prefix.to_set().contains(last) {
+                let j = choose|j: int| 0 <= j < prefix.len() && prefix[j] == last;
+                assert(v[j] == v[v.len() - 1]);
+                assert(j != v.len() - 1);
+            }
+        }
+    }
+}
+
+proof fn lemma_groups_to_map_remove(gs: Seq<ExecGroup>, idx: int)
+    requires
+        unique_group_ids(gs),
+        unique_group_members(gs),
+        0 <= idx < gs.len(),
+    ensures
+        unique_group_ids(gs.remove(idx)),
+        unique_group_members(gs.remove(idx)),
+        groups_to_map(gs.remove(idx)) =~= groups_to_map(gs).remove(gs[idx].id),
+{
+    let gs2 = gs.remove(idx);
+    assert(unique_group_ids(gs2)) by {
+        assert forall|i: int, j: int|
+            0 <= i < gs2.len() && 0 <= j < gs2.len() && i != j
+            implies gs2[i].id != gs2[j].id
+        by {
+            let oi = if i < idx { i } else { i + 1 };
+            let oj = if j < idx { j } else { j + 1 };
+            assert(gs2[i] == gs[oi]);
+            assert(gs2[j] == gs[oj]);
+            assert(oi != oj);
+        }
+    }
+    assert(unique_group_members(gs2)) by {
+        assert forall|i: int| 0 <= i < gs2.len() implies unique_u64(#[trigger] gs2[i].members@) by {
+            let oi = if i < idx { i } else { i + 1 };
+            assert(gs2[i] == gs[oi]);
+            assert(unique_u64(gs[oi].members@));
+        }
+    }
+    let m1 = groups_to_map(gs2);
+    let m2 = groups_to_map(gs).remove(gs[idx].id);
+    assert(m1.dom() =~= m2.dom()) by {
+        assert forall|k: GroupId| m1.contains_key(k) == m2.contains_key(k) by {
+            lemma_groups_to_map_lookup(gs, k);
+            lemma_groups_to_map_lookup(gs2, k);
+            if k == gs[idx].id {
+                assert forall|i: int| 0 <= i < gs2.len() implies gs2[i].id != k by {
+                    let oi = if i < idx { i } else { i + 1 };
+                    assert(gs2[i] == gs[oi]);
+                    assert(oi != idx);
+                }
+            } else {
+                if exists|i: int| 0 <= i < gs.len() && gs[i].id == k {
+                    let oi = choose|i: int| 0 <= i < gs.len() && gs[i].id == k;
+                    assert(oi != idx);
+                    let ni = if oi < idx { oi } else { oi - 1 };
+                    assert(0 <= ni < gs2.len() && gs2[ni] == gs[oi]);
+                }
+                if exists|i: int| 0 <= i < gs2.len() && gs2[i].id == k {
+                    let ni = choose|i: int| 0 <= i < gs2.len() && gs2[i].id == k;
+                    let oi = if ni < idx { ni } else { ni + 1 };
+                    assert(0 <= oi < gs.len() && gs[oi] == gs2[ni]);
+                }
+            }
+        }
+    }
+    assert forall|k: GroupId| m1.contains_key(k) implies m1[k] == m2[k] by {
+        lemma_groups_to_map_lookup(gs, k);
+        lemma_groups_to_map_lookup(gs2, k);
+        let ni = choose|i: int| 0 <= i < gs2.len() && gs2[i].id == k;
+        let oi = if ni < idx { ni } else { ni + 1 };
+        assert(0 <= oi < gs.len() && gs[oi] == gs2[ni]);
+        assert(oi != idx);
+        assert(k != gs[idx].id);
+    }
+    assert(m1 =~= m2);
+}
+
+pub open spec fn mp_group_prefix_set(
+    mps: Seq<ExecManagedPerson>,
+    group_id: GroupId,
+    n: int,
+) -> Set<ManagedPersonId>
+    decreases n,
+{
+    if n <= 0 {
+        Set::empty()
+    } else {
+        let prev = mp_group_prefix_set(mps, group_id, n - 1);
+        if mps[n - 1].group_id == group_id {
+            prev.insert(mps[n - 1].id)
+        } else {
+            prev
+        }
+    }
+}
+
+proof fn lemma_mp_group_prefix_set_contains(
+    mps: Seq<ExecManagedPerson>,
+    group_id: GroupId,
+    n: int,
+    x: ManagedPersonId,
+)
+    requires
+        0 <= n <= mps.len(),
+    ensures
+        mp_group_prefix_set(mps, group_id, n).contains(x)
+            <==> (exists|j: int| 0 <= j < n && mps[j].id == x && mps[j].group_id == group_id),
+    decreases n,
+{
+    if n > 0 {
+        lemma_mp_group_prefix_set_contains(mps, group_id, n - 1, x);
+    }
+}
+
+pub open spec fn sg_group_prefix_set(
+    sgs: Seq<ExecSubgroup>,
+    group_id: GroupId,
+    n: int,
+) -> Set<SubgroupId>
+    decreases n,
+{
+    if n <= 0 {
+        Set::empty()
+    } else {
+        let prev = sg_group_prefix_set(sgs, group_id, n - 1);
+        if sgs[n - 1].group_id == group_id {
+            prev.insert(sgs[n - 1].id)
+        } else {
+            prev
+        }
+    }
+}
+
+proof fn lemma_sg_group_prefix_set_contains(
+    sgs: Seq<ExecSubgroup>,
+    group_id: GroupId,
+    n: int,
+    x: SubgroupId,
+)
+    requires
+        0 <= n <= sgs.len(),
+    ensures
+        sg_group_prefix_set(sgs, group_id, n).contains(x)
+            <==> (exists|j: int| 0 <= j < n && sgs[j].id == x && sgs[j].group_id == group_id),
+    decreases n,
+{
+    if n > 0 {
+        lemma_sg_group_prefix_set_contains(sgs, group_id, n - 1, x);
+    }
+}
+
+pub open spec fn present_group_prefix_set(
+    ps: Seq<ExecPresent>,
+    group_id: GroupId,
+    n: int,
+) -> Set<PresentId>
+    decreases n,
+{
+    if n <= 0 {
+        Set::empty()
+    } else {
+        let prev = present_group_prefix_set(ps, group_id, n - 1);
+        if ps[n - 1].group_id == group_id {
+            prev.insert(ps[n - 1].id)
+        } else {
+            prev
+        }
+    }
+}
+
+proof fn lemma_present_group_prefix_set_contains(
+    ps: Seq<ExecPresent>,
+    group_id: GroupId,
+    n: int,
+    x: PresentId,
+)
+    requires
+        0 <= n <= ps.len(),
+    ensures
+        present_group_prefix_set(ps, group_id, n).contains(x)
+            <==> (exists|j: int| 0 <= j < n && ps[j].id == x && ps[j].group_id == group_id),
+    decreases n,
+{
+    if n > 0 {
+        lemma_present_group_prefix_set_contains(ps, group_id, n - 1, x);
+    }
+}
+
+pub open spec fn actor_claimed_prefix_set(
+    ps: Seq<ExecPresent>,
+    group_id: GroupId,
+    actor: UserId,
+    n: int,
+) -> Set<PresentId>
+    decreases n,
+{
+    if n <= 0 {
+        Set::empty()
+    } else {
+        let prev = actor_claimed_prefix_set(ps, group_id, actor, n - 1);
+        if ps[n - 1].group_id == group_id && ps[n - 1].claimed_by == Some(actor) {
+            prev.insert(ps[n - 1].id)
+        } else {
+            prev
+        }
+    }
+}
+
+proof fn lemma_actor_claimed_prefix_set_contains(
+    ps: Seq<ExecPresent>,
+    group_id: GroupId,
+    actor: UserId,
+    n: int,
+    x: PresentId,
+)
+    requires
+        0 <= n <= ps.len(),
+    ensures
+        actor_claimed_prefix_set(ps, group_id, actor, n).contains(x)
+            <==> (exists|j: int|
+                0 <= j < n && ps[j].id == x && ps[j].group_id == group_id
+                    && ps[j].claimed_by == Some(actor)),
+    decreases n,
+{
+    if n > 0 {
+        lemma_actor_claimed_prefix_set_contains(ps, group_id, actor, n - 1, x);
+    }
+}
+
+pub open spec fn visible_other_claimed_prefix_set(
+    s: SystemState,
+    ps: Seq<ExecPresent>,
+    group_id: GroupId,
+    actor: UserId,
+    n: int,
+) -> Set<PresentId>
+    decreases n,
+{
+    if n <= 0 {
+        Set::empty()
+    } else {
+        let prev = visible_other_claimed_prefix_set(s, ps, group_id, actor, n - 1);
+        if ps[n - 1].group_id == group_id
+            && !is_recipient(s, ps[n - 1]@, actor)
+            && ps[n - 1].claimed_by.is_some()
+            && ps[n - 1].claimed_by != Some(actor)
+        {
+            prev.insert(ps[n - 1].id)
+        } else {
+            prev
+        }
+    }
+}
+
+proof fn lemma_visible_other_claimed_prefix_set_contains(
+    s: SystemState,
+    ps: Seq<ExecPresent>,
+    group_id: GroupId,
+    actor: UserId,
+    n: int,
+    x: PresentId,
+)
+    requires
+        0 <= n <= ps.len(),
+    ensures
+        visible_other_claimed_prefix_set(s, ps, group_id, actor, n).contains(x)
+            <==> (exists|j: int|
+                0 <= j < n && ps[j].id == x && ps[j].group_id == group_id
+                    && !is_recipient(s, ps[j]@, actor) && ps[j].claimed_by.is_some()
+                    && ps[j].claimed_by != Some(actor)),
+    decreases n,
+{
+    if n > 0 {
+        lemma_visible_other_claimed_prefix_set_contains(s, ps, group_id, actor, n - 1, x);
+    }
+}
+
 /// Concrete executable state machine for the generalized gift-matching protocol.
 pub struct ExecSystemState {
     pub groups: Vec<ExecGroup>,
@@ -4938,6 +5844,7 @@ impl ExecSystemState {
     /// Concrete representation invariant + abstract protocol invariant `wf(self@)`.
     pub open spec fn exec_wf(&self) -> bool {
         &&& unique_group_ids(self.groups@)
+        &&& unique_group_members(self.groups@)
         &&& unique_managed_person_ids(self.managed_persons@)
         &&& unique_subgroup_ids(self.subgroups@)
         &&& unique_present_ids(self.presents@)
@@ -5340,7 +6247,7 @@ impl ExecSystemState {
         }
         let mut members: Vec<UserId> = Vec::new();
         members.push(creator);
-        let new_group = ExecGroup { id: group_id, members };
+        let new_group = ExecGroup { id: group_id, created_by: creator, members };
         let ghost old_gs = self.groups@;
         self.groups.push(new_group);
         proof {
@@ -5350,6 +6257,7 @@ impl ExecSystemState {
             assert(self.groups@.drop_last() =~= old_gs);
             assert(self.groups@.last()@ == Group {
                 id: group_id,
+                created_by: creator,
                 members: Set::empty().insert(creator),
             });
             assert(unique_group_ids(self.groups@)) by {
@@ -5365,6 +6273,17 @@ impl ExecSystemState {
                     } else {
                         lemma_groups_to_map_lookup(old_gs, group_id);
                         assert(old_gs[j].id != group_id);
+                    }
+                }
+            }
+            assert(unique_group_members(self.groups@)) by {
+                assert forall|i: int| 0 <= i < self.groups@.len()
+                    implies unique_u64(#[trigger] self.groups@[i].members@)
+                by {
+                    if i < old_gs.len() {
+                        assert(self.groups@[i] == old_gs[i]);
+                    } else {
+                        assert(self.groups@[i].members@.len() == 1);
                     }
                 }
             }
@@ -5414,6 +6333,37 @@ impl ExecSystemState {
         proof {
             lemma_seq_push_to_set(old_members, user);
             lemma_groups_to_map_update(old_gs, g_idx as int, self.groups@[g_idx as int]);
+            assert(unique_group_members(self.groups@)) by {
+                assert forall|i: int| 0 <= i < self.groups@.len()
+                    implies unique_u64(#[trigger] self.groups@[i].members@)
+                by {
+                    if i != g_idx as int {
+                        assert(self.groups@[i] == old_gs[i]);
+                    } else {
+                        let nm = self.groups@[g_idx as int].members@;
+                        assert(nm =~= old_members.push(user));
+                        assert(unique_u64(old_members));
+                        assert(!old_members.to_set().contains(user));
+                        assert forall|a: int, b: int|
+                            0 <= a < nm.len() && 0 <= b < nm.len() && a != b
+                            implies nm[a] != nm[b]
+                        by {
+                            if a < old_members.len() && b < old_members.len() {
+                                assert(nm[a] == old_members[a]);
+                                assert(nm[b] == old_members[b]);
+                            } else if a < old_members.len() {
+                                assert(nm[a] == old_members[a]);
+                                assert(old_members.to_set().contains(old_members[a]));
+                                assert(nm[b] == user);
+                            } else {
+                                assert(nm[b] == old_members[b]);
+                                assert(old_members.to_set().contains(old_members[b]));
+                                assert(nm[a] == user);
+                            }
+                        }
+                    }
+                }
+            }
             assert(self@.groups =~= join_group(old(self)@, group_id, user).unwrap().groups);
             assert(self@ == join_group(old(self)@, group_id, user).unwrap());
             lemma_join_group_preserves_wf(old(self)@, group_id, user);
@@ -6718,6 +7668,1052 @@ impl ExecSystemState {
         }
         Ok(())
     }
+
+    fn count_group_managed_persons(&self, group_id: GroupId) -> (res: usize)
+        requires
+            unique_managed_person_ids(self.managed_persons@),
+        ensures
+            res as nat == group_managed_persons_dom(self@, group_id).len(),
+    {
+        let mut count: usize = 0;
+        let mut i: usize = 0;
+        while i < self.managed_persons.len()
+            invariant
+                0 <= i <= self.managed_persons.len(),
+                count <= i,
+                unique_managed_person_ids(self.managed_persons@),
+                mp_group_prefix_set(self.managed_persons@, group_id, i as int).len()
+                    == count as nat,
+            decreases self.managed_persons.len() - i,
+        {
+            let mp = self.managed_persons[i];
+            if mp.group_id == group_id {
+                proof {
+                    lemma_mp_group_prefix_set_contains(
+                        self.managed_persons@,
+                        group_id,
+                        i as int,
+                        mp.id,
+                    );
+                    assert(!mp_group_prefix_set(self.managed_persons@, group_id, i as int)
+                        .contains(mp.id)) by {
+                        if mp_group_prefix_set(self.managed_persons@, group_id, i as int)
+                            .contains(mp.id)
+                        {
+                            let j = choose|j: int|
+                                0 <= j < i as int
+                                    && self.managed_persons@[j].id == mp.id
+                                    && self.managed_persons@[j].group_id == group_id;
+                            assert(j != i as int);
+                            assert(self.managed_persons@[j].id != self.managed_persons@[i as int].id);
+                        }
+                    }
+                }
+                count = count + 1;
+            }
+            i += 1;
+        }
+        proof {
+            let n = self.managed_persons@.len() as int;
+            let full = mp_group_prefix_set(self.managed_persons@, group_id, n);
+            let dom = group_managed_persons_dom(self@, group_id);
+            assert(full =~= dom) by {
+                assert forall|x: ManagedPersonId| full.contains(x) == dom.contains(x) by {
+                    lemma_mp_group_prefix_set_contains(self.managed_persons@, group_id, n, x);
+                    lemma_managed_persons_to_map_lookup(self.managed_persons@, x);
+                    if full.contains(x) {
+                        let j = choose|j: int|
+                            0 <= j < n && self.managed_persons@[j].id == x
+                                && self.managed_persons@[j].group_id == group_id;
+                        assert(self@.managed_persons.contains_key(x));
+                        assert(self@.managed_persons[x] == self.managed_persons@[j]@);
+                    }
+                    if dom.contains(x) {
+                        let j = choose|j: int| 0 <= j < n && self.managed_persons@[j].id == x;
+                        assert(self@.managed_persons[x] == self.managed_persons@[j]@);
+                        assert(self.managed_persons@[j].group_id == group_id);
+                    }
+                }
+            }
+        }
+        count
+    }
+
+    fn count_group_subgroups(&self, group_id: GroupId) -> (res: usize)
+        requires
+            unique_subgroup_ids(self.subgroups@),
+        ensures
+            res as nat == group_subgroups_dom(self@, group_id).len(),
+    {
+        let mut count: usize = 0;
+        let mut i: usize = 0;
+        while i < self.subgroups.len()
+            invariant
+                0 <= i <= self.subgroups.len(),
+                count <= i,
+                unique_subgroup_ids(self.subgroups@),
+                sg_group_prefix_set(self.subgroups@, group_id, i as int).len() == count as nat,
+            decreases self.subgroups.len() - i,
+        {
+            let sg_id = self.subgroups[i].id;
+            let sg_group_id = self.subgroups[i].group_id;
+            if sg_group_id == group_id {
+                proof {
+                    lemma_sg_group_prefix_set_contains(self.subgroups@, group_id, i as int, sg_id);
+                    assert(!sg_group_prefix_set(self.subgroups@, group_id, i as int)
+                        .contains(sg_id)) by {
+                        if sg_group_prefix_set(self.subgroups@, group_id, i as int).contains(sg_id)
+                        {
+                            let j = choose|j: int|
+                                0 <= j < i as int
+                                    && self.subgroups@[j].id == sg_id
+                                    && self.subgroups@[j].group_id == group_id;
+                            assert(j != i as int);
+                            assert(self.subgroups@[j].id != self.subgroups@[i as int].id);
+                        }
+                    }
+                }
+                count = count + 1;
+            }
+            i += 1;
+        }
+        proof {
+            let n = self.subgroups@.len() as int;
+            let full = sg_group_prefix_set(self.subgroups@, group_id, n);
+            let dom = group_subgroups_dom(self@, group_id);
+            assert(full =~= dom) by {
+                assert forall|x: SubgroupId| full.contains(x) == dom.contains(x) by {
+                    lemma_sg_group_prefix_set_contains(self.subgroups@, group_id, n, x);
+                    lemma_subgroups_to_map_lookup(self.subgroups@, x);
+                    if full.contains(x) {
+                        let j = choose|j: int|
+                            0 <= j < n && self.subgroups@[j].id == x
+                                && self.subgroups@[j].group_id == group_id;
+                        assert(self@.subgroups.contains_key(x));
+                        assert(self@.subgroups[x] == self.subgroups@[j]@);
+                    }
+                    if dom.contains(x) {
+                        let j = choose|j: int| 0 <= j < n && self.subgroups@[j].id == x;
+                        assert(self@.subgroups[x] == self.subgroups@[j]@);
+                        assert(self.subgroups@[j].group_id == group_id);
+                    }
+                }
+            }
+        }
+        count
+    }
+
+    fn count_group_presents_impact(
+        &self,
+        actor: UserId,
+        group_id: GroupId,
+    ) -> (res: (usize, usize, usize))
+        requires
+            unique_subgroup_ids(self.subgroups@),
+            unique_present_ids(self.presents@),
+        ensures
+            res.0 as nat == group_presents_dom(self@, group_id).len(),
+            res.1 as nat == group_actor_claimed_presents_dom(self@, group_id, actor).len(),
+            res.2 as nat == group_visible_other_claimed_presents_dom(self@, group_id, actor).len(),
+    {
+        let mut present_count: usize = 0;
+        let mut actor_claimed_count: usize = 0;
+        let mut visible_other_claimed_count: usize = 0;
+        let mut i: usize = 0;
+        while i < self.presents.len()
+            invariant
+                0 <= i <= self.presents.len(),
+                present_count <= i,
+                actor_claimed_count <= i,
+                visible_other_claimed_count <= i,
+                unique_subgroup_ids(self.subgroups@),
+                unique_present_ids(self.presents@),
+                present_group_prefix_set(self.presents@, group_id, i as int).len()
+                    == present_count as nat,
+                actor_claimed_prefix_set(self.presents@, group_id, actor, i as int).len()
+                    == actor_claimed_count as nat,
+                visible_other_claimed_prefix_set(
+                    self@,
+                    self.presents@,
+                    group_id,
+                    actor,
+                    i as int,
+                ).len() == visible_other_claimed_count as nat,
+            decreases self.presents.len() - i,
+        {
+            let p = self.presents[i];
+            let in_group = p.group_id == group_id;
+            let is_actor_claim = in_group && match p.claimed_by {
+                Some(b) => b == actor,
+                None => false,
+            };
+            let is_rec = self.is_recipient_exec(p, actor);
+            let is_vis_other = in_group && !is_rec && match p.claimed_by {
+                Some(b) => b != actor,
+                None => false,
+            };
+
+            proof {
+                if in_group {
+                    lemma_present_group_prefix_set_contains(
+                        self.presents@,
+                        group_id,
+                        i as int,
+                        p.id,
+                    );
+                    assert(!present_group_prefix_set(self.presents@, group_id, i as int)
+                        .contains(p.id)) by {
+                        if present_group_prefix_set(self.presents@, group_id, i as int)
+                            .contains(p.id)
+                        {
+                            let j = choose|j: int|
+                                0 <= j < i as int
+                                    && self.presents@[j].id == p.id
+                                    && self.presents@[j].group_id == group_id;
+                            assert(j != i as int);
+                            assert(self.presents@[j].id != self.presents@[i as int].id);
+                        }
+                    }
+                }
+                if is_actor_claim {
+                    lemma_actor_claimed_prefix_set_contains(
+                        self.presents@,
+                        group_id,
+                        actor,
+                        i as int,
+                        p.id,
+                    );
+                    assert(!actor_claimed_prefix_set(self.presents@, group_id, actor, i as int)
+                        .contains(p.id)) by {
+                        if actor_claimed_prefix_set(self.presents@, group_id, actor, i as int)
+                            .contains(p.id)
+                        {
+                            let j = choose|j: int|
+                                0 <= j < i as int
+                                    && self.presents@[j].id == p.id
+                                    && self.presents@[j].group_id == group_id
+                                    && self.presents@[j].claimed_by == Some(actor);
+                            assert(j != i as int);
+                            assert(self.presents@[j].id != self.presents@[i as int].id);
+                        }
+                    }
+                }
+                if is_vis_other {
+                    lemma_visible_other_claimed_prefix_set_contains(
+                        self@,
+                        self.presents@,
+                        group_id,
+                        actor,
+                        i as int,
+                        p.id,
+                    );
+                    assert(!visible_other_claimed_prefix_set(
+                        self@,
+                        self.presents@,
+                        group_id,
+                        actor,
+                        i as int,
+                    ).contains(p.id)) by {
+                        if visible_other_claimed_prefix_set(
+                            self@,
+                            self.presents@,
+                            group_id,
+                            actor,
+                            i as int,
+                        ).contains(p.id)
+                        {
+                            let j = choose|j: int|
+                                0 <= j < i as int
+                                    && self.presents@[j].id == p.id
+                                    && self.presents@[j].group_id == group_id
+                                    && !is_recipient(self@, self.presents@[j]@, actor)
+                                    && self.presents@[j].claimed_by.is_some()
+                                    && self.presents@[j].claimed_by != Some(actor);
+                            assert(j != i as int);
+                            assert(self.presents@[j].id != self.presents@[i as int].id);
+                        }
+                    }
+                }
+            }
+
+            if in_group {
+                present_count = present_count + 1;
+            }
+            if is_actor_claim {
+                actor_claimed_count = actor_claimed_count + 1;
+            }
+            if is_vis_other {
+                visible_other_claimed_count = visible_other_claimed_count + 1;
+            }
+            i += 1;
+        }
+        proof {
+            let n = self.presents@.len() as int;
+            assert(present_group_prefix_set(self.presents@, group_id, n)
+                =~= group_presents_dom(self@, group_id)) by {
+                assert forall|x: PresentId|
+                    present_group_prefix_set(self.presents@, group_id, n).contains(x)
+                        == group_presents_dom(self@, group_id).contains(x)
+                by {
+                    lemma_present_group_prefix_set_contains(self.presents@, group_id, n, x);
+                    lemma_presents_to_map_lookup(self.presents@, x);
+                    if present_group_prefix_set(self.presents@, group_id, n).contains(x) {
+                        let j = choose|j: int|
+                            0 <= j < n && self.presents@[j].id == x
+                                && self.presents@[j].group_id == group_id;
+                        assert(self@.presents.contains_key(x));
+                        assert(self@.presents[x] == self.presents@[j]@);
+                    }
+                    if group_presents_dom(self@, group_id).contains(x) {
+                        let j = choose|j: int| 0 <= j < n && self.presents@[j].id == x;
+                        assert(self@.presents[x] == self.presents@[j]@);
+                        assert(self.presents@[j].group_id == group_id);
+                    }
+                }
+            }
+            assert(actor_claimed_prefix_set(self.presents@, group_id, actor, n)
+                =~= group_actor_claimed_presents_dom(self@, group_id, actor)) by {
+                assert forall|x: PresentId|
+                    actor_claimed_prefix_set(self.presents@, group_id, actor, n).contains(x)
+                        == group_actor_claimed_presents_dom(self@, group_id, actor).contains(x)
+                by {
+                    lemma_actor_claimed_prefix_set_contains(self.presents@, group_id, actor, n, x);
+                    lemma_presents_to_map_lookup(self.presents@, x);
+                    if actor_claimed_prefix_set(self.presents@, group_id, actor, n).contains(x) {
+                        let j = choose|j: int|
+                            0 <= j < n && self.presents@[j].id == x
+                                && self.presents@[j].group_id == group_id
+                                && self.presents@[j].claimed_by == Some(actor);
+                        assert(self@.presents.contains_key(x));
+                        assert(self@.presents[x] == self.presents@[j]@);
+                    }
+                    if group_actor_claimed_presents_dom(self@, group_id, actor).contains(x) {
+                        let j = choose|j: int| 0 <= j < n && self.presents@[j].id == x;
+                        assert(self@.presents[x] == self.presents@[j]@);
+                    }
+                }
+            }
+            assert(visible_other_claimed_prefix_set(self@, self.presents@, group_id, actor, n)
+                =~= group_visible_other_claimed_presents_dom(self@, group_id, actor)) by {
+                assert forall|x: PresentId|
+                    visible_other_claimed_prefix_set(self@, self.presents@, group_id, actor, n)
+                        .contains(x)
+                        == group_visible_other_claimed_presents_dom(self@, group_id, actor)
+                            .contains(x)
+                by {
+                    lemma_visible_other_claimed_prefix_set_contains(
+                        self@,
+                        self.presents@,
+                        group_id,
+                        actor,
+                        n,
+                        x,
+                    );
+                    lemma_presents_to_map_lookup(self.presents@, x);
+                    if visible_other_claimed_prefix_set(self@, self.presents@, group_id, actor, n)
+                        .contains(x)
+                    {
+                        let j = choose|j: int|
+                            0 <= j < n && self.presents@[j].id == x
+                                && self.presents@[j].group_id == group_id
+                                && !is_recipient(self@, self.presents@[j]@, actor)
+                                && self.presents@[j].claimed_by.is_some()
+                                && self.presents@[j].claimed_by != Some(actor);
+                        assert(self@.presents.contains_key(x));
+                        assert(self@.presents[x] == self.presents@[j]@);
+                    }
+                    if group_visible_other_claimed_presents_dom(self@, group_id, actor).contains(x)
+                    {
+                        let j = choose|j: int| 0 <= j < n && self.presents@[j].id == x;
+                        assert(self@.presents[x] == self.presents@[j]@);
+                    }
+                }
+            }
+        }
+        (present_count, actor_claimed_count, visible_other_claimed_count)
+    }
+
+    /// Executable checked Surprise-Shield-safe `preview_delete_group`.
+    pub fn preview_delete_group(
+        &self,
+        actor: UserId,
+        group_id: GroupId,
+    ) -> (res: Result<ExecDeleteGroupPreview, ProtocolError>)
+        requires
+            self.exec_wf(),
+        ensures
+            match res {
+                Ok(p) => preview_delete_group(self@, actor, group_id) == Ok(p@),
+                Err(e) => preview_delete_group(self@, actor, group_id) == Err(e),
+            },
+    {
+        let g_idx = match self.find_group_idx(group_id) {
+            Some(idx) => idx,
+            None => return Err(ProtocolError::GroupNotFound),
+        };
+        if !Self::vec_contains_u64(&self.groups[g_idx].members, actor) {
+            return Err(ProtocolError::NotGroupMember);
+        }
+        if self.groups[g_idx].created_by != actor {
+            return Err(ProtocolError::Forbidden);
+        }
+        let member_count = self.groups[g_idx].members.len();
+        proof {
+            assert(unique_u64(self.groups@[g_idx as int].members@));
+            lemma_unique_u64_to_set_len(self.groups@[g_idx as int].members@);
+        }
+        let managed_person_count = self.count_group_managed_persons(group_id);
+        let subgroup_count = self.count_group_subgroups(group_id);
+        let (present_count, actor_claimed_count, visible_other_claimed_count) =
+            self.count_group_presents_impact(actor, group_id);
+        Ok(ExecDeleteGroupPreview {
+            member_count,
+            managed_person_count,
+            subgroup_count,
+            present_count,
+            actor_claimed_count,
+            visible_other_claimed_count,
+        })
+    }
+
+    fn filter_managed_persons_not_in_group(
+        mps: &Vec<ExecManagedPerson>,
+        group_id: GroupId,
+    ) -> (res: Vec<ExecManagedPerson>)
+        requires
+            unique_managed_person_ids(mps@),
+        ensures
+            unique_managed_person_ids(res@),
+            managed_persons_to_map(res@) =~= managed_persons_to_map(mps@).restrict(
+                managed_persons_to_map(mps@).dom().filter(
+                    |mp_id: ManagedPersonId| managed_persons_to_map(mps@)[mp_id].group_id != group_id,
+                ),
+            ),
+    {
+        let mut res: Vec<ExecManagedPerson> = Vec::new();
+        let mut i: usize = 0;
+        while i < mps.len()
+            invariant
+                0 <= i <= mps.len(),
+                unique_managed_person_ids(mps@),
+                unique_managed_person_ids(res@),
+                forall|k: int|
+                    0 <= k < res@.len() ==> (
+                        (exists|j: int| 0 <= j < i && mps@[j] == res@[k])
+                            && res@[k].group_id != group_id
+                    ),
+                forall|j: int|
+                    0 <= j < i && mps@[j].group_id != group_id
+                        ==> (exists|k: int| 0 <= k < res@.len() && res@[k] == mps@[j]),
+            decreases mps.len() - i,
+        {
+            let mp = mps[i];
+            if mp.group_id != group_id {
+                let ghost old_res = res@;
+                res.push(mp);
+                proof {
+                    assert(unique_managed_person_ids(res@)) by {
+                        assert forall|a: int, b: int|
+                            0 <= a < res@.len() && 0 <= b < res@.len() && a != b
+                            implies res@[a].id != res@[b].id
+                        by {
+                            if a < old_res.len() && b < old_res.len() {
+                                assert(res@[a] == old_res[a]);
+                                assert(res@[b] == old_res[b]);
+                            } else if a < old_res.len() {
+                                let ja = choose|j: int| 0 <= j < i && mps@[j] == old_res[a];
+                                assert(ja != i as int);
+                                assert(mps@[ja].id != mps@[i as int].id);
+                            } else {
+                                let jb = choose|j: int| 0 <= j < i && mps@[j] == old_res[b];
+                                assert(jb != i as int);
+                                assert(mps@[jb].id != mps@[i as int].id);
+                            }
+                        }
+                    }
+                    assert forall|j: int|
+                        0 <= j < (i + 1) as int && mps@[j].group_id != group_id
+                        implies (exists|k: int| 0 <= k < res@.len() && res@[k] == mps@[j])
+                    by {
+                        if j < i as int {
+                            let k = choose|k: int| 0 <= k < old_res.len() && old_res[k] == mps@[j];
+                            assert(0 <= k < res@.len() && res@[k] == mps@[j]);
+                        } else {
+                            let k = old_res.len() as int;
+                            assert(0 <= k < res@.len() && res@[k] == mps@[i as int]);
+                        }
+                    }
+                }
+            }
+            i += 1;
+        }
+        proof {
+            let m1 = managed_persons_to_map(res@);
+            let old_m = managed_persons_to_map(mps@);
+            let keep = old_m.dom().filter(|mp_id: ManagedPersonId| old_m[mp_id].group_id != group_id);
+            let m2 = old_m.restrict(keep);
+            assert(m1.dom() =~= m2.dom()) by {
+                assert forall|mp_id: ManagedPersonId| m1.contains_key(mp_id) == m2.contains_key(mp_id) by {
+                    lemma_managed_persons_to_map_lookup(res@, mp_id);
+                    lemma_managed_persons_to_map_lookup(mps@, mp_id);
+                    if m1.contains_key(mp_id) {
+                        let k = choose|k: int| 0 <= k < res@.len() && res@[k].id == mp_id;
+                        let j = choose|j: int| 0 <= j < mps@.len() && mps@[j] == res@[k];
+                        assert(old_m.contains_key(mp_id));
+                        assert(old_m[mp_id] == mps@[j]@);
+                        assert(old_m[mp_id].group_id != group_id);
+                    }
+                    if m2.contains_key(mp_id) {
+                        let j = choose|j: int| 0 <= j < mps@.len() && mps@[j].id == mp_id;
+                        assert(old_m[mp_id] == mps@[j]@);
+                        assert(mps@[j].group_id != group_id);
+                        let k = choose|k: int| 0 <= k < res@.len() && res@[k] == mps@[j];
+                        assert(res@[k].id == mp_id);
+                    }
+                }
+            }
+            assert forall|mp_id: ManagedPersonId| m1.contains_key(mp_id) implies m1[mp_id] == m2[mp_id] by {
+                lemma_managed_persons_to_map_lookup(res@, mp_id);
+                lemma_managed_persons_to_map_lookup(mps@, mp_id);
+                let k = choose|k: int| 0 <= k < res@.len() && res@[k].id == mp_id;
+                let j = choose|j: int| 0 <= j < mps@.len() && mps@[j] == res@[k];
+                assert(m1[mp_id] == res@[k]@);
+                assert(old_m[mp_id] == mps@[j]@);
+            }
+            assert(m1 =~= m2);
+        }
+        res
+    }
+
+    fn filter_subgroups_not_in_group(
+        sgs: &Vec<ExecSubgroup>,
+        group_id: GroupId,
+    ) -> (res: Vec<ExecSubgroup>)
+        requires
+            unique_subgroup_ids(sgs@),
+        ensures
+            unique_subgroup_ids(res@),
+            subgroups_to_map(res@) =~= subgroups_to_map(sgs@).restrict(
+                subgroups_to_map(sgs@).dom().filter(
+                    |sg_id: SubgroupId| subgroups_to_map(sgs@)[sg_id].group_id != group_id,
+                ),
+            ),
+    {
+        let mut res: Vec<ExecSubgroup> = Vec::new();
+        let mut i: usize = 0;
+        while i < sgs.len()
+            invariant
+                0 <= i <= sgs.len(),
+                unique_subgroup_ids(sgs@),
+                unique_subgroup_ids(res@),
+                forall|k: int|
+                    0 <= k < res@.len() ==> (
+                        (exists|j: int|
+                            0 <= j < i && sgs@[j].id == res@[k].id
+                                && sgs@[j].group_id == res@[k].group_id
+                                && sgs@[j]@ == res@[k]@)
+                            && res@[k].group_id != group_id
+                    ),
+                forall|j: int|
+                    0 <= j < i && sgs@[j].group_id != group_id
+                        ==> (exists|k: int|
+                            0 <= k < res@.len() && res@[k].id == sgs@[j].id
+                                && res@[k].group_id == sgs@[j].group_id
+                                && res@[k]@ == sgs@[j]@),
+            decreases sgs.len() - i,
+        {
+            if sgs[i].group_id != group_id {
+                let sg = ExecSubgroup {
+                    id: sgs[i].id,
+                    group_id: sgs[i].group_id,
+                    account_members: sgs[i].account_members.clone(),
+                    managed_members: sgs[i].managed_members.clone(),
+                };
+                let ghost old_res = res@;
+                res.push(sg);
+                proof {
+                    assert(res@[old_res.len() as int].account_members@
+                        =~= sgs@[i as int].account_members@);
+                    assert(res@[old_res.len() as int].managed_members@
+                        =~= sgs@[i as int].managed_members@);
+                    assert(res@[old_res.len() as int]@ == sgs@[i as int]@);
+                    assert(unique_subgroup_ids(res@)) by {
+                        assert forall|a: int, b: int|
+                            0 <= a < res@.len() && 0 <= b < res@.len() && a != b
+                            implies res@[a].id != res@[b].id
+                        by {
+                            if a < old_res.len() && b < old_res.len() {
+                                assert(res@[a] == old_res[a]);
+                                assert(res@[b] == old_res[b]);
+                            } else if a < old_res.len() {
+                                let ja = choose|j: int|
+                                    0 <= j < i && sgs@[j].id == old_res[a].id
+                                        && sgs@[j].group_id == old_res[a].group_id
+                                        && sgs@[j]@ == old_res[a]@;
+                                assert(ja != i as int);
+                                assert(sgs@[ja].id != sgs@[i as int].id);
+                            } else {
+                                let jb = choose|j: int|
+                                    0 <= j < i && sgs@[j].id == old_res[b].id
+                                        && sgs@[j].group_id == old_res[b].group_id
+                                        && sgs@[j]@ == old_res[b]@;
+                                assert(jb != i as int);
+                                assert(sgs@[jb].id != sgs@[i as int].id);
+                            }
+                        }
+                    }
+                    assert forall|k: int|
+                        0 <= k < res@.len()
+                        implies (
+                            (exists|j: int|
+                                0 <= j < (i + 1) as int && sgs@[j].id == res@[k].id
+                                    && sgs@[j].group_id == res@[k].group_id
+                                    && sgs@[j]@ == res@[k]@)
+                                && res@[k].group_id != group_id
+                        )
+                    by {
+                        if k < old_res.len() {
+                            let j = choose|j: int|
+                                0 <= j < i && sgs@[j].id == old_res[k].id
+                                    && sgs@[j].group_id == old_res[k].group_id
+                                    && sgs@[j]@ == old_res[k]@;
+                            assert(0 <= j < (i + 1) as int);
+                        } else {
+                            let j = i as int;
+                            assert(0 <= j < (i + 1) as int && sgs@[j].id == res@[k].id
+                                && sgs@[j].group_id == res@[k].group_id
+                                && sgs@[j]@ == res@[k]@);
+                        }
+                    }
+                    assert forall|j: int|
+                        0 <= j < (i + 1) as int && sgs@[j].group_id != group_id
+                        implies (exists|k: int|
+                            0 <= k < res@.len() && res@[k].id == sgs@[j].id
+                                && res@[k].group_id == sgs@[j].group_id
+                                && res@[k]@ == sgs@[j]@)
+                    by {
+                        if j < i as int {
+                            let k = choose|k: int|
+                                0 <= k < old_res.len() && old_res[k].id == sgs@[j].id
+                                    && old_res[k].group_id == sgs@[j].group_id
+                                    && old_res[k]@ == sgs@[j]@;
+                            assert(0 <= k < res@.len() && res@[k] == old_res[k]);
+                        } else {
+                            let k = old_res.len() as int;
+                            assert(0 <= k < res@.len() && res@[k].id == sgs@[i as int].id
+                                && res@[k].group_id == sgs@[i as int].group_id
+                                && res@[k]@ == sgs@[i as int]@);
+                        }
+                    }
+                }
+            }
+            i += 1;
+        }
+        proof {
+            let m1 = subgroups_to_map(res@);
+            let old_m = subgroups_to_map(sgs@);
+            let keep = old_m.dom().filter(|sg_id: SubgroupId| old_m[sg_id].group_id != group_id);
+            let m2 = old_m.restrict(keep);
+            assert(m1.dom() =~= m2.dom()) by {
+                assert forall|sg_id: SubgroupId| m1.contains_key(sg_id) == m2.contains_key(sg_id) by {
+                    lemma_subgroups_to_map_lookup(res@, sg_id);
+                    lemma_subgroups_to_map_lookup(sgs@, sg_id);
+                    if m1.contains_key(sg_id) {
+                        let k = choose|k: int| 0 <= k < res@.len() && res@[k].id == sg_id;
+                        let j = choose|j: int|
+                            0 <= j < sgs@.len() && sgs@[j].id == res@[k].id
+                                && sgs@[j].group_id == res@[k].group_id
+                                && sgs@[j]@ == res@[k]@;
+                        assert(old_m.contains_key(sg_id));
+                        assert(old_m[sg_id] == sgs@[j]@);
+                        assert(old_m[sg_id].group_id != group_id);
+                    }
+                    if m2.contains_key(sg_id) {
+                        let j = choose|j: int| 0 <= j < sgs@.len() && sgs@[j].id == sg_id;
+                        assert(old_m[sg_id] == sgs@[j]@);
+                        assert(sgs@[j].group_id != group_id);
+                        let k = choose|k: int|
+                            0 <= k < res@.len() && res@[k].id == sgs@[j].id
+                                && res@[k].group_id == sgs@[j].group_id
+                                && res@[k]@ == sgs@[j]@;
+                        assert(res@[k].id == sg_id);
+                    }
+                }
+            }
+            assert forall|sg_id: SubgroupId| m1.contains_key(sg_id) implies m1[sg_id] == m2[sg_id] by {
+                lemma_subgroups_to_map_lookup(res@, sg_id);
+                lemma_subgroups_to_map_lookup(sgs@, sg_id);
+                let k = choose|k: int| 0 <= k < res@.len() && res@[k].id == sg_id;
+                let j = choose|j: int|
+                    0 <= j < sgs@.len() && sgs@[j].id == res@[k].id
+                        && sgs@[j].group_id == res@[k].group_id
+                        && sgs@[j]@ == res@[k]@;
+                assert(m1[sg_id] == res@[k]@);
+                assert(old_m[sg_id] == sgs@[j]@);
+            }
+            assert(m1 =~= m2);
+        }
+        res
+    }
+
+    fn filter_presents_not_in_group(
+        ps: &Vec<ExecPresent>,
+        group_id: GroupId,
+    ) -> (res: Vec<ExecPresent>)
+        requires
+            unique_present_ids(ps@),
+        ensures
+            unique_present_ids(res@),
+            presents_to_map(res@) =~= presents_to_map(ps@).restrict(
+                presents_to_map(ps@).dom().filter(
+                    |p_id: PresentId| presents_to_map(ps@)[p_id].group_id != group_id,
+                ),
+            ),
+    {
+        let mut res: Vec<ExecPresent> = Vec::new();
+        let mut i: usize = 0;
+        while i < ps.len()
+            invariant
+                0 <= i <= ps.len(),
+                unique_present_ids(ps@),
+                unique_present_ids(res@),
+                forall|k: int|
+                    0 <= k < res@.len() ==> (
+                        (exists|j: int| 0 <= j < i && ps@[j] == res@[k])
+                            && res@[k].group_id != group_id
+                    ),
+                forall|j: int|
+                    0 <= j < i && ps@[j].group_id != group_id
+                        ==> (exists|k: int| 0 <= k < res@.len() && res@[k] == ps@[j]),
+            decreases ps.len() - i,
+        {
+            let p = ps[i];
+            if p.group_id != group_id {
+                let ghost old_res = res@;
+                res.push(p);
+                proof {
+                    assert(unique_present_ids(res@)) by {
+                        assert forall|a: int, b: int|
+                            0 <= a < res@.len() && 0 <= b < res@.len() && a != b
+                            implies res@[a].id != res@[b].id
+                        by {
+                            if a < old_res.len() && b < old_res.len() {
+                                assert(res@[a] == old_res[a]);
+                                assert(res@[b] == old_res[b]);
+                            } else if a < old_res.len() {
+                                let ja = choose|j: int| 0 <= j < i && ps@[j] == old_res[a];
+                                assert(ja != i as int);
+                                assert(ps@[ja].id != ps@[i as int].id);
+                            } else {
+                                let jb = choose|j: int| 0 <= j < i && ps@[j] == old_res[b];
+                                assert(jb != i as int);
+                                assert(ps@[jb].id != ps@[i as int].id);
+                            }
+                        }
+                    }
+                    assert forall|j: int|
+                        0 <= j < (i + 1) as int && ps@[j].group_id != group_id
+                        implies (exists|k: int| 0 <= k < res@.len() && res@[k] == ps@[j])
+                    by {
+                        if j < i as int {
+                            let k = choose|k: int| 0 <= k < old_res.len() && old_res[k] == ps@[j];
+                            assert(0 <= k < res@.len() && res@[k] == ps@[j]);
+                        } else {
+                            let k = old_res.len() as int;
+                            assert(0 <= k < res@.len() && res@[k] == ps@[i as int]);
+                        }
+                    }
+                }
+            }
+            i += 1;
+        }
+        proof {
+            let m1 = presents_to_map(res@);
+            let old_m = presents_to_map(ps@);
+            let keep = old_m.dom().filter(|p_id: PresentId| old_m[p_id].group_id != group_id);
+            let m2 = old_m.restrict(keep);
+            assert(m1.dom() =~= m2.dom()) by {
+                assert forall|p_id: PresentId| m1.contains_key(p_id) == m2.contains_key(p_id) by {
+                    lemma_presents_to_map_lookup(res@, p_id);
+                    lemma_presents_to_map_lookup(ps@, p_id);
+                    if m1.contains_key(p_id) {
+                        let k = choose|k: int| 0 <= k < res@.len() && res@[k].id == p_id;
+                        let j = choose|j: int| 0 <= j < ps@.len() && ps@[j] == res@[k];
+                        assert(old_m.contains_key(p_id));
+                        assert(old_m[p_id] == ps@[j]@);
+                        assert(old_m[p_id].group_id != group_id);
+                    }
+                    if m2.contains_key(p_id) {
+                        let j = choose|j: int| 0 <= j < ps@.len() && ps@[j].id == p_id;
+                        assert(old_m[p_id] == ps@[j]@);
+                        assert(ps@[j].group_id != group_id);
+                        let k = choose|k: int| 0 <= k < res@.len() && res@[k] == ps@[j];
+                        assert(res@[k].id == p_id);
+                    }
+                }
+            }
+            assert forall|p_id: PresentId| m1.contains_key(p_id) implies m1[p_id] == m2[p_id] by {
+                lemma_presents_to_map_lookup(res@, p_id);
+                lemma_presents_to_map_lookup(ps@, p_id);
+                let k = choose|k: int| 0 <= k < res@.len() && res@[k].id == p_id;
+                let j = choose|j: int| 0 <= j < ps@.len() && ps@[j] == res@[k];
+                assert(m1[p_id] == res@[k]@);
+                assert(old_m[p_id] == ps@[j]@);
+            }
+            assert(m1 =~= m2);
+        }
+        res
+    }
+
+    fn filter_budgets_not_in_group(
+        bs: &Vec<ExecBudgetRecord>,
+        group_id: GroupId,
+    ) -> (res: Vec<ExecBudgetRecord>)
+        requires
+            unique_budget_keys(bs@),
+        ensures
+            unique_budget_keys(res@),
+            budgets_to_map(res@) =~= budgets_to_map(bs@).restrict(
+                budgets_to_map(bs@).dom().filter(|key: (GroupId, UserId)| key.0 != group_id),
+            ),
+    {
+        let mut res: Vec<ExecBudgetRecord> = Vec::new();
+        let mut i: usize = 0;
+        while i < bs.len()
+            invariant
+                0 <= i <= bs.len(),
+                unique_budget_keys(bs@),
+                unique_budget_keys(res@),
+                forall|k: int|
+                    0 <= k < res@.len() ==> (
+                        (exists|j: int|
+                            0 <= j < i && bs@[j].group_id == res@[k].group_id
+                                && bs@[j].owner == res@[k].owner
+                                && bs@[j].subgroup_budgets@ == res@[k].subgroup_budgets@
+                                && bs@[j]@ == res@[k]@)
+                            && res@[k].group_id != group_id
+                    ),
+                forall|j: int|
+                    0 <= j < i && bs@[j].group_id != group_id
+                        ==> (exists|k: int|
+                            0 <= k < res@.len() && res@[k].group_id == bs@[j].group_id
+                                && res@[k].owner == bs@[j].owner
+                                && res@[k].subgroup_budgets@ == bs@[j].subgroup_budgets@
+                                && res@[k]@ == bs@[j]@),
+            decreases bs.len() - i,
+        {
+            if bs[i].group_id != group_id {
+                let rec = ExecBudgetRecord {
+                    group_id: bs[i].group_id,
+                    owner: bs[i].owner,
+                    total_budget: bs[i].total_budget,
+                    subgroup_budgets: bs[i].subgroup_budgets.clone(),
+                };
+                let ghost old_res = res@;
+                res.push(rec);
+                proof {
+                    assert(res@[old_res.len() as int].subgroup_budgets@
+                        =~= bs@[i as int].subgroup_budgets@);
+                    assert(res@[old_res.len() as int]@ == bs@[i as int]@);
+                    assert(unique_budget_keys(res@)) by {
+                        assert forall|a: int, b: int|
+                            0 <= a < res@.len() && 0 <= b < res@.len() && a != b
+                            implies (res@[a].group_id, res@[a].owner)
+                                != (res@[b].group_id, res@[b].owner)
+                        by {
+                            if a < old_res.len() && b < old_res.len() {
+                                assert(res@[a] == old_res[a]);
+                                assert(res@[b] == old_res[b]);
+                            } else if a < old_res.len() {
+                                let ja = choose|j: int|
+                                    0 <= j < i && bs@[j].group_id == old_res[a].group_id
+                                        && bs@[j].owner == old_res[a].owner
+                                        && bs@[j].subgroup_budgets@ == old_res[a].subgroup_budgets@
+                                        && bs@[j]@ == old_res[a]@;
+                                assert(ja != i as int);
+                                assert((bs@[ja].group_id, bs@[ja].owner)
+                                    != (bs@[i as int].group_id, bs@[i as int].owner));
+                            } else {
+                                let jb = choose|j: int|
+                                    0 <= j < i && bs@[j].group_id == old_res[b].group_id
+                                        && bs@[j].owner == old_res[b].owner
+                                        && bs@[j].subgroup_budgets@ == old_res[b].subgroup_budgets@
+                                        && bs@[j]@ == old_res[b]@;
+                                assert(jb != i as int);
+                                assert((bs@[jb].group_id, bs@[jb].owner)
+                                    != (bs@[i as int].group_id, bs@[i as int].owner));
+                            }
+                        }
+                        assert forall|a: int|
+                            0 <= a < res@.len()
+                            implies unique_sg_budget_ids(#[trigger] res@[a].subgroup_budgets@)
+                        by {
+                            if a < old_res.len() {
+                                assert(res@[a] == old_res[a]);
+                                assert(unique_sg_budget_ids(old_res[a].subgroup_budgets@));
+                            } else {
+                                assert(res@[a].subgroup_budgets@ == bs@[i as int].subgroup_budgets@);
+                                assert(unique_sg_budget_ids(bs@[i as int].subgroup_budgets@));
+                            }
+                        }
+                    }
+                    assert forall|k: int|
+                        0 <= k < res@.len()
+                        implies (
+                            (exists|j: int|
+                                0 <= j < (i + 1) as int && bs@[j].group_id == res@[k].group_id
+                                    && bs@[j].owner == res@[k].owner
+                                    && bs@[j].subgroup_budgets@ == res@[k].subgroup_budgets@
+                                    && bs@[j]@ == res@[k]@)
+                                && res@[k].group_id != group_id
+                        )
+                    by {
+                        if k < old_res.len() {
+                            let j = choose|j: int|
+                                0 <= j < i && bs@[j].group_id == old_res[k].group_id
+                                    && bs@[j].owner == old_res[k].owner
+                                    && bs@[j].subgroup_budgets@ == old_res[k].subgroup_budgets@
+                                    && bs@[j]@ == old_res[k]@;
+                            assert(0 <= j < (i + 1) as int);
+                        } else {
+                            let j = i as int;
+                            assert(0 <= j < (i + 1) as int && bs@[j].group_id == res@[k].group_id
+                                && bs@[j].owner == res@[k].owner
+                                && bs@[j].subgroup_budgets@ == res@[k].subgroup_budgets@
+                                && bs@[j]@ == res@[k]@);
+                        }
+                    }
+                    assert forall|j: int|
+                        0 <= j < (i + 1) as int && bs@[j].group_id != group_id
+                        implies (exists|k: int|
+                            0 <= k < res@.len() && res@[k].group_id == bs@[j].group_id
+                                && res@[k].owner == bs@[j].owner
+                                && res@[k].subgroup_budgets@ == bs@[j].subgroup_budgets@
+                                && res@[k]@ == bs@[j]@)
+                    by {
+                        if j < i as int {
+                            let k = choose|k: int|
+                                0 <= k < old_res.len() && old_res[k].group_id == bs@[j].group_id
+                                    && old_res[k].owner == bs@[j].owner
+                                    && old_res[k].subgroup_budgets@ == bs@[j].subgroup_budgets@
+                                    && old_res[k]@ == bs@[j]@;
+                            assert(0 <= k < res@.len() && res@[k] == old_res[k]);
+                        } else {
+                            let k = old_res.len() as int;
+                            assert(0 <= k < res@.len() && res@[k].group_id == bs@[i as int].group_id
+                                && res@[k].owner == bs@[i as int].owner
+                                && res@[k].subgroup_budgets@ == bs@[i as int].subgroup_budgets@
+                                && res@[k]@ == bs@[i as int]@);
+                        }
+                    }
+                }
+            }
+            i += 1;
+        }
+        proof {
+            let m1 = budgets_to_map(res@);
+            let old_m = budgets_to_map(bs@);
+            let keep = old_m.dom().filter(|key: (GroupId, UserId)| key.0 != group_id);
+            let m2 = old_m.restrict(keep);
+            assert(m1.dom() =~= m2.dom()) by {
+                assert forall|key: (GroupId, UserId)| m1.contains_key(key) == m2.contains_key(key) by {
+                    lemma_budgets_to_map_lookup(res@, key);
+                    lemma_budgets_to_map_lookup(bs@, key);
+                    if m1.contains_key(key) {
+                        let k = choose|k: int|
+                            0 <= k < res@.len() && (res@[k].group_id, res@[k].owner) == key;
+                        let j = choose|j: int|
+                            0 <= j < bs@.len() && bs@[j].group_id == res@[k].group_id
+                                && bs@[j].owner == res@[k].owner
+                                && bs@[j].subgroup_budgets@ == res@[k].subgroup_budgets@
+                                && bs@[j]@ == res@[k]@;
+                        assert(old_m.contains_key(key));
+                        assert(key.0 != group_id);
+                    }
+                    if m2.contains_key(key) {
+                        let j = choose|j: int|
+                            0 <= j < bs@.len() && (bs@[j].group_id, bs@[j].owner) == key;
+                        assert(bs@[j].group_id != group_id);
+                        let k = choose|k: int|
+                            0 <= k < res@.len() && res@[k].group_id == bs@[j].group_id
+                                && res@[k].owner == bs@[j].owner
+                                && res@[k].subgroup_budgets@ == bs@[j].subgroup_budgets@
+                                && res@[k]@ == bs@[j]@;
+                        assert((res@[k].group_id, res@[k].owner) == key);
+                    }
+                }
+            }
+            assert forall|key: (GroupId, UserId)| m1.contains_key(key) implies m1[key] == m2[key] by {
+                lemma_budgets_to_map_lookup(res@, key);
+                lemma_budgets_to_map_lookup(bs@, key);
+                let k = choose|k: int|
+                    0 <= k < res@.len() && (res@[k].group_id, res@[k].owner) == key;
+                let j = choose|j: int|
+                    0 <= j < bs@.len() && bs@[j].group_id == res@[k].group_id
+                        && bs@[j].owner == res@[k].owner
+                        && bs@[j].subgroup_budgets@ == res@[k].subgroup_budgets@
+                        && bs@[j]@ == res@[k]@;
+                assert(m1[key] == res@[k]@);
+                assert(old_m[key] == bs@[j]@);
+            }
+            assert(m1 =~= m2);
+        }
+        res
+    }
+
+    /// Executable checked safe atomic `delete_group`.
+    /// Removes `group_id` and all its managed persons, subgroups, presents, and budgets,
+    /// preserving `exec_wf()` and leaving every other group 100% intact.
+    pub fn delete_group(
+        &mut self,
+        actor: UserId,
+        group_id: GroupId,
+    ) -> (res: Result<(), ProtocolError>)
+        requires
+            old(self).exec_wf(),
+        ensures
+            final(self).exec_wf(),
+            match res {
+                Ok(()) => Ok(final(self)@) == delete_group(old(self)@, actor, group_id),
+                Err(e) => {
+                    &&& final(self)@ == old(self)@
+                    &&& Err(e) == delete_group(old(self)@, actor, group_id)
+                }
+            },
+    {
+        let g_idx = match self.find_group_idx(group_id) {
+            Some(idx) => idx,
+            None => return Err(ProtocolError::GroupNotFound),
+        };
+        if !Self::vec_contains_u64(&self.groups[g_idx].members, actor) {
+            return Err(ProtocolError::NotGroupMember);
+        }
+        if self.groups[g_idx].created_by != actor {
+            return Err(ProtocolError::Forbidden);
+        }
+        let ghost old_gs = self.groups@;
+        let new_mps = Self::filter_managed_persons_not_in_group(&self.managed_persons, group_id);
+        let new_sgs = Self::filter_subgroups_not_in_group(&self.subgroups, group_id);
+        let new_ps = Self::filter_presents_not_in_group(&self.presents, group_id);
+        let new_bs = Self::filter_budgets_not_in_group(&self.budgets, group_id);
+        let _removed_group = self.groups.remove(g_idx);
+        self.managed_persons = new_mps;
+        self.subgroups = new_sgs;
+        self.presents = new_ps;
+        self.budgets = new_bs;
+        proof {
+            lemma_groups_to_map_remove(old_gs, g_idx as int);
+            let spec_next = delete_group(old(self)@, actor, group_id).unwrap();
+            assert(self@.groups =~= spec_next.groups);
+            assert(self@.managed_persons =~= spec_next.managed_persons);
+            assert(self@.subgroups =~= spec_next.subgroups);
+            assert(self@.presents =~= spec_next.presents);
+            assert(self@.budgets =~= spec_next.budgets);
+            assert(self@ == spec_next);
+            lemma_delete_group_preserves_wf_and_isolates_other_groups(old(self)@, actor, group_id);
+        }
+        Ok(())
+    }
 }
 
 // ============================================================================
@@ -6920,11 +8916,297 @@ fn scenario_private_budgets() {
     assert(st_over == BudgetStatus::Over);
 }
 
+fn scenario_delete_group_authorization() {
+    let alice: UserId = 1;
+    let bob: UserId = 2;
+    let outsider: UserId = 4;
+    let group1: GroupId = 101;
+
+    let mut state = ExecSystemState::new();
+    let r1 = state.create_group(group1, alice);
+    assert(r1.is_ok());
+    let r2 = state.join_group(group1, bob);
+    assert(r2.is_ok());
+
+    // Outsider (NotGroupMember) & non-creator member Bob (Forbidden) are rejected!
+    let r_out_prev = state.preview_delete_group(outsider, group1);
+    assert(r_out_prev == Err(ProtocolError::NotGroupMember));
+    let r_out_del = state.delete_group(outsider, group1);
+    assert(r_out_del == Err(ProtocolError::NotGroupMember));
+
+    let r_bob_prev = state.preview_delete_group(bob, group1);
+    assert(r_bob_prev == Err(ProtocolError::Forbidden));
+    let r_bob_del = state.delete_group(bob, group1);
+    assert(r_bob_del == Err(ProtocolError::Forbidden));
+
+    // Creator Alice succeeds on preview and delete.
+    let r_alice_prev = state.preview_delete_group(alice, group1);
+    assert(r_alice_prev.is_ok());
+    let r_alice_del = state.delete_group(alice, group1);
+    assert(r_alice_del.is_ok());
+    let r_missing = state.preview_delete_group(alice, group1);
+    assert(r_missing == Err(ProtocolError::GroupNotFound));
+}
+
+proof fn lemma_claim_present_differs_only_in_claim_status(
+    s: SystemState,
+    actor: UserId,
+    p_id: PresentId,
+)
+    requires
+        wf(s),
+        claim_present(s, actor, p_id).is_ok(),
+    ensures
+        states_differ_only_in_claim_status(s, claim_present(s, actor, p_id).unwrap(), p_id),
+{
+    let s2 = claim_present(s, actor, p_id).unwrap();
+    assert(s.presents.contains_key(p_id));
+    assert(s.presents.dom() =~= s2.presents.dom());
+}
+
+fn scenario_delete_group_preview_non_interference() {
+    let alice: UserId = 1;
+    let bob: UserId = 2;
+    let carol: UserId = 3;
+    let group1: GroupId = 101;
+    let g1_sg: SubgroupId = 301;
+    let g1_alice_wish: PresentId = 1101;
+    let g1_sg_wish: PresentId = 1102;
+
+    let mut state = ExecSystemState::new();
+    let r = state.create_group(group1, alice);
+    assert(r.is_ok());
+    let r = state.join_group(group1, bob);
+    assert(r.is_ok());
+    let r = state.join_group(group1, carol);
+    assert(r.is_ok());
+    let r = state.create_subgroup(alice, group1, g1_sg);
+    assert(r.is_ok());
+    let r = state.assign_member_to_subgroup(alice, group1, g1_sg, alice);
+    assert(r.is_ok());
+    let r = state.add_present(
+        alice,
+        g1_alice_wish,
+        group1,
+        RecipientTarget::AccountUser(alice),
+        10,
+        Some(5_000),
+    );
+    assert(r.is_ok());
+    let r = state.add_present(
+        alice,
+        g1_sg_wish,
+        group1,
+        RecipientTarget::Subgroup(g1_sg),
+        11,
+        Some(8_000),
+    );
+    assert(r.is_ok());
+
+    // Preview BEFORE vs AFTER Bob claims Alice's personal wish AND Carol claims Alice's subgroup wish!
+    let ghost s_before = state@;
+    let prev_before = state.preview_delete_group(alice, group1);
+    assert(prev_before.is_ok());
+
+    let r = state.claim_present(bob, g1_alice_wish);
+    assert(r.is_ok());
+    let ghost s_mid = state@;
+    let r = state.claim_present(carol, g1_sg_wish);
+    assert(r.is_ok());
+    let ghost s_after = state@;
+
+    let prev_after = state.preview_delete_group(alice, group1);
+    assert(prev_after.is_ok());
+    proof {
+        lemma_claim_present_differs_only_in_claim_status(s_before, bob, g1_alice_wish);
+        lemma_delete_group_preview_non_interference(s_before, s_mid, g1_alice_wish, alice, group1);
+        lemma_claim_present_differs_only_in_claim_status(s_mid, carol, g1_sg_wish);
+        lemma_delete_group_preview_non_interference(s_mid, s_after, g1_sg_wish, alice, group1);
+        assert(prev_before.unwrap()@ == prev_after.unwrap()@);
+    }
+    assert(prev_before.unwrap() == prev_after.unwrap());
+}
+
+fn setup_two_groups_group1() -> (res: ExecSystemState)
+    ensures
+        res.exec_wf(),
+        res@.groups.contains_key(101),
+        res@.groups[101].created_by == 1,
+        res@.groups[101].members.contains(1),
+        !res@.groups.contains_key(102),
+        res@.managed_persons.contains_key(201),
+        res@.managed_persons[201].group_id == 101,
+        !res@.managed_persons.contains_key(202),
+        res@.subgroups.contains_key(301),
+        res@.subgroups[301].group_id == 101,
+        !res@.subgroups.contains_key(302),
+        res@.presents.contains_key(1101),
+        res@.presents[1101].group_id == 101,
+        !res@.presents.contains_key(1201),
+        res@.budgets.contains_key((101, 1)),
+{
+    let alice: UserId = 1;
+    let group1: GroupId = 101;
+    let g1_child: ManagedPersonId = 201;
+    let g1_sg: SubgroupId = 301;
+    let g1_wish: PresentId = 1101;
+
+    let mut state = ExecSystemState::new();
+    let r = state.create_group(group1, alice);
+    assert(r.is_ok());
+    let r = state.create_managed_person(alice, group1, g1_child);
+    assert(r.is_ok());
+    let r = state.create_subgroup(alice, group1, g1_sg);
+    assert(r.is_ok());
+    let r = state.add_present(
+        alice,
+        g1_wish,
+        group1,
+        RecipientTarget::ManagedPerson(g1_child),
+        10,
+        Some(3_000),
+    );
+    assert(r.is_ok());
+    let r = state.set_total_budget(alice, group1, alice, Some(20_000));
+    assert(r.is_ok());
+    state
+}
+
+fn setup_two_groups_group2(state: &mut ExecSystemState)
+    requires
+        old(state).exec_wf(),
+        old(state)@.groups.contains_key(101),
+        old(state)@.groups[101].created_by == 1,
+        old(state)@.groups[101].members.contains(1),
+        !old(state)@.groups.contains_key(102),
+        old(state)@.managed_persons.contains_key(201),
+        old(state)@.managed_persons[201].group_id == 101,
+        !old(state)@.managed_persons.contains_key(202),
+        old(state)@.subgroups.contains_key(301),
+        old(state)@.subgroups[301].group_id == 101,
+        !old(state)@.subgroups.contains_key(302),
+        old(state)@.presents.contains_key(1101),
+        old(state)@.presents[1101].group_id == 101,
+        !old(state)@.presents.contains_key(1201),
+        old(state)@.budgets.contains_key((101, 1)),
+    ensures
+        final(state).exec_wf(),
+        final(state)@.groups.contains_key(101),
+        final(state)@.groups[101].created_by == 1,
+        final(state)@.groups[101].members.contains(1),
+        final(state)@.groups.contains_key(102),
+        final(state)@.groups[102].created_by == 2,
+        final(state)@.groups[102].members.contains(1),
+        final(state)@.groups[102].members.contains(2),
+        final(state)@.managed_persons.contains_key(201),
+        final(state)@.managed_persons[201].group_id == 101,
+        final(state)@.managed_persons.contains_key(202),
+        final(state)@.managed_persons[202].group_id == 102,
+        final(state)@.subgroups.contains_key(301),
+        final(state)@.subgroups[301].group_id == 101,
+        final(state)@.subgroups.contains_key(302),
+        final(state)@.subgroups[302].group_id == 102,
+        final(state)@.presents.contains_key(1101),
+        final(state)@.presents[1101].group_id == 101,
+        final(state)@.presents.contains_key(1201),
+        final(state)@.presents[1201].group_id == 102,
+        final(state)@.presents[1201].target == RecipientTarget::AccountUser(2),
+        final(state)@.presents[1201].claimed_by == Some(1u64),
+        final(state)@.budgets.contains_key((101, 1)),
+        final(state)@.budgets.contains_key((102, 2)),
+{
+    let alice: UserId = 1;
+    let bob: UserId = 2;
+    let group2: GroupId = 102;
+    let g2_child: ManagedPersonId = 202;
+    let g2_sg: SubgroupId = 302;
+    let g2_wish: PresentId = 1201;
+
+    let r = state.create_group(group2, bob);
+    assert(r.is_ok());
+    let r = state.join_group(group2, alice);
+    assert(r.is_ok());
+    let r = state.create_managed_person(bob, group2, g2_child);
+    assert(r.is_ok());
+    let r = state.create_subgroup(bob, group2, g2_sg);
+    assert(r.is_ok());
+    let r = state.add_present(
+        bob,
+        g2_wish,
+        group2,
+        RecipientTarget::AccountUser(bob),
+        20,
+        Some(6_000),
+    );
+    assert(r.is_ok());
+    let r = state.claim_present(alice, g2_wish);
+    assert(r.is_ok());
+    let r = state.set_total_budget(bob, group2, bob, Some(15_000));
+    assert(r.is_ok());
+}
+
+fn scenario_delete_group_atomic_cleanup_and_isolation() {
+    let alice: UserId = 1;
+    let bob: UserId = 2;
+    let group1: GroupId = 101;
+    let group2: GroupId = 102;
+    let g1_child: ManagedPersonId = 201;
+    let g2_child: ManagedPersonId = 202;
+    let g1_sg: SubgroupId = 301;
+    let g2_sg: SubgroupId = 302;
+    let g1_wish: PresentId = 1101;
+    let g2_wish: PresentId = 1201;
+
+    let mut state = setup_two_groups_group1();
+    setup_two_groups_group2(&mut state);
+
+    // Delete Group 1 as Alice
+    let ghost s_before_delete = state@;
+    let r_del = state.delete_group(alice, group1);
+    assert(r_del.is_ok());
+
+    // Complete cleanup of Group 1 (zero orphans)
+    let r_del_again = state.preview_delete_group(alice, group1);
+    assert(r_del_again == Err(ProtocolError::GroupNotFound));
+    let g1_p_view = state.project_present(g1_wish, alice);
+    assert(g1_p_view.is_none());
+    let g1_b_view = state.view_budget(group1, alice, alice);
+    assert(g1_b_view.is_none());
+
+    // 100% intact preservation of Group 2
+    let g2_p_view = state.project_present(g2_wish, alice);
+    assert(g2_p_view.is_some());
+    assert(g2_p_view.unwrap().claimed_by == Some(alice));
+    let g2_b_view = state.view_budget(group2, bob, bob);
+    assert(g2_b_view.is_some());
+    proof {
+        lemma_delete_group_preserves_wf_and_isolates_other_groups(s_before_delete, alice, group1);
+        assert(!state@.groups.contains_key(group1));
+        assert(!state@.managed_persons.contains_key(g1_child));
+        assert(!state@.subgroups.contains_key(g1_sg));
+        assert(!state@.presents.contains_key(g1_wish));
+        assert(!state@.budgets.contains_key((group1, alice)));
+        assert(state@.groups.contains_key(group2));
+        assert(state@.groups[group2] == s_before_delete.groups[group2]);
+        assert(state@.managed_persons.contains_key(g2_child));
+        assert(state@.subgroups.contains_key(g2_sg));
+        assert(state@.presents.contains_key(g2_wish));
+        assert(state@.budgets.contains_key((group2, bob)));
+    }
+}
+
+fn scenario_safe_group_deletion() {
+    scenario_delete_group_authorization();
+    scenario_delete_group_preview_non_interference();
+    scenario_delete_group_atomic_cleanup_and_isolation();
+}
+
 fn main() {
     scenario_individual_privacy();
     scenario_managed_person_visibility();
     scenario_subgroup_privacy_and_conflict();
     scenario_private_budgets();
+    scenario_safe_group_deletion();
 }
 
 } // verus!

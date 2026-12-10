@@ -1,7 +1,9 @@
 use std::collections::BTreeMap;
 use std::sync::Arc;
 
-use crate::application::ports::{BudgetRepository, Clock, GroupRepository, PresentRepository};
+use crate::application::ports::{
+    BudgetRepository, Clock, GroupLock, GroupRepository, PresentRepository,
+};
 use crate::domain::entities::{BudgetPlan, Group};
 use crate::domain::errors::DomainError;
 use crate::domain::ids::{GroupId, SubgroupId, UserId};
@@ -16,6 +18,7 @@ pub struct BudgetService {
     groups: Arc<dyn GroupRepository>,
     presents: Arc<dyn PresentRepository>,
     budgets: Arc<dyn BudgetRepository>,
+    group_lock: Arc<dyn GroupLock>,
     clock: Arc<dyn Clock>,
 }
 
@@ -24,12 +27,14 @@ impl BudgetService {
         groups: Arc<dyn GroupRepository>,
         presents: Arc<dyn PresentRepository>,
         budgets: Arc<dyn BudgetRepository>,
+        group_lock: Arc<dyn GroupLock>,
         clock: Arc<dyn Clock>,
     ) -> Self {
         Self {
             groups,
             presents,
             budgets,
+            group_lock,
             clock,
         }
     }
@@ -57,6 +62,7 @@ impl BudgetService {
         total_budget_cents: Option<u64>,
         subgroup_budgets: BTreeMap<SubgroupId, u64>,
     ) -> Result<BudgetSummaryView, DomainError> {
+        let _group_guard = self.group_lock.lock(group_id).await;
         let group = self.require_group_membership(actor, group_id).await?;
 
         let validated_total = validate_price_cents(total_budget_cents)?;

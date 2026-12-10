@@ -5,7 +5,7 @@ use async_trait::async_trait;
 use tokio::sync::RwLock;
 
 use crate::adapters::outbound::fs::storage::{
-    atomic_write_json, ensure_dir, entity_file_path, read_json,
+    atomic_write_json, delete_file, ensure_dir, entity_file_path, read_json,
 };
 use crate::application::ports::BudgetRepository;
 use crate::domain::entities::BudgetPlan;
@@ -134,6 +134,67 @@ impl BudgetRepository for FileBudgetRepository {
             }
 
             Ok(updated_count)
+        })
+        .await
+        .map_err(|e| DomainError::StorageError(format!("task join error: {e}")))?
+    }
+
+    async fn delete_by_group(&self, group_id: &GroupId) -> Result<usize, DomainError> {
+        if !group_id.is_valid() {
+            return Ok(0);
+        }
+        let _guard = self.lock.write().await;
+        let group_dir = Self::group_dir(&self.dir, group_id)?;
+
+        tokio::task::spawn_blocking(move || {
+            if !group_dir.exists() {
+                return Ok(0);
+            }
+
+            let entries = fs::read_dir(&group_dir).map_err(|e| {
+                DomainError::StorageError(format!(
+                    "failed to list budget directory {}: {e}",
+                    group_dir.display()
+                ))
+            })?;
+
+            let mut deleted_count = 0usize;
+            for entry in entries {
+                let entry = entry.map_err(|e| {
+                    DomainError::StorageError(format!(
+                        "failed to read budget directory entry in {}: {e}",
+                        group_dir.display()
+                    ))
+                })?;
+                let path = entry.path();
+                if !path.is_file() {
+                    continue;
+                }
+                let Some(file_name) = path.file_name().and_then(|s| s.to_str()) else {
+                    continue;
+                };
+                if file_name.starts_with(".tmp-") {
+                    delete_file(&path)?;
+                    continue;
+                }
+                if !file_name.starts_with('.') && file_name.ends_with(".json") {
+                    delete_file(&path)?;
+                    deleted_count += 1;
+                }
+            }
+
+            match fs::remove_dir(&group_dir) {
+                Ok(()) => {}
+                Err(err) if err.kind() == std::io::ErrorKind::NotFound => {}
+                Err(err) => {
+                    return Err(DomainError::StorageError(format!(
+                        "failed to remove empty budget directory {}: {err}",
+                        group_dir.display()
+                    )));
+                }
+            }
+
+            Ok(deleted_count)
         })
         .await
         .map_err(|e| DomainError::StorageError(format!("task join error: {e}")))?

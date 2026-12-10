@@ -140,6 +140,7 @@ pub struct GroupSummaryView {
     pub currency: String,
     pub invite_code: InviteCode,
     pub created_by: UserId,
+    pub is_creator: bool,
     pub member_count: usize,
     pub subgroup_count: usize,
     pub managed_person_count: usize,
@@ -154,11 +155,46 @@ pub struct GroupDetailView {
     pub currency: String,
     pub invite_code: InviteCode,
     pub created_by: UserId,
+    pub creator_name: String,
+    pub is_creator: bool,
     pub member_count: usize,
     pub members: Vec<MemberSummaryView>,
     pub subgroups: Vec<SubgroupView>,
     pub managed_persons: Vec<ManagedPersonView>,
     pub created_at: DateTime<Utc>,
+}
+
+/// Safe deletion impact preview for the circle organizer.
+///
+/// SURPRISE SHIELD INVARIANT:
+/// Claims and purchases on ANY present where `is_present_recipient(present, actor, group)`
+/// is true (both personal wishes and shared wishes for `actor`'s own subgroup) are NEVER
+/// counted in `my_active_claims_count` or `visible_other_claims_count`.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct GroupDeletePreviewView {
+    pub group_id: GroupId,
+    pub group_name: String,
+    pub member_count: usize,
+    pub managed_person_count: usize,
+    pub subgroup_count: usize,
+    pub present_count: usize,
+    pub my_active_claims_count: usize,
+    pub visible_other_claims_count: usize,
+}
+
+/// Summary returned after permanently deleting a group.
+///
+/// PRIVACY INVARIANT: By construction, this type has ZERO fields for claim, buyer,
+/// or purchase counts so deleting a circle NEVER leaks after-the-fact whether anyone
+/// had claimed the organizer's wishes.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct GroupDeleteResultView {
+    pub group_id: GroupId,
+    pub group_name: String,
+    pub deleted_presents: usize,
+    pub deleted_budgets: usize,
+    pub deleted_subgroups: usize,
+    pub deleted_managed_persons: usize,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]

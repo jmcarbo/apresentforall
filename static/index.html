@@ -594,6 +594,26 @@
               </div>
               <div id="people-list" class="people-groups" aria-live="polite"></div>
             </section>
+
+            <!-- Section 3: Circle Danger Zone (Organizer-only deletion) -->
+            <section id="danger-zone-section" class="management-section danger-zone-section" aria-labelledby="danger-zone-title">
+              <div id="danger-zone-card" class="danger-zone-card">
+                <div class="danger-zone-card__copy">
+                  <div class="danger-zone-card__head">
+                    <span id="danger-zone-icon" class="danger-zone-card__icon" aria-hidden="true">
+                      <svg width="18" height="18" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round">
+                        <path d="M10.29 3.86 1.82 18a2 2 0 0 0 1.71 3h16.94a2 2 0 0 0 1.71-3L13.71 3.86a2 2 0 0 0-3.42 0z"/>
+                        <line x1="12" y1="9" x2="12" y2="13"/>
+                        <line x1="12" y1="17" x2="12.01" y2="17"/>
+                      </svg>
+                    </span>
+                    <h2 id="danger-zone-title" class="danger-zone-card__title">Circle Danger Zone</h2>
+                  </div>
+                  <div id="danger-zone-description"></div>
+                </div>
+                <div id="danger-zone-action" class="danger-zone-card__action"></div>
+              </div>
+            </section>
           </section>
         </div>
       </div>
@@ -1052,6 +1072,82 @@
       <button type="button" id="btn-cancel-delete" class="btn btn--secondary" data-close-modal="modal-confirm-delete">Keep wish</button>
       <button type="button" id="btn-confirm-delete" class="btn btn--danger">Remove wish</button>
     </div>
+  </dialog>
+
+  <!-- Safe Multi-Step Delete Circle Modal -->
+  <dialog id="modal-delete-group" class="modal" aria-labelledby="modal-delete-group-title" aria-describedby="modal-delete-group-subtitle">
+    <form id="form-delete-group" method="dialog" novalidate>
+      <div class="modal__header modal__header--top modal__header--danger">
+        <div class="modal__title-group">
+          <h2 id="modal-delete-group-title">Delete circle permanently?</h2>
+          <p id="modal-delete-group-subtitle" class="modal__subtitle">
+            Review the impact below before permanently removing this circle for every member.
+          </p>
+        </div>
+        <button type="button" class="btn btn--ghost modal__close" data-close-modal="modal-delete-group" aria-label="Close dialog">✕</button>
+      </div>
+
+      <div class="modal__body delete-group-modal__body">
+        <div id="delete-group-loading" class="delete-group-loading" role="status" aria-live="polite">
+          <span class="spinner" aria-hidden="true"></span>
+          <span>Checking circle impact…</span>
+        </div>
+
+        <div id="delete-group-preview-error" class="delete-group-error" role="alert" hidden></div>
+
+        <div id="delete-group-content" class="delete-group-content" hidden>
+          <div class="delete-group-impact">
+            <p class="delete-group-impact__label">What will be permanently deleted</p>
+            <div id="delete-group-impact-grid" class="delete-group-impact-grid" aria-live="polite"></div>
+          </div>
+
+          <div id="delete-group-claims-warning" class="delete-group-warning" role="note" hidden></div>
+
+          <div id="delete-group-surprise-note" class="delete-group-shield-note" role="note">
+            <span class="delete-group-shield-note__icon" aria-hidden="true">
+              <svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round">
+                <path d="M12 22s8-4 8-10V5l-8-3-8 3v7c0 6 8 10 8 10z"/>
+                <path d="m9 12 2 2 4-4"/>
+              </svg>
+            </span>
+            <p class="delete-group-shield-note__text">Claims on your own wishes are never shown here.</p>
+          </div>
+
+          <div class="field delete-group-confirm-field">
+            <label for="input-delete-group-confirm" class="field__label">
+              Type the circle name to confirm: <strong id="delete-group-expected-name" class="delete-group-expected-name"></strong>
+            </label>
+            <input
+              id="input-delete-group-confirm"
+              name="confirm_name"
+              type="text"
+              class="input"
+              placeholder="Enter exact circle name"
+              autocomplete="off"
+              autocapitalize="off"
+              spellcheck="false"
+            >
+          </div>
+
+          <label for="input-delete-group-ack" class="delete-group-ack">
+            <input
+              id="input-delete-group-ack"
+              name="ack"
+              type="checkbox"
+              class="delete-group-ack__checkbox"
+            >
+            <span class="delete-group-ack__text">
+              I understand this permanently deletes this circle and all its data for every member and cannot be undone.
+            </span>
+          </label>
+        </div>
+      </div>
+
+      <div class="modal__footer delete-group-modal__footer">
+        <button type="button" id="btn-cancel-delete-group" class="btn btn--secondary" data-close-modal="modal-delete-group">Cancel</button>
+        <button type="submit" id="btn-confirm-delete-group" class="btn btn--danger" disabled>Delete Circle Permanently</button>
+      </div>
+    </form>
   </dialog>
 
   <!-- Deploy to Fly.io Self-Hosting Guide Modal -->

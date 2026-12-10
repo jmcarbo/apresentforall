@@ -1740,3 +1740,697 @@ async fn prices_budgets_optional_emails_children_and_subgroups_end_to_end() {
     assert_eq!(buying_json["currency"], "USD");
     assert_eq!(buying_json["presents"].as_array().unwrap().len(), 2);
 }
+
+#[tokio::test]
+async fn safe_group_deletion_http_api_authorization_surprise_shield_csrf_and_disk_isolation() {
+    let temp_data = TempDir::new().unwrap();
+    let temp_static = TempDir::new().unwrap();
+    std::fs::write(
+        temp_static.path().join("index.html"),
+        "<!doctype html><html><body>APFA SPA</body></html>",
+    )
+    .unwrap();
+
+    let (idp_base, idp_state) = spawn_mock_google_idp().await;
+    let config = AppConfig {
+        host: "127.0.0.1".to_owned(),
+        port: 0,
+        data_dir: temp_data.path().to_path_buf(),
+        static_dir: temp_static.path().to_path_buf(),
+        allow_private_scrape_urls: true,
+        fly_app_name: None,
+        fly_region: None,
+        cookie_secure: false,
+        deploy_repo_url: DEFAULT_DEPLOY_REPO_URL.to_owned(),
+        google_oauth: GoogleOAuthConfig {
+            auth_url: format!("{idp_base}/authorize"),
+            token_url: format!("{idp_base}/token"),
+            userinfo_url: format!("{idp_base}/userinfo"),
+            client_id: "test-client-id".to_owned(),
+            client_secret: "test-client-secret".to_owned(),
+            redirect_uri: "http://127.0.0.1:3000/auth/google/callback".to_owned(),
+        },
+    };
+    let app = build_app(&config).unwrap();
+
+    let alice_sess = login_user(&app, &idp_state, "alice").await;
+    let bob_sess = login_user(&app, &idp_state, "bob").await;
+    let carol_sess = login_user(&app, &idp_state, "carol").await;
+    let dave_sess = login_user(&app, &idp_state, "dave").await;
+
+    let (_, _, alice_me_body) =
+        send_json(&app, Method::GET, "/api/me", Some(&alice_sess), None).await;
+    let alice_id = serde_json::from_str::<Value>(&alice_me_body).unwrap()["id"]
+        .as_str()
+        .unwrap()
+        .to_owned();
+    let (_, _, carol_me_body) =
+        send_json(&app, Method::GET, "/api/me", Some(&carol_sess), None).await;
+    let carol_id = serde_json::from_str::<Value>(&carol_me_body).unwrap()["id"]
+        .as_str()
+        .unwrap()
+        .to_owned();
+
+    // 1. Alice creates Group 1 ("Holiday Circle 2026") and Group 2 ("Birthday Circle 2026")
+    let (status, _, g1_body) = send_json(
+        &app,
+        Method::POST,
+        "/api/groups",
+        Some(&alice_sess),
+        Some(json!({ "name": "Holiday Circle 2026", "currency": "EUR" })),
+    )
+    .await;
+    assert_eq!(status, StatusCode::CREATED);
+    let g1_json: Value = serde_json::from_str(&g1_body).unwrap();
+    let g1_id = g1_json["group"]["id"].as_str().unwrap().to_owned();
+    let g1_code = g1_json["group"]["invite_code"].as_str().unwrap().to_owned();
+    assert_eq!(g1_json["group"]["created_by"], alice_id);
+    assert_eq!(g1_json["group"]["creator_name"], "Alice Wonderland");
+    assert_eq!(g1_json["group"]["is_creator"], true);
+
+    let (status, _, g2_body) = send_json(
+        &app,
+        Method::POST,
+        "/api/groups",
+        Some(&alice_sess),
+        Some(json!({ "name": "Birthday Circle 2026", "currency": "USD" })),
+    )
+    .await;
+    assert_eq!(status, StatusCode::CREATED);
+    let g2_json: Value = serde_json::from_str(&g2_body).unwrap();
+    let g2_id = g2_json["group"]["id"].as_str().unwrap().to_owned();
+    let g2_code = g2_json["group"]["invite_code"].as_str().unwrap().to_owned();
+
+    // Bob and Carol join Group 1; Bob joins Group 2
+    let (status, _, bob_join_body) = send_json(
+        &app,
+        Method::POST,
+        "/api/groups/join",
+        Some(&bob_sess),
+        Some(json!({ "invite_code": g1_code })),
+    )
+    .await;
+    assert_eq!(status, StatusCode::OK);
+    let bob_join_json: Value = serde_json::from_str(&bob_join_body).unwrap();
+    assert_eq!(bob_join_json["group"]["is_creator"], false);
+    assert_eq!(bob_join_json["group"]["creator_name"], "Alice Wonderland");
+
+    let (status, _, _) = send_json(
+        &app,
+        Method::POST,
+        "/api/groups/join",
+        Some(&carol_sess),
+        Some(json!({ "invite_code": g1_code })),
+    )
+    .await;
+    assert_eq!(status, StatusCode::OK);
+
+    let (status, _, _) = send_json(
+        &app,
+        Method::POST,
+        "/api/groups/join",
+        Some(&bob_sess),
+        Some(json!({ "invite_code": g2_code })),
+    )
+    .await;
+    assert_eq!(status, StatusCode::OK);
+
+    // Verify GET /api/groups reflects is_creator accurately for Alice vs Bob
+    let (status, _, alice_list_body) =
+        send_json(&app, Method::GET, "/api/groups", Some(&alice_sess), None).await;
+    assert_eq!(status, StatusCode::OK);
+    let alice_list: Value = serde_json::from_str(&alice_list_body).unwrap();
+    assert!(
+        alice_list["groups"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .all(|g| g["is_creator"] == true)
+    );
+
+    let (status, _, bob_list_body) =
+        send_json(&app, Method::GET, "/api/groups", Some(&bob_sess), None).await;
+    assert_eq!(status, StatusCode::OK);
+    let bob_list: Value = serde_json::from_str(&bob_list_body).unwrap();
+    assert!(
+        bob_list["groups"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .all(|g| g["is_creator"] == false)
+    );
+
+    // 2. Populate Group 1 with subgroups, managed person, wishes, claims, and budgets
+    let (status, _, sg_a_body) = send_json(
+        &app,
+        Method::POST,
+        &format!("/api/groups/{g1_id}/subgroups"),
+        Some(&alice_sess),
+        Some(json!({ "name": "Alice Household" })),
+    )
+    .await;
+    assert_eq!(status, StatusCode::CREATED);
+    let sg_alice_id = serde_json::from_str::<Value>(&sg_a_body).unwrap()["group"]["subgroups"][0]
+        ["id"]
+        .as_str()
+        .unwrap()
+        .to_owned();
+
+    let (status, _, sg_c_body) = send_json(
+        &app,
+        Method::POST,
+        &format!("/api/groups/{g1_id}/subgroups"),
+        Some(&carol_sess),
+        Some(json!({ "name": "Carol Household" })),
+    )
+    .await;
+    assert_eq!(status, StatusCode::CREATED);
+    let sg_carol_id = serde_json::from_str::<Value>(&sg_c_body).unwrap()["group"]["subgroups"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .find(|s| s["name"] == "Carol Household")
+        .unwrap()["id"]
+        .as_str()
+        .unwrap()
+        .to_owned();
+
+    // Assign Alice -> sg_alice, Carol -> sg_carol
+    let (status, _, _) = send_json(
+        &app,
+        Method::PUT,
+        &format!("/api/groups/{g1_id}/subgroups/assign"),
+        Some(&alice_sess),
+        Some(json!({
+            "target_kind": "account_user",
+            "target_id": alice_id,
+            "subgroup_id": sg_alice_id
+        })),
+    )
+    .await;
+    assert_eq!(status, StatusCode::OK);
+
+    let (status, _, _) = send_json(
+        &app,
+        Method::PUT,
+        &format!("/api/groups/{g1_id}/subgroups/assign"),
+        Some(&carol_sess),
+        Some(json!({
+            "target_kind": "account_user",
+            "target_id": carol_id,
+            "subgroup_id": sg_carol_id
+        })),
+    )
+    .await;
+    assert_eq!(status, StatusCode::OK);
+
+    // Managed person Leo in Carol Household
+    let (status, _, mp_body) = send_json(
+        &app,
+        Method::POST,
+        &format!("/api/groups/{g1_id}/managed-persons"),
+        Some(&carol_sess),
+        Some(json!({ "name": "Little Leo", "subgroup_id": sg_carol_id })),
+    )
+    .await;
+    assert_eq!(status, StatusCode::CREATED);
+    let leo_id = serde_json::from_str::<Value>(&mp_body).unwrap()["group"]["managed_persons"][0]
+        ["id"]
+        .as_str()
+        .unwrap()
+        .to_owned();
+
+    // Add 5 presents in Group 1:
+    // (a) Alice's personal wish
+    let (status, _, p_alice_body) = send_json(
+        &app,
+        Method::POST,
+        &format!("/api/groups/{g1_id}/presents"),
+        Some(&alice_sess),
+        Some(json!({
+            "name": "Alice Scarf",
+            "description": "Cashmere scarf",
+            "url": "https://shop.example.com/scarf",
+            "price_cents": 8000
+        })),
+    )
+    .await;
+    assert_eq!(status, StatusCode::CREATED);
+    let p_alice_id = serde_json::from_str::<Value>(&p_alice_body).unwrap()["present"]["id"]
+        .as_str()
+        .unwrap()
+        .to_owned();
+
+    // (b) Alice's subgroup shared wish
+    let (status, _, p_alice_sg_body) = send_json(
+        &app,
+        Method::POST,
+        &format!("/api/groups/{g1_id}/presents"),
+        Some(&alice_sess),
+        Some(json!({
+            "name": "Fondue Pot",
+            "description": "Shared kitchen gift",
+            "url": "https://shop.example.com/fondue",
+            "price_cents": 9500,
+            "target_kind": "subgroup",
+            "target_id": sg_alice_id
+        })),
+    )
+    .await;
+    assert_eq!(status, StatusCode::CREATED);
+    let p_alice_sg_id = serde_json::from_str::<Value>(&p_alice_sg_body).unwrap()["present"]["id"]
+        .as_str()
+        .unwrap()
+        .to_owned();
+
+    // (c) Bob's personal wish -> claimed by Alice (counts in my_active_claims_count)
+    let (status, _, p_bob_body) = send_json(
+        &app,
+        Method::POST,
+        &format!("/api/groups/{g1_id}/presents"),
+        Some(&bob_sess),
+        Some(json!({
+            "name": "Bob Headlamp",
+            "description": "Rechargeable LED",
+            "url": "https://shop.example.com/headlamp",
+            "price_cents": 4500
+        })),
+    )
+    .await;
+    assert_eq!(status, StatusCode::CREATED);
+    let p_bob_id = serde_json::from_str::<Value>(&p_bob_body).unwrap()["present"]["id"]
+        .as_str()
+        .unwrap()
+        .to_owned();
+    let (status, _, _) = send_json(
+        &app,
+        Method::POST,
+        &format!("/api/groups/{g1_id}/presents/{p_bob_id}/claim"),
+        Some(&alice_sess),
+        None,
+    )
+    .await;
+    assert_eq!(status, StatusCode::OK);
+
+    // (d) Leo's wish -> claimed by Carol (counts in visible_other_claims_count)
+    let (status, _, p_leo_body) = send_json(
+        &app,
+        Method::POST,
+        &format!("/api/groups/{g1_id}/presents"),
+        Some(&carol_sess),
+        Some(json!({
+            "name": "Lego Rocket",
+            "description": "Space shuttle kit",
+            "url": "https://shop.example.com/lego",
+            "price_cents": 6000,
+            "target_kind": "managed_person",
+            "target_id": leo_id
+        })),
+    )
+    .await;
+    assert_eq!(status, StatusCode::CREATED);
+    let p_leo_id = serde_json::from_str::<Value>(&p_leo_body).unwrap()["present"]["id"]
+        .as_str()
+        .unwrap()
+        .to_owned();
+    let (status, _, _) = send_json(
+        &app,
+        Method::POST,
+        &format!("/api/groups/{g1_id}/presents/{p_leo_id}/claim"),
+        Some(&carol_sess),
+        None,
+    )
+    .await;
+    assert_eq!(status, StatusCode::OK);
+
+    // (e) Carol's subgroup wish (unclaimed)
+    let (status, _, p_carol_sg_body) = send_json(
+        &app,
+        Method::POST,
+        &format!("/api/groups/{g1_id}/presents"),
+        Some(&carol_sess),
+        Some(json!({
+            "name": "Board Game Box",
+            "description": "Cooperative strategy game",
+            "url": "https://shop.example.com/boardgame",
+            "price_cents": 5000,
+            "target_kind": "subgroup",
+            "target_id": sg_carol_id
+        })),
+    )
+    .await;
+    assert_eq!(status, StatusCode::CREATED);
+    let p_carol_sg_id = serde_json::from_str::<Value>(&p_carol_sg_body).unwrap()["present"]["id"]
+        .as_str()
+        .unwrap()
+        .to_owned();
+
+    // Private budgets in Group 1 for Alice & Bob
+    for sess in [&alice_sess, &bob_sess] {
+        let (status, _, _) = send_json(
+            &app,
+            Method::PUT,
+            &format!("/api/groups/{g1_id}/my-budget"),
+            Some(sess),
+            Some(json!({ "total_budget_cents": 25000, "subgroup_budgets": {} })),
+        )
+        .await;
+        assert_eq!(status, StatusCode::OK);
+    }
+
+    // Add present & budget in Group 2 (must stay 100% untouched!)
+    let (status, _, p_g2_body) = send_json(
+        &app,
+        Method::POST,
+        &format!("/api/groups/{g2_id}/presents"),
+        Some(&alice_sess),
+        Some(json!({
+            "name": "Keep Me Present",
+            "description": "Belongs to Group 2",
+            "url": "https://shop.example.com/keep",
+            "price_cents": 3000
+        })),
+    )
+    .await;
+    assert_eq!(status, StatusCode::CREATED);
+    let p_g2_id = serde_json::from_str::<Value>(&p_g2_body).unwrap()["present"]["id"]
+        .as_str()
+        .unwrap()
+        .to_owned();
+    let (status, _, _) = send_json(
+        &app,
+        Method::PUT,
+        &format!("/api/groups/{g2_id}/my-budget"),
+        Some(&alice_sess),
+        Some(json!({ "total_budget_cents": 40000, "subgroup_budgets": {} })),
+    )
+    .await;
+    assert_eq!(status, StatusCode::OK);
+
+    // 3. Authorization checks: non-creator Bob & outsider Dave get 403 on preview AND delete!
+    let (status, _, _) = send_json(
+        &app,
+        Method::GET,
+        &format!("/api/groups/{g1_id}/delete-preview"),
+        Some(&bob_sess),
+        None,
+    )
+    .await;
+    assert_eq!(status, StatusCode::FORBIDDEN);
+
+    let (status, _, _) = send_json(
+        &app,
+        Method::DELETE,
+        &format!("/api/groups/{g1_id}"),
+        Some(&bob_sess),
+        Some(json!({ "confirm_name": "Wrong Name" })),
+    )
+    .await;
+    assert_eq!(
+        status,
+        StatusCode::FORBIDDEN,
+        "non-creator must get 403 even with wrong confirm_name (no confirmation probing)"
+    );
+
+    let (status, _, _) = send_json(
+        &app,
+        Method::DELETE,
+        &format!("/api/groups/{g1_id}"),
+        Some(&bob_sess),
+        Some(json!({ "confirm_name": "Holiday Circle 2026" })),
+    )
+    .await;
+    assert_eq!(status, StatusCode::FORBIDDEN);
+
+    let (status, _, _) = send_json(
+        &app,
+        Method::GET,
+        &format!("/api/groups/{g1_id}/delete-preview"),
+        Some(&dave_sess),
+        None,
+    )
+    .await;
+    assert_eq!(status, StatusCode::FORBIDDEN);
+
+    let (status, _, _) = send_json(
+        &app,
+        Method::DELETE,
+        &format!("/api/groups/{g1_id}"),
+        Some(&dave_sess),
+        Some(json!({ "confirm_name": "Holiday Circle 2026" })),
+    )
+    .await;
+    assert_eq!(status, StatusCode::FORBIDDEN);
+
+    // 4. Creator Alice's preview BEFORE vs AFTER Bob & Carol claim/purchase Alice's personal & subgroup wishes
+    let (status, _, preview_before_body) = send_json(
+        &app,
+        Method::GET,
+        &format!("/api/groups/{g1_id}/delete-preview"),
+        Some(&alice_sess),
+        None,
+    )
+    .await;
+    assert_eq!(status, StatusCode::OK);
+    let preview_before: Value = serde_json::from_str(&preview_before_body).unwrap();
+    assert_eq!(preview_before["preview"]["group_id"], g1_id);
+    assert_eq!(preview_before["preview"]["group_name"], "Holiday Circle 2026");
+    assert_eq!(preview_before["preview"]["member_count"], 3);
+    assert_eq!(preview_before["preview"]["managed_person_count"], 1);
+    assert_eq!(preview_before["preview"]["subgroup_count"], 2);
+    assert_eq!(preview_before["preview"]["present_count"], 5);
+    assert_eq!(preview_before["preview"]["my_active_claims_count"], 1);
+    assert_eq!(preview_before["preview"]["visible_other_claims_count"], 1);
+
+    // Bob claims & marks purchased Alice's personal wish; Carol claims & marks purchased Alice's subgroup wish
+    let (status, _, _) = send_json(
+        &app,
+        Method::POST,
+        &format!("/api/groups/{g1_id}/presents/{p_alice_id}/claim"),
+        Some(&bob_sess),
+        None,
+    )
+    .await;
+    assert_eq!(status, StatusCode::OK);
+    let (status, _, _) = send_json(
+        &app,
+        Method::POST,
+        &format!("/api/groups/{g1_id}/presents/{p_alice_id}/purchase"),
+        Some(&bob_sess),
+        Some(json!({ "purchased": true })),
+    )
+    .await;
+    assert_eq!(status, StatusCode::OK);
+
+    let (status, _, _) = send_json(
+        &app,
+        Method::POST,
+        &format!("/api/groups/{g1_id}/presents/{p_alice_sg_id}/claim"),
+        Some(&carol_sess),
+        None,
+    )
+    .await;
+    assert_eq!(status, StatusCode::OK);
+    let (status, _, _) = send_json(
+        &app,
+        Method::POST,
+        &format!("/api/groups/{g1_id}/presents/{p_alice_sg_id}/purchase"),
+        Some(&carol_sess),
+        Some(json!({ "purchased": true })),
+    )
+    .await;
+    assert_eq!(status, StatusCode::OK);
+
+    // SURPRISE SHIELD NON-INTERFERENCE: Alice's delete-preview is 100% IDENTICAL!
+    let (status, _, preview_after_body) = send_json(
+        &app,
+        Method::GET,
+        &format!("/api/groups/{g1_id}/delete-preview"),
+        Some(&alice_sess),
+        None,
+    )
+    .await;
+    assert_eq!(status, StatusCode::OK);
+    assert_eq!(
+        preview_before_body, preview_after_body,
+        "LEAK! Delete preview changed after Bob/Carol claimed Alice's wishes!"
+    );
+
+    // 5. Confirmation validation: wrong/empty confirm_name -> 400 and leaves group intact
+    for bad_confirm in ["Wrong Name", "", "   ", "holiday circle 2026"] {
+        let (status, _, err_body) = send_json(
+            &app,
+            Method::DELETE,
+            &format!("/api/groups/{g1_id}"),
+            Some(&alice_sess),
+            Some(json!({ "confirm_name": bad_confirm })),
+        )
+        .await;
+        assert_eq!(status, StatusCode::BAD_REQUEST);
+        assert_eq!(
+            serde_json::from_str::<Value>(&err_body).unwrap()["error"],
+            "validation_error"
+        );
+    }
+
+    // Group 1 still exists
+    let (status, _, _) = send_json(
+        &app,
+        Method::GET,
+        &format!("/api/groups/{g1_id}"),
+        Some(&alice_sess),
+        None,
+    )
+    .await;
+    assert_eq!(status, StatusCode::OK);
+
+    // 6. CSRF check: DELETE without X-Requested-With -> 403 csrf_rejected
+    let csrf_resp = app
+        .clone()
+        .oneshot(
+            Request::builder()
+                .method(Method::DELETE)
+                .uri(format!("/api/groups/{g1_id}"))
+                .header(header::COOKIE, format!("apfa_session={alice_sess}"))
+                .header(header::CONTENT_TYPE, "application/json")
+                .body(Body::from(
+                    json!({ "confirm_name": "Holiday Circle 2026" }).to_string(),
+                ))
+                .unwrap(),
+        )
+        .await
+        .unwrap();
+    assert_eq!(csrf_resp.status(), StatusCode::FORBIDDEN);
+    let csrf_body: Value = serde_json::from_slice(
+        &csrf_resp.into_body().collect().await.unwrap().to_bytes(),
+    )
+    .unwrap();
+    assert_eq!(csrf_body["error"], "csrf_rejected");
+
+    // 7. Valid DELETE by Alice -> 200 with ZERO claim/buyer fields, wipes all Group 1 disk artifacts
+    let (status, _, del_body) = send_json(
+        &app,
+        Method::DELETE,
+        &format!("/api/groups/{g1_id}"),
+        Some(&alice_sess),
+        Some(json!({ "confirm_name": "  Holiday Circle 2026  " })),
+    )
+    .await;
+    assert_eq!(status, StatusCode::OK);
+    for forbidden in ["claimed", "claim", "purchased", "buyer", "Bob", "Carol"] {
+        assert!(
+            !del_body.contains(forbidden),
+            "LEAK! Delete result contained '{forbidden}': {del_body}"
+        );
+    }
+    let del_json: Value = serde_json::from_str(&del_body).unwrap();
+    assert_eq!(del_json["deleted"]["group_id"], g1_id);
+    assert_eq!(del_json["deleted"]["group_name"], "Holiday Circle 2026");
+    assert_eq!(del_json["deleted"]["deleted_presents"], 5);
+    assert_eq!(del_json["deleted"]["deleted_budgets"], 2);
+    assert_eq!(del_json["deleted"]["deleted_subgroups"], 2);
+    assert_eq!(del_json["deleted"]["deleted_managed_persons"], 1);
+
+    // Verify Group 1 files and budget directory are completely wiped from disk
+    assert!(!temp_data.path().join("groups").join(format!("{g1_id}.json")).exists());
+    assert!(!temp_data.path().join("budgets").join(&g1_id).exists());
+    for pid in [&p_alice_id, &p_alice_sg_id, &p_bob_id, &p_leo_id, &p_carol_sg_id] {
+        assert!(
+            !temp_data
+                .path()
+                .join("presents")
+                .join(format!("{pid}.json"))
+                .exists(),
+            "present {pid} must be deleted from disk"
+        );
+    }
+
+    // Subsequent GET / preview / second DELETE on Group 1 -> 404
+    let (status, _, _) = send_json(
+        &app,
+        Method::GET,
+        &format!("/api/groups/{g1_id}"),
+        Some(&alice_sess),
+        None,
+    )
+    .await;
+    assert_eq!(status, StatusCode::NOT_FOUND);
+
+    let (status, _, _) = send_json(
+        &app,
+        Method::GET,
+        &format!("/api/groups/{g1_id}/delete-preview"),
+        Some(&alice_sess),
+        None,
+    )
+    .await;
+    assert_eq!(status, StatusCode::NOT_FOUND);
+
+    let (status, _, _) = send_json(
+        &app,
+        Method::DELETE,
+        &format!("/api/groups/{g1_id}"),
+        Some(&alice_sess),
+        Some(json!({ "confirm_name": "Holiday Circle 2026" })),
+    )
+    .await;
+    assert_eq!(status, StatusCode::NOT_FOUND);
+
+    // 8. Group 2 remains 100% untouched on disk and via API
+    let (status, _, g2_after) = send_json(
+        &app,
+        Method::GET,
+        &format!("/api/groups/{g2_id}"),
+        Some(&alice_sess),
+        None,
+    )
+    .await;
+    assert_eq!(status, StatusCode::OK);
+    assert_eq!(
+        serde_json::from_str::<Value>(&g2_after).unwrap()["group"]["name"],
+        "Birthday Circle 2026"
+    );
+
+    let (status, _, g2_wish) = send_json(
+        &app,
+        Method::GET,
+        &format!("/api/groups/{g2_id}/my-wishlist"),
+        Some(&alice_sess),
+        None,
+    )
+    .await;
+    assert_eq!(status, StatusCode::OK);
+    assert_eq!(
+        serde_json::from_str::<Value>(&g2_wish).unwrap()["presents"][0]["id"],
+        p_g2_id
+    );
+
+    let (status, _, g2_budget) = send_json(
+        &app,
+        Method::GET,
+        &format!("/api/groups/{g2_id}/my-budget"),
+        Some(&alice_sess),
+        None,
+    )
+    .await;
+    assert_eq!(status, StatusCode::OK);
+    assert_eq!(
+        serde_json::from_str::<Value>(&g2_budget).unwrap()["budget"]["total_budget_cents"],
+        40_000
+    );
+    assert!(
+        temp_data
+            .path()
+            .join("presents")
+            .join(format!("{p_g2_id}.json"))
+            .exists()
+    );
+    assert!(
+        temp_data
+            .path()
+            .join("budgets")
+            .join(&g2_id)
+            .join(format!("{alice_id}.json"))
+            .exists()
+    );
+}
