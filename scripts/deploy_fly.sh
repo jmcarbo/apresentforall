@@ -302,7 +302,7 @@ generate_deploy_fly_toml() {
     if (( auto_extend_limit > 500 )); then
         auto_extend_limit=500
     fi
-    TMP_FLY_TOML="$(mktemp "${TMPDIR:-/tmp}/apfa-fly-XXXXXX.toml")"
+    TMP_FLY_TOML="$(mktemp "${REPO_ROOT}/.tmp-fly-XXXXXX.toml")"
     sed -E \
         -e "s|^app = \".*\"|app = \"${APP_NAME}\"|" \
         -e "s|^primary_region = \".*\"|primary_region = \"${REGION}\"|" \
@@ -337,7 +337,7 @@ print_dry_run_plan() {
     printf '     flyctl volumes create %s --app %s --region %s --size %s --yes\n' "$VOLUME_NAME" "$APP_NAME" "$REGION" "$VOLUME_SIZE"
     printf '  3. printf '\''GOOGLE_CLIENT_ID=<REDACTED>\\nGOOGLE_CLIENT_SECRET=<REDACTED>\\nGOOGLE_REDIRECT_URI=%s\\n'\'' | flyctl secrets import --app %s --stage\n' "$REDIRECT_URI" "$APP_NAME"
     printf '  4. Generate temporary fly.toml with app="%s", primary_region="%s", initial_size="%sgb", auto_extend_size_limit="%sgb"\n' "$APP_NAME" "$REGION" "$VOLUME_SIZE" "$auto_extend_limit"
-    printf '     flyctl deploy --config <generated-fly.toml> --app %s --remote-only --ha=false --yes\n' "$APP_NAME"
+    printf '     flyctl deploy --config <generated-fly.toml> --dockerfile Dockerfile --app %s --remote-only --ha=false --yes\n' "$APP_NAME"
     if [[ "$SKIP_HEALTH_CHECK" == "true" ]]; then
         printf '  5. Health check skipped (--skip-health-check)\n'
     else
@@ -455,6 +455,7 @@ main() {
     log_info "Deploying '${APP_NAME}' to region '${REGION}' (--remote-only --ha=false)..."
     "$flyctl" deploy \
         --config "$TMP_FLY_TOML" \
+        --dockerfile "${REPO_ROOT}/Dockerfile" \
         --app "$APP_NAME" \
         --remote-only \
         --ha=false \

@@ -25,6 +25,7 @@ __pycache__
 **/__pycache__
 *.pyc
 *.tmp-*
+.tmp-fly-*.toml
 *.webm
 *.mp4
 .DS_Store

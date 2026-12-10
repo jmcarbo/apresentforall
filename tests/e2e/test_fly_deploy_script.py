@@ -356,14 +356,28 @@ class TestFlyDeployScript(unittest.TestCase):
         )
         self.assertEqual(records[4]["stdin"], expected_stdin)
 
-        # Verify deploy uses generated temporary fly.toml without invalid --primary-region flag
+        # Verify deploy uses generated temporary fly.toml in REPO_ROOT alongside Dockerfile without invalid --primary-region flag
         deploy_argv = calls[5]
         self.assertEqual(deploy_argv[0], "deploy")
         self.assertEqual(deploy_argv[1], "--config")
         tmp_cfg_path = Path(deploy_argv[2])
         self.assertEqual(
+            tmp_cfg_path.parent.resolve(),
+            REPO_ROOT.resolve(),
+            "Temporary fly.toml must be created in REPO_ROOT so flyctl resolves relative Dockerfile path cleanly!",
+        )
+        self.assertTrue((tmp_cfg_path.parent / "Dockerfile").is_file())
+        self.assertEqual(
             deploy_argv[3:],
-            ["--app", "circle-presents", "--remote-only", "--ha=false", "--yes"],
+            [
+                "--dockerfile",
+                str(REPO_ROOT / "Dockerfile"),
+                "--app",
+                "circle-presents",
+                "--remote-only",
+                "--ha=false",
+                "--yes",
+            ],
         )
         self.assertNotIn("--primary-region", deploy_argv)
         # Verify temp file was cleaned up via trap EXIT
