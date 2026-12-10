@@ -2007,6 +2007,101 @@ export function buildMembersStrip(members, currentUserId, managedPersons = []) {
   return frag;
 }
 
+/* ==========================================================================
+   Safe Group Deletion — Danger Zone & Impact Preview Builders
+   ========================================================================== */
+
+/**
+ * Build the organizer-only "Delete Circle…" button (never rendered for non-organizers).
+ * @returns {HTMLButtonElement}
+ */
+export function buildDeleteGroupTriggerButton() {
+  return el(
+    'button',
+    {
+      type: 'button',
+      id: 'btn-open-delete-group',
+      className: 'btn btn--danger-outline',
+      dataset: { action: 'open-delete-group' },
+    },
+    svgIcon('trash', 16),
+    el('span', { text: 'Delete Circle…' })
+  );
+}
+
+/**
+ * Build the 4-metric Impact Summary Grid for the Delete Circle modal.
+ * @param {{ member_count?: number, managed_person_count?: number, subgroup_count?: number, present_count?: number }} preview
+ * @returns {DocumentFragment}
+ */
+export function buildDeleteGroupImpactGrid(preview) {
+  const frag = document.createDocumentFragment();
+  const metrics = [
+    { label: 'Members', value: Number(preview?.member_count) || 0 },
+    { label: 'Non-Login People', value: Number(preview?.managed_person_count) || 0 },
+    { label: 'Families / Subgroups', value: Number(preview?.subgroup_count) || 0 },
+    { label: 'Total Wishes', value: Number(preview?.present_count) || 0 },
+  ];
+
+  for (const metric of metrics) {
+    frag.appendChild(
+      el(
+        'div',
+        { className: 'delete-group-stat' },
+        el('span', { className: 'delete-group-stat__value', text: String(metric.value) }),
+        el('span', { className: 'delete-group-stat__label', text: metric.label })
+      )
+    );
+  }
+
+  return frag;
+}
+
+/**
+ * Build the warm amber active-claims warning callout when active claims exist for others.
+ * Returns null if both counts are zero.
+ * @param {{ my_active_claims_count?: number, visible_other_claims_count?: number }} preview
+ * @returns {DocumentFragment | null}
+ */
+export function buildDeleteGroupClaimsWarning(preview) {
+  const myClaims = Math.max(0, Number(preview?.my_active_claims_count) || 0);
+  const otherClaims = Math.max(0, Number(preview?.visible_other_claims_count) || 0);
+  if (myClaims === 0 && otherClaims === 0) {
+    return null;
+  }
+
+  let message = '';
+  if (myClaims > 0 && otherClaims > 0) {
+    message =
+      `You have ${myClaims} active gift ${myClaims === 1 ? 'commitment' : 'commitments'} for others, ` +
+      `and ${otherClaims} ${otherClaims === 1 ? 'gift' : 'gifts'} for other members/kids ` +
+      `${otherClaims === 1 ? 'is' : 'are'} currently claimed.`;
+  } else if (myClaims > 0) {
+    message =
+      `You have ${myClaims} active gift ${myClaims === 1 ? 'commitment' : 'commitments'} for others in this circle. ` +
+      `Deleting the circle will permanently remove those shopping commitments.`;
+  } else {
+    message =
+      `${otherClaims} ${otherClaims === 1 ? 'gift' : 'gifts'} for other members/kids ` +
+      `${otherClaims === 1 ? 'is' : 'are'} currently claimed in this circle. ` +
+      `Deleting the circle will permanently remove those active claims.`;
+  }
+
+  const frag = document.createDocumentFragment();
+  frag.appendChild(
+    el('span', { className: 'delete-group-warning__icon', 'aria-hidden': 'true' }, svgIcon('alert-triangle', 18))
+  );
+  frag.appendChild(
+    el(
+      'div',
+      { className: 'delete-group-warning__body' },
+      el('p', { className: 'delete-group-warning__title', text: 'Active gift commitments in this circle' }),
+      el('p', { className: 'delete-group-warning__text', text: message })
+    )
+  );
+  return frag;
+}
+
 /**
  * Build a warm editorial empty state card.
  * @param {{ icon: string, title: string, text: string, actionLabel?: string, actionName?: string }} opts

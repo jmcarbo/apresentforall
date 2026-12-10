@@ -10,8 +10,8 @@ use crate::domain::entities::{
 use crate::domain::errors::DomainError;
 use crate::domain::ids::{SubgroupId, UserId};
 use crate::domain::views::{
-    BudgetBucketView, BudgetSummaryView, BuyingPresentView, GroupPresentView, ManagedPersonView,
-    RecipientPresentView, SubgroupView, UnassignedSpendView,
+    BudgetBucketView, BudgetSummaryView, BuyingPresentView, GroupDeletePreviewView,
+    GroupPresentView, ManagedPersonView, RecipientPresentView, SubgroupView, UnassignedSpendView,
 };
 
 const MAX_NAME_LEN: usize = 200;
@@ -925,6 +925,82 @@ pub fn validate_http_url(raw: &str, field_name: &str) -> Result<Url, DomainError
     Ok(parsed)
 }
 
+/// Ensures `actor` is authorized to preview or execute deletion of `group`.
+///
+/// Only the circle organizer (`group.created_by == *actor`) who is a member of `group`
+/// may delete the circle.
+pub fn ensure_can_delete_group(group: &Group, actor: &UserId) -> Result<(), DomainError> {
+    if !group.is_member(actor) {
+        return Err(DomainError::NotGroupMember);
+    }
+    if group.created_by != *actor {
+        return Err(DomainError::Forbidden);
+    }
+    Ok(())
+}
+
+/// Validates that the typed confirmation string matches the circle's exact name (after trimming).
+pub fn validate_delete_group_confirmation(
+    group: &Group,
+    confirm_name: &str,
+) -> Result<(), DomainError> {
+    let trimmed = confirm_name.trim();
+    if trimmed.is_empty() || trimmed != group.name.trim() {
+        return Err(DomainError::ValidationError(
+            "Type the exact circle name to confirm deletion.".to_owned(),
+        ));
+    }
+    Ok(())
+}
+
+/// Computes a safe deletion impact preview for the circle organizer.
+///
+/// CRITICAL SURPRISE SHIELD (NON-INTERFERENCE):
+/// Claims and purchases on ANY present where `is_present_recipient(present, actor, group)` is true
+/// (both `actor`'s own personal wishes and shared wishes for `actor`'s own subgroup) are NEVER
+/// counted in `my_active_claims_count` or `visible_other_claims_count`.
+pub fn compute_delete_group_preview(
+    group: &Group,
+    actor: &UserId,
+    presents: &[Present],
+) -> Result<GroupDeletePreviewView, DomainError> {
+    ensure_can_delete_group(group, actor)?;
+
+    let mut present_count = 0usize;
+    let mut my_active_claims_count = 0usize;
+    let mut visible_other_claims_count = 0usize;
+
+    for present in presents {
+        if present.group_id != group.id {
+            continue;
+        }
+        present_count += 1;
+
+        if is_present_recipient(present, actor, group) {
+            continue;
+        }
+
+        if let Some(ref claimer) = present.claimed_by {
+            if claimer == actor {
+                my_active_claims_count += 1;
+            } else {
+                visible_other_claims_count += 1;
+            }
+        }
+    }
+
+    Ok(GroupDeletePreviewView {
+        group_id: group.id.clone(),
+        group_name: group.name.clone(),
+        member_count: group.member_ids.len(),
+        managed_person_count: group.managed_persons.len(),
+        subgroup_count: group.subgroups.len(),
+        present_count,
+        my_active_claims_count,
+        visible_other_claims_count,
+    })
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -1505,5 +1581,190 @@ mod tests {
             ensure_group_member_limit(&full_group, &UserId::new("usr_overflow")),
             Err(DomainError::ValidationError(_))
         ));
+    }
+
+    #[test]
+    fn delete_group_authorization_allows_only_creator() {
+        let group = sample_group(&["alice", "bob"]);
+        let alice = UserId::new("alice");
+        let bob = UserId::new("bob");
+        let mallory = UserId::new("mallory");
+
+        assert!(ensure_can_delete_group(&group, &alice).is_ok());
+        assert_eq!(
+            ensure_can_delete_group(&group, &bob).unwrap_err(),
+            DomainError::Forbidden
+        );
+        assert_eq!(
+            ensure_can_delete_group(&group, &mallory).unwrap_err(),
+            DomainError::NotGroupMember
+        );
+    }
+
+    #[test]
+    fn delete_group_confirmation_requires_exact_trimmed_match() {
+        let group = sample_group(&["alice", "bob"]); // name = "Family"
+
+        assert!(validate_delete_group_confirmation(&group, "Family").is_ok());
+        assert!(validate_delete_group_confirmation(&group, "  Family  ").is_ok());
+
+        for invalid in ["", "   ", "family", "FAMILY", "Family!", "Other Circle"] {
+            assert_eq!(
+                validate_delete_group_confirmation(&group, invalid).unwrap_err(),
+                DomainError::ValidationError(
+                    "Type the exact circle name to confirm deletion.".to_owned()
+                ),
+                "expected '{invalid}' to be rejected"
+            );
+        }
+    }
+
+    #[test]
+    fn delete_group_preview_surprise_shield_non_interference() {
+        let now = Utc::now();
+        let sg_alice = SubgroupId::new("sg_alice_home");
+        let sg_carol = SubgroupId::new("sg_carol_home");
+        let mp_leo = ManagedPersonId::new("mp_leo");
+
+        let mut group = sample_group(&["alice", "bob", "carol"]);
+        group.subgroups.push(Subgroup {
+            id: sg_alice.clone(),
+            name: "Alice Household".to_owned(),
+            description: String::new(),
+            created_by: UserId::new("alice"),
+            created_at: now,
+        });
+        group.subgroups.push(Subgroup {
+            id: sg_carol.clone(),
+            name: "Carol Household".to_owned(),
+            description: String::new(),
+            created_by: UserId::new("carol"),
+            created_at: now,
+        });
+        group
+            .member_subgroups
+            .insert(UserId::new("alice"), sg_alice.clone());
+        group
+            .member_subgroups
+            .insert(UserId::new("carol"), sg_carol.clone());
+        group.managed_persons.push(ManagedPerson {
+            id: mp_leo.clone(),
+            name: "Leo".to_owned(),
+            email: None,
+            notes: String::new(),
+            subgroup_id: Some(sg_carol.clone()),
+            created_by: UserId::new("carol"),
+            created_at: now,
+        });
+
+        let alice = UserId::new("alice");
+        let bob = UserId::new("bob");
+        let carol = UserId::new("carol");
+
+        // 1. Alice's personal wish (recipient = alice)
+        let mut p_alice_personal = sample_present("alice");
+        p_alice_personal.id = PresentId::new("p_alice_personal");
+
+        // 2. Alice's own subgroup shared wish (recipient = sg_alice -> Alice is a recipient!)
+        let mut p_alice_subgroup = sample_present("alice");
+        p_alice_subgroup.id = PresentId::new("p_alice_subgroup");
+        p_alice_subgroup.recipient_target = Some(RecipientTarget::Subgroup(sg_alice.clone()));
+
+        // 3. Bob's personal wish claimed by Alice -> counts in my_active_claims_count
+        let mut p_bob_claimed_by_alice = sample_present("bob");
+        p_bob_claimed_by_alice.id = PresentId::new("p_bob_by_alice");
+        p_bob_claimed_by_alice.claimed_by = Some(alice.clone());
+        p_bob_claimed_by_alice.claimed_at = Some(now);
+
+        // 4. Managed person Leo's wish claimed by Alice -> counts in my_active_claims_count
+        let mut p_leo_claimed_by_alice = sample_present("carol");
+        p_leo_claimed_by_alice.id = PresentId::new("p_leo_by_alice");
+        p_leo_claimed_by_alice.recipient_target = Some(RecipientTarget::ManagedPerson(mp_leo));
+        p_leo_claimed_by_alice.claimed_by = Some(alice.clone());
+        p_leo_claimed_by_alice.claimed_at = Some(now);
+
+        // 5. Carol's subgroup wish claimed by Bob -> counts in visible_other_claims_count
+        let mut p_carol_sg_claimed_by_bob = sample_present("carol");
+        p_carol_sg_claimed_by_bob.id = PresentId::new("p_carol_sg_by_bob");
+        p_carol_sg_claimed_by_bob.recipient_target =
+            Some(RecipientTarget::Subgroup(sg_carol.clone()));
+        p_carol_sg_claimed_by_bob.claimed_by = Some(bob.clone());
+        p_carol_sg_claimed_by_bob.claimed_at = Some(now);
+
+        // 6. Bob's unclaimed wish -> does not count in claim counts
+        let mut p_bob_unclaimed = sample_present("bob");
+        p_bob_unclaimed.id = PresentId::new("p_bob_unclaimed");
+
+        // Scenario A: Alice's personal & own-subgroup wishes are UNCLAIMED
+        let presents_unclaimed = vec![
+            p_alice_personal.clone(),
+            p_alice_subgroup.clone(),
+            p_bob_claimed_by_alice.clone(),
+            p_leo_claimed_by_alice.clone(),
+            p_carol_sg_claimed_by_bob.clone(),
+            p_bob_unclaimed.clone(),
+        ];
+
+        // Scenario B: Alice's personal & own-subgroup wishes are CLAIMED by Bob/Carol
+        let mut p_alice_personal_claimed = p_alice_personal.clone();
+        p_alice_personal_claimed.claimed_by = Some(bob.clone());
+        p_alice_personal_claimed.claimed_at = Some(now);
+        let mut p_alice_subgroup_claimed = p_alice_subgroup.clone();
+        p_alice_subgroup_claimed.claimed_by = Some(carol.clone());
+        p_alice_subgroup_claimed.claimed_at = Some(now);
+        let presents_claimed = vec![
+            p_alice_personal_claimed.clone(),
+            p_alice_subgroup_claimed.clone(),
+            p_bob_claimed_by_alice.clone(),
+            p_leo_claimed_by_alice.clone(),
+            p_carol_sg_claimed_by_bob.clone(),
+            p_bob_unclaimed.clone(),
+        ];
+
+        // Scenario C: Alice's personal & own-subgroup wishes are CLAIMED AND PURCHASED
+        let mut p_alice_personal_purchased = p_alice_personal_claimed;
+        p_alice_personal_purchased.purchased = true;
+        let mut p_alice_subgroup_purchased = p_alice_subgroup_claimed;
+        p_alice_subgroup_purchased.purchased = true;
+        let presents_purchased = vec![
+            p_alice_personal_purchased,
+            p_alice_subgroup_purchased,
+            p_bob_claimed_by_alice,
+            p_leo_claimed_by_alice,
+            p_carol_sg_claimed_by_bob,
+            p_bob_unclaimed,
+        ];
+
+        let preview_unclaimed =
+            compute_delete_group_preview(&group, &alice, &presents_unclaimed).unwrap();
+        let preview_claimed =
+            compute_delete_group_preview(&group, &alice, &presents_claimed).unwrap();
+        let preview_purchased =
+            compute_delete_group_preview(&group, &alice, &presents_purchased).unwrap();
+
+        // Non-interference: ALL THREE previews MUST be identical!
+        assert_eq!(preview_unclaimed, preview_claimed);
+        assert_eq!(preview_claimed, preview_purchased);
+
+        // Verify accurate non-spoiler counts
+        assert_eq!(preview_unclaimed.group_id, group.id);
+        assert_eq!(preview_unclaimed.group_name, "Family");
+        assert_eq!(preview_unclaimed.member_count, 3);
+        assert_eq!(preview_unclaimed.managed_person_count, 1);
+        assert_eq!(preview_unclaimed.subgroup_count, 2);
+        assert_eq!(preview_unclaimed.present_count, 6);
+        assert_eq!(preview_unclaimed.my_active_claims_count, 2);
+        assert_eq!(preview_unclaimed.visible_other_claims_count, 1);
+
+        // Non-creator member and outsider cannot compute preview
+        assert_eq!(
+            compute_delete_group_preview(&group, &bob, &presents_unclaimed).unwrap_err(),
+            DomainError::Forbidden
+        );
+        assert_eq!(
+            compute_delete_group_preview(&group, &UserId::new("mallory"), &presents_unclaimed)
+                .unwrap_err(),
+            DomainError::NotGroupMember
+        );
     }
 }

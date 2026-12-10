@@ -1,0 +1,146 @@
+{
+  "contrast_checks": [
+    {
+      "label": "Armed Delete CTA (Crimson)",
+      "selector": "#btn-confirm-delete-group",
+      "sample_text": "Delete Circle Permanently",
+      "fg_hex": "#FFFFFF",
+      "bg_hex": "#A62626",
+      "contrast_ratio": 7.18,
+      "wcag_grade": "AAA",
+      "wcag_pass": true,
+      "font_size_px": 14
+    },
+    {
+      "label": "Danger Outline Trigger",
+      "selector": "#btn-open-delete-group",
+      "sample_text": "Delete Circle\u2026",
+      "fg_hex": "#A62626",
+      "bg_hex": "#FFFFFF",
+      "contrast_ratio": 7.18,
+      "wcag_grade": "AAA",
+      "wcag_pass": true,
+      "font_size_px": 14
+    },
+    {
+      "label": "Amber Claims Warning",
+      "selector": ".delete-group-warning__text",
+      "sample_text": "You have 1 active gift commitment for others, an",
+      "fg_hex": "#8A4B08",
+      "bg_hex": "#FDF3E3",
+      "contrast_ratio": 6.18,
+      "wcag_grade": "AA",
+      "wcag_pass": true,
+      "font_size_px": 14
+    },
+    {
+      "label": "Surprise Shield Note",
+      "selector": ".delete-group-shield-note__text",
+      "sample_text": "Claims on your own wishes are never shown here.",
+      "fg_hex": "#2C436E",
+      "bg_hex": "#EEF2F8",
+      "contrast_ratio": 8.75,
+      "wcag_grade": "AAA",
+      "wcag_pass": true,
+      "font_size_px": 12
+    },
+    {
+      "label": "Non-Organizer Guard Note",
+      "selector": "#danger-zone-non-creator-note",
+      "sample_text": "Only the circle organizer (Alice Rivera) can del",
+      "fg_hex": "#59524B",
+      "bg_hex": "#FFFDFB",
+      "contrast_ratio": 7.57,
+      "wcag_grade": "AAA",
+      "wcag_pass": true,
+      "font_size_px": 14
+    },
+    {
+      "label": "Expected Circle Name",
+      "selector": "#delete-group-expected-name",
+      "sample_text": "Winter Holiday Circle",
+      "fg_hex": "#1E1B18",
+      "bg_hex": "#F3EDE3",
+      "contrast_ratio": 14.72,
+      "wcag_grade": "AAA",
+      "wcag_pass": true,
+      "font_size_px": 14
+    }
+  ],
+  "fitts_targets": [
+    {
+      "label": "Delete Circle\u2026 Trigger (#btn-open-delete-group)",
+      "desktop_px": 44.0,
+      "mobile_px": 44.0
+    },
+    {
+      "label": "Delete Circle Permanently (#btn-confirm-delete-group)",
+      "desktop_px": 44.0,
+      "mobile_px": 44.0
+    },
+    {
+      "label": "Cancel Button (#btn-cancel-delete-group)",
+      "desktop_px": 44.0,
+      "mobile_px": 44.0
+    },
+    {
+      "label": "Exact-Name Input (#input-delete-group-confirm)",
+      "desktop_px": 44.0,
+      "mobile_px": 44.0
+    },
+    {
+      "label": "Irreversible Ack Row (label.delete-group-ack)",
+      "desktop_px": 66.6,
+      "mobile_px": 86.9
+    }
+  ],
+  "intercepted_preview": {
+    "preview": {
+      "group_id": "grp_a31d9401067142d6a2e285dedf15874e",
+      "group_name": "Winter Holiday Circle",
+      "member_count": 2,
+      "managed_person_count": 1,
+      "subgroup_count": 1,
+      "present_count": 4,
+      "my_active_claims_count": 1,
+      "visible_other_claims_count": 1
+    }
+  },
+  "intercepted_delete": {
+    "deleted": {
+      "group_id": "grp_a31d9401067142d6a2e285dedf15874e",
+      "group_name": "Winter Holiday Circle",
+      "deleted_presents": 4,
+      "deleted_budgets": 1,
+      "deleted_subgroups": 1,
+      "deleted_managed_persons": 1
+    }
+  },
+  "api_security": {
+    "bob_preview_status": 403,
+    "bob_delete_status": 403,
+    "wrong_name_status": 400,
+    "missing_csrf_status": 403,
+    "missing_csrf_error": "csrf_rejected"
+  },
+  "disk_verification": {
+    "winter_id": "grp_a31d9401067142d6a2e285dedf15874e",
+    "summer_id": "grp_86ec53b3a70e4682890b4953a0aa9b57",
+    "winter_group_exists_after": false,
+    "winter_presents_before": 4,
+    "winter_presents_after": 0,
+    "winter_budget_dir_exists_after": false,
+    "summer_intact_after_winter_delete": true,
+    "summer_group_exists_after_last_delete": false,
+    "pid_before_restart": 192070,
+    "pid_after_restart": 192507,
+    "alice_local_storage_after_last_delete": "null"
+  },
+  "artifacts": {
+    "video_mp4": "/home/antigravity/jmcarbo/apresentforall/proofs/demo_safe_group_deletion.mp4",
+    "video_webm": "/home/antigravity/jmcarbo/apresentforall/proofs/demo_safe_group_deletion.webm",
+    "storyboard_png": "/home/antigravity/jmcarbo/apresentforall/proofs/pr5_delete_group_storyboard.png",
+    "proof_1_png": "/home/antigravity/jmcarbo/apresentforall/proofs/pr5_proof_1_danger_zone_and_modal.png",
+    "proof_2_png": "/home/antigravity/jmcarbo/apresentforall/proofs/pr5_proof_2_privacy_disk_and_recovery.png"
+  }
+}

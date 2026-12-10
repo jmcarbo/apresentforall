@@ -72,17 +72,34 @@ export function setUser(user) {
   state.user = user;
 }
 
+export function clearActiveGroupWorkspace() {
+  state.activeGroupDetail = null;
+  state.selectedMemberId = 'all';
+  state.myWishlist = [];
+  state.mySubgroupWishlist = [];
+  state.mySubgroup = null;
+  state.othersWishlists = [];
+  state.othersManagedPersons = [];
+  state.othersSubgroups = [];
+  state.myBuying = [];
+  state.myBudget = null;
+  state.pendingDeletePresent = null;
+  state.pendingConfirmAction = null;
+  state.busyPresentIds.clear();
+}
+
 export function setGroups(groups) {
   state.groups = Array.isArray(groups) ? groups : [];
   if (state.groups.length === 0) {
     state.activeGroupId = null;
-    state.activeGroupDetail = null;
+    clearActiveGroupWorkspace();
     writeStorage(STORAGE_KEYS.ACTIVE_GROUP_ID, null);
     return;
   }
 
   const stillExists = state.groups.some((g) => String(g.id) === String(state.activeGroupId));
   if (!stillExists) {
+    clearActiveGroupWorkspace();
     setActiveGroupId(state.groups[0].id);
   }
 }
@@ -208,6 +225,41 @@ export function getTotalPeopleCount() {
   }
   const summary = state.groups.find((g) => String(g.id) === String(state.activeGroupId));
   return typeof summary?.member_count === 'number' ? summary.member_count : 0;
+}
+
+export function getActiveGroupSummary() {
+  return state.groups.find((g) => String(g.id) === String(state.activeGroupId)) || null;
+}
+
+export function isActiveGroupCreator() {
+  const detail = state.activeGroupDetail;
+  const summary = getActiveGroupSummary();
+  if (typeof detail?.is_creator === 'boolean') {
+    return detail.is_creator;
+  }
+  if (typeof summary?.is_creator === 'boolean') {
+    return summary.is_creator;
+  }
+  const createdBy = detail?.created_by || summary?.created_by;
+  if (createdBy && state.user?.id) {
+    return String(createdBy) === String(state.user.id);
+  }
+  return false;
+}
+
+export function getActiveGroupCreatorName() {
+  const detail = state.activeGroupDetail;
+  const summary = getActiveGroupSummary();
+  const explicit = String(detail?.creator_name || summary?.creator_name || '').trim();
+  if (explicit) return explicit;
+  const createdBy = detail?.created_by || summary?.created_by;
+  if (createdBy) {
+    const member = getMembers().find((m) => String(m.id) === String(createdBy));
+    if (member?.name && member.name.trim()) {
+      return member.name.trim();
+    }
+  }
+  return '';
 }
 
 export function getMySubgroup() {

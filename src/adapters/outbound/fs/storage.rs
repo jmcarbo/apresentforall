@@ -219,12 +219,16 @@ fn sweep_stale_temps_in_dir(
     now: SystemTime,
     max_age: Duration,
 ) -> Result<usize, DomainError> {
-    let entries = fs::read_dir(dir).map_err(|e| {
-        DomainError::StorageError(format!(
-            "failed to list directory {} for temp cleanup: {e}",
-            dir.display()
-        ))
-    })?;
+    let entries = match fs::read_dir(dir) {
+        Ok(entries) => entries,
+        Err(e) if e.kind() == std::io::ErrorKind::NotFound => return Ok(0),
+        Err(e) => {
+            return Err(DomainError::StorageError(format!(
+                "failed to list directory {} for temp cleanup: {e}",
+                dir.display()
+            )));
+        }
+    };
 
     let mut removed = 0usize;
     for entry in entries {

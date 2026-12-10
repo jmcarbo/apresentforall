@@ -4,7 +4,7 @@ use async_trait::async_trait;
 use tokio::sync::RwLock;
 
 use crate::adapters::outbound::fs::storage::{
-    atomic_write_json, ensure_dir, entity_file_path, list_json_files, read_json,
+    atomic_write_json, delete_file, ensure_dir, entity_file_path, list_json_files, read_json,
 };
 use crate::application::ports::{GroupMutator, GroupRepository};
 use crate::domain::entities::Group;
@@ -96,5 +96,16 @@ impl GroupRepository for FileGroupRepository {
         })
         .await
         .map_err(|e| DomainError::StorageError(format!("task join error: {e}")))?
+    }
+
+    async fn delete(&self, id: &GroupId) -> Result<(), DomainError> {
+        if !id.is_valid() {
+            return Ok(());
+        }
+        let _guard = self.lock.write().await;
+        let path = entity_file_path(&self.dir, id.as_str())?;
+        tokio::task::spawn_blocking(move || delete_file(&path))
+            .await
+            .map_err(|e| DomainError::StorageError(format!("task join error: {e}")))?
     }
 }

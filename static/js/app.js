@@ -7,6 +7,7 @@ import * as api from './api.js';
 import {
   state,
   resetState,
+  clearActiveGroupWorkspace,
   setUser,
   setGroups,
   setActiveGroupId,
@@ -18,6 +19,9 @@ import {
   getManagedPersons,
   getSubgroups,
   getTotalPeopleCount,
+  getActiveGroupSummary,
+  isActiveGroupCreator,
+  getActiveGroupCreatorName,
   getMySubgroup,
   getVisibleOtherSubgroups,
   getAvailableOthersCount,
@@ -28,6 +32,7 @@ import {
 } from './state.js';
 import {
   el,
+  svgIcon,
   currencySymbol,
   formatCents,
   centsToInputValue,
@@ -45,6 +50,9 @@ import {
   buildSubgroupCard,
   buildPeopleList,
   buildMembersStrip,
+  buildDeleteGroupTriggerButton,
+  buildDeleteGroupImpactGrid,
+  buildDeleteGroupClaimsWarning,
   buildEmptyState,
   showToast,
 } from './components.js';
@@ -133,6 +141,12 @@ const dom = {
   peopleCount: document.getElementById('people-count'),
   peopleList: document.getElementById('people-list'),
 
+  dangerZoneSection: document.getElementById('danger-zone-section'),
+  dangerZoneCard: document.getElementById('danger-zone-card'),
+  dangerZoneIcon: document.getElementById('danger-zone-icon'),
+  dangerZoneDescription: document.getElementById('danger-zone-description'),
+  dangerZoneAction: document.getElementById('danger-zone-action'),
+
   modalCreateGroup: document.getElementById('modal-create-group'),
   formCreateGroup: document.getElementById('form-create-group'),
   inputGroupName: document.getElementById('input-group-name'),
@@ -212,6 +226,19 @@ const dom = {
   confirmDeleteTitle: document.getElementById('confirm-delete-title'),
   btnCancelDelete: document.getElementById('btn-cancel-delete'),
   btnConfirmDelete: document.getElementById('btn-confirm-delete'),
+
+  modalDeleteGroup: document.getElementById('modal-delete-group'),
+  formDeleteGroup: document.getElementById('form-delete-group'),
+  deleteGroupLoading: document.getElementById('delete-group-loading'),
+  deleteGroupPreviewError: document.getElementById('delete-group-preview-error'),
+  deleteGroupContent: document.getElementById('delete-group-content'),
+  deleteGroupImpactGrid: document.getElementById('delete-group-impact-grid'),
+  deleteGroupClaimsWarning: document.getElementById('delete-group-claims-warning'),
+  deleteGroupExpectedName: document.getElementById('delete-group-expected-name'),
+  inputDeleteGroupConfirm: document.getElementById('input-delete-group-confirm'),
+  inputDeleteGroupAck: document.getElementById('input-delete-group-ack'),
+  btnCancelDeleteGroup: document.getElementById('btn-cancel-delete-group'),
+  btnConfirmDeleteGroup: document.getElementById('btn-confirm-delete-group'),
 
   btnDeployFly: document.getElementById('btn-deploy-fly'),
   modalDeployFly: document.getElementById('modal-deploy-fly'),
@@ -386,6 +413,7 @@ function setupModals() {
     dom.modalManagedPerson,
     dom.modalMemberEmail,
     dom.modalConfirmDelete,
+    dom.modalDeleteGroup,
     dom.modalDeployFly,
   ];
 
@@ -395,6 +423,12 @@ function setupModals() {
       if (event.target === dialog) {
         closeModal(dialog);
       }
+    });
+  }
+
+  if (dom.modalDeleteGroup) {
+    dom.modalDeleteGroup.addEventListener('close', () => {
+      resetDeleteGroupModalState();
     });
   }
 
@@ -786,6 +820,56 @@ function renderPeopleAndFamilies() {
       createdByUserId: state.activeGroupDetail?.created_by || null,
     })
   );
+
+  renderDangerZone();
+}
+
+function renderDangerZone() {
+  if (
+    !dom.dangerZoneSection ||
+    !dom.dangerZoneCard ||
+    !dom.dangerZoneDescription ||
+    !dom.dangerZoneAction
+  ) {
+    return;
+  }
+
+  const isCreator = isActiveGroupCreator();
+  const creatorName = getActiveGroupCreatorName();
+
+  dom.dangerZoneDescription.replaceChildren();
+  dom.dangerZoneAction.replaceChildren();
+
+  if (isCreator) {
+    dom.dangerZoneCard.classList.remove('danger-zone-card--readonly');
+    if (dom.dangerZoneIcon) {
+      dom.dangerZoneIcon.replaceChildren(svgIcon('alert-triangle', 18));
+    }
+    dom.dangerZoneDescription.appendChild(
+      el('p', {
+        className: 'danger-zone-card__desc',
+        text: 'Permanently delete this circle and all of its wishes, subgroups, non-login profiles, and private budgets.',
+      })
+    );
+    dom.dangerZoneAction.hidden = false;
+    dom.dangerZoneAction.appendChild(buildDeleteGroupTriggerButton());
+  } else {
+    dom.dangerZoneCard.classList.add('danger-zone-card--readonly');
+    if (dom.dangerZoneIcon) {
+      dom.dangerZoneIcon.replaceChildren(svgIcon('lock', 18));
+    }
+    const noteText = creatorName
+      ? `Only the circle organizer (${creatorName}) can delete this circle.`
+      : 'Only the circle organizer can delete this circle.';
+    dom.dangerZoneDescription.appendChild(
+      el('p', {
+        id: 'danger-zone-non-creator-note',
+        className: 'danger-zone-note',
+        text: noteText,
+      })
+    );
+    dom.dangerZoneAction.hidden = true;
+  }
 }
 
 function renderWorkspace() {
@@ -806,6 +890,80 @@ function renderWorkspace() {
   renderOthersWishlists();
   renderMyBuying();
   renderPeopleAndFamilies();
+}
+
+/* ==========================================================================
+   Peer 404 Recovery (When Organizer Deletes an Active Circle)
+   ========================================================================== */
+
+let activeDeletedGroupRecovery = null;
+
+function closeAllGroupScopedModals() {
+  const groupModals = [
+    dom.modalDeleteGroup,
+    dom.modalEditPresent,
+    dom.modalAddTargetPresent,
+    dom.modalEditBudgets,
+    dom.modalSubgroup,
+    dom.modalManagedPerson,
+    dom.modalMemberEmail,
+    dom.modalConfirmDelete,
+  ];
+  for (const modal of groupModals) {
+    closeModal(modal);
+  }
+}
+
+async function handlePossibleDeletedGroupError(err, failedGroupId) {
+  if (!err || err.status !== 404 || !failedGroupId) {
+    return false;
+  }
+
+  const targetId = String(failedGroupId);
+  if (state.activeGroupId && String(state.activeGroupId) !== targetId) {
+    return false;
+  }
+
+  if (activeDeletedGroupRecovery && activeDeletedGroupRecovery.groupId === targetId) {
+    return activeDeletedGroupRecovery.promise;
+  }
+
+  const recoveryPromise = (async () => {
+    try {
+      const listRes = await api.listGroups();
+      const groups = Array.isArray(listRes?.groups) ? listRes.groups : [];
+      const stillExists = groups.some((g) => String(g.id) === targetId);
+      if (stillExists) {
+        return false;
+      }
+
+      if (state.activeGroupId && String(state.activeGroupId) !== targetId) {
+        setGroups(groups);
+        renderGroupSwitcher();
+        return true;
+      }
+
+      closeAllGroupScopedModals();
+      clearActiveGroupWorkspace();
+      setGroups(groups);
+      renderWorkspace();
+      notify('That circle was removed by its organizer.', 'info');
+
+      if (state.activeGroupId) {
+        await loadActiveGroupWorkspace();
+      }
+      return true;
+    } catch {
+      return false;
+    } finally {
+      if (activeDeletedGroupRecovery?.groupId === targetId) {
+        activeDeletedGroupRecovery = null;
+      }
+    }
+  })();
+
+  activeDeletedGroupRecovery = { groupId: targetId, promise: recoveryPromise };
+  return recoveryPromise;
 }
 
 /* ==========================================================================
@@ -847,6 +1005,7 @@ async function loadActiveGroupWorkspace() {
     renderWorkspace();
   } catch (err) {
     if (seq !== workspaceLoadSeq) return;
+    if (await handlePossibleDeletedGroupError(err, groupId)) return;
     notify(err.message || 'Could not load group wishlists.', 'error');
   }
 }
@@ -855,37 +1014,51 @@ async function refreshCoordinationData() {
   const groupId = state.activeGroupId;
   if (!groupId) return;
 
-  const [othersRes, buyingRes, budgetRes] = await Promise.all([
-    api.getOthersWishlists(groupId),
-    api.getMyBuying(groupId),
-    api.getMyBudget(groupId).catch(() => null),
-  ]);
+  try {
+    const [othersRes, buyingRes, budgetRes] = await Promise.all([
+      api.getOthersWishlists(groupId),
+      api.getMyBuying(groupId),
+      api.getMyBudget(groupId).catch(() => null),
+    ]);
 
-  setGroupWorkspaceData({
-    othersWishlists: othersRes?.members || [],
-    othersManagedPersons: othersRes?.managed_persons || [],
-    othersSubgroups: othersRes?.subgroups || [],
-    myBuying: buyingRes?.presents || [],
-    myBudget: budgetRes?.budget || budgetRes || null,
-  });
+    if (String(state.activeGroupId) !== String(groupId)) return;
 
-  renderTabNavigation();
-  renderOthersWishlists();
-  renderMyBuying();
+    setGroupWorkspaceData({
+      othersWishlists: othersRes?.members || [],
+      othersManagedPersons: othersRes?.managed_persons || [],
+      othersSubgroups: othersRes?.subgroups || [],
+      myBuying: buyingRes?.presents || [],
+      myBudget: budgetRes?.budget || budgetRes || null,
+    });
+
+    renderTabNavigation();
+    renderOthersWishlists();
+    renderMyBuying();
+  } catch (err) {
+    if (await handlePossibleDeletedGroupError(err, groupId)) return;
+    throw err;
+  }
 }
 
 async function refreshMyWishlistData() {
   const groupId = state.activeGroupId;
   if (!groupId) return;
 
-  const myRes = await api.getMyWishlist(groupId);
-  setGroupWorkspaceData({
-    myWishlist: myRes?.presents || [],
-    mySubgroupWishlist: myRes?.subgroup_presents || [],
-    mySubgroup: myRes?.my_subgroup || null,
-  });
-  renderTabNavigation();
-  renderMyWishlist();
+  try {
+    const myRes = await api.getMyWishlist(groupId);
+    if (String(state.activeGroupId) !== String(groupId)) return;
+
+    setGroupWorkspaceData({
+      myWishlist: myRes?.presents || [],
+      mySubgroupWishlist: myRes?.subgroup_presents || [],
+      mySubgroup: myRes?.my_subgroup || null,
+    });
+    renderTabNavigation();
+    renderMyWishlist();
+  } catch (err) {
+    if (await handlePossibleDeletedGroupError(err, groupId)) return;
+    throw err;
+  }
 }
 
 async function loadGroupsAndWorkspace() {
@@ -1283,6 +1456,185 @@ async function handleJoinGroupSubmit(event) {
 }
 
 /* ==========================================================================
+   Safe Multi-Step Delete Circle Flow (Organizer-Only)
+   ========================================================================== */
+
+const deleteGroupModalState = {
+  groupId: null,
+  expectedName: '',
+  isLoaded: false,
+  isSubmitting: false,
+  previewSeq: 0,
+};
+
+function resetDeleteGroupModalState() {
+  deleteGroupModalState.previewSeq += 1;
+  deleteGroupModalState.groupId = null;
+  deleteGroupModalState.expectedName = '';
+  deleteGroupModalState.isLoaded = false;
+  deleteGroupModalState.isSubmitting = false;
+
+  if (dom.formDeleteGroup) dom.formDeleteGroup.reset();
+  if (dom.inputDeleteGroupConfirm) {
+    dom.inputDeleteGroupConfirm.value = '';
+    dom.inputDeleteGroupConfirm.disabled = false;
+  }
+  if (dom.inputDeleteGroupAck) {
+    dom.inputDeleteGroupAck.checked = false;
+    dom.inputDeleteGroupAck.disabled = false;
+  }
+  if (dom.deleteGroupExpectedName) dom.deleteGroupExpectedName.textContent = '';
+  if (dom.deleteGroupImpactGrid) dom.deleteGroupImpactGrid.replaceChildren();
+  if (dom.deleteGroupClaimsWarning) {
+    dom.deleteGroupClaimsWarning.replaceChildren();
+    dom.deleteGroupClaimsWarning.hidden = true;
+  }
+  if (dom.deleteGroupPreviewError) {
+    dom.deleteGroupPreviewError.textContent = '';
+    dom.deleteGroupPreviewError.hidden = true;
+  }
+  if (dom.deleteGroupContent) dom.deleteGroupContent.hidden = true;
+  if (dom.deleteGroupLoading) dom.deleteGroupLoading.hidden = false;
+  if (dom.btnCancelDeleteGroup) dom.btnCancelDeleteGroup.disabled = false;
+  if (dom.btnConfirmDeleteGroup) {
+    dom.btnConfirmDeleteGroup.disabled = true;
+    dom.btnConfirmDeleteGroup.textContent = 'Delete Circle Permanently';
+  }
+}
+
+function syncDeleteGroupConfirmState() {
+  if (!dom.btnConfirmDeleteGroup || !dom.inputDeleteGroupConfirm || !dom.inputDeleteGroupAck) {
+    return;
+  }
+  const typed = dom.inputDeleteGroupConfirm.value.trim();
+  const expected = deleteGroupModalState.expectedName.trim();
+  const matchesName = expected.length > 0 && typed === expected;
+  const acknowledged = Boolean(dom.inputDeleteGroupAck.checked);
+  dom.btnConfirmDeleteGroup.disabled = !(
+    deleteGroupModalState.isLoaded &&
+    !deleteGroupModalState.isSubmitting &&
+    matchesName &&
+    acknowledged
+  );
+}
+
+async function openDeleteGroupModal() {
+  const groupId = state.activeGroupId;
+  if (!groupId || !dom.modalDeleteGroup || !isActiveGroupCreator()) return;
+
+  resetDeleteGroupModalState();
+  const seq = ++deleteGroupModalState.previewSeq;
+  deleteGroupModalState.groupId = groupId;
+
+  const fallbackName = String(
+    state.activeGroupDetail?.name || getActiveGroupSummary()?.name || ''
+  ).trim();
+  deleteGroupModalState.expectedName = fallbackName;
+
+  openModal(dom.modalDeleteGroup);
+  if (dom.btnCancelDeleteGroup) {
+    dom.btnCancelDeleteGroup.focus();
+  }
+
+  try {
+    const res = await api.getGroupDeletePreview(groupId);
+    if (seq !== deleteGroupModalState.previewSeq) return;
+
+    const preview = res?.preview || res || {};
+    const expectedName = String(preview.group_name || preview.name || fallbackName || '').trim();
+    deleteGroupModalState.expectedName = expectedName;
+    deleteGroupModalState.isLoaded = true;
+
+    if (dom.deleteGroupImpactGrid) {
+      dom.deleteGroupImpactGrid.replaceChildren(buildDeleteGroupImpactGrid(preview));
+    }
+
+    if (dom.deleteGroupClaimsWarning) {
+      const warningFrag = buildDeleteGroupClaimsWarning(preview);
+      if (warningFrag) {
+        dom.deleteGroupClaimsWarning.replaceChildren(warningFrag);
+        dom.deleteGroupClaimsWarning.hidden = false;
+      } else {
+        dom.deleteGroupClaimsWarning.replaceChildren();
+        dom.deleteGroupClaimsWarning.hidden = true;
+      }
+    }
+
+    if (dom.deleteGroupExpectedName) {
+      dom.deleteGroupExpectedName.textContent = expectedName;
+    }
+    if (dom.deleteGroupLoading) dom.deleteGroupLoading.hidden = true;
+    if (dom.deleteGroupPreviewError) dom.deleteGroupPreviewError.hidden = true;
+    if (dom.deleteGroupContent) dom.deleteGroupContent.hidden = false;
+
+    syncDeleteGroupConfirmState();
+    if (dom.inputDeleteGroupConfirm) {
+      dom.inputDeleteGroupConfirm.focus();
+    }
+  } catch (err) {
+    if (seq !== deleteGroupModalState.previewSeq) return;
+    if (await handlePossibleDeletedGroupError(err, groupId)) {
+      return;
+    }
+    if (dom.deleteGroupLoading) dom.deleteGroupLoading.hidden = true;
+    if (dom.deleteGroupContent) dom.deleteGroupContent.hidden = true;
+    if (dom.deleteGroupPreviewError) {
+      dom.deleteGroupPreviewError.textContent =
+        err.message || 'Could not load circle impact details. Please try again.';
+      dom.deleteGroupPreviewError.hidden = false;
+    }
+    syncDeleteGroupConfirmState();
+  }
+}
+
+async function handleDeleteGroupSubmit(event) {
+  event.preventDefault();
+  const groupId = deleteGroupModalState.groupId || state.activeGroupId;
+  if (!groupId || !deleteGroupModalState.isLoaded || deleteGroupModalState.isSubmitting) {
+    return;
+  }
+
+  const typedName = dom.inputDeleteGroupConfirm?.value.trim() || '';
+  const expectedName = deleteGroupModalState.expectedName.trim();
+  const acknowledged = Boolean(dom.inputDeleteGroupAck?.checked);
+
+  if (!expectedName || typedName !== expectedName || !acknowledged) {
+    syncDeleteGroupConfirmState();
+    return;
+  }
+
+  deleteGroupModalState.isSubmitting = true;
+  if (dom.btnConfirmDeleteGroup) {
+    dom.btnConfirmDeleteGroup.disabled = true;
+    dom.btnConfirmDeleteGroup.textContent = 'Deleting…';
+  }
+  if (dom.btnCancelDeleteGroup) dom.btnCancelDeleteGroup.disabled = true;
+  if (dom.inputDeleteGroupConfirm) dom.inputDeleteGroupConfirm.disabled = true;
+  if (dom.inputDeleteGroupAck) dom.inputDeleteGroupAck.disabled = true;
+
+  try {
+    await api.deleteGroup(groupId, typedName);
+    closeModal(dom.modalDeleteGroup);
+    clearActiveGroupWorkspace();
+    notify(`Deleted "${expectedName}" permanently.`, 'success');
+    await loadGroupsAndWorkspace();
+  } catch (err) {
+    if (await handlePossibleDeletedGroupError(err, groupId)) {
+      return;
+    }
+    deleteGroupModalState.isSubmitting = false;
+    if (dom.btnCancelDeleteGroup) dom.btnCancelDeleteGroup.disabled = false;
+    if (dom.inputDeleteGroupConfirm) dom.inputDeleteGroupConfirm.disabled = false;
+    if (dom.inputDeleteGroupAck) dom.inputDeleteGroupAck.disabled = false;
+    if (dom.btnConfirmDeleteGroup) {
+      dom.btnConfirmDeleteGroup.textContent = 'Delete Circle Permanently';
+    }
+    syncDeleteGroupConfirmState();
+    notify(err.message || 'Could not delete this circle.', 'error');
+  }
+}
+
+/* ==========================================================================
    User Actions: URL Metadata Extraction & My Wishlist CRUD
    ========================================================================== */
 
@@ -1520,11 +1872,12 @@ async function handleAddPresentSubmit(event) {
     addedForFamily = true;
   }
 
+  const groupId = state.activeGroupId;
   dom.btnAddPresent.disabled = true;
   dom.btnAddPresent.textContent = 'Adding…';
 
   try {
-    await api.createPresent(state.activeGroupId, payload);
+    await api.createPresent(groupId, payload);
     resetPresentComposer();
     await refreshMyWishlistData();
     notify(
@@ -1534,6 +1887,7 @@ async function handleAddPresentSubmit(event) {
       'success'
     );
   } catch (err) {
+    if (await handlePossibleDeletedGroupError(err, groupId)) return;
     notify(err.message || 'Could not add wish.', 'error');
   } finally {
     dom.btnAddPresent.disabled = false;
@@ -1608,11 +1962,12 @@ async function handleEditPresentSubmit(event) {
     return;
   }
 
+  const groupId = state.activeGroupId;
   dom.btnSavePresent.disabled = true;
   dom.btnSavePresent.textContent = 'Saving…';
 
   try {
-    await api.updatePresent(state.activeGroupId, presentId, {
+    await api.updatePresent(groupId, presentId, {
       name,
       description,
       url,
@@ -1623,6 +1978,7 @@ async function handleEditPresentSubmit(event) {
     await refreshMyWishlistData();
     notify(`Updated "${name}".`, 'success');
   } catch (err) {
+    if (await handlePossibleDeletedGroupError(err, groupId)) return;
     notify(err.message || 'Could not save changes.', 'error');
   } finally {
     dom.btnSavePresent.disabled = false;
@@ -1708,11 +2064,12 @@ async function handleAddTargetPresentSubmit(event) {
     return;
   }
 
+  const groupId = state.activeGroupId;
   dom.btnSubmitTargetPresent.disabled = true;
   dom.btnSubmitTargetPresent.textContent = 'Adding…';
 
   try {
-    await api.createPresent(state.activeGroupId, {
+    await api.createPresent(groupId, {
       name,
       description,
       url,
@@ -1725,6 +2082,7 @@ async function handleAddTargetPresentSubmit(event) {
     await loadActiveGroupWorkspace();
     notify(`Added "${name}".`, 'success');
   } catch (err) {
+    if (await handlePossibleDeletedGroupError(err, groupId)) return;
     notify(err.message || 'Could not add gift.', 'error');
   } finally {
     dom.btnSubmitTargetPresent.disabled = false;
@@ -1806,7 +2164,8 @@ function openDeleteManagedPersonConfirmModal(personId) {
 
 async function handleConfirmDelete() {
   const pending = state.pendingConfirmAction;
-  if (!pending || !state.activeGroupId) return;
+  const groupId = state.activeGroupId;
+  if (!pending || !groupId) return;
 
   const originalLabel = dom.btnConfirmDelete.textContent || 'Remove';
   dom.btnConfirmDelete.disabled = true;
@@ -1814,26 +2173,27 @@ async function handleConfirmDelete() {
 
   try {
     if (pending.type === 'present') {
-      await api.deletePresent(state.activeGroupId, pending.item.id);
+      await api.deletePresent(groupId, pending.item.id);
       state.pendingDeletePresent = null;
       state.pendingConfirmAction = null;
       closeModal(dom.modalConfirmDelete);
       await refreshMyWishlistData();
       notify(`Removed "${pending.item.name}" from your wishlist.`, 'info');
     } else if (pending.type === 'subgroup') {
-      await api.deleteSubgroup(state.activeGroupId, pending.item.id);
+      await api.deleteSubgroup(groupId, pending.item.id);
       state.pendingConfirmAction = null;
       closeModal(dom.modalConfirmDelete);
       await loadActiveGroupWorkspace();
       notify(`Deleted family "${pending.item.name}".`, 'info');
     } else if (pending.type === 'managed_person') {
-      await api.deleteManagedPerson(state.activeGroupId, pending.item.id);
+      await api.deleteManagedPerson(groupId, pending.item.id);
       state.pendingConfirmAction = null;
       closeModal(dom.modalConfirmDelete);
       await loadActiveGroupWorkspace();
       notify(`Removed "${pending.item.name}" from this circle.`, 'info');
     }
   } catch (err) {
+    if (await handlePossibleDeletedGroupError(err, groupId)) return;
     notify(err.message || 'Could not complete removal.', 'error');
   } finally {
     dom.btnConfirmDelete.disabled = false;
@@ -1922,11 +2282,12 @@ async function handleSaveBudgetsSubmit(event) {
     }
   }
 
+  const groupId = state.activeGroupId;
   dom.btnSaveBudgets.disabled = true;
   dom.btnSaveBudgets.textContent = 'Saving…';
 
   try {
-    const res = await api.updateMyBudget(state.activeGroupId, {
+    const res = await api.updateMyBudget(groupId, {
       total_budget_cents: totalParsed.value,
       subgroup_budgets,
     });
@@ -1936,6 +2297,7 @@ async function handleSaveBudgetsSubmit(event) {
     renderOthersWishlists();
     notify('Your private budgets have been saved.', 'success');
   } catch (err) {
+    if (await handlePossibleDeletedGroupError(err, groupId)) return;
     notify(err.message || 'Could not save budgets.', 'error');
   } finally {
     dom.btnSaveBudgets.disabled = false;
@@ -1983,21 +2345,23 @@ async function handleSubgroupSubmit(event) {
     return;
   }
 
+  const groupId = state.activeGroupId;
   dom.btnSaveSubgroup.disabled = true;
   const origLabel = dom.btnSaveSubgroup.textContent;
   dom.btnSaveSubgroup.textContent = 'Saving…';
 
   try {
     if (id) {
-      await api.updateSubgroup(state.activeGroupId, id, { name, description });
+      await api.updateSubgroup(groupId, id, { name, description });
       notify(`Updated family "${name}".`, 'success');
     } else {
-      await api.createSubgroup(state.activeGroupId, { name, description });
+      await api.createSubgroup(groupId, { name, description });
       notify(`Created family "${name}".`, 'success');
     }
     closeModal(dom.modalSubgroup);
     await loadActiveGroupWorkspace();
   } catch (err) {
+    if (await handlePossibleDeletedGroupError(err, groupId)) return;
     notify(err.message || 'Could not save family.', 'error');
   } finally {
     dom.btnSaveSubgroup.disabled = false;
@@ -2069,21 +2433,23 @@ async function handleManagedPersonSubmit(event) {
     return;
   }
 
+  const groupId = state.activeGroupId;
   dom.btnSavePerson.disabled = true;
   const origLabel = dom.btnSavePerson.textContent;
   dom.btnSavePerson.textContent = 'Saving…';
 
   try {
     if (id) {
-      await api.updateManagedPerson(state.activeGroupId, id, { name, email, notes, subgroup_id });
+      await api.updateManagedPerson(groupId, id, { name, email, notes, subgroup_id });
       notify(`Updated "${name}".`, 'success');
     } else {
-      await api.createManagedPerson(state.activeGroupId, { name, email, notes, subgroup_id });
+      await api.createManagedPerson(groupId, { name, email, notes, subgroup_id });
       notify(`Added "${name}" to this circle.`, 'success');
     }
     closeModal(dom.modalManagedPerson);
     await loadActiveGroupWorkspace();
   } catch (err) {
+    if (await handlePossibleDeletedGroupError(err, groupId)) return;
     notify(err.message || 'Could not save person.', 'error');
   } finally {
     dom.btnSavePerson.disabled = false;
@@ -2122,15 +2488,17 @@ async function handleMemberEmailSubmit(event) {
     return;
   }
 
+  const groupId = state.activeGroupId;
   dom.btnSaveMemberEmail.disabled = true;
   dom.btnSaveMemberEmail.textContent = 'Saving…';
 
   try {
-    await api.updateMemberEmail(state.activeGroupId, userId, email || null);
+    await api.updateMemberEmail(groupId, userId, email || null);
     closeModal(dom.modalMemberEmail);
     await loadActiveGroupWorkspace();
     notify(email ? 'Contact email updated.' : 'Contact email cleared.', 'success');
   } catch (err) {
+    if (await handlePossibleDeletedGroupError(err, groupId)) return;
     notify(err.message || 'Could not update contact email.', 'error');
   } finally {
     dom.btnSaveMemberEmail.disabled = false;
@@ -2139,17 +2507,19 @@ async function handleMemberEmailSubmit(event) {
 }
 
 async function handleAssignSubgroup(selectEl) {
-  if (!state.activeGroupId || !selectEl) return;
+  const groupId = state.activeGroupId;
+  if (!groupId || !selectEl) return;
   const target_kind = selectEl.dataset.targetKind;
   const target_id = selectEl.dataset.targetId;
   const subgroup_id = selectEl.value || null;
 
   selectEl.disabled = true;
   try {
-    await api.assignSubgroup(state.activeGroupId, { target_kind, target_id, subgroup_id });
+    await api.assignSubgroup(groupId, { target_kind, target_id, subgroup_id });
     await loadActiveGroupWorkspace();
     notify(subgroup_id ? 'Family assignment updated.' : 'Moved to Individual / No family.', 'success');
   } catch (err) {
+    if (await handlePossibleDeletedGroupError(err, groupId)) return;
     notify(err.message || 'Could not update family assignment.', 'error');
     await loadActiveGroupWorkspace().catch(() => {});
   } finally {
@@ -2162,7 +2532,8 @@ async function handleAssignSubgroup(selectEl) {
    ========================================================================== */
 
 async function handleClaimPresent(presentId) {
-  if (!state.activeGroupId || !presentId) return;
+  const groupId = state.activeGroupId;
+  if (!groupId || !presentId) return;
   const key = String(presentId);
   if (state.busyPresentIds.has(key)) return;
 
@@ -2170,8 +2541,10 @@ async function handleClaimPresent(presentId) {
   renderOthersWishlists();
 
   try {
-    await api.claimPresent(state.activeGroupId, presentId);
+    await api.claimPresent(groupId, presentId);
     await refreshCoordinationData();
+
+    if (String(state.activeGroupId) !== String(groupId)) return;
 
     const currency = getActiveCurrency();
     const claimed = state.myBuying.find((p) => String(p.id) === key);
@@ -2194,17 +2567,21 @@ async function handleClaimPresent(presentId) {
       notify("Reserved! Added to your 'Shopping & Budgets' list.", 'success');
     }
   } catch (err) {
+    if (await handlePossibleDeletedGroupError(err, groupId)) return;
     await refreshCoordinationData().catch(() => {});
     notify(err.message || 'Could not claim this present.', 'error');
   } finally {
     state.busyPresentIds.delete(key);
-    renderOthersWishlists();
-    renderMyBuying();
+    if (String(state.activeGroupId) === String(groupId)) {
+      renderOthersWishlists();
+      renderMyBuying();
+    }
   }
 }
 
 async function handleUnclaimPresent(presentId) {
-  if (!state.activeGroupId || !presentId) return;
+  const groupId = state.activeGroupId;
+  if (!groupId || !presentId) return;
   const key = String(presentId);
   if (state.busyPresentIds.has(key)) return;
 
@@ -2213,21 +2590,26 @@ async function handleUnclaimPresent(presentId) {
   renderMyBuying();
 
   try {
-    await api.unclaimPresent(state.activeGroupId, presentId);
+    await api.unclaimPresent(groupId, presentId);
     await refreshCoordinationData();
+    if (String(state.activeGroupId) !== String(groupId)) return;
     notify('Claim released — others in the circle can now buy this gift.', 'info');
   } catch (err) {
+    if (await handlePossibleDeletedGroupError(err, groupId)) return;
     await refreshCoordinationData().catch(() => {});
     notify(err.message || 'Could not release claim.', 'error');
   } finally {
     state.busyPresentIds.delete(key);
-    renderOthersWishlists();
-    renderMyBuying();
+    if (String(state.activeGroupId) === String(groupId)) {
+      renderOthersWishlists();
+      renderMyBuying();
+    }
   }
 }
 
 async function handleTogglePurchase(presentId, currentlyPurchased) {
-  if (!state.activeGroupId || !presentId) return;
+  const groupId = state.activeGroupId;
+  if (!groupId || !presentId) return;
   const key = String(presentId);
   if (state.busyPresentIds.has(key)) return;
 
@@ -2236,15 +2618,19 @@ async function handleTogglePurchase(presentId, currentlyPurchased) {
   renderMyBuying();
 
   try {
-    await api.setPurchaseStatus(state.activeGroupId, presentId, nextState);
+    await api.setPurchaseStatus(groupId, presentId, nextState);
     await refreshCoordinationData();
+    if (String(state.activeGroupId) !== String(groupId)) return;
     notify(nextState ? 'Marked as purchased ✓' : 'Marked as not yet purchased.', 'success');
   } catch (err) {
+    if (await handlePossibleDeletedGroupError(err, groupId)) return;
     notify(err.message || 'Could not update purchase status.', 'error');
   } finally {
     state.busyPresentIds.delete(key);
-    renderMyBuying();
-    renderOthersWishlists();
+    if (String(state.activeGroupId) === String(groupId)) {
+      renderMyBuying();
+      renderOthersWishlists();
+    }
   }
 }
 
@@ -2397,6 +2783,17 @@ function bindEvents() {
     dom.formMemberEmail.addEventListener('submit', handleMemberEmailSubmit);
   }
 
+  // Safe Multi-Step Delete Circle Modal
+  if (dom.inputDeleteGroupConfirm) {
+    dom.inputDeleteGroupConfirm.addEventListener('input', syncDeleteGroupConfirmState);
+  }
+  if (dom.inputDeleteGroupAck) {
+    dom.inputDeleteGroupAck.addEventListener('change', syncDeleteGroupConfirmState);
+  }
+  if (dom.formDeleteGroup) {
+    dom.formDeleteGroup.addEventListener('submit', handleDeleteGroupSubmit);
+  }
+
   // Deploy to Fly.io modal & live configuration generator
   if (dom.btnDeployFly) {
     dom.btnDeployFly.addEventListener('click', openDeployFlyModal);
@@ -2505,6 +2902,9 @@ function bindEvents() {
           targetId: actionEl.dataset.targetId,
           targetName: actionEl.dataset.targetName || 'Recipient',
         });
+        break;
+      case 'open-delete-group':
+        openDeleteGroupModal();
         break;
       default:
         break;

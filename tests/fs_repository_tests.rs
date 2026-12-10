@@ -786,3 +786,353 @@ fn legacy_group_and_present_json_deserialize_with_backward_compatible_defaults()
         RecipientTarget::AccountUser(UserId::new("usr_alice"))
     );
 }
+
+#[tokio::test]
+async fn delete_group_wipes_all_group_files_and_preserves_other_groups() {
+    let temp = TempDir::new().unwrap();
+    let data_dir = temp.path().to_path_buf();
+
+    let user_repo = Arc::new(FileUserRepository::new(&data_dir).unwrap());
+    let group_repo = Arc::new(FileGroupRepository::new(&data_dir).unwrap());
+    let present_repo = Arc::new(FilePresentRepository::new(&data_dir).unwrap());
+    let budget_repo = Arc::new(FileBudgetRepository::new(&data_dir).unwrap());
+    let group_lock = Arc::new(InMemoryGroupLock::new());
+    let id_gen = Arc::new(UuidIdGenerator);
+    let clock = Arc::new(SystemClock);
+
+    let group_svc = GroupService::new(
+        group_repo.clone(),
+        present_repo.clone(),
+        budget_repo.clone(),
+        user_repo.clone(),
+        group_lock.clone(),
+        id_gen.clone(),
+        clock.clone(),
+    );
+    let present_svc = PresentService::new(
+        group_repo.clone(),
+        present_repo.clone(),
+        user_repo.clone(),
+        group_lock,
+        id_gen,
+        clock.clone(),
+    );
+
+    let alice = make_user("usr_alice", "Alice");
+    let bob = make_user("usr_bob", "Bob");
+    user_repo.save(&alice).await.unwrap();
+    user_repo.save(&bob).await.unwrap();
+
+    // Create Group 1 (to be deleted) and Group 2 (must remain 100% untouched)
+    let g1 = group_svc
+        .create_group(&alice.id, "Circle One", Some("First"), Some("EUR"))
+        .await
+        .unwrap();
+    assert!(g1.is_creator);
+    assert_eq!(g1.creator_name, "Alice");
+
+    let g1_bob = group_svc
+        .join_group(&bob.id, g1.invite_code.as_str())
+        .await
+        .unwrap();
+    assert!(!g1_bob.is_creator);
+    assert_eq!(g1_bob.creator_name, "Alice");
+
+    let g1 = group_svc
+        .create_subgroup(&alice.id, &g1.id, "Household A", None)
+        .await
+        .unwrap();
+    let sg1_id = g1.subgroups[0].id.clone();
+    let g1 = group_svc
+        .add_managed_person(&alice.id, &g1.id, "Kid Leo", None, None, Some(&sg1_id))
+        .await
+        .unwrap();
+    let mp1_id = g1.managed_persons[0].id.clone();
+
+    let p1_a = present_svc
+        .add_present(
+            &alice.id,
+            &g1.id,
+            "Book A",
+            "Desc A",
+            "https://shop.example.com/a",
+            None,
+            Some(2_000),
+            None,
+        )
+        .await
+        .unwrap();
+    let p1_mp = present_svc
+        .add_present(
+            &alice.id,
+            &g1.id,
+            "Toy Train",
+            "Wooden set",
+            "https://shop.example.com/train",
+            None,
+            Some(3_500),
+            Some(RecipientTarget::ManagedPerson(mp1_id)),
+        )
+        .await
+        .unwrap();
+    let p1_sg = present_svc
+        .add_present(
+            &bob.id,
+            &g1.id,
+            "Board Game",
+            "Family edition",
+            "https://shop.example.com/game",
+            None,
+            Some(4_500),
+            Some(RecipientTarget::Subgroup(sg1_id.clone())),
+        )
+        .await
+        .unwrap();
+
+    // Save two budget files in Group 1
+    for uid in [&alice.id, &bob.id] {
+        let mut sg_budgets = BTreeMap::new();
+        sg_budgets.insert(sg1_id.clone(), 10_000);
+        budget_repo
+            .save(&BudgetPlan {
+                group_id: g1.id.clone(),
+                user_id: uid.clone(),
+                total_budget_cents: Some(25_000),
+                subgroup_budgets: sg_budgets,
+                updated_at: clock.now(),
+            })
+            .await
+            .unwrap();
+    }
+
+    // Create Group 2 + present + budget
+    let g2 = group_svc
+        .create_group(&alice.id, "Circle Two", Some("Keep me"), Some("USD"))
+        .await
+        .unwrap();
+    let p2 = present_svc
+        .add_present(
+            &alice.id,
+            &g2.id,
+            "Camera Lens",
+            "50mm prime",
+            "https://shop.example.com/lens",
+            None,
+            Some(29_900),
+            None,
+        )
+        .await
+        .unwrap();
+    budget_repo
+        .save(&BudgetPlan {
+            group_id: g2.id.clone(),
+            user_id: alice.id.clone(),
+            total_budget_cents: Some(50_000),
+            subgroup_budgets: BTreeMap::new(),
+            updated_at: clock.now(),
+        })
+        .await
+        .unwrap();
+
+    // Verify Group 1 files exist before deletion
+    let g1_file = data_dir.join("groups").join(format!("{}.json", g1.id));
+    let g1_budget_dir = data_dir.join("budgets").join(g1.id.as_str());
+    assert!(g1_file.exists());
+    assert!(g1_budget_dir.exists());
+    for pid in [&p1_a.id, &p1_mp.id, &p1_sg.id] {
+        assert!(data_dir.join("presents").join(format!("{pid}.json")).exists());
+    }
+
+    // Delete Group 1
+    let result = group_svc
+        .delete_group(&alice.id, &g1.id, "Circle One")
+        .await
+        .unwrap();
+    assert_eq!(result.group_id, g1.id);
+    assert_eq!(result.group_name, "Circle One");
+    assert_eq!(result.deleted_presents, 3);
+    assert_eq!(result.deleted_budgets, 2);
+    assert_eq!(result.deleted_subgroups, 1);
+    assert_eq!(result.deleted_managed_persons, 1);
+
+    // Group 1 files and budget directory MUST all be gone from disk
+    assert!(!g1_file.exists(), "deleted group file must not exist");
+    assert!(
+        !g1_budget_dir.exists(),
+        "empty deleted group budget directory must be removed"
+    );
+    for pid in [&p1_a.id, &p1_mp.id, &p1_sg.id] {
+        let p_path = data_dir.join("presents").join(format!("{pid}.json"));
+        assert!(!p_path.exists(), "deleted present file {pid} must not exist");
+    }
+    assert!(group_repo.find_by_id(&g1.id).await.unwrap().is_none());
+    assert!(present_repo.list_by_group(&g1.id).await.unwrap().is_empty());
+    assert!(budget_repo.find(&g1.id, &alice.id).await.unwrap().is_none());
+
+    // Group 2 files MUST remain 100% intact!
+    let g2_file = data_dir.join("groups").join(format!("{}.json", g2.id));
+    let p2_file = data_dir.join("presents").join(format!("{}.json", p2.id));
+    let g2_budget_file = data_dir
+        .join("budgets")
+        .join(g2.id.as_str())
+        .join(format!("{}.json", alice.id));
+    assert!(g2_file.exists(), "Group 2 file must remain intact");
+    assert!(p2_file.exists(), "Group 2 present must remain intact");
+    assert!(g2_budget_file.exists(), "Group 2 budget must remain intact");
+
+    assert!(group_repo.find_by_id(&g2.id).await.unwrap().is_some());
+    assert_eq!(present_repo.list_by_group(&g2.id).await.unwrap().len(), 1);
+    assert_eq!(
+        budget_repo
+            .find(&g2.id, &alice.id)
+            .await
+            .unwrap()
+            .unwrap()
+            .total_budget_cents,
+        Some(50_000)
+    );
+}
+
+#[tokio::test]
+async fn concurrent_delete_group_vs_claim_present_and_double_delete_leave_zero_orphans() {
+    let temp = TempDir::new().unwrap();
+    let data_dir = temp.path().to_path_buf();
+
+    let user_repo = Arc::new(FileUserRepository::new(&data_dir).unwrap());
+    let group_repo = Arc::new(FileGroupRepository::new(&data_dir).unwrap());
+    let present_repo = Arc::new(FilePresentRepository::new(&data_dir).unwrap());
+    let budget_repo = Arc::new(FileBudgetRepository::new(&data_dir).unwrap());
+    let group_lock = Arc::new(InMemoryGroupLock::new());
+    let id_gen = Arc::new(UuidIdGenerator);
+    let clock = Arc::new(SystemClock);
+
+    let group_svc = Arc::new(GroupService::new(
+        group_repo.clone(),
+        present_repo.clone(),
+        budget_repo.clone(),
+        user_repo.clone(),
+        group_lock.clone(),
+        id_gen.clone(),
+        clock.clone(),
+    ));
+    let present_svc = Arc::new(PresentService::new(
+        group_repo.clone(),
+        present_repo.clone(),
+        user_repo.clone(),
+        group_lock,
+        id_gen,
+        clock,
+    ));
+
+    let alice = make_user("usr_alice", "Alice");
+    let bob = make_user("usr_bob", "Bob");
+    user_repo.save(&alice).await.unwrap();
+    user_repo.save(&bob).await.unwrap();
+
+    // 1. Race delete_group vs claim_present across 20 iterations under GroupLock
+    for i in 0..20 {
+        let name = format!("Race Delete Circle {i}");
+        let group = group_svc
+            .create_group(&alice.id, &name, None, None)
+            .await
+            .unwrap();
+        group_svc
+            .join_group(&bob.id, group.invite_code.as_str())
+            .await
+            .unwrap();
+
+        let present = present_svc
+            .add_present(
+                &alice.id,
+                &group.id,
+                "Race Present",
+                "Hot gift",
+                "https://shop.example.com/race",
+                None,
+                Some(2_500),
+                None,
+            )
+            .await
+            .unwrap();
+
+        let barrier = Arc::new(Barrier::new(2));
+
+        let b1 = barrier.clone();
+        let g_svc = group_svc.clone();
+        let gid1 = group.id.clone();
+        let alice_id = alice.id.clone();
+        let confirm = name.clone();
+        let delete_task = tokio::spawn(async move {
+            b1.wait().await;
+            g_svc.delete_group(&alice_id, &gid1, &confirm).await
+        });
+
+        let b2 = barrier.clone();
+        let p_svc = present_svc.clone();
+        let gid2 = group.id.clone();
+        let pid = present.id.clone();
+        let bob_id = bob.id.clone();
+        let claim_task = tokio::spawn(async move {
+            b2.wait().await;
+            p_svc.claim_present(&bob_id, &gid2, &pid).await
+        });
+
+        let del_res = delete_task.await.unwrap();
+        let claim_res = claim_task.await.unwrap();
+
+        let del_view = del_res.expect("delete_group must succeed");
+        assert_eq!(del_view.deleted_presents, 1);
+
+        match claim_res {
+            Ok(_) | Err(DomainError::NotFound) => {}
+            other => panic!("unexpected claim outcome on iteration {i}: {other:?}"),
+        }
+
+        // CRITICAL: ZERO orphaned group or present files after the race!
+        assert!(
+            !data_dir
+                .join("groups")
+                .join(format!("{}.json", group.id))
+                .exists(),
+            "orphaned group file on iteration {i}"
+        );
+        assert!(
+            !data_dir
+                .join("presents")
+                .join(format!("{}.json", present.id))
+                .exists(),
+            "orphaned present file on iteration {i}"
+        );
+        assert!(
+            present_repo.list_by_group(&group.id).await.unwrap().is_empty(),
+            "present repo still returned presents for deleted group on iteration {i}"
+        );
+    }
+
+    // 2. Concurrent double-delete: exactly 1 succeeds, 1 gets NotFound
+    let double_group = group_svc
+        .create_group(&alice.id, "Double Delete Circle", None, None)
+        .await
+        .unwrap();
+    let barrier = Arc::new(Barrier::new(2));
+    let mut handles = Vec::new();
+    for _ in 0..2 {
+        let b = barrier.clone();
+        let g_svc = group_svc.clone();
+        let gid = double_group.id.clone();
+        let alice_id = alice.id.clone();
+        handles.push(tokio::spawn(async move {
+            b.wait().await;
+            g_svc
+                .delete_group(&alice_id, &gid, "Double Delete Circle")
+                .await
+        }));
+    }
+
+    let r1 = handles.pop().unwrap().await.unwrap();
+    let r2 = handles.pop().unwrap().await.unwrap();
+    match (r1, r2) {
+        (Ok(_), Err(DomainError::NotFound)) | (Err(DomainError::NotFound), Ok(_)) => {}
+        other => panic!("expected exactly one Ok and one NotFound on double delete, got {other:?}"),
+    }
+}

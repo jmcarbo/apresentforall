@@ -46,7 +46,14 @@ pub fn build_router(state: AppState, static_dir: PathBuf) -> Router {
         .route("/me", get(auth::me))
         .route("/groups", get(groups::list_groups).post(groups::create_group))
         .route("/groups/join", post(groups::join_group))
-        .route("/groups/{group_id}", get(groups::get_group))
+        .route(
+            "/groups/{group_id}",
+            get(groups::get_group).delete(groups::delete_group),
+        )
+        .route(
+            "/groups/{group_id}/delete-preview",
+            get(groups::preview_delete_group),
+        )
         .route(
             "/groups/{group_id}/members/{user_id}/email",
             put(groups::update_member_email),

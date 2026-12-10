@@ -126,4 +126,27 @@ impl PresentRepository for FilePresentRepository {
         .await
         .map_err(|e| DomainError::StorageError(format!("task join error: {e}")))?
     }
+
+    async fn delete_by_group(&self, group_id: &GroupId) -> Result<usize, DomainError> {
+        if !group_id.is_valid() {
+            return Ok(0);
+        }
+        let _guard = self.lock.write().await;
+        let dir = self.dir.clone();
+        let target_group = group_id.clone();
+        tokio::task::spawn_blocking(move || {
+            let all = list_json_files::<Present>(&dir)?;
+            let mut removed = 0usize;
+            for present in all {
+                if present.group_id == target_group {
+                    let path = entity_file_path(&dir, present.id.as_str())?;
+                    delete_file(&path)?;
+                    removed += 1;
+                }
+            }
+            Ok(removed)
+        })
+        .await
+        .map_err(|e| DomainError::StorageError(format!("task join error: {e}")))?
+    }
 }

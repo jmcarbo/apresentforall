@@ -88,7 +88,7 @@ pub fn build_app_runtime(config: &AppConfig) -> Result<AppRuntime, DomainError> 
         group_repo.clone(),
         present_repo.clone(),
         user_repo,
-        group_lock,
+        group_lock.clone(),
         id_gen,
         clock.clone(),
     ));
@@ -97,6 +97,7 @@ pub fn build_app_runtime(config: &AppConfig) -> Result<AppRuntime, DomainError> 
         group_repo,
         present_repo,
         budget_repo,
+        group_lock,
         clock,
     ));
 

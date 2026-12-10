@@ -4,9 +4,10 @@ use axum::http::StatusCode;
 
 use crate::adapters::inbound::http::AppState;
 use crate::adapters::inbound::http::dto::{
-    AssignSubgroupRequest, CreateGroupRequest, GroupDetailDto, GroupResponse, GroupSummaryDto,
-    GroupsListResponse, JoinGroupRequest, UpdateMemberEmailRequest, UpsertManagedPersonRequest,
-    UpsertSubgroupRequest,
+    AssignSubgroupRequest, CreateGroupRequest, DeleteGroupRequest, GroupDeletePreviewDto,
+    GroupDeletePreviewResponse, GroupDeleteResultDto, GroupDeleteResultResponse, GroupDetailDto,
+    GroupResponse, GroupSummaryDto, GroupsListResponse, JoinGroupRequest, UpdateMemberEmailRequest,
+    UpsertManagedPersonRequest, UpsertSubgroupRequest,
 };
 use crate::adapters::inbound::http::error::ApiError;
 use crate::adapters::inbound::http::extractors::AuthenticatedUser;
@@ -69,6 +70,35 @@ pub async fn get_group(
         .await?;
     Ok(Json(GroupResponse {
         group: GroupDetailDto::from(group),
+    }))
+}
+
+pub async fn preview_delete_group(
+    State(state): State<AppState>,
+    AuthenticatedUser(user): AuthenticatedUser,
+    Path(group_id): Path<String>,
+) -> Result<Json<GroupDeletePreviewResponse>, ApiError> {
+    let preview = state
+        .group_service
+        .preview_delete_group(&user.id, &GroupId::new(group_id))
+        .await?;
+    Ok(Json(GroupDeletePreviewResponse {
+        preview: GroupDeletePreviewDto::from(preview),
+    }))
+}
+
+pub async fn delete_group(
+    State(state): State<AppState>,
+    AuthenticatedUser(user): AuthenticatedUser,
+    Path(group_id): Path<String>,
+    Json(payload): Json<DeleteGroupRequest>,
+) -> Result<Json<GroupDeleteResultResponse>, ApiError> {
+    let deleted = state
+        .group_service
+        .delete_group(&user.id, &GroupId::new(group_id), &payload.confirm_name)
+        .await?;
+    Ok(Json(GroupDeleteResultResponse {
+        deleted: GroupDeleteResultDto::from(deleted),
     }))
 }
 

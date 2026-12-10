@@ -135,6 +135,19 @@ export function getGroup(groupId) {
   return request(`/api/groups/${encodeURIComponent(groupId)}`, { method: 'GET' });
 }
 
+export function getGroupDeletePreview(groupId) {
+  return request(`/api/groups/${encodeURIComponent(groupId)}/delete-preview`, {
+    method: 'GET',
+  });
+}
+
+export function deleteGroup(groupId, confirmName) {
+  return request(`/api/groups/${encodeURIComponent(groupId)}`, {
+    method: 'DELETE',
+    json: { confirm_name: confirmName },
+  });
+}
+
 /* ==========================================================================
    Members, Non-Login People (Children) & Subgroups (Families)
    ========================================================================== */

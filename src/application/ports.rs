@@ -41,6 +41,7 @@ pub trait GroupRepository: Send + Sync {
         id: &GroupId,
         mutate: GroupMutator,
     ) -> Result<Group, DomainError>;
+    async fn delete(&self, id: &GroupId) -> Result<(), DomainError>;
 }
 
 #[async_trait]
@@ -63,6 +64,8 @@ pub trait PresentRepository: Send + Sync {
         group_id: &GroupId,
         target: &RecipientTarget,
     ) -> Result<usize, DomainError>;
+    /// Deletes all presents belonging to `group_id` and returns the count removed.
+    async fn delete_by_group(&self, group_id: &GroupId) -> Result<usize, DomainError>;
 }
 
 #[async_trait]
@@ -80,6 +83,9 @@ pub trait BudgetRepository: Send + Sync {
         group_id: &GroupId,
         subgroup_id: &SubgroupId,
     ) -> Result<usize, DomainError>;
+    /// Deletes all persisted budget plans for `group_id` and removes its empty directory,
+    /// returning the count of deleted budget plans.
+    async fn delete_by_group(&self, group_id: &GroupId) -> Result<usize, DomainError>;
 }
 
 /// Opaque RAII guard returned by `GroupLock::lock`.
