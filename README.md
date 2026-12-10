@@ -70,6 +70,8 @@ cargo run --release
 
 Default Google OAuth2 endpoints (`GOOGLE_AUTH_URL`, `GOOGLE_TOKEN_URL`, `GOOGLE_USERINFO_URL`) automatically target Google's production OAuth 2.0 endpoints and can be overridden via environment variables for local or E2E testing.
 
+Need to create your Google Cloud project and OAuth 2.0 credentials from scratch? Follow the step-by-step guide in [`docs/GOOGLE_CLOUD_SETUP.md`](docs/GOOGLE_CLOUD_SETUP.md) (covers local dev, Docker, Fly.io, and custom-domain reverse proxies).
+
 ## Deploy to Fly.io
 
 [![Deploy to Fly.io](static/assets/deploy-to-fly.svg)](https://github.com/jmcarbo/apresentforall/actions/workflows/fly-deploy.yml)
@@ -77,16 +79,18 @@ Default Google OAuth2 endpoints (`GOOGLE_AUTH_URL`, `GOOGLE_TOKEN_URL`, `GOOGLE_
 Deploy **A Present For All** to Fly.io as an HTTPS-enforced, single-machine (`--ha=false`) container backed by a persistent Fly Volume (`apfa_data` mounted at `/data`) for plain-file JSON storage:
 
 - **1-Click GitHub Actions Deploy**: Add `FLY_API_TOKEN`, `GOOGLE_CLIENT_ID`, and `GOOGLE_CLIENT_SECRET` to your repository's **Actions secrets**, then click the **Deploy to Fly.io** button above (or trigger **Actions → Deploy to Fly.io**) to choose your `app_name`, `region`, and `volume_size_gb` (supports a safe `dry_run` preview).
-- **Local CLI Deploy**: Run the idempotent deployment script directly:
+- **Local CLI Deploy**: Run the idempotent deployment script directly (prefer `IFS= read -rs` or a `chmod 600` env file to keep secrets out of shell history):
   ```bash
-  export FLY_API_TOKEN="fm2_..."
   export GOOGLE_CLIENT_ID="your-client-id.apps.googleusercontent.com"
-  export GOOGLE_CLIENT_SECRET="your-client-secret"
+  printf 'FLY_API_TOKEN: ' && IFS= read -rs FLY_API_TOKEN && printf '\n'
+  printf 'GOOGLE_CLIENT_SECRET: ' && IFS= read -rs GOOGLE_CLIENT_SECRET && printf '\n'
+  export FLY_API_TOKEN GOOGLE_CLIENT_SECRET
 
   ./scripts/deploy_fly.sh --app your-app-name --region iad --dry-run
   ./scripts/deploy_fly.sh --app your-app-name --region iad
+  unset FLY_API_TOKEN GOOGLE_CLIENT_SECRET
   ```
-- **Google OAuth2 Callback**: Register `https://<your-app-name>.fly.dev` as an **Authorized JavaScript origin** and `https://<your-app-name>.fly.dev/auth/google/callback` as an **Authorized redirect URI** in Google Cloud Console.
+- **Google OAuth2 Callback**: Register `https://<your-app-name>.fly.dev/auth/google/callback` as an **Authorized redirect URI** (and optionally `https://<your-app-name>.fly.dev` as an **Authorized JavaScript origin**) in Google Cloud Console (see [`docs/GOOGLE_CLOUD_SETUP.md`](docs/GOOGLE_CLOUD_SETUP.md)).
 
 ### Small Persistent Disk Budget & Footprint
 
@@ -94,7 +98,7 @@ Deploy **A Present For All** to Fly.io as an HTTPS-enforced, single-machine (`--
 - **Tiny actual disk usage (< 1 MB for typical circles)**: ~500 bytes per plain JSON file, product images are linked by URL (never stored on disk), expired sessions and stale temp files are pruned automatically on startup and every 6 hours, and built-in domain quotas bound growth (`500` presents/group, `100` members/group, `50` groups/user).
 - **Lean runtime**: Runs on a `256mb` `shared-cpu-1x` Fly Machine (~15 MB RSS for the stripped `7.7 MB` Rust binary, `153 MB` container image) with `auto_stop_machines = "stop"` so idle compute scales to zero.
 
-See the complete guide in [`docs/DEPLOY_FLY.md`](docs/DEPLOY_FLY.md) for Fly.io token setup, Google Cloud OAuth2 configuration, persistent volume architecture, and backup/restore commands.
+See the complete guides in [`docs/GOOGLE_CLOUD_SETUP.md`](docs/GOOGLE_CLOUD_SETUP.md) (step-by-step Google Cloud & OAuth 2.0 setup) and [`docs/DEPLOY_FLY.md`](docs/DEPLOY_FLY.md) (Fly.io token setup, persistent volume architecture, and backup/restore commands).
 
 ## Verification & Proofs
 

@@ -1,6 +1,7 @@
 # Build artifacts & local runtime data
 /target
 /data
+/backups
 
 # Proofs, formal verification, docs, and test suites (not needed in runtime image)
 /proofs
@@ -17,6 +18,7 @@
 # Secrets & local environment files
 .env
 .env.*
+client_secret_*.json
 
 # Python & temporary/media artifacts
 __pycache__
