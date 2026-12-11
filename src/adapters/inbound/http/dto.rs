@@ -11,6 +11,10 @@ use crate::domain::entities::{
 };
 use crate::domain::errors::DomainError;
 use crate::domain::ids::{ManagedPersonId, SubgroupId, UserId};
+use crate::domain::transfer::{
+    GroupExportDocument, GroupImportResult, GroupImportSummary, ImportStrategy, ImportWarning,
+    ImportWarningCode, MetadataUpdateMode, UnregisteredMemberStrategy,
+};
 use crate::domain::views::{
     AccountErasureResultView, AdminAddMemberResultView, BudgetBucketView, BudgetSummaryView,
     BuyingPresentView, ConsentStatusView, CookieDisclosureView, CoordinationOverviewView,
@@ -2156,6 +2160,144 @@ impl From<GroupStatusView> for GroupStatusDto {
 #[derive(Debug, Serialize)]
 pub struct GroupStatusResponse {
     pub status: GroupStatusDto,
+}
+
+#[derive(Debug, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct ImportNewGroupRequest {
+    #[serde(default)]
+    pub group_name: Option<String>,
+    #[serde(default)]
+    pub group_description: Option<String>,
+    #[serde(default)]
+    pub group_currency: Option<String>,
+    #[serde(default)]
+    pub unregistered_member_strategy: UnregisteredMemberStrategy,
+    #[serde(default)]
+    pub dry_run: bool,
+    pub data: GroupExportDocument,
+}
+
+#[derive(Debug, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct ImportExistingGroupRequest {
+    pub strategy: ImportStrategy,
+    #[serde(default)]
+    pub metadata_mode: Option<MetadataUpdateMode>,
+    #[serde(default)]
+    pub group_name: Option<String>,
+    #[serde(default)]
+    pub group_description: Option<String>,
+    #[serde(default)]
+    pub group_currency: Option<String>,
+    #[serde(default)]
+    pub unregistered_member_strategy: UnregisteredMemberStrategy,
+    #[serde(default)]
+    pub confirm_group_name: Option<String>,
+    #[serde(default)]
+    pub dry_run: bool,
+    pub data: GroupExportDocument,
+}
+
+#[derive(Debug, Serialize)]
+pub struct ImportWarningDto {
+    pub code: ImportWarningCode,
+    pub message: String,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub subject: Option<String>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub count: Option<usize>,
+}
+
+impl From<ImportWarning> for ImportWarningDto {
+    fn from(w: ImportWarning) -> Self {
+        Self {
+            code: w.code,
+            message: w.message,
+            subject: w.subject,
+            count: w.count,
+        }
+    }
+}
+
+/// Public summary of a group import operation.
+///
+/// PRIVACY INVARIANT (matches `GroupDeleteResultDto`): structurally omits all claim, buyer,
+/// purchase, and private budget counts so neither Merge nor Wipe leaks other members' private
+/// planning data.
+#[derive(Debug, Serialize)]
+pub struct GroupImportSummaryDto {
+    pub target_mode: String,
+    pub strategy: Option<String>,
+    pub group_name: String,
+    pub subgroups_created: usize,
+    pub subgroups_matched: usize,
+    pub members_added: usize,
+    pub members_existing: usize,
+    pub members_imported_as_pending: usize,
+    pub members_imported_as_managed_persons: usize,
+    pub pending_members_created: usize,
+    pub pending_members_existing: usize,
+    pub managed_persons_created: usize,
+    pub managed_persons_matched: usize,
+    pub presents_created: usize,
+    pub presents_skipped_duplicate: usize,
+    pub presents_skipped_unregistered: usize,
+    pub wiped_presents: usize,
+    pub wiped_subgroups: usize,
+    pub wiped_managed_persons: usize,
+    pub wiped_pending_members: usize,
+    pub wiped_members_removed: usize,
+    pub wiped_avatars: usize,
+}
+
+impl From<GroupImportSummary> for GroupImportSummaryDto {
+    fn from(s: GroupImportSummary) -> Self {
+        Self {
+            target_mode: s.target_mode,
+            strategy: s.strategy,
+            group_name: s.group_name,
+            subgroups_created: s.subgroups_created,
+            subgroups_matched: s.subgroups_matched,
+            members_added: s.members_added,
+            members_existing: s.members_existing,
+            members_imported_as_pending: s.members_imported_as_pending,
+            members_imported_as_managed_persons: s.members_imported_as_managed_persons,
+            pending_members_created: s.pending_members_created,
+            pending_members_existing: s.pending_members_existing,
+            managed_persons_created: s.managed_persons_created,
+            managed_persons_matched: s.managed_persons_matched,
+            presents_created: s.presents_created,
+            presents_skipped_duplicate: s.presents_skipped_duplicate,
+            presents_skipped_unregistered: s.presents_skipped_unregistered,
+            wiped_presents: s.wiped_presents,
+            wiped_subgroups: s.wiped_subgroups,
+            wiped_managed_persons: s.wiped_managed_persons,
+            wiped_pending_members: s.wiped_pending_members,
+            wiped_members_removed: s.wiped_members_removed,
+            wiped_avatars: s.wiped_avatars,
+        }
+    }
+}
+
+#[derive(Debug, Serialize)]
+pub struct ImportGroupResponse {
+    pub dry_run: bool,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub group: Option<GroupDetailDto>,
+    pub summary: GroupImportSummaryDto,
+    pub warnings: Vec<ImportWarningDto>,
+}
+
+impl From<GroupImportResult> for ImportGroupResponse {
+    fn from(r: GroupImportResult) -> Self {
+        Self {
+            dry_run: r.dry_run,
+            group: r.group.map(GroupDetailDto::from),
+            summary: GroupImportSummaryDto::from(r.summary),
+            warnings: r.warnings.into_iter().map(ImportWarningDto::from).collect(),
+        }
+    }
 }
 
 trait IntoString {
