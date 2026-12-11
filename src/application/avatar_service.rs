@@ -695,15 +695,7 @@ impl AvatarService {
                 .map(|u| u.name)
                 .unwrap_or_else(|| "Unknown".to_owned()),
         };
-        let mut view = build_group_detail_view(group, viewer, &member_users, creator_name);
-        if let Some(info) = self
-            .storage_cipher
-            .as_ref()
-            .and_then(|c| c.group_key_info(&group.id))
-        {
-            view.pqc_key_id = Some(info.key_id);
-            view.pqc_key_fingerprint = Some(info.public_key_fingerprint);
-        }
-        Ok(view)
+        let key = self.storage_cipher.as_ref().and_then(|c| c.group_key_info(&group.id));
+        Ok(build_group_detail_view(group, viewer, &member_users, creator_name).with_key_info(key))
     }
 }

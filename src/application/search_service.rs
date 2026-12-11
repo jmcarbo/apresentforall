@@ -5,16 +5,16 @@
 //! `MailActivityRepository`, making budget or private mail-log disclosure
 //! structurally impossible at compile time.
 
-use std::collections::{BTreeSet, HashMap, HashSet, VecDeque};
+use std::collections::{BTreeSet, HashMap, VecDeque};
 use std::sync::{Arc, Mutex};
 use std::time::{Duration, Instant};
 
 use tokio::sync::Semaphore;
 
 use crate::application::ports::{GroupLock, GroupRepository, PresentRepository, UserRepository};
-use crate::domain::entities::{Group, Present, User};
+use crate::domain::entities::{Present, User};
 use crate::domain::errors::DomainError;
-use crate::domain::ids::{GroupId, UserId};
+use crate::domain::ids::UserId;
 use crate::domain::search::{
     GlobalSearchView, SearchQuery, SearchSnapshotGroup, execute_global_search,
 };
@@ -176,65 +176,15 @@ impl SearchService {
             return Err(DomainError::NotFound);
         }
 
-        // 1. Unlocked discovery pass (single groups/ scan)
-        let discovered = self.groups.list_for_user(actor).await?;
-        if let Some(ref target_gid) = query.group_id
-            && !discovered.iter().any(|g| &g.id == target_gid)
-        {
-            return Err(DomainError::NotFound);
-        }
+        let (authorized_groups, presents_by_group) = super::group_snapshot::member_snapshot(
+            actor,
+            query.group_id.as_ref(),
+            self.groups.as_ref(),
+            self.presents.as_ref(),
+            self.group_lock.as_ref(),
+        ).await?;
 
-        if discovered.is_empty() {
-            let empty_users: HashMap<UserId, User> = HashMap::new();
-            return Ok(execute_global_search(&[], actor, &empty_users, query));
-        }
-
-        // Strict deterministic ascending GroupId ordering prevents deadlocks across concurrent operations.
-        let locked_ids: Vec<GroupId> = discovered
-            .iter()
-            .map(|g| g.id.clone())
-            .collect::<BTreeSet<_>>()
-            .into_iter()
-            .collect();
-
-        // 2. Deadlock-free consistent snapshot of Groups + Presents under sorted shared GroupLocks.
-        let (authorized_groups, all_presents): (Vec<Group>, Vec<Present>) = {
-            let mut guards = Vec::with_capacity(locked_ids.len());
-            for gid in &locked_ids {
-                guards.push(self.group_lock.read_lock(gid).await);
-            }
-
-            // Re-read only the locked group files directly by ID (avoiding a second full-directory scan).
-            let authorized_groups: Vec<Group> = self
-                .groups
-                .find_many_by_ids(&locked_ids)
-                .await?
-                .into_iter()
-                .filter(|g| g.is_member(actor))
-                .collect();
-
-            if let Some(ref target_gid) = query.group_id
-                && !authorized_groups.iter().any(|g| &g.id == target_gid)
-            {
-                return Err(DomainError::NotFound);
-            }
-
-            let active_group_ids: HashSet<GroupId> =
-                authorized_groups.iter().map(|g| g.id.clone()).collect();
-            let presents = self.presents.list_by_groups(&active_group_ids).await?;
-            (authorized_groups, presents)
-        }; // All shared GroupLockGuards released immediately before user lookup & CPU scoring.
-
-        // 3. Partition presents by group_id
-        let mut presents_by_group: HashMap<GroupId, Vec<Present>> = HashMap::new();
-        for p in all_presents {
-            presents_by_group
-                .entry(p.group_id.clone())
-                .or_default()
-                .push(p);
-        }
-
-        // 4. Strictly present-independent batched user hydration:
+        // Strictly present-independent batched user hydration:
         //    Hydrate ONLY active members of authorized groups. Never inspect `present.claimed_by`
         //    here so neither shielded wishes, dangling targets, nor departed non-members can ever
         //    trigger user-file I/O or leak profile display names.
@@ -257,7 +207,7 @@ impl SearchService {
                 .collect()
         };
 
-        // 5. Execute pure Surprise-Shield-safe domain search & facet aggregation
+        // Execute pure Surprise-Shield-safe domain search & facet aggregation
         let empty_slice: &[Present] = &[];
         let snapshots: Vec<SearchSnapshotGroup<'_>> = authorized_groups
             .iter()

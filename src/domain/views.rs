@@ -248,6 +248,16 @@ pub struct GroupDetailView {
     pub pqc_key_fingerprint: Option<String>,
 }
 
+impl GroupDetailView {
+    pub fn with_key_info(mut self, key: Option<crate::domain::pqc::PqGroupKeyInfoView>) -> Self {
+        if let Some(info) = key {
+            self.pqc_key_id = Some(info.key_id);
+            self.pqc_key_fingerprint = Some(info.public_key_fingerprint);
+        }
+        self
+    }
+}
+
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct AdminAddMemberResultView {
     pub outcome: String,

@@ -8,19 +8,37 @@ use serde::de::DeserializeOwned;
 use uuid::Uuid;
 use zeroize::Zeroizing;
 
+use crate::adapters::outbound::crypto::envelope::peek_envelope_header;
 use crate::application::ports::StorageCipher;
 use crate::domain::entities::{BudgetPlan, Group, Present};
 use crate::domain::errors::DomainError;
 use crate::domain::ids::GroupId;
 use crate::domain::pqc::{
-    KeyScope, PQC_ENVELOPE_MAGIC, PQC_MAX_JSON_ENVELOPE_BYTES, PqMigrationReport,
+    KeyScope, PQC_MAX_JSON_ENVELOPE_BYTES, PqMigrationReport,
+    PQC_ENVELOPE_OVERHEAD_BYTES, PQC_ENVELOPE_VERSION, PQC_SCOPE_KIND_GROUP, PQC_SCOPE_KIND_INSTANCE,
     validate_canonical_rel_path,
 };
 
 const MAX_SEGMENT_LEN: usize = 140;
 
+/// Missing paths are normal during startup. Never treat a symlink, including a
+/// dangling one, as a collection directory or confuse a stat failure with absence.
+pub(crate) fn directory_exists(dir: &Path) -> Result<bool, DomainError> {
+    match fs::symlink_metadata(dir) {
+        Ok(meta) if meta.is_dir() => Ok(true),
+        Ok(_) => Err(DomainError::StorageError(format!(
+            "refusing non-directory or symlink at {}", dir.display()
+        ))),
+        Err(e) if e.kind() == std::io::ErrorKind::NotFound => Ok(false),
+        Err(e) => Err(DomainError::StorageError(format!(
+            "failed to stat directory {}: {e}", dir.display()
+        ))),
+    }
+}
+
 /// Ensures a directory exists on disk with restrictive `0700` permissions on Unix.
 pub fn ensure_dir(dir: &Path) -> Result<(), DomainError> {
+    directory_exists(dir)?;
     #[cfg(unix)]
     {
         use std::os::unix::fs::{DirBuilderExt, PermissionsExt};
@@ -36,7 +54,20 @@ pub fn ensure_dir(dir: &Path) -> Result<(), DomainError> {
                 ))
             })?;
 
-        fs::set_permissions(dir, fs::Permissions::from_mode(0o700)).map_err(|e| {
+        // Change permissions via the verified handle, never by following a replaced path.
+        use std::os::unix::fs::MetadataExt;
+        let verified = (|| -> std::io::Result<File> {
+            let metadata = fs::symlink_metadata(dir)?;
+            let handle = File::open(dir)?;
+            let opened = handle.metadata()?;
+            if !metadata.is_dir() || metadata.dev() != opened.dev() || metadata.ino() != opened.ino() {
+                return Err(std::io::Error::other("directory changed during open"));
+            }
+            Ok(handle)
+        })().map_err(|e| DomainError::StorageError(format!(
+            "failed to verify directory {}: {e}", dir.display()
+        )))?;
+        verified.set_permissions(fs::Permissions::from_mode(0o700)).map_err(|e| {
             DomainError::StorageError(format!(
                 "failed to set permissions on directory {}: {e}",
                 dir.display()
@@ -88,12 +119,7 @@ pub fn canonical_rel_path(data_dir: &Path, path: &Path) -> Result<String, Domain
     Ok(joined)
 }
 
-/// Reads a regular (non-symlink) file up to `max_bytes`, returning `Ok(None)` if absent.
-/// Rejects symlinks and oversized files before allocating full memory.
-pub fn read_regular_file_bounded(
-    path: &Path,
-    max_bytes: usize,
-) -> Result<Option<Vec<u8>>, DomainError> {
+fn open_regular_file_bounded(path: &Path, max_bytes: usize) -> Result<Option<(File, usize)>, DomainError> {
     let meta = match fs::symlink_metadata(path) {
         Ok(m) => m,
         Err(err) if err.kind() == std::io::ErrorKind::NotFound => return Ok(None),
@@ -153,7 +179,19 @@ pub fn read_regular_file_bounded(
             path.display()
         )));
     }
-    let mut buf = Vec::with_capacity((opened_meta.len() as usize).min(max_bytes));
+    Ok(Some((file, (opened_meta.len() as usize).min(max_bytes))))
+}
+
+/// Reads a regular (non-symlink) file up to `max_bytes`, returning `Ok(None)` if absent.
+/// Rejects symlinks and oversized files before allocating full memory.
+pub fn read_regular_file_bounded(
+    path: &Path,
+    max_bytes: usize,
+) -> Result<Option<Vec<u8>>, DomainError> {
+    let Some((file, capacity)) = open_regular_file_bounded(path, max_bytes)? else {
+        return Ok(None);
+    };
+    let mut buf = Vec::with_capacity(capacity);
     let limit = (max_bytes as u64).saturating_add(1);
     file.take(limit).read_to_end(&mut buf).map_err(|err| {
         DomainError::StorageError(format!("failed to read file {}: {err}", path.display()))
@@ -169,34 +207,17 @@ pub fn read_regular_file_bounded(
 
 /// Peeks at most the first 8 bytes of a regular file (non-symlink) to inspect magic headers in O(1).
 pub fn peek_file_magic(path: &Path) -> Result<Option<[u8; 8]>, DomainError> {
-    let meta = match fs::symlink_metadata(path) {
-        Ok(m) => m,
-        Err(err) if err.kind() == std::io::ErrorKind::NotFound => return Ok(None),
-        Err(err) => {
-            return Err(DomainError::StorageError(format!(
-                "failed to stat file {}: {err}",
-                path.display()
-            )));
-        }
+    let Some((mut file, len)) = open_regular_file_bounded(path, usize::MAX)? else {
+        return Ok(None);
     };
-    if !meta.file_type().is_file() || meta.len() < 8 {
+    if len < 8 {
         return Ok(None);
     }
-    let mut file = match File::open(path) {
-        Ok(f) => f,
-        Err(err) if err.kind() == std::io::ErrorKind::NotFound => return Ok(None),
-        Err(err) => {
-            return Err(DomainError::StorageError(format!(
-                "failed to open file {}: {err}",
-                path.display()
-            )));
-        }
-    };
     let mut magic = [0u8; 8];
-    match file.read_exact(&mut magic) {
-        Ok(()) => Ok(Some(magic)),
-        Err(_) => Ok(None),
-    }
+    file.read_exact(&mut magic).map_err(|e| {
+        DomainError::StorageError(format!("failed to read header {}: {e}", path.display()))
+    })?;
+    Ok(Some(magic))
 }
 
 /// Writes raw bytes atomically using
@@ -237,6 +258,12 @@ pub fn atomic_write_json_with_cipher<T: Serialize>(
 }
 
 fn atomic_write_with_ext(path: &Path, payload: &[u8], tmp_ext: &str) -> Result<(), DomainError> {
+    // Never replace a readable record with a file too large for the bounded reader.
+    if tmp_ext == "json" && payload.len() > PQC_MAX_JSON_ENVELOPE_BYTES {
+        return Err(DomainError::StorageError(format!(
+            "JSON record {} exceeds the on-disk size limit", path.display()
+        )));
+    }
     let parent = path.parent().ok_or_else(|| {
         DomainError::StorageError(format!("invalid file path without parent: {}", path.display()))
     })?;
@@ -322,7 +349,7 @@ pub fn read_json_with_cipher<T: DeserializeOwned>(
 
 /// Lists and deserializes all non-temporary `*.json` files in a directory.
 pub fn list_json_files<T: DeserializeOwned>(dir: &Path) -> Result<Vec<T>, DomainError> {
-    if !dir.exists() {
+    if !directory_exists(dir)? {
         return Ok(Vec::new());
     }
 
@@ -366,7 +393,7 @@ pub fn list_json_files_with_cipher<T: DeserializeOwned>(
     cipher: &dyn StorageCipher,
     expected_scope: &KeyScope,
 ) -> Result<Vec<T>, DomainError> {
-    if !dir.exists() {
+    if !directory_exists(dir)? {
         return Ok(Vec::new());
     }
 
@@ -475,7 +502,7 @@ pub fn cleanup_stale_temp_files(data_dir: &Path, max_age: Duration) -> Result<us
 
     for sub in TEMP_CLEANUP_DIRS {
         let dir = data_dir.join(sub);
-        if !dir.exists() {
+        if !directory_exists(&dir)? {
             continue;
         }
         removed += sweep_stale_temps_in_dir(&dir, now, max_age)?;
@@ -556,20 +583,76 @@ fn sweep_stale_temps_in_dir(
     Ok(removed)
 }
 
-/// Counts legacy unencrypted plaintext files across all 9 `ENTITY_COLLECTIONS` using an O(1)
-/// 8-byte magic header check (without decrypting any files).
+/// Counts records awaiting migration, including plaintext, v1, and legacy instance scopes.
 pub fn count_legacy_plaintext_files(data_dir: &Path) -> Result<usize, DomainError> {
+    scan_storage(data_dir, None)
+}
+
+/// Check the wire format and collection scope even when startup migration is off.
+/// The AEAD and exact key scope are verified separately when opening a record.
+pub fn verify_strict_storage(data_dir: &Path, cipher: &dyn StorageCipher) -> Result<usize, DomainError> {
+    scan_storage(data_dir, Some(cipher))
+}
+
+fn scan_storage(data_dir: &Path, strict: Option<&dyn StorageCipher>) -> Result<usize, DomainError> {
     let mut count = 0usize;
     for sub in ENTITY_COLLECTIONS {
         let dir = data_dir.join(sub);
-        if dir.exists() {
-            count += count_plaintext_in_dir(&dir)?;
+        if directory_exists(&dir)? {
+            count += count_plaintext_in_dir(&dir, sub, strict)?;
         }
     }
     Ok(count)
 }
 
-fn count_plaintext_in_dir(dir: &Path) -> Result<usize, DomainError> {
+fn check_record(path: &Path, collection: &str, strict: Option<&dyn StorageCipher>) -> Result<bool, DomainError> {
+    let max_len = if collection == "avatars" {
+        crate::domain::avatar::MAX_AVATAR_BYTES + PQC_ENVELOPE_OVERHEAD_BYTES
+    } else {
+        PQC_MAX_JSON_ENVELOPE_BYTES
+    };
+    let Some((mut file, len)) = open_regular_file_bounded(path, max_len)? else {
+        return Ok(false);
+    };
+    let mut prefix = Zeroizing::new([0u8; PQC_ENVELOPE_OVERHEAD_BYTES]);
+    let bytes = &mut prefix[..len.min(PQC_ENVELOPE_OVERHEAD_BYTES)];
+    file.read_exact(bytes).map_err(|e| DomainError::StorageError(format!(
+        "failed to inspect storage envelope: {e}"
+    )))?;
+    let Some(header) = peek_envelope_header(bytes)? else {
+        return Ok(false);
+    };
+    let expected_kind = match collection {
+        "groups" | "presents" | "budgets" => PQC_SCOPE_KIND_GROUP,
+        _ => PQC_SCOPE_KIND_INSTANCE,
+    };
+    if header.version != PQC_ENVELOPE_VERSION || header.scope_kind != expected_kind {
+        if strict.is_none() {
+            return Ok(false);
+        }
+        return Err(DomainError::StorageError(
+            "strict mode requires migration of legacy envelopes in pq-hybrid mode on a trusted volume".to_owned()
+        ));
+    }
+    let Some(cipher) = strict else { return Ok(true); };
+    let valid_key = match (collection, cipher.peek_envelope_scope(bytes)) {
+        ("groups", Some(KeyScope::Group(gid))) => path.file_stem() == Some(gid.as_str().as_ref()),
+        ("budgets", Some(KeyScope::Group(gid))) => path.parent().and_then(Path::file_name) == Some(gid.as_str().as_ref()),
+        ("presents", Some(KeyScope::Group(_))) => true,
+        // A crash may leave orphaned records after their parent group was shredded.
+        ("presents" | "budgets", None) => true,
+        (_, Some(KeyScope::Instance)) => expected_kind == PQC_SCOPE_KIND_INSTANCE,
+        _ => false,
+    };
+    if !valid_key {
+        return Err(DomainError::StorageError(format!(
+            "missing or mismatched storage key in {collection}; check the restored keyrings"
+        )));
+    }
+    Ok(true)
+}
+
+fn count_plaintext_in_dir(dir: &Path, collection: &str, strict: Option<&dyn StorageCipher>) -> Result<usize, DomainError> {
     let entries = match fs::read_dir(dir) {
         Ok(e) => e,
         Err(e) if e.kind() == std::io::ErrorKind::NotFound => return Ok(0),
@@ -603,18 +686,37 @@ fn count_plaintext_in_dir(dir: &Path) -> Result<usize, DomainError> {
             }
         };
         if meta.file_type().is_dir() {
-            count += count_plaintext_in_dir(&path)?;
+            count += count_plaintext_in_dir(&path, collection, strict)?;
             continue;
         }
         if !meta.file_type().is_file() {
+            if strict.is_some() {
+                return Err(DomainError::StorageError(format!("non-regular entry in {collection}")));
+            }
             continue;
         }
-        let is_pqc = peek_file_magic(&path)?.is_some_and(|m| &m == PQC_ENVELOPE_MAGIC);
-        if !is_pqc {
+        if !check_record(&path, collection, strict)? {
             count += 1;
         }
     }
     Ok(count)
+}
+
+/// Only the startup migrator can open an old instance-scoped group record in strict mode.
+/// Verify the original AAD here and check the entity's identifiers before re-sealing it.
+/// The cipher still rejects v1 records in strict mode.
+fn decrypt_for_group_migration(
+    cipher: &dyn StorageCipher,
+    group_scope: &KeyScope,
+    rel_path: &str,
+    raw: &[u8],
+) -> Result<Zeroizing<Vec<u8>>, DomainError> {
+    let source_scope = if cipher.peek_envelope_scope(raw) == Some(KeyScope::Instance) {
+        &KeyScope::Instance
+    } else {
+        group_scope
+    };
+    cipher.decrypt(source_scope, rel_path, raw).map(Zeroizing::new)
 }
 
 /// Crash-safe, idempotent startup migration upgrading legacy plaintext (or legacy Instance-scoped
@@ -639,7 +741,7 @@ pub fn migrate_data_dir_to_pqc(
     // Pass 1: Instance-scoped JSON collections + binary avatars
     for sub in ["users", "sessions", "consents", "mail_prefs", "mail_logs", "avatars"] {
         let dir = data_dir.join(sub);
-        if !dir.exists() {
+        if !directory_exists(&dir)? {
             continue;
         }
         let is_avatar = sub == "avatars";
@@ -685,6 +787,11 @@ pub fn migrate_data_dir_to_pqc(
             } else {
                 Zeroizing::new(cipher.decrypt(&KeyScope::Instance, &rel_path, &raw)?)
             };
+            if is_avatar && plaintext.len() > crate::domain::avatar::MAX_AVATAR_BYTES {
+                return Err(DomainError::StorageError(format!(
+                    "oversized avatar during migration: {}", path.display()
+                )));
+            }
             let sealed = cipher.encrypt(&KeyScope::Instance, &rel_path, &plaintext)?;
             atomic_write_with_ext(&path, &sealed, if is_avatar { "bin" } else { "json" })?;
             if was_plaintext {
@@ -698,7 +805,7 @@ pub fn migrate_data_dir_to_pqc(
     // Pass 2: Groups -> provision per-group X-Wing keyring & seal under KeyScope::Group(gid)
     let groups_dir = data_dir.join("groups");
     let mut live_groups: std::collections::HashSet<GroupId> = std::collections::HashSet::new();
-    if groups_dir.exists() {
+    if directory_exists(&groups_dir)? {
         let entries = fs::read_dir(&groups_dir).map_err(|e| {
             DomainError::StorageError(format!("failed to list {}: {e}", groups_dir.display()))
         })?;
@@ -739,7 +846,7 @@ pub fn migrate_data_dir_to_pqc(
             let plaintext = if was_plaintext {
                 Zeroizing::new(raw)
             } else {
-                Zeroizing::new(cipher.decrypt(&scope, &rel_path, &raw)?)
+                decrypt_for_group_migration(cipher, &scope, &rel_path, &raw)?
             };
             let group: Group = serde_json::from_slice(&plaintext).map_err(|e| {
                 DomainError::StorageError(format!(
@@ -769,7 +876,7 @@ pub fn migrate_data_dir_to_pqc(
 
     // Pass 3: Presents -> extract present.group_id & seal under KeyScope::Group(present.group_id)
     let presents_dir = data_dir.join("presents");
-    if presents_dir.exists() {
+    if directory_exists(&presents_dir)? {
         let entries = fs::read_dir(&presents_dir).map_err(|e| {
             DomainError::StorageError(format!("failed to list {}: {e}", presents_dir.display()))
         })?;
@@ -834,6 +941,11 @@ pub fn migrate_data_dir_to_pqc(
                     path.display()
                 ))
             })?;
+            if !present.id.is_valid() || path.file_stem() != Some(present.id.as_str().as_ref()) {
+                return Err(DomainError::StorageError(format!(
+                    "present id mismatch during PQC migration for {}", path.display()
+                )));
+            }
             if !live_groups.contains(&present.group_id) {
                 tracing::warn!(
                     file = %name,
@@ -858,7 +970,7 @@ pub fn migrate_data_dir_to_pqc(
 
     // Pass 4: Budgets (<data_dir>/budgets/<gid>/<uid>.json) -> KeyScope::Group(gid)
     let budgets_dir = data_dir.join("budgets");
-    if budgets_dir.exists() {
+    if directory_exists(&budgets_dir)? {
         let group_dirs = fs::read_dir(&budgets_dir).map_err(|e| {
             DomainError::StorageError(format!("failed to list {}: {e}", budgets_dir.display()))
         })?;
@@ -921,7 +1033,7 @@ pub fn migrate_data_dir_to_pqc(
                 let plaintext = if was_plaintext {
                     Zeroizing::new(raw)
                 } else {
-                    Zeroizing::new(cipher.decrypt(&scope, &rel_path, &raw)?)
+                    decrypt_for_group_migration(cipher, &scope, &rel_path, &raw)?
                 };
                 let plan: BudgetPlan = serde_json::from_slice(&plaintext).map_err(|e| {
                     DomainError::StorageError(format!(
@@ -929,9 +1041,9 @@ pub fn migrate_data_dir_to_pqc(
                         path.display()
                     ))
                 })?;
-                if plan.group_id != gid {
+                if plan.group_id != gid || !plan.user_id.is_valid() || path.file_stem() != Some(plan.user_id.as_str().as_ref()) {
                     return Err(DomainError::StorageError(format!(
-                        "budget group_id mismatch during PQC migration for {}",
+                        "budget entity id mismatch during PQC migration for {}",
                         path.display()
                     )));
                 }
@@ -958,11 +1070,18 @@ pub fn find_stale_orphaned_group_key_ids(
     data_dir: &Path,
     max_age: Duration,
 ) -> Result<Vec<GroupId>, DomainError> {
+    if !directory_exists(&data_dir.join("pq_keys"))? {
+        return Ok(Vec::new());
+    }
     let keys_dir = data_dir.join("pq_keys").join("groups");
-    if !keys_dir.exists() {
+    if !directory_exists(&keys_dir)? {
         return Ok(Vec::new());
     }
     let groups_dir = data_dir.join("groups");
+    if !directory_exists(&groups_dir)? {
+        // A missing collection may indicate a detached or partially restored volume.
+        return Ok(Vec::new());
+    }
     let now = SystemTime::now();
     let entries = fs::read_dir(&keys_dir).map_err(|e| {
         DomainError::StorageError(format!(
@@ -991,8 +1110,12 @@ pub fn find_stale_orphaned_group_key_ids(
             continue;
         }
         let group_file = groups_dir.join(format!("{gid_str}.json"));
-        if group_file.exists() {
-            continue;
+        match fs::symlink_metadata(&group_file) {
+            Ok(_) => continue,
+            Err(e) if e.kind() == std::io::ErrorKind::NotFound => {}
+            Err(e) => return Err(DomainError::StorageError(format!(
+                "failed to stat group file {}: {e}", group_file.display()
+            ))),
         }
         if let Ok(modified) = meta.modified()
             && let Ok(age) = now.duration_since(modified)

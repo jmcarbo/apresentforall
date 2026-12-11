@@ -30,7 +30,7 @@ use crate::adapters::outbound::fs::present_repo::FilePresentRepository;
 use crate::adapters::outbound::fs::session_repo::FileSessionRepository;
 use crate::adapters::outbound::fs::storage::{
     cleanup_stale_temp_files, count_legacy_plaintext_files, find_stale_orphaned_group_key_ids,
-    migrate_data_dir_to_pqc,
+    migrate_data_dir_to_pqc, verify_strict_storage,
 };
 use crate::adapters::outbound::fs::user_repo::FileUserRepository;
 use crate::adapters::outbound::mail::DisabledEmailGateway;
@@ -94,7 +94,7 @@ pub fn initialize_storage_cipher(
 
     if !config.pqc.mode.is_enabled() {
         // Fail closed if an encrypted volume is booted with PQ_ENCRYPTION_MODE=disabled!
-        if config.data_dir.exists() && data_dir_has_pqc_artifacts(&config.data_dir)? {
+        if data_dir_has_pqc_artifacts(&config.data_dir)? {
             return Err(DomainError::StorageError(
                 "DATA_DIR contains post-quantum encrypted files or keyrings, but PQ_ENCRYPTION_MODE is disabled; set PQ_MASTER_KEY to boot safely".to_owned(),
             ));
@@ -125,7 +125,7 @@ pub fn initialize_storage_cipher(
     };
 
     if config.pqc.mode.is_strict() {
-        let remaining = count_legacy_plaintext_files(&config.data_dir)?;
+        let remaining = verify_strict_storage(&config.data_dir)?;
         if remaining > 0 {
             return Err(DomainError::StorageError(format!(
                 "PQ_ENCRYPTION_MODE=pq-hybrid-strict refused startup: {remaining} unencrypted file(s) remain after migration"
@@ -282,7 +282,8 @@ pub fn build_app_runtime(config: &AppConfig) -> Result<AppRuntime, DomainError> 
             id_gen.clone(),
             clock.clone(),
         )
-        .with_avatar_repo(avatar_repo.clone()),
+        .with_avatar_repo(avatar_repo.clone())
+        .with_storage_cipher(storage_cipher.clone()),
     );
 
     let present_service = Arc::new(

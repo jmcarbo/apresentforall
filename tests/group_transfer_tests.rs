@@ -323,9 +323,22 @@ fn minimal_valid_export_doc(group_name: &str) -> Value {
 
 #[tokio::test]
 async fn export_enforces_unconditional_surprise_shield_headers_and_deterministic_round_trip() {
+    group_round_trip(false).await;
+}
+
+#[tokio::test]
+async fn strictly_encrypted_group_transfer_survives_restart_and_search() {
+    group_round_trip(true).await;
+}
+
+async fn group_round_trip(encrypted: bool) {
     let tmp = TempDir::new().unwrap();
     let (idp_base, idp_state) = spawn_mock_google_idp().await;
-    let config = test_config(tmp.path(), &idp_base);
+    let mut config = test_config(tmp.path(), &idp_base);
+    if encrypted {
+        config.pqc.mode = apresentforall::domain::pqc::PqEncryptionMode::PqHybridStrict;
+        config.pqc.master_key = Some(zeroize::Zeroizing::new(std::array::from_fn(|i| i as u8)));
+    }
     let app = build_app(&config).unwrap();
 
     let alice_cookie = login_user(&app, &idp_state, "alice").await;
@@ -633,6 +646,16 @@ async fn export_enforces_unconditional_surprise_shield_headers_and_deterministic
     assert_eq!(import_res["summary"]["presents_created"], 3);
     let cloned_id = import_res["group"]["id"].as_str().unwrap().to_owned();
 
+    if encrypted {
+        let key_id = &import_res["group"]["pqc_key_id"];
+        assert!(key_id.is_string());
+        assert_ne!(key_id, &created["group"]["pqc_key_id"]);
+        for entry in std::fs::read_dir(tmp.path().join("presents")).unwrap() {
+            let bytes = std::fs::read(entry.unwrap().path()).unwrap();
+            assert!(bytes.starts_with(b"APFAPQ01"));
+        }
+    }
+
     // Zero outbound emails triggered during import
     let (st, _, mail_act) = api_request(
         &app,
@@ -676,6 +699,18 @@ async fn export_enforces_unconditional_surprise_shield_headers_and_deterministic
     )
     .await;
     assert_eq!(st, StatusCode::OK);
+    if encrypted {
+        assert_eq!(persisted["group"]["pqc_key_fingerprint"], import_res["group"]["pqc_key_fingerprint"]);
+        let (st, _, results) = api_request(
+            &app_restarted,
+            Method::GET,
+            "/api/search?q=Holiday",
+            Some(&alice_cookie),
+            None,
+        ).await;
+        assert_eq!(st, StatusCode::OK);
+        assert!(results.to_string().contains(&cloned_id));
+    }
     assert_eq!(persisted["group"]["name"], "Holiday 2027 Clone");
     assert_eq!(persisted["group"]["subgroups"].as_array().unwrap().len(), 1);
     assert_eq!(persisted["group"]["managed_persons"].as_array().unwrap().len(), 1);

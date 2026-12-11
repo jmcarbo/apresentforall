@@ -481,7 +481,13 @@ impl ComplianceService {
             .list_for_user(actor, self.mail_retention_max_entries)
             .await?;
 
-        let mut user_groups = self.groups.list_for_user(actor).await?;
+        let (mut user_groups, mut wishes) = super::group_snapshot::member_snapshot(
+            actor,
+            None,
+            self.groups.as_ref(),
+            self.presents.as_ref(),
+            self.group_lock.as_ref(),
+        ).await?;
         user_groups.sort_by_key(|g| std::cmp::Reverse(g.created_at));
 
         let mut groups = Vec::with_capacity(user_groups.len());
@@ -547,7 +553,7 @@ impl ComplianceService {
             let users_map: HashMap<UserId, User> =
                 members.into_iter().map(|u| (u.id.clone(), u)).collect();
 
-            let group_presents = self.presents.list_by_group(&group.id).await?;
+            let group_presents = wishes.remove(&group.id).unwrap_or_default();
             for present in &group_presents {
                 if is_present_recipient(present, actor, group) {
                     let target_name = resolve_target_name(present, group, &users_map);

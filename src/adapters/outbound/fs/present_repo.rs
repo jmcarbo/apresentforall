@@ -112,7 +112,7 @@ fn read_verified_present(
     }
 }
 
-/// Scans `presents/` for presents matching an optional `target_group`:
+/// Scans `presents/` for presents matching a group filter:
 /// - Uses O(1) `peek_envelope_scope` to skip presents belonging to a KNOWN DIFFERENT group
 ///   without running ML-KEM decapsulation (never skips plaintext or Instance-scoped files!).
 /// - Gracefully warns and skips orphaned presents whose group key was crypto-shredded so an
@@ -121,7 +121,7 @@ fn scan_presents_filtered(
     data_dir: &Path,
     dir: &Path,
     cipher: &dyn StorageCipher,
-    target_group: Option<&GroupId>,
+    include: impl Fn(&GroupId) -> bool,
 ) -> Result<Vec<Present>, DomainError> {
     if !dir.exists() {
         return Ok(Vec::new());
@@ -161,9 +161,8 @@ fn scan_presents_filtered(
         };
 
         // O(1) fast-skip ONLY when envelope resolves to a KNOWN DIFFERENT group!
-        if let Some(target) = target_group
-            && let Some(KeyScope::Group(ref env_gid)) = cipher.peek_envelope_scope(&raw)
-            && env_gid != target
+        if let Some(KeyScope::Group(ref env_gid)) = cipher.peek_envelope_scope(&raw)
+            && !include(env_gid)
         {
             continue;
         }
@@ -222,8 +221,7 @@ fn scan_presents_filtered(
             }
         };
 
-        if let Some(target) = target_group
-            && &present.group_id != target
+        if !include(&present.group_id)
         {
             continue;
         }
@@ -231,6 +229,41 @@ fn scan_presents_filtered(
     }
 
     Ok(out)
+}
+
+/// Called under the repository write lock after validating the batch's IDs.
+/// A collision with any existing group must never overwrite that group's present,
+/// even if a later write fails and the batch rolls back.
+fn write_new_presents(
+    data_dir: &Path,
+    dir: &Path,
+    cipher: &dyn StorageCipher,
+    presents: &[Present],
+) -> Result<Vec<PathBuf>, DomainError> {
+    let mut planned = Vec::with_capacity(presents.len());
+    for present in presents {
+        let path = entity_file_path(dir, present.id.as_str())?;
+        match fs::symlink_metadata(&path) {
+            Err(e) if e.kind() == std::io::ErrorKind::NotFound => {}
+            Err(e) => return Err(DomainError::StorageError(format!(
+                "failed to stat {}: {e}", path.display()
+            ))),
+            Ok(_) => return Err(DomainError::ValidationError(
+                "new present id collides with existing present id".to_owned(),
+            )),
+        }
+        planned.push(path);
+    }
+    for (index, (path, present)) in planned.iter().zip(presents).enumerate() {
+        let scope = KeyScope::Group(present.group_id.clone());
+        if let Err(err) = atomic_write_json_with_cipher(data_dir, path, present, cipher, &scope) {
+            for rollback_path in &planned[..index] {
+                let _ = delete_file(rollback_path);
+            }
+            return Err(err);
+        }
+    }
+    Ok(planned)
 }
 
 #[async_trait]
@@ -264,7 +297,7 @@ impl PresentRepository for FilePresentRepository {
         let cipher = self.cipher.clone();
         let target_group = group_id.clone();
         tokio::task::spawn_blocking(move || {
-            scan_presents_filtered(&data_dir, &dir, cipher.as_ref(), Some(&target_group))
+            scan_presents_filtered(&data_dir, &dir, cipher.as_ref(), |gid| gid == &target_group)
         })
         .await
         .map_err(|e| DomainError::StorageError(format!("task join error: {e}")))?
@@ -287,12 +320,10 @@ impl PresentRepository for FilePresentRepository {
         }
         let _guard = self.lock.read().await;
         let dir = self.dir.clone();
+        let data_dir = self.data_dir.clone();
+        let cipher = self.cipher.clone();
         tokio::task::spawn_blocking(move || {
-            let all = list_json_files::<Present>(&dir)?;
-            Ok(all
-                .into_iter()
-                .filter(|p| valid_ids.contains(&p.group_id))
-                .collect())
+            scan_presents_filtered(&data_dir, &dir, cipher.as_ref(), |gid| valid_ids.contains(gid))
         })
         .await
         .map_err(|e| DomainError::StorageError(format!("task join error: {e}")))?
@@ -323,9 +354,9 @@ impl PresentRepository for FilePresentRepository {
         }
         let mut seen_ids = std::collections::BTreeSet::new();
         for present in presents {
-            if !present.id.is_valid() {
+            if !present.id.is_valid() || !present.group_id.is_valid() {
                 return Err(DomainError::ValidationError(
-                    "invalid present id".to_owned(),
+                    "invalid present or group id".to_owned(),
                 ));
             }
             if !seen_ids.insert(present.id.clone()) {
@@ -336,24 +367,11 @@ impl PresentRepository for FilePresentRepository {
         }
         let _guard = self.lock.write().await;
         let dir = self.dir.clone();
+        let data_dir = self.data_dir.clone();
+        let cipher = self.cipher.clone();
         let owned = presents.to_vec();
         tokio::task::spawn_blocking(move || {
-            let mut planned_writes: Vec<(PathBuf, &Present)> = Vec::with_capacity(owned.len());
-            for present in &owned {
-                let path = entity_file_path(&dir, present.id.as_str())?;
-                planned_writes.push((path, present));
-            }
-            let mut written_paths: Vec<PathBuf> = Vec::with_capacity(planned_writes.len());
-            for (path, present) in planned_writes {
-                if let Err(err) = atomic_write_json(&path, present) {
-                    for rollback_path in written_paths {
-                        let _ = delete_file(&rollback_path);
-                    }
-                    return Err(err);
-                }
-                written_paths.push(path);
-            }
-            Ok(())
+            write_new_presents(&data_dir, &dir, cipher.as_ref(), &owned).map(|_| ())
         })
         .await
         .map_err(|e| DomainError::StorageError(format!("task join error: {e}")))?
@@ -383,43 +401,21 @@ impl PresentRepository for FilePresentRepository {
         let _guard = self.lock.write().await;
         let dir = self.dir.clone();
         let target_group = group_id.clone();
+        let data_dir = self.data_dir.clone();
+        let cipher = self.cipher.clone();
         let owned = new_presents.to_vec();
         tokio::task::spawn_blocking(move || {
             // Load and pre-validate all old present paths so rollback can restore them if needed.
-            let old_presents_raw: Vec<Present> = list_json_files::<Present>(&dir)?
-                .into_iter()
-                .filter(|p| p.group_id == target_group)
-                .collect();
+            let old_presents_raw =
+                scan_presents_filtered(&data_dir, &dir, cipher.as_ref(), |gid| gid == &target_group)?;
             let mut old_presents: Vec<(PathBuf, Present)> =
                 Vec::with_capacity(old_presents_raw.len());
             for old in old_presents_raw {
-                if new_id_set.contains(&old.id) {
-                    return Err(DomainError::ValidationError(
-                        "new present id collides with existing present id".to_owned(),
-                    ));
-                }
                 let path = entity_file_path(&dir, old.id.as_str())?;
                 old_presents.push((path, old));
             }
 
-            // Precompute all new file paths before performing any disk write.
-            let mut planned_new: Vec<(PathBuf, &Present)> = Vec::with_capacity(owned.len());
-            for present in &owned {
-                let path = entity_file_path(&dir, present.id.as_str())?;
-                planned_new.push((path, present));
-            }
-
-            // Write all new presents FIRST; roll back on error so old presents remain untouched.
-            let mut written_paths: Vec<PathBuf> = Vec::with_capacity(planned_new.len());
-            for (path, present) in planned_new {
-                if let Err(err) = atomic_write_json(&path, present) {
-                    for rollback_path in written_paths {
-                        let _ = delete_file(&rollback_path);
-                    }
-                    return Err(err);
-                }
-                written_paths.push(path);
-            }
+            let written_paths = write_new_presents(&data_dir, &dir, cipher.as_ref(), &owned)?;
 
             // Now remove old presents, restoring any already-deleted old presents and removing
             // newly written presents if any unlink fails.
@@ -430,7 +426,10 @@ impl PresentRepository for FilePresentRepository {
                         let _ = delete_file(rollback_path);
                     }
                     for (restore_path, restore_present) in &deleted_old {
-                        let _ = atomic_write_json(restore_path, restore_present);
+                        let _ = atomic_write_json_with_cipher(
+                            &data_dir, restore_path, restore_present, cipher.as_ref(),
+                            &KeyScope::Group(target_group.clone()),
+                        );
                     }
                     return Err(err);
                 }
@@ -505,7 +504,7 @@ impl PresentRepository for FilePresentRepository {
         let target_owned = target.clone();
         tokio::task::spawn_blocking(move || {
             let all =
-                scan_presents_filtered(&data_dir, &dir, cipher.as_ref(), Some(&target_group))?;
+                scan_presents_filtered(&data_dir, &dir, cipher.as_ref(), |gid| gid == &target_group)?;
             let mut removed = 0usize;
             for present in all {
                 if present.group_id == target_group && present.effective_target() == target_owned {
@@ -531,7 +530,7 @@ impl PresentRepository for FilePresentRepository {
         let target_group = group_id.clone();
         tokio::task::spawn_blocking(move || {
             let all =
-                scan_presents_filtered(&data_dir, &dir, cipher.as_ref(), Some(&target_group))?;
+                scan_presents_filtered(&data_dir, &dir, cipher.as_ref(), |gid| gid == &target_group)?;
             let mut removed = 0usize;
             for present in all {
                 if present.group_id == target_group {
@@ -556,7 +555,7 @@ impl PresentRepository for FilePresentRepository {
         let cipher = self.cipher.clone();
         let target_user = user_id.clone();
         tokio::task::spawn_blocking(move || {
-            let all = scan_presents_filtered(&data_dir, &dir, cipher.as_ref(), None)?;
+            let all = scan_presents_filtered(&data_dir, &dir, cipher.as_ref(), |_| true)?;
             Ok(all
                 .into_iter()
                 .filter(|p| p.claimed_by.as_ref() == Some(&target_user))
@@ -582,7 +581,7 @@ impl PresentRepository for FilePresentRepository {
         let target_user = user_id.clone();
         tokio::task::spawn_blocking(move || {
             let all =
-                scan_presents_filtered(&data_dir, &dir, cipher.as_ref(), Some(&target_group))?;
+                scan_presents_filtered(&data_dir, &dir, cipher.as_ref(), |gid| gid == &target_group)?;
             let mut released = 0usize;
             let scope = KeyScope::Group(target_group.clone());
             for mut present in all {
@@ -628,7 +627,7 @@ impl PresentRepository for FilePresentRepository {
         let target_replacement = replacement.clone();
         tokio::task::spawn_blocking(move || {
             let all =
-                scan_presents_filtered(&data_dir, &dir, cipher.as_ref(), Some(&target_group))?;
+                scan_presents_filtered(&data_dir, &dir, cipher.as_ref(), |gid| gid == &target_group)?;
             let mut scrubbed = 0usize;
             let scope = KeyScope::Group(target_group.clone());
             for mut present in all {
