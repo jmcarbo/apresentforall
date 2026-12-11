@@ -1412,6 +1412,7 @@ impl GroupService {
                         id: subgroup_id,
                         name: valid_name,
                         description: valid_description,
+                        avatar_id: None,
                         created_by: actor_id,
                         created_at: now,
                     });
@@ -1480,9 +1481,9 @@ impl GroupService {
         if !group.is_member(actor) {
             return Err(DomainError::NotGroupMember);
         }
-        if group.find_subgroup(subgroup_id).is_none() {
-            return Err(DomainError::NotFound);
-        }
+        let subgroup = group
+            .find_subgroup(subgroup_id)
+            .ok_or(DomainError::NotFound)?;
 
         // Clean up dependent presents and persisted budget subgroup keys FIRST
         self.presents
@@ -1523,6 +1524,11 @@ impl GroupService {
             )
             .await?;
 
+        if let (Some(avatars), Some(id)) = (&self.avatars, &subgroup.avatar_id)
+            && let Err(err) = avatars.delete(id).await
+        {
+            tracing::warn!(avatar_id = %id, error = %err, "failed to delete removed subgroup avatar");
+        }
         self.hydrate_group_detail(&updated, actor).await
     }
 

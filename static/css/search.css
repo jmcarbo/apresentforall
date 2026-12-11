@@ -338,6 +338,8 @@
 /* Recipient context pill on ungrouped / non-recipient-grouped wish cards */
 .present-card__recipient-pill {
   display: inline-flex;
+  max-width: 100%;
+  overflow-wrap: anywhere;
   align-items: center;
   gap: var(--space-1);
   align-self: flex-start;
@@ -673,6 +675,16 @@ html[data-contrast="high"] .search-modal__input:focus-visible {
   width: 36px;
   height: 36px;
   flex-shrink: 0;
+}
+
+.search-result-item__leading:has(.family-avatar-stack) {
+  width: auto;
+  max-width: 40%;
+  height: auto;
+}
+
+.search-result-item__leading .family-avatar-stack {
+  max-width: 100%;
 }
 
 .search-result-item__icon-box {

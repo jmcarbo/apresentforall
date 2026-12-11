@@ -182,6 +182,10 @@ pub struct SubgroupView {
     pub id: SubgroupId,
     pub name: String,
     pub description: String,
+    #[serde(default)]
+    pub avatar_url: Option<String>,
+    #[serde(default)]
+    pub has_custom_avatar: bool,
     pub member_user_ids: Vec<UserId>,
     pub managed_person_ids: Vec<ManagedPersonId>,
     pub created_by: UserId,
@@ -706,6 +710,8 @@ pub struct SubgroupStatusView {
     pub id: SubgroupId,
     pub name: String,
     pub description: String,
+    #[serde(default)]
+    pub avatar_url: Option<String>,
     pub is_viewer_subgroup: bool,
     pub member_count: usize,
     pub managed_person_count: usize,

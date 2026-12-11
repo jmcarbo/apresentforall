@@ -23210,7 +23210,178 @@ pub mod ci_proofs {
 }
 
 // ============================================================================
-// Post-Quantum Hybrid Encryption Formal Proofs (Theorems 58–63)
+// SECTION 16: FAMILY PHOTOS AND ASSIGNED AVATAR STACKS (Theorems 58–60)
+// ============================================================================
+pub mod family_photo_proofs {
+    use super::*;
+
+    // Each entry is a subgroup's current avatar ID after validation and quota checks.
+    pub type Photos = Map<SubgroupId, nat>;
+
+    pub open spec fn can_edit(s: SystemState, actor: UserId, group: GroupId, sg: SubgroupId) -> bool {
+        s.groups.contains_key(group) && s.groups[group].members.contains(actor)
+            && s.subgroups.contains_key(sg) && s.subgroups[sg].group_id == group
+    }
+
+    pub open spec fn set_photo(
+        s: SystemState, photos: Photos, actor: UserId, group: GroupId,
+        sg: SubgroupId, replacement: Option<nat>,
+    ) -> Photos {
+        if !can_edit(s, actor, group, sg) {
+            photos
+        } else {
+            match replacement {
+                Some(id) => photos.insert(sg, id),
+                None => photos.remove(sg),
+            }
+        }
+    }
+
+    // GET /avatars/{id} receives only the ID. It needs a live reference in a viewer's group.
+    pub open spec fn can_read(s: SystemState, photos: Photos, viewer: UserId, id: nat) -> bool {
+        exists|sg: SubgroupId| photos.contains_key(sg) && photos[sg] == id
+            && s.subgroups.contains_key(sg)
+            && s.groups.contains_key(s.subgroups[sg].group_id)
+            && s.groups[s.subgroups[sg].group_id].members.contains(viewer)
+    }
+
+    /// Theorem 58. Rejected edits are atomic, and accepted edits preserve every other
+    /// family. A fresh upload becomes readable exactly by the owning group's members.
+    pub proof fn theorem_58_family_photo_isolation(
+        s: SystemState, photos: Photos, actor: UserId, group: GroupId,
+        sg: SubgroupId, replacement: Option<nat>, viewer: UserId,
+    )
+        requires
+            match replacement { Some(id) => !photos.values().contains(id), None => true },
+        ensures
+            ({
+                let next = set_photo(s, photos, actor, group, sg, replacement);
+                &&& (!s.groups.contains_key(group) || !s.groups[group].members.contains(actor)
+                    || !s.subgroups.contains_key(sg) || s.subgroups[sg].group_id != group)
+                    ==> next == photos
+                &&& forall|other: SubgroupId| other != sg ==>
+                    (next.contains_key(other) == photos.contains_key(other)
+                        && (photos.contains_key(other) ==> next[other] == photos[other]))
+                &&& can_edit(s, actor, group, sg) ==> match replacement {
+                    Some(id) => next.contains_key(sg) && next[sg] == id
+                        && (can_read(s, next, viewer, id) == s.groups[group].members.contains(viewer)),
+                    None => !next.contains_key(sg),
+                }
+            }),
+    {
+        let next = set_photo(s, photos, actor, group, sg, replacement);
+        if can_edit(s, actor, group, sg) {
+            if let Some(id) = replacement {
+                assert forall|other: SubgroupId| next.contains_key(other) && next[other] == id
+                    implies other == sg by {
+                    if other != sg {
+                        assert(photos.values().contains(id));
+                    }
+                }
+                assert(next.contains_key(sg) && next[sg] == id);
+            }
+        }
+    }
+
+    /// Theorem 59. Replacing or deleting the sole reference revokes the old URL
+    /// for all viewers, even if physical deletion of the file is delayed.
+    pub proof fn theorem_59_family_photo_revocation(
+        s: SystemState, photos: Photos, actor: UserId, group: GroupId,
+        sg: SubgroupId, replacement: Option<nat>, viewer: UserId,
+    )
+        requires
+            can_edit(s, actor, group, sg),
+            photos.contains_key(sg),
+            forall|other: SubgroupId| photos.contains_key(other) && other != sg
+                ==> photos[other] != photos[sg],
+            replacement != Some(photos[sg]),
+        ensures
+            !can_read(s, set_photo(s, photos, actor, group, sg, replacement), viewer, photos[sg]),
+    {
+        let next = set_photo(s, photos, actor, group, sg, replacement);
+        assert forall|other: SubgroupId| next.contains_key(other)
+            implies next[other] != photos[sg] by {
+            if other != sg {
+                assert(photos.contains_key(other) && next[other] == photos[other]);
+            }
+        }
+    }
+
+    // Each row represents one effective avatar or initials in the group detail response.
+    #[derive(PartialEq, Eq, Structural, Copy, Clone)]
+    pub enum Person {
+        Account(UserId),
+        Managed(ManagedPersonId),
+        Pending(u64),
+    }
+
+    pub type Row = (Person, Option<SubgroupId>);
+
+    #[derive(PartialEq, Eq, Structural, Copy, Clone)]
+    pub enum Mode { Photo, Stack, Emblem }
+
+    pub open spec fn assigned(rows: Seq<Row>, sg: SubgroupId) -> Seq<Row> {
+        rows.filter(|r: Row| r.1 == Some(sg))
+    }
+
+    /// Theorem 60. An arbitrary row is in the fallback iff it belongs to this family.
+    /// No limit on the number of people or requirement for a personal image.
+    pub proof fn theorem_60_family_stack_exact(rows: Seq<Row>, sg: SubgroupId, row: Row)
+        ensures
+            assigned(rows, sg).contains(row) == (rows.contains(row) && row.1 == Some(sg)),
+    {
+        let pred = |r: Row| r.1 == Some(sg);
+        if assigned(rows, sg).contains(row) {
+            rows.lemma_filter_contains_rev(pred, row);
+            rows.lemma_filter_pred(pred, assigned(rows, sg).index_of(row));
+        }
+        if rows.contains(row) && row.1 == Some(sg) {
+            rows.lemma_filter_contains(pred, rows.index_of(row));
+        }
+    }
+
+    /// Executable refinement of the display rule over account + managed + pending
+    /// rows. A failed image load takes the same path as an absent family photo.
+    pub fn exec_family_avatar(
+        rows: &Vec<Row>, sg: SubgroupId, has_photo: bool, load_failed: bool,
+    ) -> (out: (Mode, Vec<Row>))
+        ensures
+            (out.0 == Mode::Photo) == (has_photo && !load_failed),
+            out.1@ == if has_photo && !load_failed { Seq::empty() } else { assigned(rows@, sg) },
+            (out.0 == Mode::Stack) == (out.1.len() > 0),
+            (out.0 == Mode::Emblem) == ((!has_photo || load_failed) && assigned(rows@, sg).len() == 0),
+    {
+        let mut stack = Vec::new();
+        if has_photo && !load_failed {
+            return (Mode::Photo, stack);
+        }
+        let mut i = 0;
+        while i < rows.len()
+            invariant
+                i <= rows.len(),
+                stack@ == assigned(rows@.take(i as int), sg),
+            decreases rows.len() - i,
+        {
+            let row = rows[i];
+            proof {
+                let prefix = rows@.take(i as int);
+                assert(rows@.take(i + 1) =~= prefix.push(row));
+                prefix.lemma_filter_push(row, |r: Row| r.1 == Some(sg));
+            }
+            if let Some(id) = row.1 {
+                if id == sg {
+                    stack.push(row);
+                }
+            }
+            i += 1;
+        }
+        assert(rows@.take(i as int) =~= rows@);
+        (if stack.len() == 0 { Mode::Emblem } else { Mode::Stack }, stack)
+    }
+}
+
+// ============================================================================
+// Post-Quantum Hybrid Encryption Formal Proofs (Theorems 61–66)
 //
 // Formally verifies the security, isolation, anti-downgrade, crypto-shredding,
 // keyring monotonicity, and GDPR Art. 20 / Art. 15(4) export invariants of the
@@ -23405,14 +23576,14 @@ pub mod pqc_proofs {
         mode_ok && b.aad_valid && !b.reveals_own_claimers
     }
 
-    /// Theorem 58 (Hybrid KEM Security Composition & Key Validation):
+    /// Theorem 61 (Hybrid KEM Security Composition & Key Validation):
     /// 1. Under a quantum adversary breaking classical X25519 (`!x25519_secure`), X-Wing remains
     ///    secure whenever ML-KEM-768 holds and key validation passes.
     /// 2. Under a cryptanalytic break of ML-KEM-768 (`!mlkem768_secure`), X-Wing remains
     ///    secure whenever X25519 holds and key validation passes.
     /// 3. Any non-canonical FIPS 203 §7.2 encapsulation key or non-contributory X25519 point
     ///    is unconditionally rejected.
-    pub proof fn theorem_58_hybrid_kem_security_composition(
+    pub proof fn theorem_61_hybrid_kem_security_composition(
         mlkem768_secure: bool,
         x25519_secure: bool,
         fips203_ek_canonical: bool,
@@ -23429,11 +23600,11 @@ pub mod pqc_proofs {
     {
     }
 
-    /// Theorem 59 (Envelope AAD Domain & Canonical Path Binding):
+    /// Theorem 62 (Envelope AAD Domain & Canonical Path Binding):
     /// Transplants across scopes (instance <-> group or group A <-> group B), renames across
     /// canonical relative paths, tampered header commitments, invalid Poly1305 tags, or unknown
     /// key IDs are unconditionally rejected.
-    pub proof fn theorem_59_envelope_aad_domain_and_path_binding(
+    pub proof fn theorem_62_envelope_aad_domain_and_path_binding(
         rec: EnvelopeRecord,
         expected_scope: KeyScopeSpec,
         expected_path_id: nat,
@@ -23449,11 +23620,11 @@ pub mod pqc_proofs {
     {
     }
 
-    /// Theorem 60 (Fail-Closed Startup & Anti-Downgrade Invariant):
+    /// Theorem 63 (Fail-Closed Startup & Anti-Downgrade Invariant):
     /// 1. Any PQC-enabled mode without a valid 32-byte master key fails closed at startup.
     /// 2. `Disabled` mode fails closed whenever `DATA_DIR` already contains `pq_keys/` or `APFAPQ01` files.
     /// 3. `PqHybridStrict` unconditionally forbids plaintext reads at rest.
-    pub proof fn theorem_60_fail_closed_startup_and_downgrade_prevention(cfg: StartupConfigSpec)
+    pub proof fn theorem_63_fail_closed_startup_and_downgrade_prevention(cfg: StartupConfigSpec)
         ensures
             ((cfg.mode == PqcModeSpec::PqHybrid || cfg.mode == PqcModeSpec::PqHybridStrict)
                 && !cfg.has_valid_master_key)
@@ -23464,13 +23635,13 @@ pub mod pqc_proofs {
     {
     }
 
-    /// Theorem 61 (Per-Group Key Isolation & Immediate Crypto-Shredding):
+    /// Theorem 64 (Per-Group Key Isolation & Immediate Crypto-Shredding):
     /// 1. Group A's ciphertext cannot open under Group B's scope (`gid_a != gid_b`).
     /// 2. After `shred_group_keyring(ks, gid_a)`, ZERO ciphertexts scoped to `gid_a` can open
     ///    (even if an adversary retains historical disk snapshots of `groups/`, `presents/`, or `budgets/`).
     /// 3. Shredding `gid_a` preserves the exact keys and decryptability of every sibling group `gid_b != gid_a`
     ///    and of the `Instance` scope.
-    pub proof fn theorem_61_per_group_key_isolation_and_crypto_shredding(
+    pub proof fn theorem_64_per_group_key_isolation_and_crypto_shredding(
         ks: KeyStoreState,
         gid_a: GroupId,
         gid_b: GroupId,
@@ -23512,13 +23683,13 @@ pub mod pqc_proofs {
     {
     }
 
-    /// Theorem 62 (Keyring Manifest Integrity & Idempotent Epoch Monotonicity):
+    /// Theorem 65 (Keyring Manifest Integrity & Idempotent Epoch Monotonicity):
     /// 1. Invalid HMAC or mismatched scope rejects the manifest.
     /// 2. Re-applying `target_epoch <= m.epoch` is an exact no-op (idempotent across Fly restarts).
     /// 3. Advancing `m.epoch < target_epoch <= PQC_MAX_KEY_EPOCH` with a fresh `kid` preserves
     ///    `manifest_valid_for_scope`, strictly increases `epoch`, and retains the previous `active_kid`
     ///    in `retired_kids` for zero-downtime decryption of existing ciphertexts.
-    pub proof fn theorem_62_keyring_manifest_integrity_and_epoch_monotonicity(
+    pub proof fn theorem_65_keyring_manifest_integrity_and_epoch_monotonicity(
         m: KeyringManifestSpec,
         expected_scope: KeyScopeSpec,
         target_epoch: nat,
@@ -23541,12 +23712,12 @@ pub mod pqc_proofs {
     {
     }
 
-    /// Theorem 63 (Post-Quantum GDPR Art. 20 Export Confidentiality & Art. 15(4) Surprise Shield):
+    /// Theorem 66 (Post-Quantum GDPR Art. 20 Export Confidentiality & Art. 15(4) Surprise Shield):
     /// 1. Weak passphrases (< 12 chars), out-of-policy Argon2id parameters, non-1216-byte X-Wing
     ///    recipient public keys, or invalid AAD are unconditionally rejected.
     /// 2. Every admitted encrypted export preserves GDPR Art. 15(4) Surprise Shield blindness
     ///    (`!reveals_own_claimers`).
-    pub proof fn theorem_63_pq_export_confidentiality_and_surprise_shield(b: PqExportBundleSpec)
+    pub proof fn theorem_66_pq_export_confidentiality_and_surprise_shield(b: PqExportBundleSpec)
         ensures
             (b.mode == PqcExportModeSpec::Passphrase
                 && (b.passphrase_len < PQC_EXPORT_MIN_PASSPHRASE_LEN as nat

@@ -1234,6 +1234,15 @@ export default {
   'avatar.photo_btn': 'Foto',
   'avatar.change_self_aria': 'Canvia la teva foto de perfil ({name})',
   'avatar.change_person_aria': 'Canvia la foto de perfil de {name}',
+  'avatar.trigger_family': 'Edita la foto de família de {name}',
+  'avatar.modal_title_family': 'Foto de família',
+  'avatar.modal_subtitle_family':
+    'Només els membres d’aquest cercle poden veure la foto. Si no hi ha foto, es mostren els avatars de tots els membres de la família.',
+  'avatar.privacy_note_family':
+    'Les metadades EXIF i GPS s’eliminen automàticament. Aquest servidor desa la foto en privat només per a aquest cercle.',
+  'avatar.source_no_family_photo': 'Sense foto de família',
+  'avatar.saved_family': 'S’ha actualitzat la foto de família de {name}.',
+  'avatar.removed_family': 'S’ha eliminat la foto de família de {name}.',
   'avatar.modal_title_self': 'La teva foto de perfil',
   'avatar.modal_title_person': 'Foto de {name}',
   'avatar.modal_subtitle_self': 'Puja una foto quadrada que es mostrarà als teus cercles de regals.',

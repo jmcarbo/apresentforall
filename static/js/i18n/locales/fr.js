@@ -1234,6 +1234,15 @@ export default {
   'avatar.photo_btn': 'Photo',
   'avatar.change_self_aria': 'Modifier votre photo de profil ({name})',
   'avatar.change_person_aria': 'Modifier la photo de profil de {name}',
+  'avatar.trigger_family': 'Modifier la photo de famille de {name}',
+  'avatar.modal_title_family': 'Photo de famille',
+  'avatar.modal_subtitle_family':
+    'Seuls les membres de ce cercle peuvent voir la photo. Sans photo, les avatars de tous les membres de la famille s’affichent.',
+  'avatar.privacy_note_family':
+    'Les métadonnées EXIF et GPS sont supprimées automatiquement. Ce serveur conserve la photo en privé pour ce cercle uniquement.',
+  'avatar.source_no_family_photo': 'Aucune photo de famille',
+  'avatar.saved_family': 'La photo de famille de {name} a été mise à jour.',
+  'avatar.removed_family': 'La photo de famille de {name} a été supprimée.',
   'avatar.modal_title_self': 'Votre photo de profil',
   'avatar.modal_title_person': 'Photo de {name}',
   'avatar.modal_subtitle_self': 'Téléversez une photo carrée affichée dans vos cercles de cadeaux.',

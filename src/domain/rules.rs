@@ -456,6 +456,8 @@ pub fn build_subgroup_view(subgroup: &Subgroup, group: &Group) -> SubgroupView {
         id: subgroup.id.clone(),
         name: subgroup.name.clone(),
         description: subgroup.description.clone(),
+        avatar_url: subgroup.effective_avatar_url(),
+        has_custom_avatar: subgroup.has_custom_avatar(),
         member_user_ids,
         managed_person_ids,
         created_by: subgroup.created_by.clone(),
@@ -465,7 +467,7 @@ pub fn build_subgroup_view(subgroup: &Subgroup, group: &Group) -> SubgroupView {
 
 /// Resolves the effective avatar URL for any present's recipient target (group-scoped admin
 /// override > user's custom uploaded avatar > Google OAuth picture for signed-in users;
-/// custom uploaded avatar for managed persons; `None` for shared subgroup wishes).
+/// custom uploaded avatar for managed persons and shared subgroup wishes).
 pub fn resolve_target_avatar_url(
     present: &Present,
     group: &Group,
@@ -479,7 +481,9 @@ pub fn resolve_target_avatar_url(
         RecipientTarget::ManagedPerson(mp_id) => group
             .find_managed_person(&mp_id)
             .and_then(ManagedPerson::effective_avatar_url),
-        RecipientTarget::Subgroup(_) => None,
+        RecipientTarget::Subgroup(sg_id) => group
+            .find_subgroup(&sg_id)
+            .and_then(Subgroup::effective_avatar_url),
     }
 }
 
@@ -2222,6 +2226,7 @@ pub fn compute_group_status(
             id: sg.id.clone(),
             name: sg.name.clone(),
             description: sg.description.clone(),
+            avatar_url: sg.effective_avatar_url(),
             is_viewer_subgroup: viewer_subgroup_id.as_ref() == Some(&sg.id),
             member_count,
             managed_person_count,
@@ -3065,6 +3070,7 @@ mod tests {
             id: sg_id.clone(),
             name: "Alice & Bob Household".to_owned(),
             description: "Shared apartment".to_owned(),
+            avatar_id: None,
             created_by: UserId::new("alice"),
             created_at: now,
         });
@@ -3331,6 +3337,7 @@ mod tests {
             id: sg_a.clone(),
             name: "Alpha Family".to_owned(),
             description: String::new(),
+            avatar_id: None,
             created_by: UserId::new("alice"),
             created_at: now,
         });
@@ -3338,6 +3345,7 @@ mod tests {
             id: sg_b.clone(),
             name: "Beta Family".to_owned(),
             description: String::new(),
+            avatar_id: None,
             created_by: UserId::new("alice"),
             created_at: now,
         });
@@ -3594,6 +3602,7 @@ mod tests {
             id: sg_alice.clone(),
             name: "Alice Household".to_owned(),
             description: String::new(),
+            avatar_id: None,
             created_by: UserId::new("alice"),
             created_at: now,
         });
@@ -3601,6 +3610,7 @@ mod tests {
             id: sg_carol.clone(),
             name: "Carol Household".to_owned(),
             description: String::new(),
+            avatar_id: None,
             created_by: UserId::new("carol"),
             created_at: now,
         });
@@ -3818,6 +3828,7 @@ mod tests {
             id: sg_home.clone(),
             name: "Alice & Dave".to_owned(),
             description: String::new(),
+            avatar_id: None,
             created_by: UserId::new("alice"),
             created_at: now,
         });
@@ -4153,6 +4164,7 @@ mod tests {
             id: sg_a.clone(),
             name: "Rivera Family".to_owned(),
             description: String::new(),
+            avatar_id: None,
             created_by: UserId::new("alice"),
             created_at: now,
         });
@@ -4160,6 +4172,7 @@ mod tests {
             id: sg_b.clone(),
             name: "Chen Family".to_owned(),
             description: String::new(),
+            avatar_id: None,
             created_by: UserId::new("alice"),
             created_at: now,
         });
@@ -4387,6 +4400,7 @@ mod tests {
                 id: id.clone(),
                 name: name.to_owned(),
                 description: String::new(),
+                avatar_id: None,
                 created_by: UserId::new("alice"),
                 created_at: now,
             });
@@ -4753,6 +4767,7 @@ mod tests {
             id: sg_id,
             name: "Family".to_owned(),
             description: String::new(),
+            avatar_id: None,
             created_by: alice.clone(),
             created_at: now,
         });
@@ -4989,6 +5004,7 @@ mod tests {
             id: sg_id.clone(),
             name: "Home".to_owned(),
             description: String::new(),
+            avatar_id: None,
             created_by: UserId::new("alice"),
             created_at: Utc::now(),
         });
@@ -5124,6 +5140,7 @@ mod tests {
             id: sg_other.clone(),
             name: "Other Family".to_owned(),
             description: String::new(),
+            avatar_id: None,
             created_by: UserId::new("carol"),
             created_at: now,
         });

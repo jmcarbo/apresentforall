@@ -1234,6 +1234,15 @@ export default {
   'avatar.photo_btn': 'Photo',
   'avatar.change_self_aria': 'Change your profile photo ({name})',
   'avatar.change_person_aria': 'Change profile photo for {name}',
+  'avatar.trigger_family': 'Edit family photo for {name}',
+  'avatar.modal_title_family': 'Family photo',
+  'avatar.modal_subtitle_family':
+    'Only members of this circle can see this photo. Without a photo, the family shows each member’s avatar.',
+  'avatar.privacy_note_family':
+    'We remove EXIF and GPS metadata automatically. This server stores the photo privately for this circle only.',
+  'avatar.source_no_family_photo': 'No family photo',
+  'avatar.saved_family': 'Updated the family photo for {name}.',
+  'avatar.removed_family': 'Removed the family photo for {name}.',
   'avatar.modal_title_self': 'Your profile photo',
   'avatar.modal_title_person': 'Photo for {name}',
   'avatar.modal_subtitle_self': 'Upload a square photo shown across your gift circles.',

@@ -11,7 +11,7 @@ use crate::adapters::inbound::http::dto::{GroupDetailDto, GroupResponse, UserDto
 use crate::adapters::inbound::http::error::{ApiError, ApiErrorBody};
 use crate::adapters::inbound::http::extractors::AuthenticatedUser;
 use crate::domain::avatar::validate_avatar_content_type_header;
-use crate::domain::ids::{AvatarId, GroupId, ManagedPersonId, PendingMemberId, UserId};
+use crate::domain::ids::{AvatarId, GroupId, ManagedPersonId, PendingMemberId, SubgroupId, UserId};
 
 fn map_bytes_rejection(err: BytesRejection) -> Response {
     let status = err.status();
@@ -221,6 +221,48 @@ pub async fn delete_managed_person_avatar(
             &user.id,
             &GroupId::new(group_id),
             &ManagedPersonId::new(person_id),
+        )
+        .await?;
+    Ok(Json(GroupResponse {
+        group: GroupDetailDto::from(group),
+    }))
+}
+
+pub async fn upload_subgroup_avatar(
+    State(state): State<AppState>,
+    AuthenticatedUser(user): AuthenticatedUser,
+    Path((group_id, subgroup_id)): Path<(String, String)>,
+    headers: HeaderMap,
+    body: Result<Bytes, BytesRejection>,
+) -> Result<Json<GroupResponse>, Response> {
+    let bytes = extract_avatar_upload(&headers, body)?;
+    let group = state
+        .avatar_service
+        .set_subgroup_avatar(
+            &user.id,
+            &GroupId::new(group_id),
+            &SubgroupId::new(subgroup_id),
+            Some(&bytes),
+        )
+        .await
+        .map_err(|err| ApiError(err).into_response())?;
+    Ok(Json(GroupResponse {
+        group: GroupDetailDto::from(group),
+    }))
+}
+
+pub async fn delete_subgroup_avatar(
+    State(state): State<AppState>,
+    AuthenticatedUser(user): AuthenticatedUser,
+    Path((group_id, subgroup_id)): Path<(String, String)>,
+) -> Result<Json<GroupResponse>, ApiError> {
+    let group = state
+        .avatar_service
+        .set_subgroup_avatar(
+            &user.id,
+            &GroupId::new(group_id),
+            &SubgroupId::new(subgroup_id),
+            None,
         )
         .await?;
     Ok(Json(GroupResponse {

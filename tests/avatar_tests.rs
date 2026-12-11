@@ -2457,3 +2457,239 @@ async fn join_group_and_admin_add_member_pending_promotion_discard_unclaimed_gdp
     assert_eq!(erase_alice["erased"]["avatars_deleted"], 3);
     assert_eq!(count_avatar_files(temp_data.path()), 2);
 }
+
+async fn create_family(app: &Router, owner: &str) -> (String, String, Value) {
+    let (status, created) =
+        api_json(app, Method::POST, "/api/groups", Some(owner), Some(json!({"name": "Holiday circle"})))
+            .await;
+    assert_eq!(status, StatusCode::CREATED);
+    let group = &created["group"];
+    let path = format!("/api/groups/{}", group["id"].as_str().unwrap());
+    let (status, updated) = api_json(
+        app,
+        Method::POST,
+        &format!("{path}/subgroups"),
+        Some(owner),
+        Some(json!({"name": "Riveras"})),
+    )
+    .await;
+    assert_eq!(status, StatusCode::CREATED);
+    let family = &updated["group"]["subgroups"][0];
+    assert_eq!(family["has_custom_avatar"], false);
+    assert!(family["avatar_url"].is_null());
+    let id = family["id"].as_str().unwrap();
+    let endpoint = format!("{path}/subgroups/{id}");
+    (path, endpoint, group["invite_code"].clone())
+}
+
+async fn upload_family_photo(app: &Router, endpoint: &str, cookie: &str) -> String {
+    let (status, _, body) = api_raw(
+        app,
+        Method::PUT,
+        endpoint,
+        Some(cookie),
+        Some("image/png"),
+        true,
+        sample_png_with_exif_and_text(b"family-gps"),
+    )
+    .await;
+    assert_eq!(status, StatusCode::OK);
+    let response: Value = serde_json::from_slice(&body).unwrap();
+    let family = &response["group"]["subgroups"][0];
+    assert_eq!(family["has_custom_avatar"], true);
+    assert!(family.get("avatar_id").is_none());
+    family["avatar_url"].as_str().unwrap().to_owned()
+}
+
+#[tokio::test]
+async fn family_photos_are_private_validated_and_removed_with_the_family() {
+    let data = TempDir::new().unwrap();
+    let assets = TempDir::new().unwrap();
+    let (base, idp) = spawn_mock_google_idp().await;
+    let runtime = build_app_runtime(&make_config(&data, &assets, &base)).unwrap();
+    let app = &runtime.router;
+    let owner = login_user(app, &idp, "alice").await;
+    let member = login_user(app, &idp, "bob").await;
+    let outsider = login_user(app, &idp, "outsider").await;
+    let (group, family, code) = create_family(app, &owner).await;
+    let photo = format!("{family}/avatar");
+    // Sharing a different circle with the uploader must not grant access here.
+    let (other_group, _, other_code) = create_family(app, &outsider).await;
+    for invite in [code, other_code] {
+        let (status, _) = api_json(
+            app,
+            Method::POST,
+            "/api/groups/join",
+            Some(&member),
+            Some(json!({"invite_code": invite})),
+        )
+        .await;
+        assert_eq!(status, StatusCode::OK);
+    }
+    let wrong_circle = photo.replace(&group, &other_group);
+    let (status, _) = api_json(app, Method::DELETE, &wrong_circle, Some(&member), None).await;
+    assert_eq!(status, StatusCode::NOT_FOUND);
+
+    // An ordinary circle member can edit a family, even if they aren't assigned to it.
+    let url = upload_family_photo(app, &photo, &member).await;
+    assert!(url.starts_with("/api/avatars/avt_"));
+    let png = sample_png_with_exif_and_text(b"test");
+    for (cookie, csrf, bytes, expected) in [
+        (None, true, png.clone(), StatusCode::UNAUTHORIZED),
+        (Some(owner.as_str()), false, png.clone(), StatusCode::FORBIDDEN),
+        (Some(outsider.as_str()), true, png, StatusCode::FORBIDDEN),
+        (Some(member.as_str()), true, b"bad png".to_vec(), StatusCode::BAD_REQUEST),
+        (Some(member.as_str()), true, vec![0; MAX_AVATAR_BYTES + 1], StatusCode::PAYLOAD_TOO_LARGE),
+    ] {
+        let (status, _, _) =
+            api_raw(app, Method::PUT, &photo, cookie, Some("image/png"), csrf, bytes).await;
+        assert_eq!(status, expected);
+    }
+    let (status, _) = api_json(app, Method::DELETE, &photo, Some(&outsider), None).await;
+    assert_eq!(status, StatusCode::FORBIDDEN);
+    let (status, _) = api_json(app, Method::GET, &url, Some(&outsider), None).await;
+    assert_eq!(status, StatusCode::NOT_FOUND);
+
+    // Failed writes and maintenance must leave exactly the sanitized original.
+    assert_eq!(
+        runtime.avatar_service.prune_orphaned_avatars(std::time::Duration::ZERO).await.unwrap(),
+        0
+    );
+    assert_eq!(count_avatar_files(data.path()), 1);
+    let (status, headers, bytes) =
+        api_raw(app, Method::GET, &url, Some(&owner), None, false, vec![]).await;
+    assert_eq!(status, StatusCode::OK);
+    assert_eq!(headers[header::CACHE_CONTROL], "private, no-store");
+    assert_eq!(headers[header::CONTENT_TYPE], "image/png");
+    assert!(!bytes.windows(10).any(|s| s == b"family-gps"));
+
+    for (path, pointer) in [
+        ("status", "/status/subgroups/0/avatar_url"),
+        ("others-wishlists", "/subgroups/0/subgroup/avatar_url"),
+    ] {
+        let (status, res) =
+            api_json(app, Method::GET, &format!("{group}/{path}"), Some(&member), None).await;
+        assert_eq!(status, StatusCode::OK);
+        assert_eq!(res.pointer(pointer).and_then(Value::as_str), Some(url.as_str()));
+    }
+
+    let replaced = upload_family_photo(app, &photo, &owner).await;
+    assert_ne!(url, replaced);
+    assert_eq!(count_avatar_files(data.path()), 1);
+    assert_eq!(api_json(app, Method::GET, &url, Some(&owner), None).await.0, StatusCode::NOT_FOUND);
+    for _ in 0..2 {
+        let (status, res) = api_json(app, Method::DELETE, &photo, Some(&member), None).await;
+        assert_eq!(status, StatusCode::OK);
+        let cleared = &res["group"]["subgroups"][0];
+        assert_eq!(cleared["has_custom_avatar"], false);
+        assert!(cleared["avatar_url"].is_null());
+        assert_eq!(count_avatar_files(data.path()), 0);
+    }
+
+    upload_family_photo(app, &photo, &member).await;
+    let (status, _) = api_json(app, Method::DELETE, &family, Some(&owner), None).await;
+    assert_eq!(status, StatusCode::OK);
+    assert_eq!(count_avatar_files(data.path()), 0);
+    let (status, _) = api_json(app, Method::DELETE, &photo, Some(&member), None).await;
+    assert_eq!(status, StatusCode::NOT_FOUND);
+}
+
+#[tokio::test]
+async fn family_photo_concurrent_replacement_and_transfer_lifecycle() {
+    let data = TempDir::new().unwrap();
+    let assets = TempDir::new().unwrap();
+    let (base, idp) = spawn_mock_google_idp().await;
+    let app = &build_app(&make_config(&data, &assets, &base)).unwrap();
+    let owner = login_user(app, &idp, "alice").await;
+    let (group, family, _) = create_family(app, &owner).await;
+    let photo = format!("{family}/avatar");
+    let (a, b) = tokio::join!(
+        upload_family_photo(app, &photo, &owner),
+        upload_family_photo(app, &photo, &owner),
+    );
+    assert_ne!(a, b);
+    assert_eq!(count_avatar_files(data.path()), 1);
+    let (_, detail) = api_json(app, Method::GET, &group, Some(&owner), None).await;
+    let live = &detail["group"]["subgroups"][0]["avatar_url"];
+    let live_url = live.as_str().unwrap();
+    assert!(live_url == a || live_url == b);
+    for url in [&a, &b] {
+        let (status, _, _) = api_raw(app, Method::GET, url, Some(&owner), None, false, vec![]).await;
+        let expected = if url == live_url { StatusCode::OK } else { StatusCode::NOT_FOUND };
+        assert_eq!(status, expected);
+    }
+    let (status, export) =
+        api_json(app, Method::GET, &format!("{group}/export"), Some(&owner), None).await;
+    assert_eq!(status, StatusCode::OK);
+    assert!(!export.to_string().contains("avt_"));
+    assert!(export["subgroups"][0].get("avatar_url").is_none());
+
+    for strategy in ["merge", "wipe"] {
+        let (status, result) = api_json(
+            app,
+            Method::POST,
+            &format!("{group}/import"),
+            Some(&owner),
+            Some(json!({"strategy": strategy, "confirm_group_name": "Holiday circle", "data": export})),
+        )
+        .await;
+        assert_eq!(status, StatusCode::OK, "{result}");
+        let after = &result["group"]["subgroups"][0]["avatar_url"];
+        if strategy == "merge" {
+            assert_eq!(after, live);
+            assert_eq!(count_avatar_files(data.path()), 1);
+        } else {
+            assert_eq!(result["summary"]["wiped_avatars"], 1);
+            assert!(after.is_null());
+            assert_eq!(count_avatar_files(data.path()), 0);
+        }
+    }
+}
+
+#[tokio::test]
+async fn legacy_families_accept_photos_and_circle_cleanup_retires_them() {
+    let data = TempDir::new().unwrap();
+    let assets = TempDir::new().unwrap();
+    let (base, idp) = spawn_mock_google_idp().await;
+    let app = &build_app(&make_config(&data, &assets, &base)).unwrap();
+    let owner = login_user(app, &idp, "alice").await;
+    let (group, family, _) = create_family(app, &owner).await;
+
+    // Read a family saved before avatar_id was added, then edit it through the API.
+    let id = group.strip_prefix("/api/groups/").unwrap();
+    let path = data.path().join("groups").join(format!("{id}.json"));
+    let mut stored: Value = serde_json::from_slice(&std::fs::read(&path).unwrap()).unwrap();
+    stored["subgroups"][0].as_object_mut().unwrap().remove("avatar_id");
+    std::fs::write(path, serde_json::to_vec_pretty(&stored).unwrap()).unwrap();
+    upload_family_photo(app, &format!("{family}/avatar"), &owner).await;
+
+    let (_, second_family, _) = create_family(app, &owner).await;
+    let second_url = upload_family_photo(app, &format!("{second_family}/avatar"), &owner).await;
+    assert_eq!(count_avatar_files(data.path()), 2);
+
+    let (status, deleted) = api_json(
+        app,
+        Method::DELETE,
+        &group,
+        Some(&owner),
+        Some(json!({"confirm_name": "Holiday circle"})),
+    )
+    .await;
+    assert_eq!(status, StatusCode::OK);
+    assert_eq!(deleted["deleted"]["deleted_avatars"], 1);
+    assert_eq!(count_avatar_files(data.path()), 1);
+    let (status, _, _) = api_raw(app, Method::GET, &second_url, Some(&owner), None, false, vec![]).await;
+    assert_eq!(status, StatusCode::OK);
+
+    let (status, result) = api_json(
+        app,
+        Method::DELETE,
+        "/api/compliance/account",
+        Some(&owner),
+        Some(json!({"confirm": "DELETE MY ACCOUNT"})),
+    )
+    .await;
+    assert_eq!(status, StatusCode::OK);
+    assert_eq!(result["erased"]["avatars_deleted"], 1);
+    assert_eq!(count_avatar_files(data.path()), 0);
+}

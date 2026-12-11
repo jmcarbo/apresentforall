@@ -255,6 +255,8 @@ pub struct SubgroupDto {
     pub id: String,
     pub name: String,
     pub description: String,
+    pub avatar_url: Option<String>,
+    pub has_custom_avatar: bool,
     pub member_user_ids: Vec<String>,
     pub managed_person_ids: Vec<String>,
     pub created_by: String,
@@ -267,6 +269,8 @@ impl From<SubgroupView> for SubgroupDto {
             id: sg.id.into_string(),
             name: sg.name,
             description: sg.description,
+            avatar_url: sg.avatar_url,
+            has_custom_avatar: sg.has_custom_avatar,
             member_user_ids: sg
                 .member_user_ids
                 .into_iter()
@@ -1989,6 +1993,7 @@ pub struct SubgroupStatusDto {
     pub id: String,
     pub name: String,
     pub description: String,
+    pub avatar_url: Option<String>,
     pub is_viewer_subgroup: bool,
     pub member_count: usize,
     pub managed_person_count: usize,
@@ -2019,6 +2024,7 @@ impl From<SubgroupStatusView> for SubgroupStatusDto {
             id: v.id.into_string(),
             name: v.name,
             description: v.description,
+            avatar_url: v.avatar_url,
             is_viewer_subgroup: v.is_viewer_subgroup,
             member_count: v.member_count,
             managed_person_count: v.managed_person_count,
@@ -2453,7 +2459,16 @@ impl From<SearchNavigationView> for SearchNavigationDto {
 }
 
 #[derive(Debug, Serialize)]
+pub struct FamilyAvatarDto {
+    pub name: String,
+    pub avatar_url: Option<String>,
+    pub kind: String,
+}
+
+#[derive(Debug, Serialize)]
 pub struct SearchResultItemDto {
+    #[serde(skip_serializing_if = "Vec::is_empty")]
+    pub family_avatars: Vec<FamilyAvatarDto>,
     pub result_key: String,
     pub entity_kind: SearchEntityKind,
     pub id: String,
@@ -2509,6 +2524,14 @@ pub struct SearchResultItemDto {
 impl From<SearchResultItemView> for SearchResultItemDto {
     fn from(v: SearchResultItemView) -> Self {
         Self {
+            family_avatars: v.family_avatars
+                .into_iter()
+                .map(|person| FamilyAvatarDto {
+                    name: person.name,
+                    avatar_url: person.avatar_url,
+                    kind: person.kind,
+                })
+                .collect(),
             result_key: v.result_key,
             entity_kind: v.entity_kind,
             id: v.id,
