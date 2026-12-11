@@ -138,15 +138,20 @@ pub struct UserDto {
     pub email: String,
     pub name: String,
     pub avatar_url: Option<String>,
+    #[serde(default)]
+    pub has_custom_avatar: bool,
 }
 
 impl From<User> for UserDto {
     fn from(u: User) -> Self {
+        let avatar_url = u.effective_avatar_url();
+        let has_custom_avatar = u.has_custom_avatar();
         Self {
             id: u.id.into_string(),
             email: u.email,
             name: u.name,
-            avatar_url: u.avatar_url,
+            avatar_url,
+            has_custom_avatar,
         }
     }
 }
@@ -157,6 +162,8 @@ pub struct MemberSummaryDto {
     pub email: String,
     pub name: String,
     pub avatar_url: Option<String>,
+    #[serde(default)]
+    pub has_custom_avatar: bool,
     pub contact_email: Option<String>,
     pub subgroup_id: Option<String>,
     pub is_admin: bool,
@@ -170,6 +177,7 @@ impl From<MemberSummaryView> for MemberSummaryDto {
             email: m.email,
             name: m.name,
             avatar_url: m.avatar_url,
+            has_custom_avatar: m.has_custom_avatar,
             contact_email: m.contact_email,
             subgroup_id: m.subgroup_id.map(IntoString::into_string),
             is_admin: m.is_admin,
@@ -248,6 +256,8 @@ pub struct ManagedPersonDto {
     pub subgroup_name: Option<String>,
     pub is_minor: bool,
     pub parental_consent_attested: bool,
+    pub avatar_url: Option<String>,
+    pub has_custom_avatar: bool,
     pub created_by: String,
     pub created_at: DateTime<Utc>,
 }
@@ -263,6 +273,8 @@ impl From<ManagedPersonView> for ManagedPersonDto {
             subgroup_name: mp.subgroup_name,
             is_minor: mp.is_minor,
             parental_consent_attested: mp.parental_consent_attested,
+            avatar_url: mp.avatar_url,
+            has_custom_avatar: mp.has_custom_avatar,
             created_by: mp.created_by.into_string(),
             created_at: mp.created_at,
         }
@@ -549,6 +561,7 @@ pub struct GroupDeleteResultDto {
     pub deleted_budgets: usize,
     pub deleted_subgroups: usize,
     pub deleted_managed_persons: usize,
+    pub deleted_avatars: usize,
 }
 
 impl From<GroupDeleteResultView> for GroupDeleteResultDto {
@@ -560,6 +573,7 @@ impl From<GroupDeleteResultView> for GroupDeleteResultDto {
             deleted_budgets: v.deleted_budgets,
             deleted_subgroups: v.deleted_subgroups,
             deleted_managed_persons: v.deleted_managed_persons,
+            deleted_avatars: v.deleted_avatars,
         }
     }
 }
@@ -769,6 +783,7 @@ pub struct GroupPresentDto {
     pub group_id: String,
     pub recipient_id: String,
     pub recipient_name: String,
+    pub recipient_avatar_url: Option<String>,
     pub target_kind: String,
     pub target_id: String,
     pub target_name: String,
@@ -793,6 +808,7 @@ impl From<GroupPresentView> for GroupPresentDto {
             group_id: v.group_id.into_string(),
             recipient_id: v.recipient_id.into_string(),
             recipient_name: v.recipient_name,
+            recipient_avatar_url: v.recipient_avatar_url,
             target_kind: v.target_kind,
             target_id: v.target_id,
             target_name: v.target_name,
@@ -1445,6 +1461,11 @@ pub struct DsarProfileDto {
     pub email: String,
     pub name: String,
     pub avatar_url: Option<String>,
+    pub oauth_avatar_url: Option<String>,
+    pub custom_avatar_id: Option<String>,
+    pub custom_avatar_url: Option<String>,
+    pub custom_avatar_content_type: Option<String>,
+    pub custom_avatar_size_bytes: Option<usize>,
     pub created_at: DateTime<Utc>,
     pub updated_at: DateTime<Utc>,
 }
@@ -1457,6 +1478,11 @@ impl From<DsarProfileView> for DsarProfileDto {
             email: p.email,
             name: p.name,
             avatar_url: p.avatar_url,
+            oauth_avatar_url: p.oauth_avatar_url,
+            custom_avatar_id: p.custom_avatar_id.map(IntoString::into_string),
+            custom_avatar_url: p.custom_avatar_url,
+            custom_avatar_content_type: p.custom_avatar_content_type,
+            custom_avatar_size_bytes: p.custom_avatar_size_bytes,
             created_at: p.created_at,
             updated_at: p.updated_at,
         }
@@ -1652,6 +1678,7 @@ pub struct AccountErasureResultDto {
     pub consents_deleted: usize,
     pub mail_preferences_deleted: bool,
     pub mail_activity_deleted: bool,
+    pub avatars_deleted: usize,
 }
 
 impl From<AccountErasureResultView> for AccountErasureResultDto {
@@ -1667,6 +1694,7 @@ impl From<AccountErasureResultView> for AccountErasureResultDto {
             consents_deleted: r.consents_deleted,
             mail_preferences_deleted: r.mail_preferences_deleted,
             mail_activity_deleted: r.mail_activity_deleted,
+            avatars_deleted: r.avatars_deleted,
         }
     }
 }
@@ -1762,6 +1790,7 @@ impl From<MemberStatusView> for MemberStatusDto {
 pub struct ManagedPersonStatusDto {
     pub id: String,
     pub name: String,
+    pub avatar_url: Option<String>,
     pub is_minor: bool,
     pub subgroup_id: Option<String>,
     pub wish_count: usize,
@@ -1775,6 +1804,7 @@ impl From<ManagedPersonStatusView> for ManagedPersonStatusDto {
         Self {
             id: v.id.to_string(),
             name: v.name,
+            avatar_url: v.avatar_url,
             is_minor: v.is_minor,
             subgroup_id: v.subgroup_id.map(|id| id.to_string()),
             wish_count: v.wish_count,

@@ -366,13 +366,35 @@ export function truncateWishText(raw, maxLen) {
   return clipped;
 }
 
+const SAME_ORIGIN_AVATAR_RE = /^\/api\/avatars\/avt_[0-9a-f]{32}$/;
+const SAFE_AVATAR_DATA_URL_RE = /^data:image\/(?:png|jpeg|webp);base64,[A-Za-z0-9+/=]+$/;
+
 /**
- * True if a validated HTTP(S) URL points to a different origin than window.location.
+ * Validate an avatar URL: allows canonical same-origin uploaded avatars
+ * (`/api/avatars/avt_<32 lowercase hex>`) OR validated HTTP(S) URLs (e.g. Google OAuth).
+ * Strictly rejects `data:`, `javascript:`, protocol-relative `//`, and path traversal.
+ * @param {string | null | undefined} raw
+ * @returns {string | null}
+ */
+export function sanitizeAvatarUrl(raw) {
+  if (typeof raw !== 'string') return null;
+  const trimmed = raw.trim();
+  if (!trimmed) return null;
+  if (SAME_ORIGIN_AVATAR_RE.test(trimmed)) {
+    return trimmed;
+  }
+  return sanitizeHttpUrl(trimmed);
+}
+
+/**
+ * True if a validated URL points to a different origin than window.location.
+ * Canonical same-origin avatar paths (`/api/avatars/avt_<32hex>`) are strictly same-origin.
  * @param {string | null} safeUrl
  * @returns {boolean}
  */
 export function isCrossOriginUrl(safeUrl) {
   if (!safeUrl) return false;
+  if (SAME_ORIGIN_AVATAR_RE.test(safeUrl)) return false;
   try {
     const parsed = new URL(safeUrl);
     if (typeof window !== 'undefined' && window.location && window.location.origin) {
@@ -659,6 +681,17 @@ export function svgIcon(name, size = 16) {
       add('path', { d: 'M12 3l1.8 5.2L19 10l-5.2 1.8L12 17l-1.8-5.2L5 10l5.2-1.8L12 3z' });
       add('path', { d: 'M19 3v3M20.5 4.5h-3' });
       break;
+    case 'camera':
+      add('path', {
+        d: 'M23 19a2 2 0 0 1-2 2H3a2 2 0 0 1-2-2V8a2 2 0 0 1 2-2h4l2-3h6l2 3h4a2 2 0 0 1 2 2z',
+      });
+      add('circle', { cx: 12, cy: 13, r: 4 });
+      break;
+    case 'upload':
+      add('path', { d: 'M21 15v4a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2v-4' });
+      add('polyline', { points: '17 8 12 3 7 8' });
+      add('line', { x1: 12, y1: 3, x2: 12, y2: 15 });
+      break;
     default:
       add('circle', { cx: 12, cy: 12, r: 8 });
   }
@@ -669,16 +702,218 @@ export function svgIcon(name, size = 16) {
    Shared Subcomponents
    ========================================================================== */
 
+const AVATAR_CANVAS_SIZE = 256;
+const AVATAR_MAX_RAW_BYTES = 15 * 1024 * 1024;
+const AVATAR_MAX_ENCODED_BYTES = 512 * 1024;
+const ALLOWED_AVATAR_MIME = new Set(['image/png', 'image/jpeg', 'image/jpg', 'image/webp']);
+const ALLOWED_AVATAR_EXT_RE = /\.(?:png|jpe?g|webp)$/i;
+
+/**
+ * Create a typed avatar processing error with a machine-readable code.
+ * @param {string} code
+ * @returns {Error & { code: string }}
+ */
+function avatarPrepError(code) {
+  const err = /** @type {Error & { code: string }} */ (new Error(code));
+  err.code = code;
+  return err;
+}
+
+/**
+ * Decode a local File into a drawable source without using blob: URLs (CSP-safe).
+ * Respects EXIF orientation when createImageBitmap supports imageOrientation.
+ * @param {File} file
+ * @returns {Promise<{ source: CanvasImageSource, width: number, height: number, close: () => void }>}
+ */
+async function decodeLocalAvatarFile(file) {
+  if (typeof createImageBitmap === 'function') {
+    try {
+      const bitmap = await createImageBitmap(file, { imageOrientation: 'from-image' });
+      return {
+        source: bitmap,
+        width: bitmap.width,
+        height: bitmap.height,
+        close: () => {
+          try {
+            bitmap.close();
+          } catch {
+            // Ignore already-closed bitmap
+          }
+        },
+      };
+    } catch {
+      // Fall through to FileReader + HTMLImageElement fallback
+    }
+  }
+
+  const dataUrl = await new Promise((resolve, reject) => {
+    const reader = new FileReader();
+    reader.onload = () => resolve(String(reader.result || ''));
+    reader.onerror = () => reject(avatarPrepError('decode_failed'));
+    reader.readAsDataURL(file);
+  });
+
+  const img = await new Promise((resolve, reject) => {
+    const image = new Image();
+    image.onload = () => resolve(image);
+    image.onerror = () => reject(avatarPrepError('decode_failed'));
+    image.src = dataUrl;
+  });
+
+  return {
+    source: img,
+    width: img.naturalWidth || img.width || 0,
+    height: img.naturalHeight || img.height || 0,
+    close: () => {},
+  };
+}
+
+/**
+ * Encode an HTMLCanvasElement to a Blob cleanly.
+ * @param {HTMLCanvasElement} canvas
+ * @param {string} mimeType
+ * @param {number} quality
+ * @returns {Promise<Blob | null>}
+ */
+function canvasToBlob(canvas, mimeType, quality) {
+  return new Promise((resolve) => {
+    try {
+      canvas.toBlob((blob) => resolve(blob), mimeType, quality);
+    } catch {
+      resolve(null);
+    }
+  });
+}
+
+/**
+ * Validate, center-crop, EXIF-strip, and resize a user-selected avatar file to 256×256.
+ * Encodes as WebP (0.85) with JPEG fallback, guaranteed <= 512 KiB, and produces a
+ * CSP-compatible data: preview URL (no blob: URL needed).
+ * @param {File | null | undefined} file
+ * @returns {Promise<{ blob: Blob, dataUrl: string, width: number, height: number, sizeBytes: number, contentType: string }>}
+ */
+export async function prepareAvatarBlob(file) {
+  if (!file) {
+    throw avatarPrepError('empty');
+  }
+  if (!file.size || file.size <= 0) {
+    throw avatarPrepError('empty');
+  }
+  if (file.size > AVATAR_MAX_RAW_BYTES) {
+    throw avatarPrepError('too_large_raw');
+  }
+
+  const mime = String(file.type || '').trim().toLowerCase();
+  const fileName = String(file.name || '').trim();
+  const mimeOk = mime ? ALLOWED_AVATAR_MIME.has(mime) : ALLOWED_AVATAR_EXT_RE.test(fileName);
+  if (!mimeOk) {
+    throw avatarPrepError('unsupported_type');
+  }
+
+  let decoded;
+  try {
+    decoded = await decodeLocalAvatarFile(file);
+  } catch {
+    throw avatarPrepError('decode_failed');
+  }
+
+  try {
+    const srcW = decoded.width;
+    const srcH = decoded.height;
+    if (!srcW || !srcH || srcW <= 0 || srcH <= 0) {
+      throw avatarPrepError('decode_failed');
+    }
+
+    const side = Math.min(srcW, srcH);
+    const sx = Math.floor((srcW - side) / 2);
+    const sy = Math.floor((srcH - side) / 2);
+
+    const canvas = document.createElement('canvas');
+    canvas.width = AVATAR_CANVAS_SIZE;
+    canvas.height = AVATAR_CANVAS_SIZE;
+    const ctx = canvas.getContext('2d');
+    if (!ctx) {
+      throw avatarPrepError('decode_failed');
+    }
+
+    ctx.imageSmoothingEnabled = true;
+    ctx.imageSmoothingQuality = 'high';
+    ctx.clearRect(0, 0, AVATAR_CANVAS_SIZE, AVATAR_CANVAS_SIZE);
+    ctx.drawImage(
+      decoded.source,
+      sx,
+      sy,
+      side,
+      side,
+      0,
+      0,
+      AVATAR_CANVAS_SIZE,
+      AVATAR_CANVAS_SIZE
+    );
+
+    // Prefer WebP for compact lossless/alpha support; fall back to JPEG when unsupported or too large
+    let blob = await canvasToBlob(canvas, 'image/webp', 0.85);
+    if (!blob || blob.type !== 'image/webp' || blob.size > AVATAR_MAX_ENCODED_BYTES) {
+      // Fill light background before JPEG encoding so transparent PNGs don't turn black
+      const jpegCanvas = document.createElement('canvas');
+      jpegCanvas.width = AVATAR_CANVAS_SIZE;
+      jpegCanvas.height = AVATAR_CANVAS_SIZE;
+      const jctx = jpegCanvas.getContext('2d');
+      if (jctx) {
+        jctx.fillStyle = '#ffffff';
+        jctx.fillRect(0, 0, AVATAR_CANVAS_SIZE, AVATAR_CANVAS_SIZE);
+        jctx.drawImage(canvas, 0, 0);
+        blob = await canvasToBlob(jpegCanvas, 'image/jpeg', 0.88);
+        if (blob && blob.size > AVATAR_MAX_ENCODED_BYTES) {
+          blob = await canvasToBlob(jpegCanvas, 'image/jpeg', 0.76);
+        }
+      } else {
+        blob = await canvasToBlob(canvas, 'image/jpeg', 0.88);
+      }
+    }
+
+    if (!blob || blob.size <= 0) {
+      throw avatarPrepError('decode_failed');
+    }
+    if (blob.size > AVATAR_MAX_ENCODED_BYTES) {
+      throw avatarPrepError('too_large_encoded');
+    }
+
+    const previewMime = blob.type === 'image/webp' ? 'image/webp' : 'image/jpeg';
+    let dataUrl = '';
+    try {
+      dataUrl = canvas.toDataURL(previewMime, 0.85);
+    } catch {
+      dataUrl = '';
+    }
+    if (!SAFE_AVATAR_DATA_URL_RE.test(dataUrl)) {
+      dataUrl = canvas.toDataURL('image/png');
+    }
+
+    return {
+      blob,
+      dataUrl,
+      width: AVATAR_CANVAS_SIZE,
+      height: AVATAR_CANVAS_SIZE,
+      sizeBytes: blob.size,
+      contentType: blob.type || previewMime,
+    };
+  } finally {
+    decoded.close();
+  }
+}
+
 /**
  * Populate an existing avatar container element with either an img or initials.
- * Cross-origin avatars are strictly gated behind external_media consent.
+ * Same-origin uploaded avatars load immediately; cross-origin avatars remain gated behind
+ * external_media consent.
  * @param {HTMLElement} container
  * @param {string | null | undefined} name
  * @param {string | null | undefined} avatarUrl
  */
 export function populateAvatar(container, name, avatarUrl) {
   container.replaceChildren();
-  const safeUrl = sanitizeHttpUrl(avatarUrl);
+  const safeUrl = sanitizeAvatarUrl(avatarUrl);
   const initials = getInitials(name);
 
   if (safeUrl && canLoadImageUrl(safeUrl)) {
@@ -699,9 +934,37 @@ export function populateAvatar(container, name, avatarUrl) {
 }
 
 /**
+ * Populate a local avatar modal/inline preview container. Accepts either a sanitized
+ * avatar URL or a freshly canvas-encoded `data:image/(png|jpeg|webp);base64,...` preview.
+ * @param {HTMLElement} container
+ * @param {string | null | undefined} name
+ * @param {string | null | undefined} previewUrl
+ */
+export function populateAvatarPreview(container, name, previewUrl) {
+  container.replaceChildren();
+  const initials = getInitials(name);
+  const raw = typeof previewUrl === 'string' ? previewUrl.trim() : '';
+
+  if (raw && SAFE_AVATAR_DATA_URL_RE.test(raw)) {
+    const img = el('img', {
+      className: 'avatar__img',
+      src: raw,
+      alt: '',
+    });
+    img.addEventListener('error', () => {
+      container.replaceChildren(document.createTextNode(initials));
+    });
+    container.appendChild(img);
+    return;
+  }
+
+  populateAvatar(container, name, raw);
+}
+
+/**
  * Build a standalone avatar element.
  * @param {{ name?: string, avatar_url?: string }} user
- * @param {'sm' | 'md' | ''} [size]
+ * @param {'xs' | 'sm' | 'md' | 'lg' | 'xl' | ''} [size]
  * @param {string} [variant]
  * @returns {HTMLElement}
  */
@@ -712,6 +975,39 @@ export function buildAvatar(user, size = '', variant = '') {
   const box = el('span', { className: parts.join(' '), 'aria-hidden': 'true' });
   populateAvatar(box, user?.name, user?.avatar_url);
   return box;
+}
+
+/**
+ * Build a 44×44 accessible avatar button with a subtle camera edit pip.
+ * @param {{
+ *   entity: { name?: string, avatar_url?: string, has_custom_avatar?: boolean },
+ *   variant?: string,
+ *   targetKind: 'self' | 'managed_person',
+ *   targetId?: string,
+ *   ariaLabel: string,
+ * }} opts
+ * @returns {HTMLButtonElement}
+ */
+function buildEditableAvatarTrigger({ entity, variant = '', targetKind, targetId = '', ariaLabel }) {
+  const dataset = {
+    action: 'open-avatar-modal',
+    avatarTarget: targetKind,
+  };
+  if (targetId) {
+    dataset.personId = String(targetId);
+  }
+  return el(
+    'button',
+    {
+      type: 'button',
+      className: 'avatar-trigger',
+      'aria-label': ariaLabel,
+      title: ariaLabel,
+      dataset,
+    },
+    buildAvatar(entity, 'md', variant),
+    el('span', { className: 'avatar-edit-pip', 'aria-hidden': 'true' }, svgIcon('camera', 12))
+  );
 }
 
 /**
@@ -1238,10 +1534,11 @@ export function buildMemberFilterPills({ subgroups = [], managedPersons = [], me
         'button',
         {
           type: 'button',
-          className: 'filter-pill',
+          className: 'filter-pill filter-pill--with-avatar',
           'aria-pressed': selectedFilter === key ? 'true' : 'false',
           dataset: { action: 'filter-member', memberId: key },
         },
+        buildAvatar(person, 'xs', 'nologin'),
         el('span', { text: person.name || t('people.person_fallback') }),
         el('span', { className: 'filter-pill__count', text: `(${formatNumber(count)})` })
       )
@@ -1257,10 +1554,11 @@ export function buildMemberFilterPills({ subgroups = [], managedPersons = [], me
         'button',
         {
           type: 'button',
-          className: 'filter-pill',
+          className: 'filter-pill filter-pill--with-avatar',
           'aria-pressed': String(selectedFilter) === uid ? 'true' : 'false',
           dataset: { action: 'filter-member', memberId: uid },
         },
+        buildAvatar(entry.user, 'xs'),
         el('span', { text: entry.user?.name || t('app.member_fallback') }),
         el('span', { className: 'filter-pill__count', text: `(${formatNumber(count)})` })
       )
@@ -2154,7 +2452,11 @@ export function buildBuyingItemRow(item, isBusy = false, currency = 'EUR') {
     recipientAvatar = buildFamilyAvatar('sm');
     recipientLabel = t('buying.for_shared', { name: recipientName });
   } else if (targetKind === 'managed_person') {
-    recipientAvatar = buildAvatar({ name: recipientName }, 'sm', 'nologin');
+    recipientAvatar = buildAvatar(
+      { name: recipientName, avatar_url: item.recipient_avatar_url },
+      'sm',
+      'nologin'
+    );
     recipientLabel = t('buying.for_nologin', { name: recipientName });
   } else {
     recipientAvatar = buildAvatar(
@@ -2460,10 +2762,20 @@ export function buildPeopleList(
       ? t('people.google_account', { email: member.email })
       : t('people.signed_in_member');
 
+    const avatarEl = isMe
+      ? buildEditableAvatarTrigger({
+          entity: member,
+          targetKind: 'self',
+          ariaLabel: t('avatar.change_self_aria', {
+            name: member.name || t('app.member_fallback'),
+          }),
+        })
+      : buildAvatar(member, 'md');
+
     const identity = el(
       'div',
       { className: 'person-row__identity' },
-      buildAvatar(member, 'md'),
+      avatarEl,
       el('div', { className: 'person-row__info' }, nameRow, el('p', { className: 'person-row__sub', text: subText }))
     );
 
@@ -2478,6 +2790,18 @@ export function buildPeopleList(
         personName: member.name || t('app.member_fallback'),
         disabledSubgroupId: isMe ? null : mySubgroupId,
       }),
+      isMe
+        ? el(
+            'button',
+            {
+              type: 'button',
+              className: 'btn btn--secondary',
+              dataset: { action: 'open-avatar-modal', avatarTarget: 'self' },
+            },
+            svgIcon('camera', 15),
+            el('span', { text: t('avatar.photo_btn') })
+          )
+        : null,
       canEditEmail
         ? el(
             'button',
@@ -2583,7 +2907,15 @@ export function buildPeopleList(
       const identity = el(
         'div',
         { className: 'person-row__identity' },
-        buildAvatar(person, 'md', 'nologin'),
+        buildEditableAvatarTrigger({
+          entity: person,
+          variant: 'nologin',
+          targetKind: 'managed_person',
+          targetId: person.id,
+          ariaLabel: t('avatar.change_person_aria', {
+            name: person.name || t('people.person_fallback'),
+          }),
+        }),
         info
       );
 

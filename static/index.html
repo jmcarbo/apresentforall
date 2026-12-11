@@ -309,10 +309,28 @@
             <span class="btn-mail-trigger__label" data-i18n="mail.header_btn">Mail</span>
             <span id="mail-status-dot" class="mail-status-dot mail-status-dot--off" aria-hidden="true"></span>
           </button>
-          <div class="user-pill">
-            <span id="user-profile-avatar" class="avatar avatar--sm" aria-hidden="true"></span>
+          <button
+            type="button"
+            id="btn-user-profile-avatar"
+            class="user-pill user-pill--interactive"
+            data-action="open-avatar-modal"
+            data-avatar-target="self"
+            data-i18n-aria-label="avatar.header_trigger_aria"
+            data-i18n-title="avatar.header_trigger_aria"
+            aria-label="Change your profile photo"
+            title="Change your profile photo"
+          >
+            <span class="user-pill__avatar-wrap" aria-hidden="true">
+              <span id="user-profile-avatar" class="avatar avatar--sm"></span>
+              <span class="avatar-edit-pip avatar-edit-pip--sm">
+                <svg width="9" height="9" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.4" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
+                  <path d="M23 19a2 2 0 0 1-2 2H3a2 2 0 0 1-2-2V8a2 2 0 0 1 2-2h4l2-3h6l2 3h4a2 2 0 0 1 2 2z"/>
+                  <circle cx="12" cy="13" r="4"/>
+                </svg>
+              </span>
+            </span>
             <span id="user-profile-name" class="user-pill__name" data-i18n="app.signed_in">Signed in</span>
-          </div>
+          </button>
           <button
             type="button"
             id="btn-logout"
@@ -1797,6 +1815,48 @@
       </div>
       <div class="modal__body">
         <input type="hidden" id="person-id" name="id">
+
+        <!-- Inline Profile Photo Picker (Staged until Save) -->
+        <div class="avatar-inline-picker">
+          <div class="avatar-inline-picker__preview-wrap">
+            <span id="person-avatar-preview" class="avatar avatar--lg avatar--nologin" aria-hidden="true"></span>
+          </div>
+          <div class="avatar-inline-picker__controls">
+            <span class="field__label" data-i18n="avatar.inline_label">Profile photo (optional)</span>
+            <div class="avatar-inline-picker__actions">
+              <input
+                id="input-person-avatar-file"
+                type="file"
+                accept="image/png,image/jpeg,image/webp"
+                class="sr-only"
+                hidden
+                tabindex="-1"
+                aria-hidden="true"
+              >
+              <button
+                type="button"
+                id="btn-person-avatar-choose"
+                class="btn btn--secondary"
+              >
+                <svg width="15" height="15" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
+                  <path d="M23 19a2 2 0 0 1-2 2H3a2 2 0 0 1-2-2V8a2 2 0 0 1 2-2h4l2-3h6l2 3h4a2 2 0 0 1 2 2z"/>
+                  <circle cx="12" cy="13" r="4"/>
+                </svg>
+                <span id="btn-person-avatar-choose-label" data-i18n="avatar.choose_photo">Choose photo</span>
+              </button>
+              <button
+                type="button"
+                id="btn-person-avatar-remove"
+                class="btn btn--ghost"
+                hidden
+                data-i18n="avatar.remove_short"
+              >Remove</button>
+            </div>
+            <span id="person-avatar-status" class="field__hint" data-i18n="avatar.inline_hint">PNG, JPEG, or WebP · EXIF metadata stripped automatically · Saved when you save this person.</span>
+            <p id="person-avatar-error" class="field__error" role="alert" hidden></p>
+          </div>
+        </div>
+
         <div class="field">
           <label for="input-person-name" class="field__label"><span data-i18n="modal.person.name_label">Name</span> <span aria-hidden="true">*</span></label>
           <input
@@ -1870,6 +1930,87 @@
       <div class="modal__footer">
         <button type="button" class="btn btn--secondary" data-close-modal="modal-managed-person" data-i18n="modal.cancel">Cancel</button>
         <button type="submit" id="btn-save-person" class="btn btn--primary" data-i18n="modal.person.save_btn">Save Person</button>
+      </div>
+    </form>
+  </dialog>
+
+  <!-- Upload / Manage Profile Photo Modal (#modal-avatar) -->
+  <dialog id="modal-avatar" class="modal modal--avatar" aria-labelledby="modal-avatar-title" aria-describedby="modal-avatar-subtitle">
+    <form id="form-avatar" method="dialog" novalidate>
+      <div class="modal__header modal__header--top">
+        <div class="modal__title-group">
+          <h2 id="modal-avatar-title" data-i18n="avatar.modal_title_self">Your profile photo</h2>
+          <p id="modal-avatar-subtitle" class="modal__subtitle" data-i18n="avatar.modal_subtitle_self">
+            Upload a square photo shown across your gift circles.
+          </p>
+        </div>
+        <button type="button" class="btn btn--ghost modal__close" data-close-modal="modal-avatar" data-i18n-aria-label="modal.close_aria" aria-label="Close dialog">✕</button>
+      </div>
+      <div class="modal__body avatar-modal__body">
+        <div class="avatar-modal__stage">
+          <span id="avatar-modal-preview" class="avatar avatar--xl" aria-hidden="true"></span>
+          <div class="avatar-modal__meta">
+            <p id="avatar-modal-person-name" class="avatar-modal__name"></p>
+            <span id="avatar-modal-source-pill" class="status-badge status-badge--neutral" data-i18n="avatar.source_initials">Using initials</span>
+          </div>
+        </div>
+
+        <div id="avatar-dropzone" class="avatar-dropzone">
+          <input
+            id="input-avatar-file"
+            type="file"
+            accept="image/png,image/jpeg,image/webp"
+            class="sr-only"
+            hidden
+            tabindex="-1"
+            aria-hidden="true"
+          >
+          <span class="avatar-dropzone__icon" aria-hidden="true">
+            <svg width="24" height="24" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round">
+              <path d="M21 15v4a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2v-4"/>
+              <polyline points="17 8 12 3 7 8"/>
+              <line x1="12" y1="3" x2="12" y2="15"/>
+            </svg>
+          </span>
+          <p class="avatar-dropzone__prompt" data-i18n="avatar.dropzone_prompt">Drag and drop an image here, or choose from your device</p>
+          <button type="button" id="btn-avatar-choose-file" class="btn btn--secondary">
+            <svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
+              <path d="M23 19a2 2 0 0 1-2 2H3a2 2 0 0 1-2-2V8a2 2 0 0 1 2-2h4l2-3h6l2 3h4a2 2 0 0 1 2 2z"/>
+              <circle cx="12" cy="13" r="4"/>
+            </svg>
+            <span id="btn-avatar-choose-file-label" data-i18n="avatar.choose_photo">Choose photo</span>
+          </button>
+          <p class="avatar-dropzone__specs" data-i18n="avatar.dropzone_specs">PNG, JPEG, or WebP · Max 512 KB · Automatically centered &amp; resized to 256×256</p>
+        </div>
+
+        <p id="avatar-modal-status" class="avatar-modal__status" role="status" aria-live="polite" hidden></p>
+        <div id="avatar-modal-error" class="avatar-modal__error" role="alert" hidden></div>
+
+        <div class="avatar-privacy-note" role="note">
+          <span class="avatar-privacy-note__icon" aria-hidden="true">
+            <svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round">
+              <path d="M12 22s8-4 8-10V5l-8-3-8 3v7c0 6 8 10 8 10z"/>
+              <path d="m9 12 2 2 4-4"/>
+            </svg>
+          </span>
+          <p class="avatar-privacy-note__text" data-i18n="avatar.privacy_note">
+            Camera EXIF and GPS metadata are stripped automatically. Photos are stored privately on this server and shown only to members of your shared gift circles.
+          </p>
+        </div>
+      </div>
+
+      <div class="modal__footer avatar-modal__footer">
+        <button
+          type="button"
+          id="btn-avatar-remove"
+          class="btn btn--danger-outline avatar-modal__remove-btn"
+          hidden
+          data-i18n="avatar.remove_custom"
+        >Remove Custom Photo</button>
+        <div class="avatar-modal__footer-end">
+          <button type="button" id="btn-avatar-cancel" class="btn btn--secondary" data-close-modal="modal-avatar" data-i18n="modal.cancel">Cancel</button>
+          <button type="submit" id="btn-avatar-save" class="btn btn--primary" disabled data-i18n="avatar.save_photo">Save Photo</button>
+        </div>
       </div>
     </form>
   </dialog>

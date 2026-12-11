@@ -6,7 +6,7 @@ use crate::domain::entities::{
     MailPreferences, User,
 };
 use crate::domain::ids::{
-    GroupId, InviteCode, ManagedPersonId, PendingMemberId, PresentId, SubgroupId, UserId,
+    AvatarId, GroupId, InviteCode, ManagedPersonId, PendingMemberId, PresentId, SubgroupId, UserId,
 };
 
 /// Projection of a present for its recipient (individual or subgroup co-member).
@@ -48,6 +48,8 @@ pub struct GroupPresentView {
     pub group_id: GroupId,
     pub recipient_id: UserId,
     pub recipient_name: String,
+    #[serde(default)]
+    pub recipient_avatar_url: Option<String>,
     pub target_kind: String,
     pub target_id: String,
     pub target_name: String,
@@ -93,6 +95,8 @@ pub struct MemberSummaryView {
     pub name: String,
     pub email: String,
     pub avatar_url: Option<String>,
+    #[serde(default)]
+    pub has_custom_avatar: bool,
     pub contact_email: Option<String>,
     pub subgroup_id: Option<SubgroupId>,
     pub is_admin: bool,
@@ -105,7 +109,8 @@ impl MemberSummaryView {
             id: user.id.clone(),
             name: user.name.clone(),
             email: user.email.clone(),
-            avatar_url: user.avatar_url.clone(),
+            avatar_url: user.effective_avatar_url(),
+            has_custom_avatar: user.has_custom_avatar(),
             contact_email: group.member_contact_emails.get(&user.id).cloned(),
             subgroup_id: group.member_subgroups.get(&user.id).cloned(),
             is_admin: group.is_admin(&user.id),
@@ -120,7 +125,8 @@ impl From<&User> for MemberSummaryView {
             id: user.id.clone(),
             name: user.name.clone(),
             email: user.email.clone(),
-            avatar_url: user.avatar_url.clone(),
+            avatar_url: user.effective_avatar_url(),
+            has_custom_avatar: user.has_custom_avatar(),
             contact_email: None,
             subgroup_id: None,
             is_admin: false,
@@ -162,6 +168,10 @@ pub struct ManagedPersonView {
     pub subgroup_name: Option<String>,
     pub is_minor: bool,
     pub parental_consent_attested: bool,
+    #[serde(default)]
+    pub avatar_url: Option<String>,
+    #[serde(default)]
+    pub has_custom_avatar: bool,
     pub created_by: UserId,
     pub created_at: DateTime<Utc>,
 }
@@ -244,6 +254,8 @@ pub struct GroupDeleteResultView {
     pub deleted_budgets: usize,
     pub deleted_subgroups: usize,
     pub deleted_managed_persons: usize,
+    #[serde(default)]
+    pub deleted_avatars: usize,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
@@ -404,6 +416,16 @@ pub struct DsarProfileView {
     pub email: String,
     pub name: String,
     pub avatar_url: Option<String>,
+    #[serde(default)]
+    pub oauth_avatar_url: Option<String>,
+    #[serde(default)]
+    pub custom_avatar_id: Option<AvatarId>,
+    #[serde(default)]
+    pub custom_avatar_url: Option<String>,
+    #[serde(default)]
+    pub custom_avatar_content_type: Option<String>,
+    #[serde(default)]
+    pub custom_avatar_size_bytes: Option<usize>,
     pub created_at: DateTime<Utc>,
     pub updated_at: DateTime<Utc>,
 }
@@ -483,6 +505,8 @@ pub struct AccountErasureResultView {
     pub consents_deleted: usize,
     pub mail_preferences_deleted: bool,
     pub mail_activity_deleted: bool,
+    #[serde(default)]
+    pub avatars_deleted: usize,
 }
 
 /// Visibility state of circle-wide non-recipient gift coordination coverage.
@@ -591,6 +615,8 @@ pub struct MemberStatusView {
 pub struct ManagedPersonStatusView {
     pub id: ManagedPersonId,
     pub name: String,
+    #[serde(default)]
+    pub avatar_url: Option<String>,
     pub is_minor: bool,
     pub subgroup_id: Option<SubgroupId>,
     pub wish_count: usize,

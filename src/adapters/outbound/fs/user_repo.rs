@@ -108,6 +108,26 @@ impl UserRepository for FileUserRepository {
             .map_err(|e| DomainError::StorageError(format!("task join error: {e}")))?
     }
 
+    async fn mutate_user(
+        &self,
+        id: &UserId,
+        mutate: crate::application::ports::UserMutator,
+    ) -> Result<User, DomainError> {
+        if !id.is_valid() {
+            return Err(DomainError::NotFound);
+        }
+        let _guard = self.lock.write().await;
+        let path = entity_file_path(&self.dir, id.as_str())?;
+        tokio::task::spawn_blocking(move || {
+            let mut user = read_json::<User>(&path)?.ok_or(DomainError::NotFound)?;
+            mutate(&mut user)?;
+            atomic_write_json(&path, &user)?;
+            Ok(user)
+        })
+        .await
+        .map_err(|e| DomainError::StorageError(format!("task join error: {e}")))?
+    }
+
     async fn upsert_by_google_sub(
         &self,
         profile: &OAuthUserProfile,
@@ -130,6 +150,7 @@ impl UserRepository for FileUserRepository {
                     existing.email = profile.email;
                     existing.name = profile.name;
                     existing.avatar_url = profile.avatar_url;
+                    // Never clobber existing.custom_avatar_id on Google OAuth re-login
                     existing.updated_at = now;
                     existing
                 }
@@ -139,6 +160,7 @@ impl UserRepository for FileUserRepository {
                     email: profile.email,
                     name: profile.name,
                     avatar_url: profile.avatar_url,
+                    custom_avatar_id: None,
                     created_at: now,
                     updated_at: now,
                 },
@@ -146,6 +168,37 @@ impl UserRepository for FileUserRepository {
             let path = entity_file_path(&dir, user.id.as_str())?;
             atomic_write_json(&path, &user)?;
             Ok(user)
+        })
+        .await
+        .map_err(|e| DomainError::StorageError(format!("task join error: {e}")))?
+    }
+
+    async fn list_all_custom_avatar_ids(
+        &self,
+    ) -> Result<Vec<crate::domain::ids::AvatarId>, DomainError> {
+        let _guard = self.lock.read().await;
+        let dir = self.dir.clone();
+        tokio::task::spawn_blocking(move || {
+            let users = list_json_files::<User>(&dir)?;
+            Ok(users
+                .into_iter()
+                .filter_map(|u| u.custom_avatar_id)
+                .collect())
+        })
+        .await
+        .map_err(|e| DomainError::StorageError(format!("task join error: {e}")))?
+    }
+
+    async fn delete_and_return(&self, id: &UserId) -> Result<Option<User>, DomainError> {
+        if !id.is_valid() {
+            return Ok(None);
+        }
+        let _guard = self.lock.write().await;
+        let path = entity_file_path(&self.dir, id.as_str())?;
+        tokio::task::spawn_blocking(move || {
+            let existing = read_json::<User>(&path)?;
+            delete_file(&path)?;
+            Ok(existing)
         })
         .await
         .map_err(|e| DomainError::StorageError(format!("task join error: {e}")))?

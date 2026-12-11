@@ -97,11 +97,11 @@ let callbacks = {
 
 const modalReturnFocus = new WeakMap();
 const FOCUSABLE_SELECTOR = [
-  'a[href]',
-  'button:not([disabled])',
-  'input:not([disabled]):not([type="hidden"])',
-  'select:not([disabled])',
-  'textarea:not([disabled])',
+  'a[href]:not([tabindex="-1"])',
+  'button:not([disabled]):not([tabindex="-1"])',
+  'input:not([disabled]):not([type="hidden"]):not([tabindex="-1"])',
+  'select:not([disabled]):not([tabindex="-1"])',
+  'textarea:not([disabled]):not([tabindex="-1"])',
   '[tabindex]:not([tabindex="-1"])',
 ].join(', ');
 
@@ -159,8 +159,11 @@ export function openModal(dialog, { returnFocusTo = null } = {}) {
   }
 }
 
-export function closeModal(dialog) {
+export function closeModal(dialog, { returnFocusTo = null } = {}) {
   if (!dialog) return;
+  if (returnFocusTo instanceof HTMLElement) {
+    modalReturnFocus.set(dialog, returnFocusTo);
+  }
   if (typeof dialog.close === 'function') {
     if (dialog.open) dialog.close();
   } else {

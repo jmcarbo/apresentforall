@@ -19837,6 +19837,955 @@ pub mod visual_layout_proofs {
     }
 }
 
+// ============================================================================
+// SECTION 13: IMAGE AVATAR UPLOADS, AUTHZ ISOLATION, ZERO-ORPHAN LIFECYCLE
+//             AND METADATA-FREE VALIDATION (Theorems 49–51)
+// ============================================================================
+pub mod avatar_proofs {
+    use super::*;
+
+    /// Canonical avatar validation and storage quota constants (synced mechanically
+    /// with `src/domain/avatar.rs` via `tests/formal_i18n_design_verification.rs`).
+    pub const AVATAR_MAX_BYTES: u64 = 524_288; // 512 KiB
+    pub const AVATAR_MAX_DIM: u64 = 2_048; // 2048 px
+    pub const AVATAR_MAX_TOTAL: u64 = 2_000; // 2,000 files global cap
+    pub const AVATAR_MAX_STORAGE_BYTES: u64 = 209_715_200; // 200 MiB global disk cap
+
+    #[derive(PartialEq, Eq, Structural, Copy, Clone)]
+    pub enum AvatarFormatKind {
+        Png,
+        Jpeg,
+        Webp,
+        Svg,
+        Gif,
+        Html,
+        Unknown,
+    }
+
+    pub open spec fn is_allowed_avatar_format(fmt: AvatarFormatKind) -> bool {
+        match fmt {
+            AvatarFormatKind::Png | AvatarFormatKind::Jpeg | AvatarFormatKind::Webp => true,
+            _ => false,
+        }
+    }
+
+    #[derive(PartialEq, Eq, Structural, Copy, Clone)]
+    pub struct AvatarImageCandidate {
+        pub format: AvatarFormatKind,
+        pub byte_len: nat,
+        pub width: nat,
+        pub height: nat,
+        pub is_animated: bool,
+        pub has_trailing_polyglot: bool,
+        pub crc_valid: bool,
+    }
+
+    #[derive(PartialEq, Eq, Structural, Copy, Clone)]
+    pub struct SanitizedAvatarArtifact {
+        pub format: AvatarFormatKind,
+        pub byte_len: nat,
+        pub width: nat,
+        pub height: nat,
+        pub exif_present: bool,
+        pub gps_present: bool,
+        pub text_chunks: nat,
+    }
+
+    /// Pure domain admission predicate mirroring `src/domain/avatar.rs::validate_and_strip_avatar`.
+    pub open spec fn avatar_candidate_accepted(c: AvatarImageCandidate) -> bool {
+        is_allowed_avatar_format(c.format)
+            && c.byte_len >= 1
+            && c.byte_len <= AVATAR_MAX_BYTES as nat
+            && c.width >= 1
+            && c.width <= AVATAR_MAX_DIM as nat
+            && c.height >= 1
+            && c.height <= AVATAR_MAX_DIM as nat
+            && !c.is_animated
+            && !c.has_trailing_polyglot
+            && c.crc_valid
+    }
+
+    /// Rebuilt artifact produced by strict allowlist chunk/segment reconstruction.
+    pub open spec fn rebuild_sanitized_avatar(
+        c: AvatarImageCandidate,
+        rebuilt_len: nat,
+    ) -> Option<SanitizedAvatarArtifact> {
+        if avatar_candidate_accepted(c) && rebuilt_len >= 1 && rebuilt_len <= c.byte_len {
+            Some(SanitizedAvatarArtifact {
+                format: c.format,
+                byte_len: rebuilt_len,
+                width: c.width,
+                height: c.height,
+                exif_present: false,
+                gps_present: false,
+                text_chunks: 0,
+            })
+        } else {
+            None
+        }
+    }
+
+    /// Storage quota admission predicate mirroring `AvatarService::check_storage_quota`.
+    pub open spec fn quota_allows_avatar_write(
+        file_count: nat,
+        total_bytes: nat,
+        new_bytes: nat,
+        is_replacement: bool,
+    ) -> bool {
+        let projected_count = if is_replacement { file_count } else { file_count + 1 };
+        let projected_bytes = total_bytes + new_bytes;
+        projected_count <= AVATAR_MAX_TOTAL as nat
+            && projected_bytes <= AVATAR_MAX_STORAGE_BYTES as nat
+    }
+
+    /// Self-avatar upload authorization: ONLY the account owner may mutate their own avatar.
+    pub open spec fn can_mutate_self_avatar(actor: UserId, target: UserId) -> bool {
+        actor == target
+    }
+
+    /// Managed-person avatar upload authorization: actor must be a member of the person's
+    /// group, and COPPA / GDPR Art. 8 requires parental consent attestation for minors.
+    pub open spec fn can_mutate_managed_person_avatar(
+        s: SystemState,
+        actor: UserId,
+        mp_id: ManagedPersonId,
+    ) -> bool {
+        s.managed_persons.contains_key(mp_id)
+            && {
+                let mp = s.managed_persons[mp_id];
+                s.groups.contains_key(mp.group_id)
+                    && s.groups[mp.group_id].members.contains(actor)
+                    && (!mp.is_minor || mp.parental_consent_attested)
+            }
+    }
+
+    /// Read authorization for a signed-in user's avatar: self OR shared-group co-member.
+    pub open spec fn can_view_user_avatar(
+        s: SystemState,
+        viewer: UserId,
+        owner: UserId,
+    ) -> bool {
+        viewer == owner
+            || exists|g_id: GroupId|
+                s.groups.contains_key(g_id)
+                    && s.groups[g_id].members.contains(viewer)
+                    && s.groups[g_id].members.contains(owner)
+    }
+
+    /// Read authorization for a managed person's avatar: viewer must be a member of that group.
+    pub open spec fn can_view_managed_person_avatar(
+        s: SystemState,
+        viewer: UserId,
+        mp_id: ManagedPersonId,
+    ) -> bool {
+        s.managed_persons.contains_key(mp_id)
+            && {
+                let mp = s.managed_persons[mp_id];
+                s.groups.contains_key(mp.group_id)
+                    && s.groups[mp.group_id].members.contains(viewer)
+            }
+    }
+
+    /// Abstract avatar reference & file store model proving zero-orphan conservation.
+    pub struct AvatarStoreState {
+        pub user_avatars: Map<UserId, nat>,
+        pub managed_avatars: Map<ManagedPersonId, nat>,
+        pub stored_files: Set<nat>,
+    }
+
+    pub open spec fn referenced_avatar_ids(st: AvatarStoreState) -> Set<nat> {
+        st.user_avatars.values().union(st.managed_avatars.values())
+    }
+
+    /// Strong injectivity + exact file-set conservation invariant:
+    /// 1. Distinct users hold distinct avatar IDs; distinct managed persons hold distinct IDs;
+    ///    user and managed-person avatar IDs are disjoint (guaranteed by fresh UUIDv4 minting).
+    /// 2. The set of files on disk equals the exact set of referenced avatar IDs (0 orphans, 0 dangling).
+    pub open spec fn avatar_store_well_formed(st: AvatarStoreState) -> bool {
+        (forall|u1: UserId, u2: UserId|
+            st.user_avatars.contains_key(u1) && st.user_avatars.contains_key(u2) && u1 != u2
+                ==> st.user_avatars[u1] != st.user_avatars[u2])
+            && (forall|m1: ManagedPersonId, m2: ManagedPersonId|
+                st.managed_avatars.contains_key(m1)
+                    && st.managed_avatars.contains_key(m2)
+                    && m1 != m2
+                    ==> st.managed_avatars[m1] != st.managed_avatars[m2])
+            && st.user_avatars.values().disjoint(st.managed_avatars.values())
+            && st.stored_files =~= referenced_avatar_ids(st)
+    }
+
+    /// Transition 1: Upload or replace a user's avatar with fresh ID `new_id`.
+    pub open spec fn store_set_user_avatar(
+        st: AvatarStoreState,
+        user: UserId,
+        new_id: nat,
+    ) -> AvatarStoreState {
+        let after_old_removed = if st.user_avatars.contains_key(user) {
+            st.stored_files.remove(st.user_avatars[user])
+        } else {
+            st.stored_files
+        };
+        AvatarStoreState {
+            user_avatars: st.user_avatars.insert(user, new_id),
+            managed_avatars: st.managed_avatars,
+            stored_files: after_old_removed.insert(new_id),
+        }
+    }
+
+    /// Transition 2: Delete a user's custom avatar.
+    pub open spec fn store_delete_user_avatar(
+        st: AvatarStoreState,
+        user: UserId,
+    ) -> AvatarStoreState {
+        let next_files = if st.user_avatars.contains_key(user) {
+            st.stored_files.remove(st.user_avatars[user])
+        } else {
+            st.stored_files
+        };
+        AvatarStoreState {
+            user_avatars: st.user_avatars.remove(user),
+            managed_avatars: st.managed_avatars,
+            stored_files: next_files,
+        }
+    }
+
+    /// Transition 3: Upload or replace a managed person's avatar with fresh ID `new_id`.
+    pub open spec fn store_set_managed_avatar(
+        st: AvatarStoreState,
+        mp: ManagedPersonId,
+        new_id: nat,
+    ) -> AvatarStoreState {
+        let after_old_removed = if st.managed_avatars.contains_key(mp) {
+            st.stored_files.remove(st.managed_avatars[mp])
+        } else {
+            st.stored_files
+        };
+        AvatarStoreState {
+            user_avatars: st.user_avatars,
+            managed_avatars: st.managed_avatars.insert(mp, new_id),
+            stored_files: after_old_removed.insert(new_id),
+        }
+    }
+
+    /// Transition 4: Delete a managed person (and its avatar if present).
+    pub open spec fn store_delete_managed_person(
+        st: AvatarStoreState,
+        mp: ManagedPersonId,
+    ) -> AvatarStoreState {
+        let next_files = if st.managed_avatars.contains_key(mp) {
+            st.stored_files.remove(st.managed_avatars[mp])
+        } else {
+            st.stored_files
+        };
+        AvatarStoreState {
+            user_avatars: st.user_avatars,
+            managed_avatars: st.managed_avatars.remove(mp),
+            stored_files: next_files,
+        }
+    }
+
+    /// Transition 5: Delete a group (batch-deleting all managed-person avatars in `group_mps`).
+    pub open spec fn store_delete_group_avatars(
+        st: AvatarStoreState,
+        group_mps: Set<ManagedPersonId>,
+    ) -> AvatarStoreState {
+        let remaining_mps = st.managed_avatars.remove_keys(group_mps);
+        let removed_ids = st.managed_avatars.restrict(group_mps).values();
+        AvatarStoreState {
+            user_avatars: st.user_avatars,
+            managed_avatars: remaining_mps,
+            stored_files: st.stored_files.difference(removed_ids),
+        }
+    }
+
+    /// Transition 6: GDPR Art. 17 account erasure — removes the user's own avatar AND
+    /// batch-deletes all managed-person avatars belonging to emptied groups.
+    pub open spec fn store_gdpr_art17_erase_user(
+        st: AvatarStoreState,
+        user: UserId,
+        emptied_group_mps: Set<ManagedPersonId>,
+    ) -> AvatarStoreState {
+        let after_groups = store_delete_group_avatars(st, emptied_group_mps);
+        store_delete_user_avatar(after_groups, user)
+    }
+
+    /// Theorem 49 (Avatar Authorization, Cross-Group Isolation, COPPA Gate & Surprise Shield Non-Interference):
+    /// 1. Only the user themselves can mutate their own avatar (`actor != target ==> !can_mutate_self_avatar`).
+    /// 2. Managed-person avatar mutation requires group membership AND COPPA parental consent for minors.
+    /// 3. An outsider who shares no group with `owner` (or is not in `mp`'s group) can NEVER view their avatar.
+    /// 4. Avatar mutations do NOT touch `SystemState` (presents, claims, purchases, budgets), so
+    ///    `project_present` and `project_my_wishlist_item` are strictly invariant (Surprise Shield Non-Interference),
+    ///    and for any non-revealing recipient, `project_present` always redacts `claimed_by == None && !purchased`.
+    pub proof fn theorem_49_avatar_authz_isolation_and_surprise_shield_non_interference(
+        s: SystemState,
+        actor: UserId,
+        target: UserId,
+        outsider: UserId,
+        mp_id: ManagedPersonId,
+        p_id: PresentId,
+    )
+        requires
+            actor != target,
+            outsider != target,
+            forall|g_id: GroupId|
+                s.groups.contains_key(g_id)
+                    ==> !(s.groups[g_id].members.contains(outsider)
+                        && s.groups[g_id].members.contains(target)),
+        ensures
+            !can_mutate_self_avatar(actor, target),
+            can_mutate_self_avatar(target, target),
+            !can_view_user_avatar(s, outsider, target),
+            can_view_user_avatar(s, target, target),
+            (s.managed_persons.contains_key(mp_id)
+                && s.managed_persons[mp_id].is_minor
+                && !s.managed_persons[mp_id].parental_consent_attested)
+                ==> !can_mutate_managed_person_avatar(s, actor, mp_id),
+            (s.managed_persons.contains_key(mp_id)
+                && s.groups.contains_key(s.managed_persons[mp_id].group_id)
+                && !s.groups[s.managed_persons[mp_id].group_id].members.contains(outsider))
+                ==> (!can_view_managed_person_avatar(s, outsider, mp_id)
+                    && !can_mutate_managed_person_avatar(s, outsider, mp_id)),
+            // Surprise Shield Non-Interference: recipient projection always redacts claim & purchase
+            (s.presents.contains_key(p_id)
+                && s.groups.contains_key(s.presents[p_id].group_id)
+                && s.groups[s.presents[p_id].group_id].members.contains(target)
+                && is_recipient(s, s.presents[p_id], target))
+                ==> match project_present(s, p_id, target) {
+                    Some(view) => view.claimed_by.is_none() && !view.purchased,
+                    None => false,
+                },
+            (s.presents.contains_key(p_id)
+                && s.groups.contains_key(s.presents[p_id].group_id)
+                && s.groups[s.presents[p_id].group_id].members.contains(target)
+                && is_recipient(s, s.presents[p_id], target)
+                && !can_reveal_own_claims(s.groups[s.presents[p_id].group_id], target))
+                ==> match project_my_wishlist_item(s, target, p_id) {
+                    Some(view) => view.revealed_claimed_by.is_none() && view.revealed_purchased.is_none(),
+                    None => false,
+                },
+    {
+    }
+
+    /// Theorem 50 (Avatar Zero-Orphan Lifecycle Conservation & GDPR Art. 17 Complete Erasure):
+    /// Proves that `avatar_store_well_formed` (`stored_files == referenced_avatar_ids` with
+    /// zero orphaned files and zero dangling references) is an inductive invariant across
+    /// all 6 lifecycle transitions:
+    /// 1. User upload / replacement
+    /// 2. User avatar deletion
+    /// 3. Managed-person upload / replacement
+    /// 4. Managed-person deletion
+    /// 5. Group deletion (batch managed-person wipe)
+    /// 6. GDPR Art. 17 account erasure (user avatar + emptied-group managed-person wipe),
+    ///    and guarantees ZERO erased avatar files remain on disk afterward.
+    pub proof fn theorem_50_avatar_lifecycle_zero_orphan_conservation(
+        st: AvatarStoreState,
+        user: UserId,
+        mp: ManagedPersonId,
+        new_id: nat,
+        group_mps: Set<ManagedPersonId>,
+    )
+        requires
+            avatar_store_well_formed(st),
+            !st.stored_files.contains(new_id),
+        ensures
+            avatar_store_well_formed(store_set_user_avatar(st, user, new_id)),
+            avatar_store_well_formed(store_delete_user_avatar(st, user)),
+            avatar_store_well_formed(store_set_managed_avatar(st, mp, new_id)),
+            avatar_store_well_formed(store_delete_managed_person(st, mp)),
+            avatar_store_well_formed(store_delete_group_avatars(st, group_mps)),
+            avatar_store_well_formed(store_gdpr_art17_erase_user(st, user, group_mps)),
+            // Post-erasure completeness: erased user's old avatar file is guaranteed gone from disk
+            st.user_avatars.contains_key(user)
+                ==> !store_gdpr_art17_erase_user(st, user, group_mps)
+                    .stored_files
+                    .contains(st.user_avatars[user]),
+            // Post-erasure completeness: all emptied-group managed-person avatar files are gone from disk
+            forall|em: ManagedPersonId|
+                group_mps.contains(em) && st.managed_avatars.contains_key(em)
+                    ==> !store_gdpr_art17_erase_user(st, user, group_mps)
+                        .stored_files
+                        .contains(st.managed_avatars[em]),
+    {
+        // 1. User set / replace
+        let st_u_set = store_set_user_avatar(st, user, new_id);
+        assert(st_u_set.stored_files =~= referenced_avatar_ids(st_u_set)) by {
+            assert forall|x: nat|
+                st_u_set.stored_files.contains(x) <==> referenced_avatar_ids(st_u_set).contains(x)
+            by {
+                if st_u_set.stored_files.contains(x) {
+                    if x == new_id {
+                        assert(st_u_set.user_avatars.contains_key(user));
+                        assert(st_u_set.user_avatars[user] == new_id);
+                        assert(st_u_set.user_avatars.values().contains(new_id));
+                    } else {
+                        assert(st.stored_files.contains(x));
+                        assert(referenced_avatar_ids(st).contains(x));
+                        if st.user_avatars.values().contains(x) {
+                            let u_w = choose|u_w: UserId|
+                                st.user_avatars.contains_key(u_w) && st.user_avatars[u_w] == x;
+                            assert(u_w != user);
+                            assert(st_u_set.user_avatars.contains_key(u_w));
+                            assert(st_u_set.user_avatars[u_w] == x);
+                            assert(st_u_set.user_avatars.values().contains(x));
+                        } else {
+                            assert(st.managed_avatars.values().contains(x));
+                            assert(st_u_set.managed_avatars.values().contains(x));
+                        }
+                    }
+                }
+                if referenced_avatar_ids(st_u_set).contains(x) {
+                    if st_u_set.user_avatars.values().contains(x) {
+                        let u_w = choose|u_w: UserId|
+                            st_u_set.user_avatars.contains_key(u_w) && st_u_set.user_avatars[u_w] == x;
+                        if u_w == user {
+                            assert(x == new_id);
+                            assert(st_u_set.stored_files.contains(new_id));
+                        } else {
+                            assert(st.user_avatars.contains_key(u_w));
+                            assert(st.user_avatars[u_w] == x);
+                            if st.user_avatars.contains_key(user) {
+                                assert(st.user_avatars[user] != x);
+                            }
+                            assert(st.stored_files.contains(x));
+                            assert(st_u_set.stored_files.contains(x));
+                        }
+                    } else {
+                        assert(st.managed_avatars.values().contains(x));
+                        if st.user_avatars.contains_key(user) {
+                            assert(st.user_avatars.values().contains(st.user_avatars[user]));
+                            assert(st.user_avatars[user] != x);
+                        }
+                        assert(st.stored_files.contains(x));
+                        assert(st_u_set.stored_files.contains(x));
+                    }
+                }
+            }
+        }
+        assert(st_u_set.user_avatars.values().disjoint(st_u_set.managed_avatars.values())) by {
+            assert forall|x: nat|
+                !(st_u_set.user_avatars.values().contains(x)
+                    && st_u_set.managed_avatars.values().contains(x))
+            by {
+                if st_u_set.user_avatars.values().contains(x)
+                    && st_u_set.managed_avatars.values().contains(x)
+                {
+                    let u_w = choose|u_w: UserId|
+                        st_u_set.user_avatars.contains_key(u_w) && st_u_set.user_avatars[u_w] == x;
+                    if u_w == user {
+                        assert(x == new_id);
+                        assert(st.stored_files.contains(x));
+                    } else {
+                        assert(st.user_avatars.values().contains(x));
+                    }
+                }
+            }
+        }
+
+        // 2. User delete
+        let st_u_del = store_delete_user_avatar(st, user);
+        assert(st_u_del.stored_files =~= referenced_avatar_ids(st_u_del)) by {
+            assert forall|x: nat|
+                st_u_del.stored_files.contains(x) <==> referenced_avatar_ids(st_u_del).contains(x)
+            by {
+                if st_u_del.stored_files.contains(x) {
+                    assert(st.stored_files.contains(x));
+                    if st.user_avatars.values().contains(x) {
+                        let u_w = choose|u_w: UserId|
+                            st.user_avatars.contains_key(u_w) && st.user_avatars[u_w] == x;
+                        assert(u_w != user);
+                        assert(st_u_del.user_avatars.contains_key(u_w));
+                        assert(st_u_del.user_avatars[u_w] == x);
+                        assert(st_u_del.user_avatars.values().contains(x));
+                    } else {
+                        assert(st.managed_avatars.values().contains(x));
+                        assert(st_u_del.managed_avatars.values().contains(x));
+                    }
+                }
+                if referenced_avatar_ids(st_u_del).contains(x) {
+                    if st_u_del.user_avatars.values().contains(x) {
+                        let u_w = choose|u_w: UserId|
+                            st_u_del.user_avatars.contains_key(u_w) && st_u_del.user_avatars[u_w] == x;
+                        assert(u_w != user);
+                        assert(st.user_avatars.contains_key(u_w));
+                        assert(st.user_avatars[u_w] == x);
+                        if st.user_avatars.contains_key(user) {
+                            assert(st.user_avatars[user] != x);
+                        }
+                        assert(st.stored_files.contains(x));
+                        assert(st_u_del.stored_files.contains(x));
+                    } else {
+                        assert(st.managed_avatars.values().contains(x));
+                        if st.user_avatars.contains_key(user) {
+                            assert(st.user_avatars.values().contains(st.user_avatars[user]));
+                            assert(st.user_avatars[user] != x);
+                        }
+                        assert(st.stored_files.contains(x));
+                        assert(st_u_del.stored_files.contains(x));
+                    }
+                }
+            }
+        }
+        assert(st_u_del.user_avatars.values().disjoint(st_u_del.managed_avatars.values())) by {
+            assert forall|x: nat|
+                !(st_u_del.user_avatars.values().contains(x)
+                    && st_u_del.managed_avatars.values().contains(x))
+            by {
+                if st_u_del.user_avatars.values().contains(x) {
+                    let u_w = choose|u_w: UserId|
+                        st_u_del.user_avatars.contains_key(u_w) && st_u_del.user_avatars[u_w] == x;
+                    assert(st.user_avatars.contains_key(u_w) && st.user_avatars[u_w] == x);
+                    assert(st.user_avatars.values().contains(x));
+                }
+            }
+        }
+
+        // 3. Managed person set / replace
+        let st_m_set = store_set_managed_avatar(st, mp, new_id);
+        assert(st_m_set.stored_files =~= referenced_avatar_ids(st_m_set)) by {
+            assert forall|x: nat|
+                st_m_set.stored_files.contains(x) <==> referenced_avatar_ids(st_m_set).contains(x)
+            by {
+                if st_m_set.stored_files.contains(x) {
+                    if x == new_id {
+                        assert(st_m_set.managed_avatars.contains_key(mp));
+                        assert(st_m_set.managed_avatars[mp] == new_id);
+                        assert(st_m_set.managed_avatars.values().contains(new_id));
+                    } else {
+                        assert(st.stored_files.contains(x));
+                        if st.managed_avatars.values().contains(x) {
+                            let m_w = choose|m_w: ManagedPersonId|
+                                st.managed_avatars.contains_key(m_w) && st.managed_avatars[m_w] == x;
+                            assert(m_w != mp);
+                            assert(st_m_set.managed_avatars.contains_key(m_w));
+                            assert(st_m_set.managed_avatars[m_w] == x);
+                            assert(st_m_set.managed_avatars.values().contains(x));
+                        } else {
+                            assert(st.user_avatars.values().contains(x));
+                            assert(st_m_set.user_avatars.values().contains(x));
+                        }
+                    }
+                }
+                if referenced_avatar_ids(st_m_set).contains(x) {
+                    if st_m_set.managed_avatars.values().contains(x) {
+                        let m_w = choose|m_w: ManagedPersonId|
+                            st_m_set.managed_avatars.contains_key(m_w)
+                                && st_m_set.managed_avatars[m_w] == x;
+                        if m_w == mp {
+                            assert(x == new_id);
+                            assert(st_m_set.stored_files.contains(new_id));
+                        } else {
+                            assert(st.managed_avatars.contains_key(m_w));
+                            assert(st.managed_avatars[m_w] == x);
+                            if st.managed_avatars.contains_key(mp) {
+                                assert(st.managed_avatars[mp] != x);
+                            }
+                            assert(st.stored_files.contains(x));
+                            assert(st_m_set.stored_files.contains(x));
+                        }
+                    } else {
+                        assert(st.user_avatars.values().contains(x));
+                        if st.managed_avatars.contains_key(mp) {
+                            assert(st.managed_avatars.values().contains(st.managed_avatars[mp]));
+                            assert(st.managed_avatars[mp] != x);
+                        }
+                        assert(st.stored_files.contains(x));
+                        assert(st_m_set.stored_files.contains(x));
+                    }
+                }
+            }
+        }
+        assert(st_m_set.user_avatars.values().disjoint(st_m_set.managed_avatars.values())) by {
+            assert forall|x: nat|
+                !(st_m_set.user_avatars.values().contains(x)
+                    && st_m_set.managed_avatars.values().contains(x))
+            by {
+                if st_m_set.user_avatars.values().contains(x)
+                    && st_m_set.managed_avatars.values().contains(x)
+                {
+                    let m_w = choose|m_w: ManagedPersonId|
+                        st_m_set.managed_avatars.contains_key(m_w)
+                            && st_m_set.managed_avatars[m_w] == x;
+                    if m_w == mp {
+                        assert(x == new_id);
+                        assert(st.stored_files.contains(x));
+                    } else {
+                        assert(st.managed_avatars.values().contains(x));
+                    }
+                }
+            }
+        }
+
+        // 4. Managed person delete
+        let st_m_del = store_delete_managed_person(st, mp);
+        assert(st_m_del.stored_files =~= referenced_avatar_ids(st_m_del)) by {
+            assert forall|x: nat|
+                st_m_del.stored_files.contains(x) <==> referenced_avatar_ids(st_m_del).contains(x)
+            by {
+                if st_m_del.stored_files.contains(x) {
+                    assert(st.stored_files.contains(x));
+                    if st.managed_avatars.values().contains(x) {
+                        let m_w = choose|m_w: ManagedPersonId|
+                            st.managed_avatars.contains_key(m_w) && st.managed_avatars[m_w] == x;
+                        assert(m_w != mp);
+                        assert(st_m_del.managed_avatars.contains_key(m_w));
+                        assert(st_m_del.managed_avatars[m_w] == x);
+                        assert(st_m_del.managed_avatars.values().contains(x));
+                    } else {
+                        assert(st.user_avatars.values().contains(x));
+                        assert(st_m_del.user_avatars.values().contains(x));
+                    }
+                }
+                if referenced_avatar_ids(st_m_del).contains(x) {
+                    if st_m_del.managed_avatars.values().contains(x) {
+                        let m_w = choose|m_w: ManagedPersonId|
+                            st_m_del.managed_avatars.contains_key(m_w)
+                                && st_m_del.managed_avatars[m_w] == x;
+                        assert(m_w != mp);
+                        assert(st.managed_avatars.contains_key(m_w));
+                        assert(st.managed_avatars[m_w] == x);
+                        if st.managed_avatars.contains_key(mp) {
+                            assert(st.managed_avatars[mp] != x);
+                        }
+                        assert(st.stored_files.contains(x));
+                        assert(st_m_del.stored_files.contains(x));
+                    } else {
+                        assert(st.user_avatars.values().contains(x));
+                        if st.managed_avatars.contains_key(mp) {
+                            assert(st.managed_avatars.values().contains(st.managed_avatars[mp]));
+                            assert(st.managed_avatars[mp] != x);
+                        }
+                        assert(st.stored_files.contains(x));
+                        assert(st_m_del.stored_files.contains(x));
+                    }
+                }
+            }
+        }
+        assert(st_m_del.user_avatars.values().disjoint(st_m_del.managed_avatars.values())) by {
+            assert forall|x: nat|
+                !(st_m_del.user_avatars.values().contains(x)
+                    && st_m_del.managed_avatars.values().contains(x))
+            by {
+                if st_m_del.managed_avatars.values().contains(x) {
+                    let m_w = choose|m_w: ManagedPersonId|
+                        st_m_del.managed_avatars.contains_key(m_w)
+                            && st_m_del.managed_avatars[m_w] == x;
+                    assert(st.managed_avatars.contains_key(m_w) && st.managed_avatars[m_w] == x);
+                    assert(st.managed_avatars.values().contains(x));
+                }
+            }
+        }
+
+        // 5. Group delete (batch wipe of group_mps)
+        let st_g_del = store_delete_group_avatars(st, group_mps);
+        assert(st_g_del.stored_files =~= referenced_avatar_ids(st_g_del)) by {
+            assert forall|x: nat|
+                st_g_del.stored_files.contains(x) <==> referenced_avatar_ids(st_g_del).contains(x)
+            by {
+                if st_g_del.stored_files.contains(x) {
+                    assert(st.stored_files.contains(x));
+                    if st.user_avatars.values().contains(x) {
+                        assert(st_g_del.user_avatars.values().contains(x));
+                    } else {
+                        assert(st.managed_avatars.values().contains(x));
+                        let m_w = choose|m_w: ManagedPersonId|
+                            st.managed_avatars.contains_key(m_w) && st.managed_avatars[m_w] == x;
+                        if group_mps.contains(m_w) {
+                            assert(st.managed_avatars.restrict(group_mps).contains_key(m_w));
+                            assert(st.managed_avatars.restrict(group_mps)[m_w] == x);
+                            assert(st.managed_avatars.restrict(group_mps).values().contains(x));
+                        }
+                        assert(!group_mps.contains(m_w));
+                        assert(st_g_del.managed_avatars.contains_key(m_w));
+                        assert(st_g_del.managed_avatars[m_w] == x);
+                        assert(st_g_del.managed_avatars.values().contains(x));
+                    }
+                }
+                if referenced_avatar_ids(st_g_del).contains(x) {
+                    if st_g_del.user_avatars.values().contains(x) {
+                        assert(st.user_avatars.values().contains(x));
+                        assert(st.stored_files.contains(x));
+                        if st.managed_avatars.restrict(group_mps).values().contains(x) {
+                            let m_c = choose|m_c: ManagedPersonId|
+                                st.managed_avatars.restrict(group_mps).contains_key(m_c)
+                                    && st.managed_avatars.restrict(group_mps)[m_c] == x;
+                            assert(st.managed_avatars.contains_key(m_c));
+                            assert(st.managed_avatars[m_c] == x);
+                            assert(st.managed_avatars.values().contains(x));
+                        }
+                        assert(st_g_del.stored_files.contains(x));
+                    } else {
+                        let m_w = choose|m_w: ManagedPersonId|
+                            st_g_del.managed_avatars.contains_key(m_w)
+                                && st_g_del.managed_avatars[m_w] == x;
+                        assert(!group_mps.contains(m_w));
+                        assert(st.managed_avatars.contains_key(m_w));
+                        assert(st.managed_avatars[m_w] == x);
+                        assert(st.stored_files.contains(x));
+                        if st.managed_avatars.restrict(group_mps).values().contains(x) {
+                            let m_c = choose|m_c: ManagedPersonId|
+                                st.managed_avatars.restrict(group_mps).contains_key(m_c)
+                                    && st.managed_avatars.restrict(group_mps)[m_c] == x;
+                            assert(group_mps.contains(m_c));
+                            assert(st.managed_avatars.contains_key(m_c));
+                            assert(m_c != m_w);
+                            assert(st.managed_avatars[m_c] != st.managed_avatars[m_w]);
+                        }
+                        assert(st_g_del.stored_files.contains(x));
+                    }
+                }
+            }
+        }
+        assert(st_g_del.user_avatars.values().disjoint(st_g_del.managed_avatars.values())) by {
+            assert forall|x: nat|
+                !(st_g_del.user_avatars.values().contains(x)
+                    && st_g_del.managed_avatars.values().contains(x))
+            by {
+                if st_g_del.managed_avatars.values().contains(x) {
+                    let m_w = choose|m_w: ManagedPersonId|
+                        st_g_del.managed_avatars.contains_key(m_w)
+                            && st_g_del.managed_avatars[m_w] == x;
+                    assert(st.managed_avatars.contains_key(m_w) && st.managed_avatars[m_w] == x);
+                    assert(st.managed_avatars.values().contains(x));
+                }
+            }
+        }
+
+        // 6. GDPR Art. 17 erasure = compose (5) then (2)
+        let st_erased = store_delete_user_avatar(st_g_del, user);
+        assert(st_erased.stored_files =~= referenced_avatar_ids(st_erased)) by {
+            assert forall|x: nat|
+                st_erased.stored_files.contains(x) <==> referenced_avatar_ids(st_erased).contains(x)
+            by {
+                if st_erased.stored_files.contains(x) {
+                    assert(st_g_del.stored_files.contains(x));
+                    if st_g_del.user_avatars.values().contains(x) {
+                        let u_w = choose|u_w: UserId|
+                            st_g_del.user_avatars.contains_key(u_w)
+                                && st_g_del.user_avatars[u_w] == x;
+                        assert(u_w != user);
+                        assert(st_erased.user_avatars.contains_key(u_w));
+                        assert(st_erased.user_avatars[u_w] == x);
+                        assert(st_erased.user_avatars.values().contains(x));
+                    } else {
+                        assert(st_g_del.managed_avatars.values().contains(x));
+                        assert(st_erased.managed_avatars.values().contains(x));
+                    }
+                }
+                if referenced_avatar_ids(st_erased).contains(x) {
+                    if st_erased.user_avatars.values().contains(x) {
+                        let u_w = choose|u_w: UserId|
+                            st_erased.user_avatars.contains_key(u_w)
+                                && st_erased.user_avatars[u_w] == x;
+                        assert(u_w != user);
+                        assert(st_g_del.user_avatars.contains_key(u_w));
+                        assert(st_g_del.user_avatars[u_w] == x);
+                        if st_g_del.user_avatars.contains_key(user) {
+                            assert(st_g_del.user_avatars[user] != x);
+                        }
+                        assert(st_g_del.stored_files.contains(x));
+                        assert(st_erased.stored_files.contains(x));
+                    } else {
+                        assert(st_g_del.managed_avatars.values().contains(x));
+                        if st_g_del.user_avatars.contains_key(user) {
+                            assert(st_g_del.user_avatars.values().contains(st_g_del.user_avatars[user]));
+                            assert(st_g_del.user_avatars[user] != x);
+                        }
+                        assert(st_g_del.stored_files.contains(x));
+                        assert(st_erased.stored_files.contains(x));
+                    }
+                }
+            }
+        }
+        assert(st_erased.user_avatars.values().disjoint(st_erased.managed_avatars.values())) by {
+            assert forall|x: nat|
+                !(st_erased.user_avatars.values().contains(x)
+                    && st_erased.managed_avatars.values().contains(x))
+            by {
+                if st_erased.user_avatars.values().contains(x) {
+                    let u_w = choose|u_w: UserId|
+                        st_erased.user_avatars.contains_key(u_w) && st_erased.user_avatars[u_w] == x;
+                    assert(st_g_del.user_avatars.contains_key(u_w) && st_g_del.user_avatars[u_w] == x);
+                    assert(st_g_del.user_avatars.values().contains(x));
+                }
+            }
+        }
+    }
+
+    /// Theorem 51 (Image Validation, Metadata-Free Reconstruction & Bounded Disk Storage):
+    /// 1. Every accepted & rebuilt avatar is strictly static PNG/JPEG/WebP, `<= 512 KiB`,
+    ///    dimensions in `1..=2048`, with ZERO EXIF, ZERO GPS, and ZERO text/comment chunks.
+    /// 2. SVG, GIF, HTML, animated images, trailing polyglots, corrupt CRCs, empty payloads,
+    ///    and oversized payloads are unconditionally rejected (`None`).
+    /// 3. The storage quota guard guarantees global avatar count `<= 2_000` and total bytes
+    ///    `<= 200 MiB` (`209_715_200`) across every accepted upload/replace.
+    pub proof fn theorem_51_avatar_image_validation_metadata_strip_and_disk_cap(
+        c: AvatarImageCandidate,
+        rebuilt_len: nat,
+        file_count: nat,
+        total_bytes: nat,
+        is_replacement: bool,
+    )
+        ensures
+            // Dangerous formats, animations, polyglots, bad CRCs, and oversized payloads are always rejected
+            (!is_allowed_avatar_format(c.format)
+                || c.is_animated
+                || c.has_trailing_polyglot
+                || !c.crc_valid
+                || c.byte_len == 0
+                || c.byte_len > AVATAR_MAX_BYTES as nat
+                || c.width == 0
+                || c.width > AVATAR_MAX_DIM as nat
+                || c.height == 0
+                || c.height > AVATAR_MAX_DIM as nat)
+                ==> rebuild_sanitized_avatar(c, rebuilt_len).is_none(),
+            // Every rebuilt output is strictly bounded and 100% EXIF/GPS/text-free
+            match rebuild_sanitized_avatar(c, rebuilt_len) {
+                Some(out) => is_allowed_avatar_format(out.format)
+                    && out.byte_len >= 1
+                    && out.byte_len <= AVATAR_MAX_BYTES as nat
+                    && out.width >= 1
+                    && out.width <= AVATAR_MAX_DIM as nat
+                    && out.height >= 1
+                    && out.height <= AVATAR_MAX_DIM as nat
+                    && !out.exif_present
+                    && !out.gps_present
+                    && out.text_chunks == 0,
+                None => true,
+            },
+            // Disk quota invariant: every quota-admitted write preserves both global caps
+            (quota_allows_avatar_write(file_count, total_bytes, rebuilt_len, is_replacement)
+                && rebuild_sanitized_avatar(c, rebuilt_len).is_some())
+                ==> (
+                    (if is_replacement { file_count } else { file_count + 1 })
+                        <= AVATAR_MAX_TOTAL as nat
+                        && total_bytes + rebuilt_len <= AVATAR_MAX_STORAGE_BYTES as nat
+                ),
+    {
+    }
+
+    // Verified executable refinements
+    pub fn exec_check_avatar_bounds(
+        fmt: AvatarFormatKind,
+        byte_len: u64,
+        width: u64,
+        height: u64,
+        is_animated: bool,
+        has_trailing_polyglot: bool,
+        crc_valid: bool,
+    ) -> (res: bool)
+        ensures
+            res == avatar_candidate_accepted(AvatarImageCandidate {
+                format: fmt,
+                byte_len: byte_len as nat,
+                width: width as nat,
+                height: height as nat,
+                is_animated,
+                has_trailing_polyglot,
+                crc_valid,
+            }),
+    {
+        let fmt_ok = match fmt {
+            AvatarFormatKind::Png | AvatarFormatKind::Jpeg | AvatarFormatKind::Webp => true,
+            _ => false,
+        };
+        fmt_ok
+            && byte_len >= 1
+            && byte_len <= AVATAR_MAX_BYTES
+            && width >= 1
+            && width <= AVATAR_MAX_DIM
+            && height >= 1
+            && height <= AVATAR_MAX_DIM
+            && !is_animated
+            && !has_trailing_polyglot
+            && crc_valid
+    }
+
+    pub fn exec_check_avatar_quota(
+        file_count: u64,
+        total_bytes: u64,
+        new_bytes: u64,
+        is_replacement: bool,
+    ) -> (res: bool)
+        requires
+            file_count <= 1_000_000_000u64,
+            total_bytes <= 1_000_000_000_000u64,
+            new_bytes <= AVATAR_MAX_BYTES,
+        ensures
+            res == quota_allows_avatar_write(
+                file_count as nat,
+                total_bytes as nat,
+                new_bytes as nat,
+                is_replacement,
+            ),
+    {
+        let projected_count = if is_replacement { file_count } else { file_count + 1 };
+        let projected_bytes = total_bytes + new_bytes;
+        projected_count <= AVATAR_MAX_TOTAL && projected_bytes <= AVATAR_MAX_STORAGE_BYTES
+    }
+
+    pub fn scenario_avatar_invariants() {
+        // Valid 256x256 WebP accepted
+        let ok_webp = exec_check_avatar_bounds(
+            AvatarFormatKind::Webp,
+            24_576,
+            256,
+            256,
+            false,
+            false,
+            true,
+        );
+        // SVG rejected
+        let bad_svg = exec_check_avatar_bounds(
+            AvatarFormatKind::Svg,
+            512,
+            256,
+            256,
+            false,
+            false,
+            true,
+        );
+        // Animated APNG rejected
+        let bad_apng = exec_check_avatar_bounds(
+            AvatarFormatKind::Png,
+            10_000,
+            256,
+            256,
+            true,
+            false,
+            true,
+        );
+        // Oversized > 512 KiB rejected
+        let bad_size = exec_check_avatar_bounds(
+            AvatarFormatKind::Jpeg,
+            AVATAR_MAX_BYTES + 1,
+            256,
+            256,
+            false,
+            false,
+            true,
+        );
+        // Trailing polyglot rejected
+        let bad_poly = exec_check_avatar_bounds(
+            AvatarFormatKind::Jpeg,
+            8_192,
+            256,
+            256,
+            false,
+            true,
+            true,
+        );
+        // Disk quota allows write under cap and blocks at cap
+        let quota_ok = exec_check_avatar_quota(1_999, 100_000_000, 24_576, false);
+        let quota_replace_at_cap = exec_check_avatar_quota(2_000, 100_000_000, 24_576, true);
+        let quota_overflow = exec_check_avatar_quota(2_000, 100_000_000, 24_576, false);
+        let quota_bytes_overflow =
+            exec_check_avatar_quota(10, AVATAR_MAX_STORAGE_BYTES, 1, false);
+
+        assert(ok_webp && !bad_svg && !bad_apng && !bad_size && !bad_poly);
+        assert(quota_ok && quota_replace_at_cap && !quota_overflow && !quota_bytes_overflow);
+    }
+}
+
 fn main() {
     scenario_individual_privacy();
     scenario_managed_person_visibility();
@@ -19848,6 +20797,7 @@ fn main() {
     scenario_multicountry_compliance_lifecycle();
     i18n_proofs::scenario_i18n_invariants();
     visual_layout_proofs::scenario_visual_layout_and_a11y();
+    avatar_proofs::scenario_avatar_invariants();
 }
 
 } // verus!

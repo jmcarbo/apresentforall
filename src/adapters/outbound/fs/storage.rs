@@ -49,19 +49,28 @@ pub fn ensure_dir(dir: &Path) -> Result<(), DomainError> {
     Ok(())
 }
 
+/// Writes raw bytes atomically using
+/// write-to-temp-file (`0600` on Unix) + fsync(file) + rename + fsync(parent dir).
+pub fn atomic_write_bytes(path: &Path, payload: &[u8]) -> Result<(), DomainError> {
+    atomic_write_with_ext(path, payload, "bin")
+}
+
 /// Writes a pretty-printed human-readable JSON file atomically using
 /// write-to-temp-file (`0600` on Unix) + fsync(file) + rename + fsync(parent dir).
 pub fn atomic_write_json<T: Serialize>(path: &Path, value: &T) -> Result<(), DomainError> {
+    let mut payload = serde_json::to_vec_pretty(value)
+        .map_err(|e| DomainError::StorageError(format!("failed to serialize JSON: {e}")))?;
+    payload.push(b'\n');
+    atomic_write_with_ext(path, &payload, "json")
+}
+
+fn atomic_write_with_ext(path: &Path, payload: &[u8], tmp_ext: &str) -> Result<(), DomainError> {
     let parent = path.parent().ok_or_else(|| {
         DomainError::StorageError(format!("invalid file path without parent: {}", path.display()))
     })?;
     ensure_dir(parent)?;
 
-    let mut payload = serde_json::to_vec_pretty(value)
-        .map_err(|e| DomainError::StorageError(format!("failed to serialize JSON: {e}")))?;
-    payload.push(b'\n');
-
-    let tmp_name = format!(".tmp-{}.json", Uuid::new_v4().simple());
+    let tmp_name = format!(".tmp-{}.{tmp_ext}", Uuid::new_v4().simple());
     let tmp_path = parent.join(tmp_name);
 
     let write_result = (|| -> std::io::Result<()> {
@@ -73,7 +82,7 @@ pub fn atomic_write_json<T: Serialize>(path: &Path, value: &T) -> Result<(), Dom
             opts.mode(0o600);
         }
         let mut file = opts.open(&tmp_path)?;
-        file.write_all(&payload)?;
+        file.write_all(payload)?;
         file.sync_all()?;
         Ok(())
     })();
@@ -199,7 +208,7 @@ pub fn entity_file_path(dir: &Path, id: &str) -> Result<PathBuf, DomainError> {
     Ok(dir.join(format!("{id}.json")))
 }
 
-const DATA_COLLECTIONS: [&str; 8] = [
+const DATA_COLLECTIONS: [&str; 9] = [
     "users",
     "groups",
     "presents",
@@ -208,12 +217,13 @@ const DATA_COLLECTIONS: [&str; 8] = [
     "mail_prefs",
     "mail_logs",
     "consents",
+    "avatars",
 ];
 
-/// Scans `{users,groups,presents,sessions,budgets,mail_prefs,mail_logs,consents}` (including nested
+/// Scans `{users,groups,presents,sessions,budgets,mail_prefs,mail_logs,consents,avatars}` (including nested
 /// subdirectories such as `budgets/<group_id>/`) under `data_dir` and removes any orphaned `.tmp-*`
 /// crash-recovery file whose modification timestamp is older than `max_age`.
-/// Fresh in-flight temp files and normal `.json` entity files are left untouched.
+/// Fresh in-flight temp files, `.json` entity files, and persisted avatar blobs are left untouched.
 pub fn cleanup_stale_temp_files(data_dir: &Path, max_age: Duration) -> Result<usize, DomainError> {
     let now = SystemTime::now();
     let mut removed = 0usize;

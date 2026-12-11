@@ -720,3 +720,53 @@ async fn formal_witness_theorem_41_static_assets_emit_no_cache_and_api_emits_no_
         "Auth endpoints must preserve Cache-Control: no-store"
     );
 }
+
+#[test]
+fn formal_witness_theorem_51_avatar_constants_synced_with_verus() {
+    use apresentforall::domain::avatar::{
+        MAX_AVATAR_BYTES, MAX_AVATAR_DIMENSION, MAX_AVATAR_STORAGE_BYTES, MAX_TOTAL_AVATARS,
+    };
+
+    let formal_src = fs::read_to_string(repo_root().join("formal/gift_protocol_proofs.rs"))
+        .expect("read formal/gift_protocol_proofs.rs");
+    let parse_verus_const = |name: &str| -> u64 {
+        let prefix = format!("pub const {name}: u64 =");
+        let line = formal_src
+            .lines()
+            .find(|l| l.trim().starts_with(&prefix))
+            .unwrap_or_else(|| panic!("Missing Verus constant {name} in formal/gift_protocol_proofs.rs"));
+        let raw = line
+            .split('=')
+            .nth(1)
+            .unwrap_or("")
+            .split(';')
+            .next()
+            .unwrap_or("")
+            .trim()
+            .replace('_', "");
+        raw.parse::<u64>()
+            .unwrap_or_else(|e| panic!("Failed to parse {name} ({raw}): {e}"))
+    };
+
+    assert_eq!(
+        parse_verus_const("AVATAR_MAX_BYTES"),
+        MAX_AVATAR_BYTES as u64,
+        "Theorem 51 DRIFT: Verus AVATAR_MAX_BYTES != domain MAX_AVATAR_BYTES"
+    );
+    assert_eq!(
+        parse_verus_const("AVATAR_MAX_DIM"),
+        MAX_AVATAR_DIMENSION as u64,
+        "Theorem 51 DRIFT: Verus AVATAR_MAX_DIM != domain MAX_AVATAR_DIMENSION"
+    );
+    assert_eq!(
+        parse_verus_const("AVATAR_MAX_TOTAL"),
+        MAX_TOTAL_AVATARS as u64,
+        "Theorem 51 DRIFT: Verus AVATAR_MAX_TOTAL != domain MAX_TOTAL_AVATARS"
+    );
+    assert_eq!(
+        parse_verus_const("AVATAR_MAX_STORAGE_BYTES"),
+        MAX_AVATAR_STORAGE_BYTES,
+        "Theorem 51 DRIFT: Verus AVATAR_MAX_STORAGE_BYTES != domain MAX_AVATAR_STORAGE_BYTES"
+    );
+}
+

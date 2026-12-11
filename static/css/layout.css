@@ -366,7 +366,7 @@ html[data-reading="enhanced"] .app-header__inner {
 
 @media (min-width: 1024px) and (max-width: 1139px) {
   .app-header .user-pill {
-    padding-inline: var(--space-2);
+    padding-inline: 5px;
   }
 
   .app-header .user-pill__name {
@@ -811,7 +811,7 @@ html[data-reading="enhanced"] .app-header__inner {
   }
 
   .app-header .user-pill {
-    padding-inline: var(--space-2);
+    padding-inline: 5px;
   }
 
   .app-header .user-pill__name {

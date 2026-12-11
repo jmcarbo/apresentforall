@@ -636,6 +636,7 @@ async fn consent_default_deny_persistence_gpc_suppression_and_expiry_pruning() {
         temp_data.path(),
         &runtime.auth_service,
         &runtime.compliance_service,
+        &runtime.avatar_service,
     )
     .await
     .unwrap();

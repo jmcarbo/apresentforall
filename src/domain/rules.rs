@@ -11,11 +11,12 @@ use crate::domain::errors::DomainError;
 use crate::domain::ids::{ManagedPersonId, SubgroupId, UserId};
 use crate::domain::views::{
     BudgetBucketView, BudgetSummaryView, BuyingPresentView, CoordinationOverviewView,
-    CoordinationVisibility, GroupDeletePreviewView, GroupPresentView, GroupStatusTotalsView,
-    GroupStatusView, ManagedPersonStatusView, ManagedPersonView, MemberStatusView,
-    MissingActionKind, MissingActionSeverity, MissingActionTargetKind, MissingActionTargetView,
-    MissingActionView, PendingMemberStatusView, PendingMemberView, RecipientPresentView,
-    StatusActionTab, SubgroupStatusView, SubgroupView, UnassignedSpendView, UnassignedStatusView,
+    CoordinationVisibility, GroupDeletePreviewView, GroupDetailView, GroupPresentView,
+    GroupStatusTotalsView, GroupStatusView, ManagedPersonStatusView, ManagedPersonView,
+    MemberStatusView, MemberSummaryView, MissingActionKind, MissingActionSeverity,
+    MissingActionTargetKind, MissingActionTargetView, MissingActionView, PendingMemberStatusView,
+    PendingMemberView, RecipientPresentView, StatusActionTab, SubgroupStatusView, SubgroupView,
+    UnassignedSpendView, UnassignedStatusView,
 };
 
 const MAX_NAME_LEN: usize = 200;
@@ -369,6 +370,25 @@ pub fn build_subgroup_view(subgroup: &Subgroup, group: &Group) -> SubgroupView {
     }
 }
 
+/// Resolves the effective avatar URL for any present's recipient target (custom uploaded
+/// same-origin avatar for signed-in users or managed persons, falling back to Google OAuth
+/// picture for signed-in users; `None` for shared subgroup wishes).
+pub fn resolve_target_avatar_url(
+    present: &Present,
+    group: &Group,
+    users_map: &HashMap<UserId, User>,
+) -> Option<String> {
+    match present.effective_target() {
+        RecipientTarget::AccountUser(uid) => {
+            users_map.get(&uid).and_then(User::effective_avatar_url)
+        }
+        RecipientTarget::ManagedPerson(mp_id) => group
+            .find_managed_person(&mp_id)
+            .and_then(ManagedPerson::effective_avatar_url),
+        RecipientTarget::Subgroup(_) => None,
+    }
+}
+
 /// Builds a `ManagedPersonView` from a `ManagedPerson` and its parent `Group`.
 pub fn build_managed_person_view(person: &ManagedPerson, group: &Group) -> ManagedPersonView {
     let subgroup_name = person
@@ -386,6 +406,8 @@ pub fn build_managed_person_view(person: &ManagedPerson, group: &Group) -> Manag
         subgroup_name,
         is_minor: person.is_minor,
         parental_consent_attested: person.parental_consent_attested,
+        avatar_url: person.effective_avatar_url(),
+        has_custom_avatar: person.has_custom_avatar(),
         created_by: person.created_by.clone(),
         created_at: person.created_at,
     }
@@ -408,6 +430,61 @@ pub fn build_pending_member_view(pending: &PendingMember, group: &Group) -> Pend
         make_admin: pending.make_admin,
         added_by: pending.added_by.clone(),
         created_at: pending.created_at,
+    }
+}
+
+/// Builds a hydrated `GroupDetailView` from a `Group`, its resolved member `User` records,
+/// the viewer's `UserId`, and the resolved `creator_name`.
+pub fn build_group_detail_view(
+    group: &Group,
+    viewer: &UserId,
+    member_users: &[User],
+    creator_name: String,
+) -> GroupDetailView {
+    let mut members: Vec<MemberSummaryView> = member_users
+        .iter()
+        .map(|u| MemberSummaryView::from_user_in_group(u, group))
+        .collect();
+    members.sort_by_key(|m| m.name.to_lowercase());
+
+    let mut subgroups: Vec<SubgroupView> = group
+        .subgroups
+        .iter()
+        .map(|sg| build_subgroup_view(sg, group))
+        .collect();
+    subgroups.sort_by_key(|sg| sg.name.to_lowercase());
+
+    let mut managed_persons: Vec<ManagedPersonView> = group
+        .managed_persons
+        .iter()
+        .map(|mp| build_managed_person_view(mp, group))
+        .collect();
+    managed_persons.sort_by_key(|mp| mp.name.to_lowercase());
+
+    let mut pending_members: Vec<PendingMemberView> = group
+        .pending_members
+        .iter()
+        .map(|pm| build_pending_member_view(pm, group))
+        .collect();
+    pending_members.sort_by_key(|pm| pm.name.to_lowercase());
+
+    GroupDetailView {
+        id: group.id.clone(),
+        name: group.name.clone(),
+        description: group.description.clone(),
+        currency: group.currency.clone(),
+        invite_code: group.invite_code.clone(),
+        created_by: group.created_by.clone(),
+        creator_name,
+        is_creator: group.is_creator(viewer),
+        is_admin: group.is_admin(viewer),
+        reveal_own_claims: group.can_reveal_own_claims(viewer),
+        member_count: group.member_ids.len(),
+        members,
+        pending_members,
+        subgroups,
+        managed_persons,
+        created_at: group.created_at,
     }
 }
 
@@ -521,6 +598,7 @@ pub fn project_for_group_member(
     viewer: &UserId,
     group: &Group,
     target_name: String,
+    recipient_avatar_url: Option<String>,
     claimed_by_name: Option<String>,
 ) -> Result<GroupPresentView, DomainError> {
     if !group.is_member(viewer) {
@@ -546,6 +624,7 @@ pub fn project_for_group_member(
         group_id: present.group_id.clone(),
         recipient_id: present.recipient_id.clone(),
         recipient_name: target_name.clone(),
+        recipient_avatar_url,
         target_kind: target.kind_str().to_owned(),
         target_id: target.id_str().to_owned(),
         target_name,
@@ -1741,7 +1820,7 @@ pub fn compute_group_status(
         }
         let (name, avatar_url) = users_map
             .get(uid)
-            .map(|u| (u.name.clone(), u.avatar_url.clone()))
+            .map(|u| (u.name.clone(), u.effective_avatar_url()))
             .unwrap_or_else(|| ("Group Member".to_owned(), None));
         let effective_sg = group
             .member_subgroups
@@ -1781,6 +1860,7 @@ pub fn compute_group_status(
         let row = ManagedPersonStatusView {
             id: mp.id.clone(),
             name: mp.name.clone(),
+            avatar_url: mp.effective_avatar_url(),
             is_minor: mp.is_minor,
             subgroup_id: effective_sg.clone(),
             wish_count: acc.total,
@@ -2684,6 +2764,7 @@ mod tests {
             &group,
             "Alice".to_owned(),
             None,
+            None,
         )
         .unwrap_err();
         assert_eq!(err, DomainError::SelfActionForbidden);
@@ -2746,6 +2827,7 @@ mod tests {
                 &alice,
                 &group,
                 "Alice & Bob Household".to_owned(),
+                None,
                 Some("Carol".to_owned())
             )
             .unwrap_err(),
@@ -2757,6 +2839,7 @@ mod tests {
                 &bob,
                 &group,
                 "Alice & Bob Household".to_owned(),
+                None,
                 Some("Carol".to_owned())
             )
             .unwrap_err(),
@@ -3001,6 +3084,7 @@ mod tests {
             subgroup_id: Some(sg_a.clone()),
             is_minor: true,
             parental_consent_attested: true,
+            avatar_id: None,
             created_by: UserId::new("bob"),
             created_at: now,
         });
@@ -3265,6 +3349,7 @@ mod tests {
             subgroup_id: Some(sg_carol.clone()),
             is_minor: true,
             parental_consent_attested: true,
+            avatar_id: None,
             created_by: UserId::new("carol"),
             created_at: now,
         });
@@ -3389,6 +3474,7 @@ mod tests {
             email: "  Bob@Google.Example  ".to_owned(),
             name: "Bob".to_owned(),
             avatar_url: None,
+            custom_avatar_id: None,
             created_at: now,
             updated_at: now,
         };
@@ -3631,6 +3717,7 @@ mod tests {
                 email: "carol@example.com".to_owned(),
                 name: "Carol Patel".to_owned(),
                 avatar_url: None,
+                custom_avatar_id: None,
                 created_at: now,
                 updated_at: now,
             },
@@ -3713,6 +3800,7 @@ mod tests {
             email: format!("{id}@example.com"),
             name: name.to_owned(),
             avatar_url: None,
+            custom_avatar_id: None,
             created_at: now,
             updated_at: now,
         }
@@ -4052,6 +4140,7 @@ mod tests {
             subgroup_id: Some(sg_ready.clone()),
             is_minor: true,
             parental_consent_attested: true,
+            avatar_id: None,
             created_by: UserId::new("alice"),
             created_at: now,
         });
@@ -4063,6 +4152,7 @@ mod tests {
             subgroup_id: None,
             is_minor: false,
             parental_consent_attested: false,
+            avatar_id: None,
             created_by: UserId::new("alice"),
             created_at: now,
         });
@@ -4255,6 +4345,7 @@ mod tests {
             subgroup_id: Some(deleted_sg.clone()),
             is_minor: true,
             parental_consent_attested: true,
+            avatar_id: None,
             created_by: UserId::new("alice"),
             created_at: now,
         });
@@ -4401,6 +4492,7 @@ mod tests {
             subgroup_id: None,
             is_minor: true,
             parental_consent_attested: true,
+            avatar_id: None,
             created_by: alice.clone(),
             created_at: now,
         });
