@@ -191,9 +191,9 @@ def _composite_over(
 def _rel_luminance(rgb: tuple[float, float, float]) -> float:
     def ch(c: float) -> float:
         v = c / 255.0
-        return v / 12.92 if v <= 0.03928 else math.pow((v + 0.055) / 1.055, 2.4)
+        return v / 12.92 if v <= 0.04045 else math.pow((v + 0.055) / 1.055, 2.4)
 
-    return 0.2126 * ch(rgb[0]) + 0.7152 * ch(rgb[1]) + 0.7152 * 0 + 0.0722 * ch(rgb[2])
+    return 0.2126 * ch(rgb[0]) + 0.7152 * ch(rgb[1]) + 0.0722 * ch(rgb[2])
 
 
 def contrast_ratio(fg_rgb: tuple[float, float, float], bg_rgb: tuple[float, float, float]) -> float:

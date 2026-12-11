@@ -37,6 +37,8 @@ pub struct RecipientPresentView {
     pub claimed_by_name: Option<String>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub purchased: Option<bool>,
+    #[serde(default)]
+    pub created_by_me: bool,
     pub created_at: DateTime<Utc>,
     pub updated_at: DateTime<Utc>,
 }
@@ -65,6 +67,10 @@ pub struct GroupPresentView {
     pub claimed_by_name: Option<String>,
     pub claimed_by_me: bool,
     pub purchased: bool,
+    #[serde(default)]
+    pub can_manage: bool,
+    #[serde(default)]
+    pub created_by_me: bool,
     pub created_at: DateTime<Utc>,
 }
 
@@ -176,6 +182,10 @@ pub struct SubgroupView {
     pub id: SubgroupId,
     pub name: String,
     pub description: String,
+    #[serde(default)]
+    pub avatar_url: Option<String>,
+    #[serde(default)]
+    pub has_custom_avatar: bool,
     pub member_user_ids: Vec<UserId>,
     pub managed_person_ids: Vec<ManagedPersonId>,
     pub created_by: UserId,
@@ -240,6 +250,16 @@ pub struct GroupDetailView {
     pub pqc_key_id: Option<String>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub pqc_key_fingerprint: Option<String>,
+}
+
+impl GroupDetailView {
+    pub fn with_key_info(mut self, key: Option<crate::domain::pqc::PqGroupKeyInfoView>) -> Self {
+        if let Some(info) = key {
+            self.pqc_key_id = Some(info.key_id);
+            self.pqc_key_fingerprint = Some(info.public_key_fingerprint);
+        }
+        self
+    }
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
@@ -690,6 +710,8 @@ pub struct SubgroupStatusView {
     pub id: SubgroupId,
     pub name: String,
     pub description: String,
+    #[serde(default)]
+    pub avatar_url: Option<String>,
     pub is_viewer_subgroup: bool,
     pub member_count: usize,
     pub managed_person_count: usize,

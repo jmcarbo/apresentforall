@@ -291,8 +291,10 @@ html[data-reading="enhanced"] .app-header__inner {
   flex-wrap: wrap;
 }
 
-/* Compact 44x44 Fitts icon triggers for secondary header utilities across desktop widths */
-@media (min-width: 1024px) and (max-width: 1519px) {
+/* Compact 44x44 Fitts icon triggers for secondary header utilities across ALL desktop widths
+   so .app-header .container (max-width: 1380px) never overflows horizontally at >= 1520px. */
+@media (min-width: 1024px) {
+  .app-header .btn-search-trigger,
   .app-header .btn--a11y,
   .app-header .btn-mail-trigger {
     width: var(--touch-target);
@@ -300,6 +302,8 @@ html[data-reading="enhanced"] .app-header__inner {
     padding-inline: 0;
   }
 
+  .app-header .btn-search-trigger__label,
+  .app-header .btn-search-trigger__kbd,
   .app-header .btn--a11y__label,
   .app-header .btn-mail-trigger__label {
     position: absolute;
@@ -321,7 +325,7 @@ html[data-reading="enhanced"] .app-header__inner {
   }
 }
 
-@media (min-width: 1024px) and (max-width: 1279px) {
+@media (min-width: 1024px) and (max-width: 1359px) {
   .app-header #btn-logout {
     width: var(--touch-target);
     min-width: var(--touch-target);
@@ -343,9 +347,51 @@ html[data-reading="enhanced"] .app-header__inner {
   }
 }
 
+/* Theorem 44 single-row pixel budget guardrail for verbose locales (de/ca/fr/es/ar) at 1024px-1199px */
+@media (min-width: 1024px) and (max-width: 1199px) {
+  .app-header .container {
+    padding-inline: var(--space-4);
+  }
+
+  .app-header__inner {
+    gap: var(--space-2);
+  }
+
+  .app-header .brand {
+    gap: var(--space-2);
+  }
+
+  .app-header__group-controls {
+    padding-inline-start: var(--space-2);
+    gap: var(--space-1);
+  }
+
+  .app-header .select--group {
+    min-width: 120px;
+    max-width: 164px;
+    flex: 0 1 152px;
+  }
+
+  .app-header .app-header__group-controls .btn {
+    padding-inline: var(--space-2);
+  }
+
+  .app-header .select--locale {
+    min-width: 96px;
+    padding-inline: var(--space-2) 1.75rem;
+  }
+
+  .app-header__right,
+  .app-header .header-utils {
+    gap: var(--space-1);
+  }
+}
+
 @media (min-width: 1024px) and (max-width: 1139px) {
   .app-header .user-pill {
-    padding-inline: 5px;
+    min-width: var(--touch-target);
+    justify-content: center;
+    padding-inline: var(--space-1);
   }
 
   .app-header .user-pill__name {
@@ -429,6 +475,8 @@ html[data-reading="enhanced"] .app-header__inner {
   align-items: center;
   gap: var(--space-2);
   flex-shrink: 0;
+  flex-wrap: wrap;
+  max-width: 100%;
 }
 
 .group-bar__desc {
@@ -488,9 +536,9 @@ html[data-reading="enhanced"] .app-header__inner {
 
 .onboarding-grid {
   display: grid;
-  grid-template-columns: repeat(2, minmax(0, 1fr));
+  grid-template-columns: repeat(3, minmax(0, 1fr));
   gap: var(--space-5);
-  max-width: 840px;
+  max-width: 1080px;
   margin-inline: auto;
   margin-top: var(--space-6);
 }
@@ -589,6 +637,11 @@ html[data-reading="enhanced"] .app-header__inner {
     flex-wrap: wrap;
   }
 
+  .onboarding-grid {
+    grid-template-columns: 1fr;
+    max-width: 640px;
+  }
+
   .workspace-tabs {
     grid-template-columns: repeat(6, minmax(0, 1fr));
   }
@@ -633,6 +686,18 @@ html[data-reading="enhanced"] .app-header__inner {
   grid-column: span 3;
 }
 
+:where(
+  html[data-text-scale="115"],
+  html[data-font-scale="115"],
+  html[data-text-scale="130"],
+  html[data-font-scale="130"],
+  html[data-reading-spacing="true"],
+  html[data-reading="enhanced"]
+) .onboarding-grid {
+  grid-template-columns: 1fr;
+  max-width: 640px;
+}
+
 @media (max-width: 960px) {
   .auth-hero {
     grid-template-columns: 1fr;
@@ -645,6 +710,11 @@ html[data-reading="enhanced"] .app-header__inner {
 
   .auth-main {
     padding-block: var(--space-6);
+  }
+
+  .onboarding-grid {
+    grid-template-columns: 1fr;
+    max-width: 640px;
   }
 
   .status-gauges-grid,
@@ -690,6 +760,7 @@ html[data-reading="enhanced"] .app-header__inner {
     flex-wrap: wrap;
   }
 
+  .app-header .btn-search-trigger,
   .app-header .btn--a11y,
   .app-header .btn-mail-trigger,
   .app-header #btn-logout {
@@ -703,6 +774,8 @@ html[data-reading="enhanced"] .app-header__inner {
     border-color: var(--color-border);
   }
 
+  .app-header .btn-search-trigger__label,
+  .app-header .btn-search-trigger__kbd,
   .app-header .btn--a11y__label,
   .app-header .btn-mail-trigger__label,
   .app-header .btn-logout__label {
@@ -778,6 +851,18 @@ html[data-reading="enhanced"] .app-header__inner {
     padding-bottom: 360px;
   }
 
+  .group-bar__actions {
+    width: 100%;
+  }
+
+  .group-bar__actions .btn {
+    flex: 1 1 auto;
+    justify-content: center;
+    white-space: normal;
+    text-align: center;
+    padding-block: var(--space-2);
+  }
+
   .app-header__right {
     width: 100%;
     justify-content: space-between;
@@ -814,6 +899,17 @@ html[data-reading="enhanced"] .app-header__inner {
 @media (max-width: 480px) {
   .container {
     padding-inline: var(--space-3);
+  }
+
+  .app-header__right,
+  .app-header .header-utils {
+    gap: 6px;
+  }
+
+  .app-header .select--locale {
+    min-width: 88px;
+    max-width: 104px;
+    padding-inline: 8px 1.65rem;
   }
 
   .auth-header .auth-hero__note {

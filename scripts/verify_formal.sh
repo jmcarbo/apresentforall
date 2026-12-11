@@ -24,7 +24,8 @@ if [[ ! -f "${PROOF_FILE}" ]]; then
 fi
 
 # Guard against proof shortcuts and verification bypasses in non-comment lines.
-if grep -Ev '^\s*//' "${PROOF_FILE}" | grep -Eq '(\b(admit|assume)\s*\(|\bexternal_body\b|#\s*\[\s*verifier::external|\bunsafe\b)'; then
+# Drain the pipeline. With pipefail, grep -q can turn an early match into SIGPIPE.
+if grep -Ev '^\s*//' "${PROOF_FILE}" | grep -E '(\b(admit|assume)\s*\(|\bexternal_body\b|#\s*\[\s*verifier::external|\bunsafe\b)' >/dev/null; then
     echo "ERROR: proof file contains forbidden shortcut or bypass (admit/assume/external_body/verifier::external/unsafe)!" >&2
     exit 1
 fi
@@ -33,4 +34,4 @@ echo "==> Verus version:"
 "${VERUS}" --version
 echo ""
 echo "==> Verifying ${PROOF_FILE} ..."
-"${VERUS}" --triggers-mode silent "${PROOF_FILE}"
+"${VERUS}" --no-cheating --triggers-mode silent "${PROOF_FILE}"

@@ -204,6 +204,16 @@ impl PqcConfig {
                 "PQ_PREVIOUS_MASTER_KEY requires PQ_MASTER_KEY to be configured".to_owned(),
             );
         }
+        if !self.mode.is_enabled()
+            && (self.previous_master_key.is_some() || self.key_epoch > 1 || self.migrate_on_startup)
+        {
+            return Err("Key rotation and migration require enabled PQ encryption".to_owned());
+        }
+        if self.reencrypt_retired_on_startup && !self.migrate_on_startup {
+            return Err(
+                "PQ_REENCRYPT_RETIRED_ON_STARTUP requires PQ_MIGRATE_ON_STARTUP".to_owned(),
+            );
+        }
         if self.key_epoch == 0 || (self.key_epoch as usize) > PQC_MAX_INSTANCE_KEYRING_KEYS {
             return Err(format!(
                 "PQ_KEY_EPOCH must be between 1 and {PQC_MAX_INSTANCE_KEYRING_KEYS}"
@@ -232,7 +242,15 @@ pub struct AppConfig {
 
 impl AppConfig {
     pub fn from_env() -> Self {
-        Self::from_lookup(|key| env::var(key).ok())
+        Self::from_lookup(|key| match env::var(key) {
+            Ok(value) => Some(value),
+            // Preserve malformed PQ settings as invalid input. Treating a non-UTF-8
+            // key as unset could silently create an unencrypted data directory.
+            Err(env::VarError::NotUnicode(value)) if key.starts_with("PQ_") => {
+                Some(value.to_string_lossy().into_owned())
+            }
+            Err(_) => None,
+        })
     }
 
     pub fn from_lookup(get: impl Fn(&str) -> Option<String>) -> Self {
@@ -426,9 +444,9 @@ fn parse_pqc_config(get: &impl Fn(&str) -> Option<String>) -> PqcConfig {
         Some(raw) => match PqEncryptionMode::parse_strict(&raw) {
             Some(parsed) => parsed,
             None => {
-                errors.push(format!(
-                    "unsupported PQ_ENCRYPTION_MODE '{raw}'; expected 'disabled', 'pq-hybrid', or 'pq-hybrid-strict'"
-                ));
+                errors.push(
+                    "unsupported PQ_ENCRYPTION_MODE, expected 'disabled', 'pq-hybrid', or 'pq-hybrid-strict'".to_owned(),
+                );
                 PqEncryptionMode::Disabled
             }
         },
@@ -446,7 +464,7 @@ fn parse_pqc_config(get: &impl Fn(&str) -> Option<String>) -> PqcConfig {
             Ok(v) if v >= 1 && (v as usize) <= PQC_MAX_INSTANCE_KEYRING_KEYS => v,
             _ => {
                 errors.push(format!(
-                    "invalid PQ_KEY_EPOCH '{raw}'; expected integer 1..={PQC_MAX_INSTANCE_KEYRING_KEYS}"
+                    "invalid PQ_KEY_EPOCH, expected integer 1..={PQC_MAX_INSTANCE_KEYRING_KEYS}"
                 ));
                 1
             }
@@ -454,10 +472,18 @@ fn parse_pqc_config(get: &impl Fn(&str) -> Option<String>) -> PqcConfig {
         None => 1,
     };
 
-    let migrate_on_startup = parse_optional_bool(get("PQ_MIGRATE_ON_STARTUP"))
-        .unwrap_or_else(|| mode.is_enabled());
-    let reencrypt_retired_on_startup =
-        parse_optional_bool(get("PQ_REENCRYPT_RETIRED_ON_STARTUP")).unwrap_or(false);
+    let mut startup_flag = |name: &str, default| {
+        let Some(raw) = non_empty(get, name) else {
+            return default;
+        };
+        parse_optional_bool(Some(raw)).unwrap_or_else(|| {
+            errors.push(format!("{name} must be true or false"));
+            default
+        })
+    };
+    // Strict restarts must not silently bless plaintext as authenticated records.
+    let migrate_on_startup = startup_flag("PQ_MIGRATE_ON_STARTUP", mode == PqEncryptionMode::PqHybrid);
+    let reencrypt_retired_on_startup = startup_flag("PQ_REENCRYPT_RETIRED_ON_STARTUP", false);
 
     if mode.is_enabled() && master_key.is_none() && errors.is_empty() {
         errors.push(format!(
@@ -1106,6 +1132,14 @@ mod tests {
         ]));
         assert!(cfg_strict.pqc.validate().is_ok());
         assert_eq!(cfg_strict.pqc.mode, PqEncryptionMode::PqHybridStrict);
+        assert!(!cfg_strict.pqc.migrate_on_startup);
+        assert!(cfg.pqc.migrate_on_startup);
+        let explicit = AppConfig::from_lookup(lookup_from(&[
+            ("PQ_MASTER_KEY", hex_key),
+            ("PQ_ENCRYPTION_MODE", "pq-hybrid-strict"),
+            ("PQ_MIGRATE_ON_STARTUP", "true"),
+        ]));
+        assert!(explicit.pqc.migrate_on_startup);
 
         // Standard padded base64 (44 chars) and unpadded base64url (43 chars)
         let raw_bytes: Vec<u8> = (10u8..42u8).collect();
@@ -1128,6 +1162,47 @@ mod tests {
             cfg_b64.pqc.previous_master_key.as_ref().unwrap().as_slice(),
             raw_bytes.as_slice()
         );
+    }
+
+    #[test]
+    fn pqc_settings_reject_invalid_or_ineffective_migration_and_rotation() {
+        let key = "0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef";
+        for name in [
+            "PQ_MIGRATE_ON_STARTUP",
+            "PQ_REENCRYPT_RETIRED_ON_STARTUP",
+            "PQ_ENCRYPTION_MODE",
+            "PQ_KEY_EPOCH",
+        ] {
+            let config = AppConfig::from_lookup(lookup_from(&[("PQ_MASTER_KEY", key), (name, key)]));
+            let error = config.pqc.validate().unwrap_err();
+            assert!(error.contains(name));
+            assert!(!error.contains(key));
+        }
+
+        for settings in [
+            vec![("PQ_KEY_EPOCH", "2")],
+            vec![
+                ("PQ_MASTER_KEY", key),
+                ("PQ_ENCRYPTION_MODE", "disabled"),
+                ("PQ_PREVIOUS_MASTER_KEY", key),
+            ],
+            vec![
+                ("PQ_MASTER_KEY", key),
+                ("PQ_MIGRATE_ON_STARTUP", "false"),
+                ("PQ_REENCRYPT_RETIRED_ON_STARTUP", "true"),
+            ],
+        ] {
+            let cfg = AppConfig::from_lookup(lookup_from(&settings));
+            assert!(cfg.pqc.validate().is_err());
+        }
+
+        let enabled = AppConfig::from_lookup(lookup_from(&[
+            ("PQ_MASTER_KEY", key),
+            ("PQ_REENCRYPT_RETIRED_ON_STARTUP", "true"),
+        ]));
+        assert!(enabled.pqc.validate().is_ok());
+        assert!(enabled.pqc.migrate_on_startup);
+        assert!(enabled.pqc.reencrypt_retired_on_startup);
     }
 
     #[test]

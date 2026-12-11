@@ -1,0 +1,70 @@
+name: CI
+
+"on":
+  pull_request:
+  push:
+    branches: [main]
+
+permissions:
+  contents: read
+
+# Keep in sync with the Rust toolchain required by the Verus release below.
+env:
+  RUSTUP_TOOLCHAIN: "1.100.1"
+
+jobs:
+  rust:
+    name: Clippy, Rust tests and integration tests
+    runs-on: ubuntu-24.04
+    timeout-minutes: 30
+    steps:
+      - uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803 # v6.1.0
+        with:
+          persist-credentials: false
+
+      - name: Install Rust and Clippy
+        run: rustup toolchain install "$RUSTUP_TOOLCHAIN" --profile minimal --component clippy
+
+      - run: cargo clippy --locked --all-targets -- -D warnings
+      - run: cargo test --locked
+
+      - uses: actions/setup-python@ece7cb06caefa5fff74198d8649806c4678c61a1 # v6.3.0
+        with:
+          python-version: "3.12"
+
+      - name: Install test dependencies
+        run: |
+          python3 -m pip install PyYAML==6.0.3 Pillow==13.0.0 playwright==1.62.0
+          python3 -m playwright install --with-deps --only-shell chromium
+
+      - run: python3 tests/e2e/test_ci_workflow.py
+      - run: python3 tests/e2e/test_fly_deploy_script.py
+      - run: python3 tests/e2e/test_origins_extractor.py
+      - run: python3 tests/e2e/test_e2e_full.py
+      - run: python3 tests/e2e/test_pqc_encryption.py
+
+  formal:
+    name: Verus proofs
+    runs-on: ubuntu-24.04
+    timeout-minutes: 15
+    steps:
+      - uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803 # v6.1.0
+        with:
+          persist-credentials: false
+
+      - name: Install Rust and verify the Verus release
+        env:
+          VERSION: 0.2026.12.06.d8ac11a
+          SHA256: 48b15010f46aa5a8f9bf3452dd8729643db2b99bd536dc74367310e15a156d0e
+        working-directory: ${{ runner.temp }}
+        run: |
+          rustup toolchain install "$RUSTUP_TOOLCHAIN" --profile minimal
+          curl --fail --location --retry 3 --output verus.zip \
+            "https://github.com/verus-lang/verus/releases/download/release/${VERSION}/verus-${VERSION}-x86-linux.zip"
+          echo "$SHA256  verus.zip" | sha256sum --check
+          unzip -q verus.zip
+
+      - name: Verify the protocol and CI proofs
+        env:
+          VERUS_BIN: ${{ runner.temp }}/verus-x86-linux/verus
+        run: ./scripts/verify_formal.sh

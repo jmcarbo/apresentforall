@@ -1412,6 +1412,7 @@ impl GroupService {
                         id: subgroup_id,
                         name: valid_name,
                         description: valid_description,
+                        avatar_id: None,
                         created_by: actor_id,
                         created_at: now,
                     });
@@ -1480,9 +1481,9 @@ impl GroupService {
         if !group.is_member(actor) {
             return Err(DomainError::NotGroupMember);
         }
-        if group.find_subgroup(subgroup_id).is_none() {
-            return Err(DomainError::NotFound);
-        }
+        let subgroup = group
+            .find_subgroup(subgroup_id)
+            .ok_or(DomainError::NotFound)?;
 
         // Clean up dependent presents and persisted budget subgroup keys FIRST
         self.presents
@@ -1523,6 +1524,11 @@ impl GroupService {
             )
             .await?;
 
+        if let (Some(avatars), Some(id)) = (&self.avatars, &subgroup.avatar_id)
+            && let Err(err) = avatars.delete(id).await
+        {
+            tracing::warn!(avatar_id = %id, error = %err, "failed to delete removed subgroup avatar");
+        }
         self.hydrate_group_detail(&updated, actor).await
     }
 
@@ -1653,15 +1659,7 @@ impl GroupService {
                 .unwrap_or_else(|| "Unknown".to_owned()),
         };
 
-        let mut view = build_group_detail_view(group, actor, &users, creator_name);
-        if let Some(info) = self
-            .storage_cipher
-            .as_ref()
-            .and_then(|c| c.group_key_info(&group.id))
-        {
-            view.pqc_key_id = Some(info.key_id);
-            view.pqc_key_fingerprint = Some(info.public_key_fingerprint);
-        }
-        Ok(view)
+        let key = self.storage_cipher.as_ref().and_then(|c| c.group_key_info(&group.id));
+        Ok(build_group_detail_view(group, actor, &users, creator_name).with_key_info(key))
     }
 }

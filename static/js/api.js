@@ -71,14 +71,16 @@ async function request(path, options = {}) {
   if (contentType.includes('application/json')) {
     try {
       data = await response.json();
-    } catch {
+    } catch (err) {
+      if (err?.name === 'AbortError') throw err;
       data = null;
     }
   } else {
     try {
       const text = await response.text();
       data = text ? { message: text } : null;
-    } catch {
+    } catch (err) {
+      if (err?.name === 'AbortError') throw err;
       data = null;
     }
   }
@@ -270,6 +272,61 @@ export function deleteGroup(groupId, confirmName) {
   });
 }
 
+export function exportGroup(groupId) {
+  return request(`/api/groups/${encodeURIComponent(groupId)}/export`, {
+    method: 'GET',
+  });
+}
+
+export function importNewGroup(payload) {
+  const body = {
+    data: payload.data,
+    unregistered_member_strategy: payload.unregistered_member_strategy || 'pending_member',
+    dry_run: Boolean(payload.dry_run),
+  };
+  if (payload.group_name !== undefined && payload.group_name !== null) {
+    body.group_name = payload.group_name;
+  }
+  if (payload.group_description !== undefined && payload.group_description !== null) {
+    body.group_description = payload.group_description;
+  }
+  if (payload.group_currency !== undefined && payload.group_currency !== null) {
+    body.group_currency = payload.group_currency;
+  }
+  return request('/api/groups/import', {
+    method: 'POST',
+    json: body,
+  });
+}
+
+export function importIntoExistingGroup(groupId, payload) {
+  const body = {
+    strategy: payload.strategy,
+    data: payload.data,
+    unregistered_member_strategy: payload.unregistered_member_strategy || 'pending_member',
+    dry_run: Boolean(payload.dry_run),
+  };
+  if (payload.metadata_mode) {
+    body.metadata_mode = payload.metadata_mode;
+  }
+  if (payload.group_name !== undefined && payload.group_name !== null) {
+    body.group_name = payload.group_name;
+  }
+  if (payload.group_description !== undefined && payload.group_description !== null) {
+    body.group_description = payload.group_description;
+  }
+  if (payload.group_currency !== undefined && payload.group_currency !== null) {
+    body.group_currency = payload.group_currency;
+  }
+  if (payload.confirm_group_name !== undefined && payload.confirm_group_name !== null) {
+    body.confirm_group_name = payload.confirm_group_name;
+  }
+  return request(`/api/groups/${encodeURIComponent(groupId)}/import`, {
+    method: 'POST',
+    json: body,
+  });
+}
+
 /* ==========================================================================
    Members, Non-Login People (Children) & Subgroups (Families)
    ========================================================================== */
@@ -386,6 +443,26 @@ export function deleteManagedPersonAvatar(groupId, personId) {
   );
 }
 
+export function uploadSubgroupAvatar(groupId, subgroupId, blob) {
+  return request(
+    `/api/groups/${encodeURIComponent(groupId)}/subgroups/${encodeURIComponent(subgroupId)}/avatar`,
+    {
+      method: 'PUT',
+      headers: { 'Content-Type': blob?.type || 'image/webp' },
+      body: blob,
+    }
+  );
+}
+
+export function deleteSubgroupAvatar(groupId, subgroupId) {
+  return request(
+    `/api/groups/${encodeURIComponent(groupId)}/subgroups/${encodeURIComponent(subgroupId)}/avatar`,
+    {
+      method: 'DELETE',
+    }
+  );
+}
+
 export function createSubgroup(groupId, payload) {
   return request(`/api/groups/${encodeURIComponent(groupId)}/subgroups`, {
     method: 'POST',
@@ -478,25 +555,47 @@ export function createPresent(groupId, payload) {
   });
 }
 
-export function updatePresent(groupId, presentId, payload) {
+function expectedTargetQuery(target) {
+  if (!target?.kind || !target.id) return '';
+  return '?' + new URLSearchParams({
+    expected_target_kind: target.kind,
+    expected_target_id: target.id,
+  });
+}
+
+export function updatePresent(groupId, presentId, payload, expectedTarget) {
+  const body = {
+    name: payload.name,
+    description: payload.description || '',
+    url: payload.url || '',
+    image_url: payload.image_url || '',
+    price_cents: payload.price_cents ?? null,
+  };
+  if (payload.target && payload.target.kind && payload.target.id) {
+    body.target = {
+      kind: payload.target.kind,
+      id: payload.target.id,
+    };
+  } else {
+    if (payload.target_kind) {
+      body.target_kind = payload.target_kind;
+    }
+    if (payload.target_id) {
+      body.target_id = payload.target_id;
+    }
+  }
   return request(
-    `/api/groups/${encodeURIComponent(groupId)}/presents/${encodeURIComponent(presentId)}`,
+    `/api/groups/${encodeURIComponent(groupId)}/presents/${encodeURIComponent(presentId)}${expectedTargetQuery(expectedTarget)}`,
     {
       method: 'PUT',
-      json: {
-        name: payload.name,
-        description: payload.description || '',
-        url: payload.url || '',
-        image_url: payload.image_url || '',
-        price_cents: payload.price_cents ?? null,
-      },
+      json: body,
     }
   );
 }
 
-export function deletePresent(groupId, presentId) {
+export function deletePresent(groupId, presentId, expectedTarget) {
   return request(
-    `/api/groups/${encodeURIComponent(groupId)}/presents/${encodeURIComponent(presentId)}`,
+    `/api/groups/${encodeURIComponent(groupId)}/presents/${encodeURIComponent(presentId)}${expectedTargetQuery(expectedTarget)}`,
     {
       method: 'DELETE',
     }
@@ -535,9 +634,9 @@ export function updateMyBudget(groupId, { total_budget_cents, subgroup_budgets }
   });
 }
 
-export function claimPresent(groupId, presentId) {
+export function claimPresent(groupId, presentId, expectedTarget) {
   return request(
-    `/api/groups/${encodeURIComponent(groupId)}/presents/${encodeURIComponent(presentId)}/claim`,
+    `/api/groups/${encodeURIComponent(groupId)}/presents/${encodeURIComponent(presentId)}/claim${expectedTargetQuery(expectedTarget)}`,
     {
       method: 'POST',
     }
@@ -686,7 +785,7 @@ export function exportMyData() {
   return request('/api/compliance/export', { method: 'GET' });
 }
 
-export function exportMyDataEncrypted({ mode, passphrase = null, recipient_public_key_b64 = null }) {
+export function exportMyDataEncrypted({ mode, passphrase = null, recipient_public_key_b64 = null }, signal) {
   const body = { mode };
   if (mode === 'passphrase') {
     body.passphrase = String(passphrase || '');
@@ -695,6 +794,8 @@ export function exportMyDataEncrypted({ mode, passphrase = null, recipient_publi
   }
   return request('/api/compliance/export-encrypted', {
     method: 'POST',
+    redirect: 'error',
+    signal,
     json: body,
   });
 }
@@ -703,5 +804,64 @@ export function eraseMyAccount(confirm = 'DELETE MY ACCOUNT') {
   return request('/api/compliance/account', {
     method: 'DELETE',
     json: { confirm },
+  });
+}
+
+/* ==========================================================================
+   Global & Faceted Search (Surprise-Shield-Safe)
+   ========================================================================== */
+
+/**
+ * Execute a Surprise-Shield-safe global faceted search across authorized circles.
+ * @param {{
+ *   q?: string,
+ *   entity?: string,
+ *   group_id?: string | null,
+ *   status?: string,
+ *   has_price?: boolean | null,
+ *   min_price_cents?: number | null,
+ *   max_price_cents?: number | null,
+ *   group_by?: string,
+ *   sort?: string,
+ *   limit?: number,
+ * }} [params]
+ * @param {{ signal?: AbortSignal }} [options]
+ */
+export function globalSearch(params = {}, { signal } = {}) {
+  const qs = new URLSearchParams();
+  if (params.q && String(params.q).trim()) {
+    qs.set('q', String(params.q).trim());
+  }
+  if (params.entity && params.entity !== 'all') {
+    qs.set('entity', String(params.entity));
+  }
+  if (params.group_id) {
+    qs.set('group_id', String(params.group_id));
+  }
+  if (params.status && params.status !== 'all' && params.status !== 'any') {
+    qs.set('status', String(params.status));
+  }
+  if (typeof params.has_price === 'boolean') {
+    qs.set('has_price', params.has_price ? 'true' : 'false');
+  }
+  if (typeof params.min_price_cents === 'number' && Number.isFinite(params.min_price_cents)) {
+    qs.set('min_price_cents', String(Math.max(0, Math.floor(params.min_price_cents))));
+  }
+  if (typeof params.max_price_cents === 'number' && Number.isFinite(params.max_price_cents)) {
+    qs.set('max_price_cents', String(Math.max(0, Math.floor(params.max_price_cents))));
+  }
+  if (params.group_by && params.group_by !== 'none') {
+    qs.set('group_by', String(params.group_by));
+  }
+  if (params.sort && params.sort !== 'relevance') {
+    qs.set('sort', String(params.sort));
+  }
+  if (typeof params.limit === 'number' && Number.isFinite(params.limit)) {
+    qs.set('limit', String(Math.max(1, Math.min(100, Math.floor(params.limit)))));
+  }
+  const suffix = qs.toString();
+  return request(`/api/search${suffix ? `?${suffix}` : ''}`, {
+    method: 'GET',
+    ...(signal ? { signal } : {}),
   });
 }

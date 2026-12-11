@@ -1,6 +1,6 @@
 # Deploying "A Present For All" to Fly.io
 
-This guide walks you through deploying **A Present For All** to [Fly.io](https://fly.io) as a production-grade, HTTPS-enforced, single-machine Rust service backed by a persistent Fly Volume (`/data`) for its plain-file JSON storage.
+This guide walks you through deploying **A Present For All** to [Fly.io](https://fly.io) as a production-grade, HTTPS-enforced, single-machine Rust service backed by a persistent Fly Volume (`/data`) for its file storage. For optional encryption, see the [key setup and migration guide](POST_QUANTUM_ENCRYPTION.md).
 
 ---
 
@@ -17,6 +17,8 @@ Before clicking **Deploy to Fly.io** or running `./scripts/deploy_fly.sh`, gathe
 | `region` | Yes | `iad`, `mad`, `fra`, `lhr`, `sjc` | 3-letter Fly.io region closest to your gift circle. |
 | `fly_org` | Yes | `personal` | Your Fly.io organization slug (`fly orgs list`). |
 | `volume_size_gb` | No (default `1`) | `1` | Initial persistent volume size in GB (`1` = Fly.io minimum, `~$0.15/month`). Auto-extends by `1gb` only at `90%` utilization up to a strict `2gb` cap (`initial_size + 1gb`). |
+| `PQ_MASTER_KEY`, `PQ_PREVIOUS_MASTER_KEY` | Only for encrypted storage | Actions secrets | Keep the current master key separate from backups. Supply the previous key during rotation. |
+| `PQ_ENCRYPTION_MODE`, `PQ_KEY_EPOCH`, `PQ_MIGRATE_ON_STARTUP`, `PQ_REENCRYPT_RETIRED_ON_STARTUP` | Optional | Repository variables | Follow the [migration and rotation procedure](POST_QUANTUM_ENCRYPTION.md) before changing these settings. |
 | `RESEND_API_KEY`, `MAIL_FROM`, `MAIL_REPLY_TO`, `APP_PUBLIC_URL` | No (opt-in email) | `A Present For All <gifts@yourdomain.com>` | Optional transactional email via Resend. Leave `RESEND_API_KEY` unset to disable email cleanly (see [`docs/EMAIL_RESEND_SETUP.md`](./EMAIL_RESEND_SETUP.md)). |
 | `LEGAL_OPERATOR_NAME`, `LEGAL_OPERATOR_ADDRESS`, `LEGAL_CONTACT_EMAIL`, `LEGAL_DPO_EMAIL`, `LEGAL_JURISDICTION`, `LEGAL_PRIVACY_POLICY_VERSION` | Recommended for public prod | `Jane Rivera`, `privacy@yourdomain.example` | Multi-country Impressum, Privacy Policy, DPO, and policy-version metadata (see [Multi-Country Legal Notice, Privacy & DPO Configuration](#multi-country-legal-notice-privacy--dpo-configuration) and [`docs/COMPLIANCE_AND_ACCESSIBILITY.md`](./COMPLIANCE_AND_ACCESSIBILITY.md)). Optional commercial fields: `LEGAL_REGISTER_INFO`, `LEGAL_VAT_ID`. |
 
@@ -231,8 +233,11 @@ fly volumes list --app my-family-presents
 fly volumes snapshots list <volume-id> --app my-family-presents
 ```
 
-### Plain-File Offsite Backup via `fly ssh sftp` / `fly ssh console`
-Because all data is plain JSON, you can archive `/data` cleanly at any time (pass `--pty=false` when streaming binary `tar` archives over `fly ssh console`, or use `fly ssh sftp` directly). Because `/data/sessions/` contains active session tokens and `/data/users/` contains emails, create backups with restrictive permissions (`umask 077`) and keep `./backups` out of Git:
+### Offsite backup
+
+Stop writes, including maintenance tasks, before archiving the volume. Use a maintenance machine or a consistent volume snapshot. A live, changing file tree can mix records and keyrings from different points in time. Keep backups private and outside Git. Include the entire `/data` directory, including `pq_keys/` if enabled. Keep the corresponding master key separately in a secret manager.
+
+The following example assumes a maintenance machine with the volume mounted at `/data`.
 
 ```bash
 # Create a local timestamped backup of /data (0600 permissions)
@@ -244,23 +249,11 @@ Because all data is plain JSON, you can archive `/data` cleanly at any time (pas
 )
 ```
 
-Or pull individual files interactively with `fly ssh sftp shell --app my-family-presents`:
+### Restoring from a tarball backup
 
-```text
-get /data/users/<user_id>.json
-get /data/groups/<group_id>.json
-get /data/presents/<present_id>.json
-```
-
-### Restoring from a Tarball Backup
-
-```bash
-cat ./backups/apfa-data-20261209T120000Z.tar.gz | \
-  fly ssh console --pty=false --app my-family-presents \
-  -C "tar -xzf - -C /data && chown -RP appuser:appuser /data && chmod 700 /data"
-
-fly apps restart my-family-presents
-```
+1. Verify the archive and restore it to an **empty** volume with the application stopped. Use the same relative paths. Mixing old and current files can restore deleted sessions or leave records with the wrong keys.
+2. Restore `appuser:appuser` ownership and restrict the data directory to mode 0700. If encryption is enabled, configure the matching master key, key epoch and encryption mode. A backup taken mid-rotation may require both master keys.
+3. Start in isolation, check `/api/health` and `/api/security/pqc`, and verify representative records. Reconcile erasure requests and revoke restored sessions before serving users. Retire the old volume according to your retention policy.
 
 ### Logs, Status & Secret Rotation
 

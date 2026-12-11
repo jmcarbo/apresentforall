@@ -17,7 +17,7 @@ Exercises the REAL compiled Rust `apresentforall` server with
   5. All 6 locales (`en`, `es`, `ca`, `fr`, `de`, `ar`) zero raw i18n key leak check,
      Arabic `dir="rtl"`, High-Contrast AAA (`data-contrast="high"`), and Mobile
      `390x844` 0px horizontal overflow & >= 44px Fitts's Law button targets
-  6. Generates annotated visual proof plates:
+  6. Set APFA_WRITE_PQC_PROOFS=1 to regenerate the annotated visual proof plates:
        - proofs/pr18_pqc_proof_1_ui_and_export_flows.png
        - proofs/pr18_pqc_proof_2_rtl_hc_mobile_and_disk_proof.png
        - proofs/pr18_pqc_e2e_report.json
@@ -67,23 +67,10 @@ RAW_KEY_LEAK_RE = re.compile(
 UNRESOLVED_PLACEHOLDER_RE = re.compile(r"\{[A-Za-z][A-Za-z0-9_]*\}")
 
 
-def ensure_pqc_tool_binary() -> Path:
-    debug_bin = REPO_ROOT / "target" / "debug" / "apfa_pqc_tool"
-    release_bin = REPO_ROOT / "target" / "release" / "apfa_pqc_tool"
-    candidates = [
-        b for b in (debug_bin, release_bin) if b.is_file() and os.access(b, os.X_OK)
-    ]
-    if candidates:
-        return max(candidates, key=lambda p: p.stat().st_mtime)
-    subprocess.run(["cargo", "build", "--bin", "apfa_pqc_tool"], cwd=str(REPO_ROOT), check=True)
-    assert debug_bin.is_file()
-    return debug_bin
-
-
 def ensure_fresh_server_and_tool() -> tuple[Path, Path]:
     """Ensure both `apresentforall` and `apfa_pqc_tool` debug binaries are freshly built."""
     subprocess.run(
-        ["cargo", "build", "--bin", "apresentforall", "--bin", "apfa_pqc_tool"],
+        ["cargo", "build", "--locked", "--bin", "apresentforall", "--bin", "apfa_pqc_tool"],
         cwd=str(REPO_ROOT),
         check=True,
     )
@@ -222,9 +209,54 @@ def build_proof_plate(
     canvas.save(output_path, format="PNG", optimize=True)
 
 
+def verify_export_form(page: Page, tool_bin: Path, tmp_path: Path) -> None:
+    password = page.locator("#input-export-pqc-passphrase")
+    recipient = page.locator("#input-export-pqc-pubkey")
+    advanced = page.locator("#pqc-advanced-details summary")
+    submit = page.locator("#btn-export-my-data-pqc")
+    error = page.locator("#pqc-export-error")
+
+    password.fill("new dialog input")
+    page.locator("#modal-privacy-data").dispatch_event("close")
+    assert password.input_value() == "new dialog input"
+
+    for invalid in ("🎁" * 6, "x" * 257):
+        password.fill(invalid)
+        assert password.input_value() == invalid
+        submit.click()
+        assert password.get_attribute("aria-invalid") == "true"
+        assert error.is_visible() and "12–256" in error.inner_text()
+        assert password.input_value() == invalid
+
+    keypair = tmp_path / "recipient.json"
+    subprocess.run([str(tool_bin), "keygen", "--out", str(keypair)], capture_output=True, check=True)
+    public_key = json.loads(keypair.read_text(encoding="utf-8"))["public_key_b64"]
+    advanced.click()
+    recipient.fill(public_key)
+    password.fill("")
+    advanced.click()
+    submit.click()
+    assert error.is_visible(), "Collapsed recipient key must not be used for encryption"
+    advanced.click()
+    with page.expect_download() as downloaded:
+        submit.click()
+    bundle = tmp_path / "recipient.pqc.json"
+    downloaded.value.save_as(str(bundle))
+    decrypted = subprocess.run(
+        [str(tool_bin), "decrypt", str(bundle), "--secret-key", str(keypair)],
+        capture_output=True, check=True,
+    )
+    assert json.loads(decrypted.stdout)["profile"]["name"] == "Alice Rivera"
+
+    # A successful HTTP status alone does not mean the response was a sealed export.
+    page.route("**/api/compliance/export-encrypted", lambda route: route.fulfill(json={}), times=1)
+    submit.click()
+    error.wait_for(state="visible")
+    assert "Could not create" in error.inner_text()
+
+
 def run_suite() -> dict[str, Any]:
-    _, tool_bin = ensure_fresh_server_and_tool()
-    PROOFS_DIR.mkdir(parents=True, exist_ok=True)
+    server_bin, tool_bin = ensure_fresh_server_and_tool()
 
     # Generate a genuine 256-bit OS CSPRNG master key via apfa_pqc_tool
     gen = subprocess.run(
@@ -258,7 +290,9 @@ def run_suite() -> dict[str, Any]:
                 "PQ_MASTER_KEY": pq_master_key,
                 "PQ_ENCRYPTION_MODE": "pq-hybrid-strict",
             },
-        ).start()
+        )
+        server.binary = server_bin
+        server.start()
 
         try:
             with sync_playwright() as p:
@@ -398,7 +432,15 @@ def run_suite() -> dict[str, Any]:
                     priv_fp = page_a.locator("#privacy-pqc-fingerprint").inner_text().strip()
                     assert priv_fp.startswith("sha256:")
 
-                    export_passphrase = "quantum-e2e-correct-horse-2026"
+                    # Native form submission must never put the password into the URL.
+                    form = page_a.locator("#form-export-pqc")
+                    assert form.get_attribute("method") == "dialog"
+                    assert form.evaluate("form => [...new FormData(form)].length") == 0
+                    assert "classical key exchange" in page_a.locator("#legal-pqc-text").text_content()
+
+                    # A pasted secret must never be silently truncated by UTF-16 maxlength.
+                    # Advance past 256 UTF-16 units with 256 Unicode scalar values.
+                    export_passphrase = "🎁" * 255 + "x"
                     page_a.fill("#input-export-pqc-passphrase", export_passphrase)
                     # Frame the entire PQ encrypted export form (passphrase + Advanced chevron + submit button) cleanly
                     page_a.evaluate(
@@ -465,6 +507,8 @@ def run_suite() -> dict[str, Any]:
                         "surprise_shield_preserved": True,
                         "cli_decrypt_ok": True,
                     }
+
+                    verify_export_form(page_a, tool_bin, tmp_path)
 
                     # 5. All-6-locale zero-leak sweep inside Privacy modal + Arabic RTL screenshot
                     for loc in LOCALES:
@@ -591,8 +635,24 @@ def run_suite() -> dict[str, Any]:
                         "all_6_locales_zero_leaks": True,
                     }
 
+                    # Hybrid mode can have both keys and plaintext before migration.
+                    # Test the browser with the partial posture on the sibling circle.
+                    partial = {**pqc_posture, "mode": "pq-hybrid", "strict_mode": False, "migration_complete": False}
+                    page_b.route("**/api/compliance/legal-notice*", lambda route: route.fulfill(json={"pqc": partial}))
+                    page_b.reload(wait_until="domcontentloaded")
+                    page_b.wait_for_selector("#active-group-name", state="visible")
+                    assert page_b.locator("#active-group-pqc-badge").is_hidden()
+                    page_b.click("#btn-open-privacy-data")
+                    page_b.wait_for_selector("#privacy-pqc-section", state="visible")
+                    assert "plaintext" in page_b.locator("#privacy-pqc-desc").inner_text()
+                    assert page_b.locator("#privacy-pqc-group-badge").is_hidden()
+
                     err_a.assert_clean()
                     err_b.assert_clean()
+
+                    if os.environ.get("APFA_WRITE_PQC_PROOFS") != "1":
+                        print("[PASS] Post-Quantum E2E suite complete")
+                        return report
 
                     # ======================================================
                     # Compose Visual Proof Plates

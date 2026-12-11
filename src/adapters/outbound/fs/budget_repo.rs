@@ -9,7 +9,8 @@ use zeroize::Zeroizing;
 use crate::adapters::outbound::crypto::storage_cipher::PassthroughStorageCipher;
 use crate::adapters::outbound::fs::storage::{
     atomic_write_json_with_cipher, canonical_rel_path, delete_file, delete_file_if_exists,
-    ensure_dir, entity_file_path, read_json_with_cipher, read_regular_file_bounded,
+    directory_exists, ensure_dir, entity_file_path, read_json_with_cipher,
+    read_regular_file_bounded,
 };
 use crate::application::ports::{BudgetRepository, StorageCipher};
 use crate::domain::entities::BudgetPlan;
@@ -56,7 +57,9 @@ impl FileBudgetRepository {
         }
         // Reuse entity_file_path's segment validation, then strip the `.json` extension
         let validated = entity_file_path(base_dir, group_id.as_str())?;
-        Ok(validated.with_extension(""))
+        let dir = validated.with_extension("");
+        directory_exists(&dir)?;
+        Ok(dir)
     }
 
     fn budget_file_path(
@@ -345,6 +348,11 @@ impl BudgetRepository for FileBudgetRepository {
                         Zeroizing::new(plaintext)
                     }
                     ResolvedDecryption::ShreddedGroupKey => {
+                        if cipher.group_key_info(&gid).is_some() {
+                            return Err(DomainError::StorageError(
+                                "unrecognized budget key for a live group".to_owned(),
+                            ));
+                        }
                         // Tolerate concurrent deletion/crypto-shredding of a sibling group during DSAR export.
                         tracing::warn!(
                             group_dir = %gid_str,

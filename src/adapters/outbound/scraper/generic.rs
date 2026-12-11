@@ -115,8 +115,33 @@ pub fn extract_generic_metadata(document: &Html, base_url: &Url) -> ExtractedPre
         .and_then(|raw| parse_price_to_cents_with_locale(raw, og_eu_hint))
         .filter(|&c| c > 0);
 
-    let raw_name = json_ld
-        .name
+    // Some stores serve an empty shell or a challenge with HTTP 200. Its
+    // title and first paragraph are not a product name and description.
+    if json_ld.is_empty()
+        && og_title.is_none()
+        && tw_title.is_none()
+        && let Some(draft) = super::origins::product_from_link(base_url)
+    {
+        return draft;
+    }
+
+    // A structured name may only identify the product line. Accept a longer
+    // heading when the store's social title independently confirms it.
+    let full_heading = h1_text.as_ref().filter(|heading| {
+        json_ld.name.as_deref().is_some_and(|name| {
+            heading
+                .strip_prefix(name)
+                .is_some_and(|rest| rest.starts_with(' '))
+        }) && og_title.as_deref().is_some_and(|title| {
+            title == *heading
+                || title.split_once(" | ").is_some_and(|(product, site)| {
+                    product == *heading && Some(site) == og_site_name.as_deref()
+                })
+        })
+    });
+    let raw_name = full_heading
+        .cloned()
+        .or(json_ld.name)
         .or(og_title)
         .or(tw_title)
         .or(html_title)
@@ -165,6 +190,7 @@ pub fn extract_generic_metadata(document: &Html, base_url: &Url) -> ExtractedPre
         .map(|s| truncate_clean(&s, MAX_EXTRACTED_SITE_LEN));
 
     ExtractedPresentMetadata {
+        link_only: false,
         url: base_url.to_string(),
         name: raw_name.map(|s| truncate_clean(&s, MAX_EXTRACTED_NAME_LEN)),
         description: raw_description.map(|s| truncate_clean(&s, MAX_EXTRACTED_DESC_LEN)),
@@ -784,17 +810,46 @@ fn extract_json_ld_image(val: &Value) -> Option<String> {
 }
 
 fn decode_basic_html_entities(raw: &str) -> String {
-    if !raw.contains('&') {
-        return raw.to_owned();
+    // JSON-LD script text is not entity-decoded by the HTML parser. Decode
+    // once, keeping unknown and malformed references literal.
+    fn decode(entity: &str) -> Option<char> {
+        match entity {
+            "quot" => Some('"'),
+            "apos" => Some('\''),
+            "lt" => Some('<'),
+            "gt" => Some('>'),
+            "nbsp" => Some(' '),
+            "amp" => Some('&'),
+            _ => {
+                let number = entity.strip_prefix('#')?;
+                let (digits, radix) = match number.strip_prefix(['x', 'X']) {
+                    Some(hex) => (hex, 16),
+                    None => (number, 10),
+                };
+                if digits.starts_with('+') {
+                    return None;
+                }
+                char::from_u32(u32::from_str_radix(digits, radix).ok()?)
+                    .filter(|ch| !ch.is_control())
+            }
+        }
     }
-    raw.replace("&quot;", "\"")
-        .replace("&#39;", "'")
-        .replace("&#x27;", "'")
-        .replace("&apos;", "'")
-        .replace("&lt;", "<")
-        .replace("&gt;", ">")
-        .replace("&nbsp;", " ")
-        .replace("&amp;", "&")
+
+    let mut parts = raw.split('&');
+    let mut decoded = String::with_capacity(raw.len());
+    decoded.push_str(parts.next().unwrap_or_default());
+    for part in parts {
+        if let Some((entity, tail)) = part.split_once(';')
+            && let Some(ch) = decode(entity)
+        {
+            decoded.push(ch);
+            decoded.push_str(tail);
+        } else {
+            decoded.push('&');
+            decoded.push_str(part);
+        }
+    }
+    decoded
 }
 
 /// Extracts visible text from an element while skipping `<script>`, `<style>`, `<noscript>`,
@@ -1006,6 +1061,32 @@ pub fn truncate_clean(s: &str, max_chars: usize) -> String {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn json_ld_decodes_numeric_entities_once_and_keeps_malformed_references() {
+        assert_eq!(
+            decode_basic_html_entities(
+                "&#8482; &#x2122; &#X1F381; &amp;#39; &#0; &#xD800; &#1114112; &#12"
+            ),
+            "™ ™ 🎁 &#39; &#0; &#xD800; &#1114112; &#12"
+        );
+    }
+
+    #[test]
+    fn unconfirmed_headings_do_not_override_structured_names() {
+        let url = Url::parse("https://store.example/product").unwrap();
+        let doc = Html::parse_document(
+            r#"
+            <meta property="og:title" content="Unrelated">
+            <script type="application/ld+json">{"@type":"Product","name":"Ginger&#8482;"}</script>
+            <h1>Ginger™ Special deal</h1>
+        "#,
+        );
+        assert_eq!(
+            extract_generic_metadata(&doc, &url).name.as_deref(),
+            Some("Ginger™")
+        );
+    }
 
     #[test]
     fn selectors_compile() {

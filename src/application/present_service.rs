@@ -13,11 +13,25 @@ use crate::domain::rules::{
     build_managed_person_view, build_subgroup_view, can_manage_present, ensure_group_present_limit,
     is_present_recipient, project_for_buyer, project_for_group_member, project_for_recipient,
     project_for_recipient_wishlist, resolve_target_avatar_url, validate_present_input,
+    validate_present_target_for_add,
 };
 use crate::domain::views::{
     GroupPresentView, ManagedPersonWishlistView, MemberSummaryView, MemberWishlistView,
     MyBuyingView, MyWishlistView, OthersWishlistsView, RecipientPresentView, SubgroupWishlistView,
 };
+
+// Check under the group lock, before inspecting any claim or purchase state.
+fn check_expected_target(
+    present: &Present,
+    expected: Option<&RecipientTarget>,
+) -> Result<(), DomainError> {
+    if expected.is_some_and(|target| *target != present.effective_target()) {
+        return Err(DomainError::Conflict(
+            "The wish recipient changed. Please refresh.".to_owned(),
+        ));
+    }
+    Ok(())
+}
 
 pub struct PresentService {
     groups: Arc<dyn GroupRepository>,
@@ -70,32 +84,8 @@ impl PresentService {
         let _group_guard = self.group_lock.lock(group_id).await;
         let group = self.require_group_membership(actor, group_id).await?;
 
-        let resolved_target = match target {
-            None => RecipientTarget::AccountUser(actor.clone()),
-            Some(RecipientTarget::AccountUser(uid)) => {
-                if &uid != actor {
-                    if !group.is_admin(actor) {
-                        return Err(DomainError::Forbidden);
-                    }
-                    if !group.is_member(&uid) {
-                        return Err(DomainError::NotFound);
-                    }
-                }
-                RecipientTarget::AccountUser(uid)
-            }
-            Some(RecipientTarget::ManagedPerson(mp_id)) => {
-                if group.find_managed_person(&mp_id).is_none() {
-                    return Err(DomainError::NotFound);
-                }
-                RecipientTarget::ManagedPerson(mp_id)
-            }
-            Some(RecipientTarget::Subgroup(sg_id)) => {
-                if group.find_subgroup(&sg_id).is_none() {
-                    return Err(DomainError::NotFound);
-                }
-                RecipientTarget::Subgroup(sg_id)
-            }
-        };
+        let resolved_target = target.unwrap_or_else(|| RecipientTarget::AccountUser(actor.clone()));
+        validate_present_target_for_add(&resolved_target, actor, &group)?;
 
         let existing_presents = self.presents.list_by_group(group_id).await?;
         ensure_group_present_limit(existing_presents.len())?;
@@ -139,11 +129,13 @@ impl PresentService {
         actor: &UserId,
         group_id: &GroupId,
         present_id: &PresentId,
+        expected: Option<RecipientTarget>,
         name: &str,
         description: &str,
         url: &str,
         image_url: Option<&str>,
         price_cents: Option<u64>,
+        target: Option<RecipientTarget>,
     ) -> Result<RecipientPresentView, DomainError> {
         let input = validate_present_input(name, description, url, image_url, price_cents)?;
         let _group_guard = self.group_lock.lock(group_id).await;
@@ -160,8 +152,22 @@ impl PresentService {
             .mutate_present(
                 present_id,
                 Box::new(move |present| {
+                    if present.group_id != group_for_mutation.id {
+                        return Err(DomainError::NotFound);
+                    }
+                    if !can_manage_present(present, &actor_owned, &group_for_mutation) {
+                        return Err(DomainError::Forbidden);
+                    }
+                    check_expected_target(present, expected.as_ref())?;
                     let before = present.clone();
-                    apply_edit_present(present, &actor_owned, &group_for_mutation, input, now)?;
+                    apply_edit_present(
+                        present,
+                        &actor_owned,
+                        &group_for_mutation,
+                        input,
+                        target,
+                        now,
+                    )?;
                     if let Ok(mut guard) = previous_capture.lock() {
                         *guard = Some(before);
                     }
@@ -193,6 +199,7 @@ impl PresentService {
         actor: &UserId,
         group_id: &GroupId,
         present_id: &PresentId,
+        expected: Option<RecipientTarget>,
     ) -> Result<(), DomainError> {
         let _group_guard = self.group_lock.lock(group_id).await;
         let group = self.require_group_membership(actor, group_id).await?;
@@ -209,6 +216,7 @@ impl PresentService {
             return Err(DomainError::Forbidden);
         }
 
+        check_expected_target(&present, expected.as_ref())?;
         self.presents.delete(present_id).await?;
 
         if let Some(ref mail) = self.mail
@@ -442,6 +450,17 @@ impl PresentService {
         group_id: &GroupId,
         present_id: &PresentId,
     ) -> Result<GroupPresentView, DomainError> {
+        self.claim_present_for_target(actor, group_id, present_id, None)
+            .await
+    }
+
+    pub async fn claim_present_for_target(
+        &self,
+        actor: &UserId,
+        group_id: &GroupId,
+        present_id: &PresentId,
+        expected: Option<RecipientTarget>,
+    ) -> Result<GroupPresentView, DomainError> {
         let _group_guard = self.group_lock.lock(group_id).await;
         let group = self.require_group_membership(actor, group_id).await?;
         let now = self.clock.now();
@@ -453,6 +472,10 @@ impl PresentService {
             .mutate_present(
                 present_id,
                 Box::new(move |present| {
+                    if present.group_id != group_for_mutation.id {
+                        return Err(DomainError::NotFound);
+                    }
+                    check_expected_target(present, expected.as_ref())?;
                     apply_claim(present, &actor_owned, &group_for_mutation, now)
                 }),
             )

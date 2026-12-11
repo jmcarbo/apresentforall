@@ -66,6 +66,7 @@ const cDom = {
   legalOperatorUnconfiguredImprint: document.getElementById('legal-operator-unconfigured-imprint'),
   legalSubprocessorBlock: document.getElementById('legal-subprocessor-block'),
   legalSubprocessorText: document.getElementById('legal-subprocessor-text'),
+  legalPqcBlock: document.getElementById('legal-pqc-block'),
   legalPqcText: document.getElementById('legal-pqc-text'),
   legalPqcFpRow: document.getElementById('legal-pqc-fp-row'),
   legalPqcFingerprint: document.getElementById('legal-pqc-fingerprint'),
@@ -77,6 +78,7 @@ const cDom = {
   privacyStatusPrefs: document.getElementById('privacy-status-prefs'),
   privacyStatusMedia: document.getElementById('privacy-status-media'),
   privacyDataGpcBadge: document.getElementById('privacy-data-gpc-badge'),
+  privacyPqcSection: document.getElementById('privacy-pqc-section'),
   privacyPqcModeBadge: document.getElementById('privacy-pqc-mode-badge'),
   privacyPqcGroupBadge: document.getElementById('privacy-pqc-group-badge'),
   privacyPqcTlsBadge: document.getElementById('privacy-pqc-tls-badge'),
@@ -174,16 +176,27 @@ export function openModal(dialog, { returnFocusTo = null } = {}) {
   }
 }
 
-export function closeModal(dialog, { returnFocusTo = null } = {}) {
+export function setModalReturnFocus(dialog, targetEl) {
   if (!dialog) return;
-  if (returnFocusTo instanceof HTMLElement) {
+  if (targetEl instanceof HTMLElement) {
+    modalReturnFocus.set(dialog, targetEl);
+  }
+}
+
+export function closeModal(dialog, { returnFocusTo = null, skipReturnFocus = false } = {}) {
+  if (!dialog) return;
+  if (skipReturnFocus) {
+    modalReturnFocus.delete(dialog);
+  } else if (returnFocusTo instanceof HTMLElement) {
     modalReturnFocus.set(dialog, returnFocusTo);
   }
   if (typeof dialog.close === 'function') {
     if (dialog.open) dialog.close();
   } else {
     dialog.removeAttribute('open');
-    restoreModalFocus(dialog);
+    if (!skipReturnFocus) {
+      restoreModalFocus(dialog);
+    }
   }
 }
 
@@ -209,18 +222,22 @@ export function setupModals() {
     const closeBtn = event.target.closest('[data-close-modal]');
     if (closeBtn) {
       const id = closeBtn.getAttribute('data-close-modal');
-      if (id) closeModal(document.getElementById(id));
+      const dialog = id ? document.getElementById(id) : null;
+      if (dialog && dialog.dataset.busy !== 'true') {
+        closeModal(dialog);
+      }
     }
   });
 
   const dialogs = document.querySelectorAll('dialog.modal');
   for (const dialog of dialogs) {
     dialog.addEventListener('close', () => {
-      restoreModalFocus(dialog);
+      // Preserve the new focus target if the dialog has already reopened.
+      if (!dialog.open) restoreModalFocus(dialog);
     });
 
     dialog.addEventListener('click', (event) => {
-      if (event.target === dialog) {
+      if (event.target === dialog && dialog.dataset.busy !== 'true') {
         closeModal(dialog);
       }
     });
@@ -461,6 +478,22 @@ function localizeCookieRow(item) {
   return { name, category, purpose, retention };
 }
 
+function pqcStatus() {
+  const pqc = state.legalNotice?.pqc;
+  return typeof pqc?.enabled === 'boolean' ? pqc : null;
+}
+
+function pqcStorageDescription(pqc, legal) {
+  if (!pqc.enabled) {
+    return t(legal ? 'legal.privacy.pqc_disabled' : 'privacy_center.pqc_desc_disabled');
+  }
+  if (!pqc.migration_complete) return t('privacy_center.pqc_migration_incomplete');
+  const modeKey = pqc.strict_mode
+    ? 'legal.privacy.pqc_enabled_strict'
+    : 'legal.privacy.pqc_enabled_hybrid';
+  return t(legal ? modeKey : 'privacy_center.pqc_desc_enabled', { suite: pqc.algorithm_suite });
+}
+
 export function renderLegalModalDynamicContent() {
   const info = state.legalNotice || {};
   const showUnconfigured = info.operator_configured === false;
@@ -487,17 +520,12 @@ export function renderLegalModalDynamicContent() {
   }
 
   // Live Post-Quantum Encryption disclosure (NIST FIPS 203 ML-KEM-768 + X25519)
-  const pqc = info.pqc && typeof info.pqc === 'object' ? info.pqc : null;
-  if (cDom.legalPqcText) {
-    if (pqc?.enabled) {
-      const modeKey = pqc.strict_mode
-        ? 'legal.privacy.pqc_enabled_strict'
-        : 'legal.privacy.pqc_enabled_hybrid';
-      cDom.legalPqcText.textContent = t(modeKey, {
-        suite: pqc.algorithm_suite || 'X-Wing(ML-KEM-768+X25519)+HKDF-SHA256+XChaCha20-Poly1305',
-      });
-    } else {
-      cDom.legalPqcText.textContent = t('legal.privacy.pqc_disabled');
+  const pqc = pqcStatus();
+  if (cDom.legalPqcBlock) cDom.legalPqcBlock.hidden = !pqc;
+  if (cDom.legalPqcText && pqc) {
+    cDom.legalPqcText.textContent = pqcStorageDescription(pqc, true);
+    if (pqc.outbound_tls_pq_kx) {
+      cDom.legalPqcText.textContent += ' ' + t('legal.privacy.pqc_tls');
     }
   }
   if (cDom.legalPqcFpRow && cDom.legalPqcFingerprint) {
@@ -667,10 +695,9 @@ export function renderPrivacyDataStatus() {
     cDom.privacyDataGpcBadge.hidden = !gpc;
   }
 
-  // Post-Quantum Encryption posture (loaded via Legal Notice / GET /api/security/pqc)
-  const pqc = state.legalNotice?.pqc && typeof state.legalNotice.pqc === 'object'
-    ? state.legalNotice.pqc
-    : null;
+  const pqc = pqcStatus();
+  if (cDom.privacyPqcSection) cDom.privacyPqcSection.hidden = !pqc;
+  if (cDom.formExportPqc) cDom.formExportPqc.hidden = !pqc?.encrypted_export_available;
   if (cDom.privacyPqcModeBadge) {
     if (pqc?.enabled) {
       cDom.privacyPqcModeBadge.textContent = t(
@@ -683,19 +710,15 @@ export function renderPrivacyDataStatus() {
     }
   }
   if (cDom.privacyPqcGroupBadge) {
-    cDom.privacyPqcGroupBadge.hidden = !(pqc?.enabled && pqc?.group_key_isolation);
+    cDom.privacyPqcGroupBadge.hidden = !(
+      pqc?.enabled && pqc.migration_complete && pqc.group_key_isolation && pqc.crypto_shredding_enabled
+    );
   }
   if (cDom.privacyPqcTlsBadge) {
-    cDom.privacyPqcTlsBadge.hidden = pqc?.outbound_tls_pq_kx === false;
+    cDom.privacyPqcTlsBadge.hidden = !pqc?.outbound_tls_pq_kx;
   }
-  if (cDom.privacyPqcDesc) {
-    if (pqc?.enabled) {
-      cDom.privacyPqcDesc.textContent = t('privacy_center.pqc_desc_enabled', {
-        suite: pqc.algorithm_suite || 'X-Wing(ML-KEM-768+X25519)+HKDF-SHA256+XChaCha20-Poly1305',
-      });
-    } else {
-      cDom.privacyPqcDesc.textContent = t('privacy_center.pqc_desc_disabled');
-    }
+  if (cDom.privacyPqcDesc && pqc) {
+    cDom.privacyPqcDesc.textContent = pqcStorageDescription(pqc, false);
   }
   if (cDom.privacyPqcFpRow && cDom.privacyPqcFingerprint) {
     const fp = pqc?.enabled && pqc.active_public_key_fingerprint ? String(pqc.active_public_key_fingerprint) : '';
@@ -740,7 +763,10 @@ function setPqcExportError(message, targetInput = null) {
   }
 }
 
+let pendingPqcExport = null;
+
 function resetPqcExportForm() {
+  pendingPqcExport?.abort();
   if (cDom.inputExportPqcPassphrase) cDom.inputExportPqcPassphrase.value = '';
   if (cDom.inputExportPqcPubkey) cDom.inputExportPqcPubkey.value = '';
   if (cDom.pqcAdvancedDetails) cDom.pqcAdvancedDetails.open = false;
@@ -788,9 +814,9 @@ async function handleExportMyData() {
 }
 
 async function handleExportMyDataEncrypted() {
-  if (!cDom.btnExportMyDataPqc) return;
+  if (!cDom.btnExportMyDataPqc || pendingPqcExport) return;
   clearPqcExportError();
-  const pubkey = (cDom.inputExportPqcPubkey?.value || '').trim();
+  const pubkey = cDom.pqcAdvancedDetails?.open ? cDom.inputExportPqcPubkey.value.trim() : '';
   const passphrase = cDom.inputExportPqcPassphrase?.value || '';
 
   if (pubkey && passphrase) {
@@ -799,13 +825,19 @@ async function handleExportMyDataEncrypted() {
     notify(msg, 'error');
     return;
   }
-  if (!pubkey && passphrase.trim().length < 12) {
-    const msg = t('privacy_center.pqc_passphrase_short_error');
+  // Match Rust char counts. HTML maxlength silently truncates pasted credentials
+  // by UTF-16 code unit, which can make a downloaded backup unrecoverable.
+  const validLength = /^.{12,256}$/su.test(passphrase);
+  if (!pubkey && (!validLength || !passphrase.trim())) {
+    const msg = t('privacy_center.pqc_passphrase_length_error');
     setPqcExportError(msg, cDom.inputExportPqcPassphrase);
     notify(msg, 'error');
     return;
   }
 
+  pendingPqcExport = new AbortController();
+  const { signal } = pendingPqcExport;
+  cDom.inputExportPqcPassphrase.value = '';
   cDom.btnExportMyDataPqc.disabled = true;
   cDom.btnExportMyDataPqc.textContent = t('privacy_center.pqc_exporting');
 
@@ -813,7 +845,16 @@ async function handleExportMyDataEncrypted() {
     const payload = pubkey
       ? { mode: 'recipient_public_key', recipient_public_key_b64: pubkey }
       : { mode: 'passphrase', passphrase };
-    const bundle = await api.exportMyDataEncrypted(payload);
+    const bundle = await api.exportMyDataEncrypted(payload, signal);
+    if (signal.aborted || !cDom.modalPrivacyData.open) return;
+    if (
+      bundle?.format !== 'apfa-pqc-export-v1' ||
+      bundle.mode !== payload.mode ||
+      !bundle.ciphertext_b64 ||
+      (pubkey ? bundle.recipient_public_key_b64 !== pubkey : !bundle.passphrase_wrap)
+    ) {
+      throw new Error(t('privacy_center.pqc_export_error'));
+    }
     const blob = new Blob([JSON.stringify(bundle, null, 2)], { type: 'application/json' });
     const url = URL.createObjectURL(blob);
     const link = document.createElement('a');
@@ -826,6 +867,7 @@ async function handleExportMyDataEncrypted() {
     notify(t('privacy_center.pqc_export_success'), 'success');
     announce(t('privacy_center.pqc_export_success'));
   } catch (err) {
+    if (signal.aborted || !cDom.modalPrivacyData.open) return;
     const msg =
       getLocale() === 'en'
         ? err.message || t('privacy_center.pqc_export_error')
@@ -833,7 +875,7 @@ async function handleExportMyDataEncrypted() {
     setPqcExportError(msg, pubkey ? cDom.inputExportPqcPubkey : cDom.inputExportPqcPassphrase);
     notify(msg, 'error');
   } finally {
-    if (cDom.inputExportPqcPassphrase) cDom.inputExportPqcPassphrase.value = '';
+    pendingPqcExport = null;
     cDom.btnExportMyDataPqc.disabled = false;
     cDom.btnExportMyDataPqc.textContent = t('privacy_center.pqc_export_btn');
   }
@@ -881,7 +923,7 @@ async function handleEraseMyAccount() {
 
 export async function loadComplianceAndConsent() {
   const [noticeRes, consentRes] = await Promise.all([
-    api.getLegalNotice().catch(() => null),
+    api.getLegalNotice().catch(() => api.getPqcStatus().catch(() => null)),
     api.getComplianceConsent().catch(() => null),
   ]);
 
@@ -1048,7 +1090,10 @@ export function bindComplianceEvents({ onConsentVisualChange, onAccountErased } 
     cDom.inputExportPqcPubkey.addEventListener('input', clearPqcExportError);
   }
   if (cDom.modalPrivacyData) {
-    cDom.modalPrivacyData.addEventListener('close', resetPqcExportForm);
+    cDom.modalPrivacyData.addEventListener('close', () => {
+      // A delayed close event can arrive after this dialog was reopened.
+      if (!cDom.modalPrivacyData.open) resetPqcExportForm();
+    });
   }
   if (cDom.inputEraseAccountConfirm) {
     cDom.inputEraseAccountConfirm.addEventListener('input', syncEraseAccountButtonState);

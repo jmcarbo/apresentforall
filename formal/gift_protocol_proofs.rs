@@ -19293,10 +19293,12 @@ pub mod visual_layout_proofs {
     pub const LUM_CANVAS: u64 = 9326;         // #FAF7F2
     pub const LUM_SURFACE: u64 = 10000;       // #FFFFFF
     pub const LUM_SURFACE_SUBTLE: u64 = 8517; // #F3EDE3
+    pub const LUM_SURFACE_HOVER: u64 = 8056;  // #EFE7DA
     pub const LUM_INK: u64 = 113;             // #1E1B18
     pub const LUM_INK_SECONDARY: u64 = 726;   // #534B42
     pub const LUM_INK_MUTED: u64 = 1184;      // #695F55
     pub const LUM_ACCENT: u64 = 1417;         // #B8421B
+    pub const LUM_ACCENT_HOVER: u64 = 966;    // #9C3513
     pub const LUM_ACCENT_SOFT: u64 = 8621;    // #FBECE6
     pub const LUM_SAGE: u64 = 969;            // #246342
     pub const LUM_SAGE_SOFT: u64 = 8837;      // #EAF4EE
@@ -19308,7 +19310,9 @@ pub mod visual_layout_proofs {
     pub const LUM_DANGER_SOFT: u64 = 8693;    // #FDECEC
 
     pub const LUM_HC_INK: u64 = 0;            // #000000
+    pub const LUM_HC_INK_SECONDARY: u64 = 103;// #1A1A1A
     pub const LUM_HC_SURFACE: u64 = 10000;    // #FFFFFF
+    pub const LUM_HC_SURFACE_SUBTLE: u64 = 8879; // #F2F2F2
     pub const LUM_HC_MUTED: u64 = 194;        // #262626
     pub const LUM_HC_ACCENT: u64 = 523;       // #7A2104
     pub const LUM_HC_ACCENT_SOFT: u64 = 8958; // #FFF0EB
@@ -20787,7 +20791,2597 @@ pub mod avatar_proofs {
 }
 
 // ============================================================================
-// Post-Quantum Hybrid Encryption Formal Proofs (Theorems 52–57)
+// 14. Global & Faceted Search Privacy, Partition Soundness & UI/UX Consistency
+//     (Theorems 52–56)
+// ============================================================================
+
+pub mod search_and_ux_consistency_proofs {
+    use super::*;
+    use super::i18n_proofs::*;
+    use super::visual_layout_proofs::*;
+
+    // Canonical constants mechanically synced with src/domain/search.rs, dto.rs, and static/js/list_tools.js
+    pub const SEARCH_MAX_RAW_QUERY_BYTES: u64 = 1024;
+    pub const SEARCH_MAX_FILTER_PARAM_BYTES: u64 = 128;
+    pub const SEARCH_MAX_RAW_QUERY_STRING_BYTES: u64 = 4096;
+    pub const SEARCH_MAX_QUERY_LEN: u64 = 200;
+    pub const SEARCH_MAX_TOKENS: u64 = 10;
+    pub const SEARCH_DEFAULT_LIMIT: u64 = 40;
+    pub const SEARCH_MAX_LIMIT: u64 = 100;
+
+    pub const LIST_TOOLBAR_MIN_ITEMS: u64 = 3;
+    pub const MAX_TOOLBAR_PRIMARY_CONTROLS: u64 = 4;
+    pub const TOOLBAR_MAX_HEIGHT_PX: u64 = 64;
+    pub const TOOLBAR_HEIGHT_VARIANCE_MAX_PX: u64 = 4;
+    pub const DESKTOP_HEADER_MAX_HEIGHT_PX: u64 = 88;
+    pub const UNIVERSAL_LIST_SURFACE_COUNT: u64 = 10;
+
+    #[derive(Debug, PartialEq, Eq, Clone, Copy)]
+    pub enum SearchEntityKind {
+        MyWish,
+        OtherWish,
+        Buying,
+        Person,
+        Subgroup,
+        Group,
+    }
+
+    #[derive(Debug, PartialEq, Eq, Clone, Copy)]
+    pub enum SearchClaimStatus {
+        Available,
+        ClaimedByMe,
+        ClaimedByOther,
+        Purchased,
+    }
+
+    #[derive(Debug, PartialEq, Eq, Clone, Copy)]
+    pub enum SearchStatusFilter {
+        All,
+        Available,
+        ClaimedByMe,
+        ClaimedByOther,
+        Purchased,
+    }
+
+    #[derive(Debug, PartialEq, Eq, Clone, Copy)]
+    pub enum SearchPriceFilter {
+        Any,
+        Priced,
+        Unpriced,
+    }
+
+    #[derive(Debug, PartialEq, Eq, Clone, Copy)]
+    pub enum SearchPriceBucket {
+        Under25,
+        From25To50,
+        From50To100,
+        Over100,
+        Unpriced,
+    }
+
+    #[derive(Debug, PartialEq, Eq, Clone, Copy)]
+    pub enum SearchError {
+        InvalidQuery,
+        /// Single uniform rejection for both non-existent AND unauthorized `group_id`
+        /// (eliminates group-existence side-channel oracle structurally).
+        GroupNotFoundOrForbidden,
+    }
+
+    #[derive(Debug, PartialEq, Eq, Clone, Copy)]
+    pub enum SearchItemId {
+        PresentItem(PresentId),
+        MemberItem(GroupId, UserId),
+        ManagedPersonItem(ManagedPersonId),
+        SubgroupItem(SubgroupId),
+        GroupItem(GroupId),
+    }
+
+    pub ghost struct SearchQuery {
+        pub raw_query_bytes: nat,
+        pub query_len: nat,
+        pub token_count: nat,
+        pub limit: nat,
+        /// Empty set means all entity kinds; non-empty set means multi-entity union (`?entity=a,b`).
+        pub entity_filter: Set<SearchEntityKind>,
+        pub group_filter: Option<GroupId>,
+        pub status_filter: SearchStatusFilter,
+        pub price_filter: SearchPriceFilter,
+        pub min_price_cents: Option<nat>,
+        pub max_price_cents: Option<nat>,
+    }
+
+    /// Asymmetric scoring model: `present_score` MAY inspect `Option<UserId>` (models
+    /// `claimed_by_name` search on others' wishes), while Stage 1 ALWAYS passes `None`
+    /// for Surprise-Shielded `MyWish` presents.
+    pub ghost struct SearchScoringModel {
+        pub present_score: spec_fn(ContentId, Option<UserId>) -> nat,
+        pub member_score: spec_fn(GroupId, UserId) -> nat,
+        pub mp_score: spec_fn(ManagedPersonId) -> nat,
+        pub sg_score: spec_fn(SubgroupId) -> nat,
+        pub group_score: spec_fn(GroupId) -> nat,
+    }
+
+    pub ghost struct SearchResultItem {
+        pub item_id: SearchItemId,
+        pub rank_key: nat,
+        pub entity_kind: SearchEntityKind,
+        pub group_id: GroupId,
+        pub score: nat,
+        pub price_cents: Option<nat>,
+        pub claim_status: Option<SearchClaimStatus>,
+    }
+
+    pub ghost struct SearchFacets {
+        pub by_entity: Map<SearchEntityKind, nat>,
+        pub by_group: Map<GroupId, nat>,
+        pub by_status: Map<SearchClaimStatus, nat>,
+        pub price_buckets: Map<SearchPriceBucket, nat>,
+    }
+
+    pub ghost struct SearchResponse {
+        pub total_matches: nat,
+        pub all_matches: Seq<SearchResultItem>,
+        pub results: Seq<SearchResultItem>,
+        pub facets: SearchFacets,
+    }
+
+    pub open spec fn search_query_valid(q: SearchQuery) -> bool {
+        q.raw_query_bytes <= SEARCH_MAX_RAW_QUERY_BYTES as nat
+            && q.query_len <= SEARCH_MAX_QUERY_LEN as nat
+            && q.token_count <= SEARCH_MAX_TOKENS as nat
+            && q.limit >= 1
+            && q.limit <= SEARCH_MAX_LIMIT as nat
+            && !(q.min_price_cents.is_some()
+                && q.max_price_cents.is_some()
+                && q.min_price_cents.unwrap() > q.max_price_cents.unwrap())
+            && !(q.price_filter == SearchPriceFilter::Unpriced
+                && (q.min_price_cents.is_some() || q.max_price_cents.is_some()))
+    }
+
+    pub open spec fn is_wish_entity(kind: SearchEntityKind) -> bool {
+        match kind {
+            SearchEntityKind::MyWish | SearchEntityKind::OtherWish | SearchEntityKind::Buying => true,
+            _ => false,
+        }
+    }
+
+    pub open spec fn classify_price_bucket(price_cents: Option<nat>) -> SearchPriceBucket {
+        match price_cents {
+            None => SearchPriceBucket::Unpriced,
+            Some(c) if c < 2500 => SearchPriceBucket::Under25,
+            Some(c) if c < 5000 => SearchPriceBucket::From25To50,
+            Some(c) if c < 10000 => SearchPriceBucket::From50To100,
+            Some(_) => SearchPriceBucket::Over100,
+        }
+    }
+
+    pub open spec fn status_filter_matches(f: SearchStatusFilter, st: SearchClaimStatus) -> bool {
+        match f {
+            SearchStatusFilter::All => true,
+            SearchStatusFilter::Available => st == SearchClaimStatus::Available,
+            SearchStatusFilter::ClaimedByMe => st == SearchClaimStatus::ClaimedByMe,
+            SearchStatusFilter::ClaimedByOther => st == SearchClaimStatus::ClaimedByOther,
+            SearchStatusFilter::Purchased => st == SearchClaimStatus::Purchased,
+        }
+    }
+
+    pub open spec fn price_filter_matches(
+        q: SearchQuery,
+        kind: SearchEntityKind,
+        price_cents: Option<nat>,
+    ) -> bool {
+        let has_bounds = q.min_price_cents.is_some() || q.max_price_cents.is_some();
+        if q.price_filter == SearchPriceFilter::Any && !has_bounds {
+            true
+        } else if !is_wish_entity(kind) {
+            false
+        } else {
+            let presence_ok = match q.price_filter {
+                SearchPriceFilter::Any => true,
+                SearchPriceFilter::Priced => price_cents.is_some(),
+                SearchPriceFilter::Unpriced => price_cents.is_none(),
+            };
+            let bounds_ok = if !has_bounds {
+                true
+            } else {
+                match price_cents {
+                    None => false,
+                    Some(c) =>
+                        (q.min_price_cents.is_none() || c >= q.min_price_cents.unwrap())
+                            && (q.max_price_cents.is_none() || c <= q.max_price_cents.unwrap()),
+                }
+            };
+            presence_ok && bounds_ok
+        }
+    }
+
+    pub open spec fn classify_non_recipient_status(p: Present, viewer: UserId) -> SearchClaimStatus {
+        match p.claimed_by {
+            None => SearchClaimStatus::Available,
+            Some(_) if p.purchased => SearchClaimStatus::Purchased,
+            Some(cid) if cid == viewer => SearchClaimStatus::ClaimedByMe,
+            Some(_) => SearchClaimStatus::ClaimedByOther,
+        }
+    }
+
+    pub open spec fn present_target_valid_in_group(s: SystemState, p: Present) -> bool {
+        s.groups.contains_key(p.group_id) && match p.target {
+            RecipientTarget::AccountUser(u) => s.groups[p.group_id].members.contains(u),
+            RecipientTarget::ManagedPerson(mp) =>
+                s.managed_persons.contains_key(mp) && s.managed_persons[mp].group_id == p.group_id,
+            RecipientTarget::Subgroup(sg) =>
+                s.subgroups.contains_key(sg) && s.subgroups[sg].group_id == p.group_id,
+        }
+    }
+
+    /// Stage 1: Authorized, dangling-filtered, text-matched base item projection (before facets).
+    /// Unconditionally enforces Surprise Shield on `is_recipient(s, p, viewer)` regardless of
+    /// `group.admin_reveal_own_claims` and passes `None` as the claimer argument to `present_score`.
+    pub open spec fn project_base_item(
+        s: SystemState,
+        viewer: UserId,
+        query_len: nat,
+        id: SearchItemId,
+        scoring: SearchScoringModel,
+        rank_fn: spec_fn(SearchItemId) -> nat,
+    ) -> Option<SearchResultItem> {
+        match id {
+            SearchItemId::PresentItem(p_id) => {
+                if !s.presents.contains_key(p_id) {
+                    None
+                } else {
+                    let p = s.presents[p_id];
+                    let gid = p.group_id;
+                    if !s.groups.contains_key(gid)
+                        || !s.groups[gid].members.contains(viewer)
+                        || !present_target_valid_in_group(s, p)
+                    {
+                        None
+                    } else if is_recipient(s, p, viewer) {
+                        // UNCONDITIONAL SURPRISE SHIELD: never reads p.claimed_by / p.purchased
+                        // or group.admin_reveal_own_claims; passes None to present_score!
+                        let sc = (scoring.present_score)(p.content_id, None);
+                        if query_len > 0 && sc == 0 {
+                            None
+                        } else {
+                            Some(SearchResultItem {
+                                item_id: id,
+                                rank_key: rank_fn(id),
+                                entity_kind: SearchEntityKind::MyWish,
+                                group_id: gid,
+                                score: sc,
+                                price_cents: p.price_cents,
+                                claim_status: None,
+                            })
+                        }
+                    } else {
+                        let sc = (scoring.present_score)(p.content_id, p.claimed_by);
+                        if query_len > 0 && sc == 0 {
+                            None
+                        } else {
+                            let st = classify_non_recipient_status(p, viewer);
+                            let kind = if p.claimed_by == Some(viewer) {
+                                SearchEntityKind::Buying
+                            } else {
+                                SearchEntityKind::OtherWish
+                            };
+                            Some(SearchResultItem {
+                                item_id: id,
+                                rank_key: rank_fn(id),
+                                entity_kind: kind,
+                                group_id: gid,
+                                score: sc,
+                                price_cents: p.price_cents,
+                                claim_status: Some(st),
+                            })
+                        }
+                    }
+                }
+            }
+            SearchItemId::MemberItem(gid, uid) => {
+                if !s.groups.contains_key(gid)
+                    || !s.groups[gid].members.contains(viewer)
+                    || !s.groups[gid].members.contains(uid)
+                {
+                    None
+                } else {
+                    let sc = (scoring.member_score)(gid, uid);
+                    if query_len > 0 && sc == 0 {
+                        None
+                    } else {
+                        Some(SearchResultItem {
+                            item_id: id,
+                            rank_key: rank_fn(id),
+                            entity_kind: SearchEntityKind::Person,
+                            group_id: gid,
+                            score: sc,
+                            price_cents: None,
+                            claim_status: None,
+                        })
+                    }
+                }
+            }
+            SearchItemId::ManagedPersonItem(mp_id) => {
+                if !s.managed_persons.contains_key(mp_id) {
+                    None
+                } else {
+                    let gid = s.managed_persons[mp_id].group_id;
+                    if !s.groups.contains_key(gid) || !s.groups[gid].members.contains(viewer) {
+                        None
+                    } else {
+                        let sc = (scoring.mp_score)(mp_id);
+                        if query_len > 0 && sc == 0 {
+                            None
+                        } else {
+                            Some(SearchResultItem {
+                                item_id: id,
+                                rank_key: rank_fn(id),
+                                entity_kind: SearchEntityKind::Person,
+                                group_id: gid,
+                                score: sc,
+                                price_cents: None,
+                                claim_status: None,
+                            })
+                        }
+                    }
+                }
+            }
+            SearchItemId::SubgroupItem(sg_id) => {
+                if !s.subgroups.contains_key(sg_id) {
+                    None
+                } else {
+                    let gid = s.subgroups[sg_id].group_id;
+                    if !s.groups.contains_key(gid) || !s.groups[gid].members.contains(viewer) {
+                        None
+                    } else {
+                        let sc = (scoring.sg_score)(sg_id);
+                        if query_len > 0 && sc == 0 {
+                            None
+                        } else {
+                            Some(SearchResultItem {
+                                item_id: id,
+                                rank_key: rank_fn(id),
+                                entity_kind: SearchEntityKind::Subgroup,
+                                group_id: gid,
+                                score: sc,
+                                price_cents: None,
+                                claim_status: None,
+                            })
+                        }
+                    }
+                }
+            }
+            SearchItemId::GroupItem(gid) => {
+                if !s.groups.contains_key(gid) || !s.groups[gid].members.contains(viewer) {
+                    None
+                } else {
+                    let sc = (scoring.group_score)(gid);
+                    if query_len > 0 && sc == 0 {
+                        None
+                    } else {
+                        Some(SearchResultItem {
+                            item_id: id,
+                            rank_key: rank_fn(id),
+                            entity_kind: SearchEntityKind::Group,
+                            group_id: gid,
+                            score: sc,
+                            price_cents: None,
+                            claim_status: None,
+                        })
+                    }
+                }
+            }
+        }
+    }
+
+    pub open spec fn collect_base_matches(
+        s: SystemState,
+        viewer: UserId,
+        query_len: nat,
+        candidates: Seq<SearchItemId>,
+        scoring: SearchScoringModel,
+        rank_fn: spec_fn(SearchItemId) -> nat,
+    ) -> Seq<SearchResultItem>
+        decreases candidates.len(),
+    {
+        if candidates.len() == 0 {
+            Seq::empty()
+        } else {
+            let prefix = collect_base_matches(s, viewer, query_len, candidates.drop_last(), scoring, rank_fn);
+            match project_base_item(s, viewer, query_len, candidates.last(), scoring, rank_fn) {
+                Some(item) => prefix.push(item),
+                None => prefix,
+            }
+        }
+    }
+
+    // Stage 2: Composable Facet Predicates (for Disjunctive Exclude-Self Facets)
+
+    pub open spec fn passes_entity_filter(q: SearchQuery, r: SearchResultItem) -> bool {
+        q.entity_filter.is_empty() || q.entity_filter.contains(r.entity_kind)
+    }
+
+    pub open spec fn passes_group_filter(q: SearchQuery, r: SearchResultItem) -> bool {
+        q.group_filter.is_none() || q.group_filter.unwrap() == r.group_id
+    }
+
+    pub open spec fn passes_status_filter(q: SearchQuery, r: SearchResultItem) -> bool {
+        if q.status_filter == SearchStatusFilter::All {
+            true
+        } else {
+            match r.claim_status {
+                None => false,
+                Some(st) => status_filter_matches(q.status_filter, st),
+            }
+        }
+    }
+
+    pub open spec fn passes_price_filter(q: SearchQuery, r: SearchResultItem) -> bool {
+        price_filter_matches(q, r.entity_kind, r.price_cents)
+    }
+
+    pub open spec fn passes_all_facets(q: SearchQuery, r: SearchResultItem) -> bool {
+        passes_entity_filter(q, r)
+            && passes_group_filter(q, r)
+            && passes_status_filter(q, r)
+            && passes_price_filter(q, r)
+    }
+
+    pub open spec fn seq_filter_pred<A>(xs: Seq<A>, pred: spec_fn(A) -> bool) -> Seq<A>
+        decreases xs.len(),
+    {
+        if xs.len() == 0 {
+            Seq::empty()
+        } else {
+            let rest = seq_filter_pred(xs.drop_last(), pred);
+            if pred(xs.last()) {
+                rest.push(xs.last())
+            } else {
+                rest
+            }
+        }
+    }
+
+    pub open spec fn pool_for_entity_facet(base: Seq<SearchResultItem>, q: SearchQuery) -> Seq<SearchResultItem> {
+        seq_filter_pred(base, |r: SearchResultItem|
+            passes_group_filter(q, r) && passes_status_filter(q, r) && passes_price_filter(q, r)
+        )
+    }
+
+    pub open spec fn pool_for_group_facet(base: Seq<SearchResultItem>, q: SearchQuery) -> Seq<SearchResultItem> {
+        seq_filter_pred(base, |r: SearchResultItem|
+            passes_entity_filter(q, r) && passes_status_filter(q, r) && passes_price_filter(q, r)
+        )
+    }
+
+    pub open spec fn pool_for_status_facet(base: Seq<SearchResultItem>, q: SearchQuery) -> Seq<SearchResultItem> {
+        seq_non_recipient_wishes(seq_filter_pred(base, |r: SearchResultItem|
+            passes_entity_filter(q, r) && passes_group_filter(q, r) && passes_price_filter(q, r)
+        ))
+    }
+
+    pub open spec fn pool_for_price_facet(base: Seq<SearchResultItem>, q: SearchQuery) -> Seq<SearchResultItem> {
+        seq_wish_items(seq_filter_pred(base, |r: SearchResultItem|
+            passes_entity_filter(q, r) && passes_group_filter(q, r) && passes_status_filter(q, r)
+        ))
+    }
+
+    pub open spec fn item_before_or_eq(a: SearchResultItem, b: SearchResultItem) -> bool {
+        a.score > b.score || (a.score == b.score && a.rank_key <= b.rank_key)
+    }
+
+    pub open spec fn insert_sorted(
+        xs: Seq<SearchResultItem>,
+        x: SearchResultItem,
+    ) -> Seq<SearchResultItem>
+        decreases xs.len(),
+    {
+        if xs.len() == 0 {
+            seq![x]
+        } else if item_before_or_eq(x, xs[0]) {
+            seq![x] + xs
+        } else {
+            seq![xs[0]] + insert_sorted(xs.subrange(1, xs.len() as int), x)
+        }
+    }
+
+    pub open spec fn sort_search_results(xs: Seq<SearchResultItem>) -> Seq<SearchResultItem>
+        decreases xs.len(),
+    {
+        if xs.len() == 0 {
+            Seq::empty()
+        } else {
+            insert_sorted(sort_search_results(xs.drop_last()), xs.last())
+        }
+    }
+
+    pub open spec fn seq_filter_by_key<A, K>(
+        xs: Seq<A>,
+        key_fn: spec_fn(A) -> K,
+        k: K,
+    ) -> Seq<A>
+        decreases xs.len(),
+    {
+        if xs.len() == 0 {
+            Seq::empty()
+        } else {
+            let rest = seq_filter_by_key(xs.drop_last(), key_fn, k);
+            if key_fn(xs.last()) == k {
+                rest.push(xs.last())
+            } else {
+                rest
+            }
+        }
+    }
+
+    pub open spec fn seq_non_recipient_wishes(xs: Seq<SearchResultItem>) -> Seq<SearchResultItem>
+        decreases xs.len(),
+    {
+        if xs.len() == 0 {
+            Seq::empty()
+        } else {
+            let rest = seq_non_recipient_wishes(xs.drop_last());
+            if xs.last().claim_status.is_some() {
+                rest.push(xs.last())
+            } else {
+                rest
+            }
+        }
+    }
+
+    pub open spec fn seq_wish_items(xs: Seq<SearchResultItem>) -> Seq<SearchResultItem>
+        decreases xs.len(),
+    {
+        if xs.len() == 0 {
+            Seq::empty()
+        } else {
+            let rest = seq_wish_items(xs.drop_last());
+            if is_wish_entity(xs.last().entity_kind) {
+                rest.push(xs.last())
+            } else {
+                rest
+            }
+        }
+    }
+
+    pub open spec fn viewer_member_groups(s: SystemState, viewer: UserId) -> Set<GroupId> {
+        s.groups.dom().filter(|g: GroupId| s.groups[g].members.contains(viewer))
+    }
+
+    pub open spec fn all_entity_kinds() -> Seq<SearchEntityKind> {
+        seq![
+            SearchEntityKind::MyWish,
+            SearchEntityKind::OtherWish,
+            SearchEntityKind::Buying,
+            SearchEntityKind::Person,
+            SearchEntityKind::Subgroup,
+            SearchEntityKind::Group,
+        ]
+    }
+
+    pub open spec fn all_claim_statuses() -> Seq<SearchClaimStatus> {
+        seq![
+            SearchClaimStatus::Available,
+            SearchClaimStatus::ClaimedByMe,
+            SearchClaimStatus::ClaimedByOther,
+            SearchClaimStatus::Purchased,
+        ]
+    }
+
+    pub open spec fn all_price_buckets() -> Seq<SearchPriceBucket> {
+        seq![
+            SearchPriceBucket::Under25,
+            SearchPriceBucket::From25To50,
+            SearchPriceBucket::From50To100,
+            SearchPriceBucket::Over100,
+            SearchPriceBucket::Unpriced,
+        ]
+    }
+
+    /// True Disjunctive (Exclude-Self) Facet Computation matching `src/domain/search.rs`.
+    pub open spec fn compute_disjunctive_facets(
+        base: Seq<SearchResultItem>,
+        q: SearchQuery,
+        member_groups: Set<GroupId>,
+    ) -> SearchFacets {
+        let p_entity = pool_for_entity_facet(base, q);
+        let p_group = pool_for_group_facet(base, q);
+        let p_status = pool_for_status_facet(base, q);
+        let p_price = pool_for_price_facet(base, q);
+        SearchFacets {
+            by_entity: Map::new(
+                all_entity_kinds().to_set(),
+                |e: SearchEntityKind| seq_filter_by_key(p_entity, |r: SearchResultItem| r.entity_kind, e).len(),
+            ),
+            by_group: Map::new(
+                member_groups,
+                |g: GroupId| seq_filter_by_key(p_group, |r: SearchResultItem| r.group_id, g).len(),
+            ),
+            by_status: Map::new(
+                all_claim_statuses().to_set(),
+                |st: SearchClaimStatus|
+                    seq_filter_by_key(p_status, |r: SearchResultItem| r.claim_status.unwrap(), st).len(),
+            ),
+            price_buckets: Map::new(
+                all_price_buckets().to_set(),
+                |b: SearchPriceBucket|
+                    seq_filter_by_key(p_price, |r: SearchResultItem| classify_price_bucket(r.price_cents), b).len(),
+            ),
+        }
+    }
+
+    pub open spec fn execute_search(
+        s: SystemState,
+        viewer: UserId,
+        q: SearchQuery,
+        candidates: Seq<SearchItemId>,
+        scoring: SearchScoringModel,
+        rank_fn: spec_fn(SearchItemId) -> nat,
+    ) -> Result<SearchResponse, SearchError> {
+        if !search_query_valid(q) {
+            Err(SearchError::InvalidQuery)
+        } else if q.group_filter.is_some()
+            && (!s.groups.contains_key(q.group_filter.unwrap())
+                || !s.groups[q.group_filter.unwrap()].members.contains(viewer))
+        {
+            Err(SearchError::GroupNotFoundOrForbidden)
+        } else {
+            let base = collect_base_matches(s, viewer, q.query_len, candidates, scoring, rank_fn);
+            let matched = seq_filter_pred(base, |r: SearchResultItem| passes_all_facets(q, r));
+            let sorted = sort_search_results(matched);
+            let take_n = if sorted.len() <= q.limit { sorted.len() } else { q.limit };
+            let results = sorted.subrange(0, take_n as int);
+            let facets = compute_disjunctive_facets(base, q, viewer_member_groups(s, viewer));
+            Ok(SearchResponse {
+                total_matches: sorted.len(),
+                all_matches: sorted,
+                results,
+                facets,
+            })
+        }
+    }
+
+    /// Multi-present Surprise Shield equivalence relation: two states differ ONLY in:
+    /// 1. `(claimed_by, purchased)` of presents where `is_recipient(s1, p, viewer)` holds, AND/OR
+    /// 2. `group.admin_reveal_own_claims` on ANY group (proving search is unconditionally
+    ///    indifferent to the admin reveal toggle!).
+    pub open spec fn states_differ_only_in_recipient_claims(
+        s1: SystemState,
+        s2: SystemState,
+        viewer: UserId,
+    ) -> bool {
+        s1.groups.dom() =~= s2.groups.dom()
+            && (forall|gid: GroupId|
+                #![trigger s1.groups[gid]]
+                #![trigger s2.groups[gid]]
+                s1.groups.contains_key(gid) ==> {
+                    let g1 = s1.groups[gid];
+                    let g2 = s2.groups[gid];
+                    g1.id == g2.id
+                        && g1.created_by == g2.created_by
+                        && g1.members == g2.members
+                        && g1.admins == g2.admins
+                })
+            && s1.managed_persons == s2.managed_persons
+            && s1.subgroups == s2.subgroups
+            && s1.budgets == s2.budgets
+            && s1.mail_prefs == s2.mail_prefs
+            && s1.consents == s2.consents
+            && s1.presents.dom() =~= s2.presents.dom()
+            && forall|p_id: PresentId|
+                #![trigger s1.presents[p_id]]
+                #![trigger s2.presents[p_id]]
+                s1.presents.contains_key(p_id) ==> {
+                    let p1 = s1.presents[p_id];
+                    let p2 = s2.presents[p_id];
+                    if is_recipient(s1, p1, viewer) {
+                        p1.id == p2.id
+                            && p1.group_id == p2.group_id
+                            && p1.target == p2.target
+                            && p1.created_by == p2.created_by
+                            && p1.content_id == p2.content_id
+                            && p1.price_cents == p2.price_cents
+                    } else {
+                        p1 == p2
+                    }
+                }
+    }
+
+    proof fn lemma_seq_filter_pred_preserves_forall<A>(
+        xs: Seq<A>,
+        filter: spec_fn(A) -> bool,
+        inv: spec_fn(A) -> bool,
+    )
+        requires
+            forall|i: int| 0 <= i < xs.len() ==> inv(#[trigger] xs[i]),
+        ensures
+            forall|i: int| 0 <= i < seq_filter_pred(xs, filter).len()
+                ==> inv(#[trigger] seq_filter_pred(xs, filter)[i]),
+        decreases xs.len(),
+    {
+        if xs.len() > 0 {
+            let init = xs.drop_last();
+            assert forall|i: int| 0 <= i < init.len() implies inv(#[trigger] init[i]) by {
+                assert(0 <= i < xs.len());
+                assert(init[i] == xs[i]);
+            }
+            lemma_seq_filter_pred_preserves_forall(init, filter, inv);
+            let sub = seq_filter_pred(init, filter);
+            let res = seq_filter_pred(xs, filter);
+            assert(xs.last() == xs[xs.len() - 1]);
+            assert forall|i: int| 0 <= i < res.len() implies inv(#[trigger] res[i]) by {
+                if i < sub.len() {
+                    assert(res[i] == sub[i]);
+                } else {
+                    assert(res[i] == xs.last());
+                }
+            }
+        }
+    }
+
+    proof fn lemma_seq_filter_pred_ext<A>(
+        xs: Seq<A>,
+        p1: spec_fn(A) -> bool,
+        p2: spec_fn(A) -> bool,
+    )
+        requires
+            forall|i: int| 0 <= i < xs.len() ==> p1(#[trigger] xs[i]) == p2(xs[i]),
+        ensures
+            seq_filter_pred(xs, p1) =~= seq_filter_pred(xs, p2),
+        decreases xs.len(),
+    {
+        if xs.len() > 0 {
+            let init = xs.drop_last();
+            assert forall|i: int| 0 <= i < init.len() implies p1(#[trigger] init[i]) == p2(init[i]) by {
+                assert(init[i] == xs[i]);
+            }
+            lemma_seq_filter_pred_ext(init, p1, p2);
+            assert(xs.last() == xs[xs.len() - 1]);
+        }
+    }
+
+    proof fn lemma_insert_sorted_preserves_forall(
+        xs: Seq<SearchResultItem>,
+        x: SearchResultItem,
+        pred: spec_fn(SearchResultItem) -> bool,
+    )
+        requires
+            pred(x),
+            forall|i: int| 0 <= i < xs.len() ==> pred(#[trigger] xs[i]),
+        ensures
+            insert_sorted(xs, x).len() == xs.len() + 1,
+            forall|i: int| 0 <= i < insert_sorted(xs, x).len() ==> pred(#[trigger] insert_sorted(xs, x)[i]),
+        decreases xs.len(),
+    {
+        if xs.len() == 0 {
+        } else if item_before_or_eq(x, xs[0]) {
+            let res = seq![x] + xs;
+            assert forall|i: int| 0 <= i < res.len() implies pred(#[trigger] res[i]) by {
+                if i == 0 {
+                } else {
+                    assert(res[i] == xs[i - 1]);
+                }
+            }
+        } else {
+            let tail = xs.subrange(1, xs.len() as int);
+            assert forall|i: int| 0 <= i < tail.len() implies pred(#[trigger] tail[i]) by {
+                assert(tail[i] == xs[i + 1]);
+            }
+            lemma_insert_sorted_preserves_forall(tail, x, pred);
+            let sub = insert_sorted(tail, x);
+            let res = seq![xs[0]] + sub;
+            assert forall|i: int| 0 <= i < res.len() implies pred(#[trigger] res[i]) by {
+                if i == 0 {
+                    assert(res[0] == xs[0]);
+                } else {
+                    assert(res[i] == sub[i - 1]);
+                }
+            }
+        }
+    }
+
+    proof fn lemma_sort_preserves_forall(
+        xs: Seq<SearchResultItem>,
+        pred: spec_fn(SearchResultItem) -> bool,
+    )
+        requires
+            forall|i: int| 0 <= i < xs.len() ==> pred(#[trigger] xs[i]),
+        ensures
+            sort_search_results(xs).len() == xs.len(),
+            forall|i: int| 0 <= i < sort_search_results(xs).len() ==> pred(#[trigger] sort_search_results(xs)[i]),
+        decreases xs.len(),
+    {
+        if xs.len() > 0 {
+            let init = xs.drop_last();
+            assert forall|i: int| 0 <= i < init.len() implies pred(#[trigger] init[i]) by {
+                assert(init[i] == xs[i]);
+            }
+            lemma_sort_preserves_forall(init, pred);
+            assert(xs.last() == xs[xs.len() - 1]);
+            lemma_insert_sorted_preserves_forall(sort_search_results(init), xs.last(), pred);
+        }
+    }
+
+    proof fn lemma_collect_base_non_interference(
+        s1: SystemState,
+        s2: SystemState,
+        viewer: UserId,
+        query_len: nat,
+        candidates: Seq<SearchItemId>,
+        scoring: SearchScoringModel,
+        rank_fn: spec_fn(SearchItemId) -> nat,
+    )
+        requires
+            states_differ_only_in_recipient_claims(s1, s2, viewer),
+        ensures
+            collect_base_matches(s1, viewer, query_len, candidates, scoring, rank_fn)
+                =~= collect_base_matches(s2, viewer, query_len, candidates, scoring, rank_fn),
+        decreases candidates.len(),
+    {
+        if candidates.len() > 0 {
+            lemma_collect_base_non_interference(
+                s1,
+                s2,
+                viewer,
+                query_len,
+                candidates.drop_last(),
+                scoring,
+                rank_fn,
+            );
+            let id = candidates.last();
+            match id {
+                SearchItemId::PresentItem(p_id) => {
+                    if s1.presents.contains_key(p_id) {
+                        assert(s2.presents.contains_key(p_id));
+                        let p1 = s1.presents[p_id];
+                        let p2 = s2.presents[p_id];
+                        assert(is_recipient(s1, p1, viewer) == is_recipient(s2, p2, viewer));
+                        assert(present_target_valid_in_group(s1, p1) == present_target_valid_in_group(s2, p2));
+                    }
+                }
+                _ => {}
+            }
+            assert(project_base_item(s1, viewer, query_len, id, scoring, rank_fn)
+                == project_base_item(s2, viewer, query_len, id, scoring, rank_fn));
+        }
+    }
+
+    proof fn lemma_collect_base_invariants(
+        s: SystemState,
+        viewer: UserId,
+        query_len: nat,
+        candidates: Seq<SearchItemId>,
+        scoring: SearchScoringModel,
+        rank_fn: spec_fn(SearchItemId) -> nat,
+    )
+        ensures
+            forall|i: int|
+                0 <= i < collect_base_matches(s, viewer, query_len, candidates, scoring, rank_fn).len() ==> {
+                    let r = #[trigger] collect_base_matches(s, viewer, query_len, candidates, scoring, rank_fn)[i];
+                    s.groups.contains_key(r.group_id)
+                        && s.groups[r.group_id].members.contains(viewer)
+                        && (r.entity_kind == SearchEntityKind::MyWish ==> r.claim_status.is_none())
+                        && (r.claim_status.is_some() <==> (r.entity_kind == SearchEntityKind::OtherWish
+                            || r.entity_kind == SearchEntityKind::Buying))
+                        && (match r.item_id {
+                            SearchItemId::PresentItem(pid) =>
+                                s.presents.contains_key(pid)
+                                    && present_target_valid_in_group(s, s.presents[pid]),
+                            _ => true,
+                        })
+                },
+        decreases candidates.len(),
+    {
+        if candidates.len() > 0 {
+            lemma_collect_base_invariants(s, viewer, query_len, candidates.drop_last(), scoring, rank_fn);
+        }
+    }
+
+    /// Theorem 52 (Global & Local Search Surprise Shield Observational Non-Interference):
+    /// Flipping `(claimed_by, purchased)` on ANY subset of personal or subgroup wishes where
+    /// `is_recipient(s, p, viewer)` holds — AND/OR flipping `group.admin_reveal_own_claims` on
+    /// ANY group — produces IDENTICAL search results, relevance scores (even under asymmetric
+    /// `present_score` that reads `claimed_by` on others' wishes), deterministic ordering,
+    /// and ALL 4 disjunctive facet maps (`by_entity`, `by_group`, `by_status`, `price_buckets`),
+    /// and every `MyWish` item unconditionally redacts `claim_status == None`.
+    pub proof fn theorem_52_search_surprise_shield_non_interference(
+        s1: SystemState,
+        s2: SystemState,
+        viewer: UserId,
+        q: SearchQuery,
+        candidates: Seq<SearchItemId>,
+        scoring: SearchScoringModel,
+        rank_fn: spec_fn(SearchItemId) -> nat,
+    )
+        requires
+            states_differ_only_in_recipient_claims(s1, s2, viewer),
+        ensures
+            execute_search(s1, viewer, q, candidates, scoring, rank_fn)
+                == execute_search(s2, viewer, q, candidates, scoring, rank_fn),
+            match execute_search(s1, viewer, q, candidates, scoring, rank_fn) {
+                Ok(resp) => {
+                    (forall|i: int| 0 <= i < resp.all_matches.len() ==> (
+                        (#[trigger] resp.all_matches[i]).entity_kind == SearchEntityKind::MyWish
+                            ==> resp.all_matches[i].claim_status.is_none()
+                    ))
+                    && (forall|i: int| 0 <= i < resp.results.len() ==> (
+                        (#[trigger] resp.results[i]).entity_kind == SearchEntityKind::MyWish
+                            ==> resp.results[i].claim_status.is_none()
+                    ))
+                }
+                Err(_) => true,
+            },
+    {
+        lemma_collect_base_non_interference(s1, s2, viewer, q.query_len, candidates, scoring, rank_fn);
+        assert(viewer_member_groups(s1, viewer) =~= viewer_member_groups(s2, viewer));
+        lemma_collect_base_invariants(s1, viewer, q.query_len, candidates, scoring, rank_fn);
+        let pred = |r: SearchResultItem| r.entity_kind == SearchEntityKind::MyWish ==> r.claim_status.is_none();
+        let base = collect_base_matches(s1, viewer, q.query_len, candidates, scoring, rank_fn);
+        let matched = seq_filter_pred(base, |r: SearchResultItem| passes_all_facets(q, r));
+        lemma_seq_filter_pred_preserves_forall(base, |r: SearchResultItem| passes_all_facets(q, r), pred);
+        lemma_sort_preserves_forall(matched, pred);
+    }
+
+    proof fn lemma_filter_empty_when_key_absent<A, K>(
+        xs: Seq<A>,
+        key_fn: spec_fn(A) -> K,
+        k: K,
+    )
+        requires
+            forall|i: int| 0 <= i < xs.len() ==> key_fn(#[trigger] xs[i]) != k,
+        ensures
+            seq_filter_by_key(xs, key_fn, k).len() == 0,
+        decreases xs.len(),
+    {
+        if xs.len() > 0 {
+            let init = xs.drop_last();
+            assert forall|i: int| 0 <= i < init.len() implies key_fn(#[trigger] init[i]) != k by {
+                assert(init[i] == xs[i]);
+            }
+            lemma_filter_empty_when_key_absent(init, key_fn, k);
+            assert(xs.last() == xs[xs.len() - 1]);
+        }
+    }
+
+    /// Theorem 53 (Cross-Group Search Isolation, Zero Existence Oracle, Fail-Closed Dangling
+    /// Target Filtering & Bounded Query Safety):
+    /// 1. Invalid/unbounded queries (raw bytes > 1024, len > 200, tokens > 10, limit outside 1..=100,
+    ///    inverted price range, or unpriced+range contradiction) always fail with `InvalidQuery`.
+    /// 2. Filtering by an unauthorized existing group produces the EXACT same error as filtering
+    ///    by a non-existent group (`Err(GroupNotFoundOrForbidden)` — zero existence oracle).
+    /// 3. Every returned item belongs to an authorized circle where `viewer` is a member;
+    ///    non-member and missing groups are excluded from `facets.by_group` (`!contains_key`);
+    ///    dangling presents project to `None` AND never appear in `resp.all_matches`.
+    pub proof fn theorem_53_cross_group_isolation_dangling_filter_and_bounded_query(
+        s: SystemState,
+        viewer: UserId,
+        q: SearchQuery,
+        candidates: Seq<SearchItemId>,
+        scoring: SearchScoringModel,
+        rank_fn: spec_fn(SearchItemId) -> nat,
+        g_unauth: GroupId,
+        g_missing: GroupId,
+        p_dangling: PresentId,
+    )
+        requires
+            s.groups.contains_key(g_unauth) && !s.groups[g_unauth].members.contains(viewer),
+            !s.groups.contains_key(g_missing),
+        ensures
+            !search_query_valid(q) ==> execute_search(s, viewer, q, candidates, scoring, rank_fn)
+                == Err(SearchError::InvalidQuery),
+            search_query_valid(q) ==> (
+                execute_search(
+                    s,
+                    viewer,
+                    SearchQuery { group_filter: Some(g_unauth), ..q },
+                    candidates,
+                    scoring,
+                    rank_fn,
+                ) == Err(SearchError::GroupNotFoundOrForbidden)
+                && execute_search(
+                    s,
+                    viewer,
+                    SearchQuery { group_filter: Some(g_missing), ..q },
+                    candidates,
+                    scoring,
+                    rank_fn,
+                ) == Err(SearchError::GroupNotFoundOrForbidden)
+            ),
+            (s.presents.contains_key(p_dangling) && !present_target_valid_in_group(s, s.presents[p_dangling])) ==>
+                project_base_item(
+                    s,
+                    viewer,
+                    q.query_len,
+                    SearchItemId::PresentItem(p_dangling),
+                    scoring,
+                    rank_fn,
+                ).is_none(),
+            match execute_search(s, viewer, q, candidates, scoring, rank_fn) {
+                Ok(resp) => {
+                    q.raw_query_bytes <= SEARCH_MAX_RAW_QUERY_BYTES as nat
+                        && q.query_len <= SEARCH_MAX_QUERY_LEN as nat
+                        && q.token_count <= SEARCH_MAX_TOKENS as nat
+                        && q.limit >= 1
+                        && q.limit <= SEARCH_MAX_LIMIT as nat
+                        && resp.results.len() <= q.limit
+                        && resp.results.len() <= SEARCH_MAX_LIMIT as nat
+                        && !resp.facets.by_group.contains_key(g_unauth)
+                        && !resp.facets.by_group.contains_key(g_missing)
+                        && seq_filter_by_key(resp.all_matches, |r: SearchResultItem| r.group_id, g_unauth).len() == 0
+                        && seq_filter_by_key(resp.all_matches, |r: SearchResultItem| r.group_id, g_missing).len() == 0
+                        && forall|i: int| 0 <= i < resp.all_matches.len() ==> {
+                            let r = #[trigger] resp.all_matches[i];
+                            s.groups.contains_key(r.group_id)
+                                && s.groups[r.group_id].members.contains(viewer)
+                                && ((s.presents.contains_key(p_dangling) && !present_target_valid_in_group(s, s.presents[p_dangling]))
+                                    ==> r.item_id != SearchItemId::PresentItem(p_dangling))
+                                && (match r.item_id {
+                                    SearchItemId::PresentItem(pid) =>
+                                        s.presents.contains_key(pid)
+                                            && present_target_valid_in_group(s, s.presents[pid]),
+                                    _ => true,
+                                })
+                        }
+                }
+                Err(_) => true,
+            },
+    {
+        lemma_collect_base_invariants(s, viewer, q.query_len, candidates, scoring, rank_fn);
+        let auth_and_valid = |r: SearchResultItem|
+            s.groups.contains_key(r.group_id)
+                && s.groups[r.group_id].members.contains(viewer)
+                && (match r.item_id {
+                    SearchItemId::PresentItem(pid) =>
+                        s.presents.contains_key(pid)
+                            && present_target_valid_in_group(s, s.presents[pid]),
+                    _ => true,
+                });
+        let base = collect_base_matches(s, viewer, q.query_len, candidates, scoring, rank_fn);
+        let matched = seq_filter_pred(base, |r: SearchResultItem| passes_all_facets(q, r));
+        lemma_seq_filter_pred_preserves_forall(base, |r: SearchResultItem| passes_all_facets(q, r), auth_and_valid);
+        lemma_sort_preserves_forall(matched, auth_and_valid);
+        let sorted = sort_search_results(matched);
+        assert forall|i: int| 0 <= i < sorted.len() implies sorted[i].group_id != g_unauth && sorted[i].group_id != g_missing by {
+            assert(auth_and_valid(sorted[i]));
+        }
+        lemma_filter_empty_when_key_absent(sorted, |r: SearchResultItem| r.group_id, g_unauth);
+        lemma_filter_empty_when_key_absent(sorted, |r: SearchResultItem| r.group_id, g_missing);
+    }
+
+    // --- Theorem 54: Generic Exact Partition & Disjunctive Facet Count Conservation ---
+
+    pub open spec fn no_dup_seq<K>(keys: Seq<K>) -> bool {
+        forall|i: int, j: int|
+            0 <= i < keys.len() && 0 <= j < keys.len() && i != j ==> keys[i] != keys[j]
+    }
+
+    pub open spec fn sum_bucket_lens<A, K>(
+        xs: Seq<A>,
+        key_fn: spec_fn(A) -> K,
+        keys: Seq<K>,
+    ) -> nat
+        decreases keys.len(),
+    {
+        if keys.len() == 0 {
+            0
+        } else {
+            sum_bucket_lens(xs, key_fn, keys.drop_last())
+                + seq_filter_by_key(xs, key_fn, keys.last()).len()
+        }
+    }
+
+    proof fn lemma_sum_bucket_lens_push<A, K>(
+        xs: Seq<A>,
+        x: A,
+        key_fn: spec_fn(A) -> K,
+        keys: Seq<K>,
+    )
+        requires
+            no_dup_seq(keys),
+        ensures
+            sum_bucket_lens(xs.push(x), key_fn, keys)
+                == sum_bucket_lens(xs, key_fn, keys)
+                    + (if keys.contains(key_fn(x)) { 1nat } else { 0nat }),
+        decreases keys.len(),
+    {
+        if keys.len() == 0 {
+        } else {
+            let init_keys = keys.drop_last();
+            let last_k = keys.last();
+            assert(no_dup_seq(init_keys)) by {
+                assert forall|i: int, j: int|
+                    0 <= i < init_keys.len() && 0 <= j < init_keys.len() && i != j
+                implies init_keys[i] != init_keys[j] by {
+                    assert(init_keys[i] == keys[i]);
+                    assert(init_keys[j] == keys[j]);
+                }
+            }
+            lemma_sum_bucket_lens_push(xs, x, key_fn, init_keys);
+            assert(xs.push(x).drop_last() =~= xs);
+            assert(xs.push(x).last() == x);
+            assert(!init_keys.contains(last_k)) by {
+                if init_keys.contains(last_k) {
+                    let idx = choose|i: int| 0 <= i < init_keys.len() && init_keys[i] == last_k;
+                    assert(keys[idx] == keys[keys.len() - 1]);
+                }
+            }
+            assert(keys.contains(key_fn(x)) <==> (init_keys.contains(key_fn(x)) || key_fn(x) == last_k)) by {
+                if keys.contains(key_fn(x)) {
+                    let idx = choose|i: int| 0 <= i < keys.len() && keys[i] == key_fn(x);
+                    if idx < init_keys.len() {
+                        assert(init_keys[idx] == key_fn(x));
+                    } else {
+                        assert(idx == keys.len() - 1);
+                    }
+                }
+                if init_keys.contains(key_fn(x)) {
+                    let idx = choose|i: int| 0 <= i < init_keys.len() && init_keys[i] == key_fn(x);
+                    assert(keys[idx] == key_fn(x));
+                }
+                if key_fn(x) == last_k {
+                    assert(keys[keys.len() - 1] == key_fn(x));
+                }
+            }
+        }
+    }
+
+    proof fn lemma_filter_membership<A, K>(xs: Seq<A>, key_fn: spec_fn(A) -> K, k: K)
+        ensures
+            forall|j: int|
+                0 <= j < seq_filter_by_key(xs, key_fn, k).len() ==> {
+                    let b = #[trigger] seq_filter_by_key(xs, key_fn, k)[j];
+                    xs.contains(b) && key_fn(b) == k
+                },
+            forall|i: int|
+                0 <= i < xs.len() && key_fn(#[trigger] xs[i]) == k
+                    ==> seq_filter_by_key(xs, key_fn, k).contains(xs[i]),
+        decreases xs.len(),
+    {
+        if xs.len() > 0 {
+            let init = xs.drop_last();
+            lemma_filter_membership(init, key_fn, k);
+            let sub = seq_filter_by_key(init, key_fn, k);
+            let res = seq_filter_by_key(xs, key_fn, k);
+            assert forall|j: int| 0 <= j < res.len() implies xs.contains(#[trigger] res[j]) && key_fn(res[j]) == k by {
+                if j < sub.len() {
+                    assert(res[j] == sub[j]);
+                    let idx = choose|m: int| 0 <= m < init.len() && init[m] == sub[j];
+                    assert(xs[idx] == sub[j]);
+                } else {
+                    assert(res[j] == xs.last());
+                    assert(xs[xs.len() - 1] == xs.last());
+                }
+            }
+            assert forall|i: int| 0 <= i < xs.len() && key_fn(#[trigger] xs[i]) == k implies res.contains(xs[i]) by {
+                if i < init.len() {
+                    assert(init[i] == xs[i]);
+                    let idx = choose|m: int| 0 <= m < sub.len() && sub[m] == init[i];
+                    assert(res[idx] == xs[i]);
+                } else {
+                    assert(xs[i] == xs.last());
+                    assert(res[res.len() - 1] == xs.last());
+                }
+            }
+        }
+    }
+
+    pub proof fn lemma_seq_grouping_partition_soundness<A, K>(
+        xs: Seq<A>,
+        key_fn: spec_fn(A) -> K,
+        keys: Seq<K>,
+    )
+        requires
+            no_dup_seq(keys),
+            forall|i: int| 0 <= i < xs.len() ==> keys.contains(key_fn(#[trigger] xs[i])),
+        ensures
+            // Exact cardinality conservation: sum of all bucket sizes equals xs.len()
+            sum_bucket_lens(xs, key_fn, keys) == xs.len(),
+            // Zero dropped items: every element lands in its key's bucket
+            forall|i: int|
+                0 <= i < xs.len()
+                    ==> seq_filter_by_key(xs, key_fn, key_fn(#[trigger] xs[i])).contains(xs[i]),
+            // Zero fabricated items & pairwise disjoint buckets
+            forall|k1: K, k2: K, i: int, j: int|
+                k1 != k2
+                    && 0 <= i < seq_filter_by_key(xs, key_fn, k1).len()
+                    && 0 <= j < seq_filter_by_key(xs, key_fn, k2).len()
+                    ==> #[trigger] seq_filter_by_key(xs, key_fn, k1)[i]
+                        != #[trigger] seq_filter_by_key(xs, key_fn, k2)[j],
+        decreases xs.len(),
+    {
+        if xs.len() == 0 {
+            assert(xs =~= Seq::<A>::empty());
+            lemma_sum_bucket_lens_empty(key_fn, keys);
+        } else {
+            let init = xs.drop_last();
+            let last = xs.last();
+            assert(init.push(last) =~= xs);
+            assert forall|i: int| 0 <= i < init.len() implies keys.contains(key_fn(#[trigger] init[i])) by {
+                assert(0 <= i < xs.len());
+                assert(init[i] == xs[i]);
+            }
+            lemma_seq_grouping_partition_soundness(init, key_fn, keys);
+            assert(xs[xs.len() - 1] == last);
+            assert(keys.contains(key_fn(xs[xs.len() - 1])));
+            assert(keys.contains(key_fn(last)));
+            lemma_sum_bucket_lens_push(init, last, key_fn, keys);
+            assert(init.push(last) == xs);
+            assert(sum_bucket_lens(xs, key_fn, keys) == sum_bucket_lens(init.push(last), key_fn, keys));
+        }
+        assert forall|i: int|
+            0 <= i < xs.len()
+        implies seq_filter_by_key(xs, key_fn, key_fn(#[trigger] xs[i])).contains(xs[i]) by {
+            lemma_filter_membership(xs, key_fn, key_fn(xs[i]));
+        }
+        assert forall|k1: K, k2: K, i: int, j: int|
+            k1 != k2
+                && 0 <= i < seq_filter_by_key(xs, key_fn, k1).len()
+                && 0 <= j < seq_filter_by_key(xs, key_fn, k2).len()
+        implies #[trigger] seq_filter_by_key(xs, key_fn, k1)[i]
+            != #[trigger] seq_filter_by_key(xs, key_fn, k2)[j] by {
+            lemma_filter_membership(xs, key_fn, k1);
+            lemma_filter_membership(xs, key_fn, k2);
+        }
+    }
+
+    proof fn lemma_sum_bucket_lens_empty<A, K>(key_fn: spec_fn(A) -> K, keys: Seq<K>)
+        ensures
+            sum_bucket_lens(Seq::<A>::empty(), key_fn, keys) == 0,
+        decreases keys.len(),
+    {
+        if keys.len() > 0 {
+            lemma_sum_bucket_lens_empty(key_fn, keys.drop_last());
+        }
+    }
+
+    proof fn lemma_non_recipient_wishes_len_matches_entity_counts(xs: Seq<SearchResultItem>)
+        requires
+            forall|i: int| 0 <= i < xs.len() ==> (
+                (#[trigger] xs[i]).claim_status.is_some()
+                    <==> (xs[i].entity_kind == SearchEntityKind::OtherWish
+                        || xs[i].entity_kind == SearchEntityKind::Buying)
+            ),
+        ensures
+            seq_non_recipient_wishes(xs).len()
+                == seq_filter_by_key(xs, |r: SearchResultItem| r.entity_kind, SearchEntityKind::OtherWish).len()
+                    + seq_filter_by_key(xs, |r: SearchResultItem| r.entity_kind, SearchEntityKind::Buying).len(),
+            forall|i: int| 0 <= i < seq_non_recipient_wishes(xs).len()
+                ==> (#[trigger] seq_non_recipient_wishes(xs)[i]).claim_status.is_some(),
+        decreases xs.len(),
+    {
+        if xs.len() > 0 {
+            let init = xs.drop_last();
+            assert forall|i: int| 0 <= i < init.len() implies (
+                (#[trigger] init[i]).claim_status.is_some()
+                    <==> (init[i].entity_kind == SearchEntityKind::OtherWish
+                        || init[i].entity_kind == SearchEntityKind::Buying)
+            ) by {
+                assert(init[i] == xs[i]);
+            }
+            lemma_non_recipient_wishes_len_matches_entity_counts(init);
+            assert(xs.last() == xs[xs.len() - 1]);
+        }
+    }
+
+    proof fn lemma_wish_items_len_matches_entity_counts(xs: Seq<SearchResultItem>)
+        ensures
+            seq_wish_items(xs).len()
+                == seq_filter_by_key(xs, |r: SearchResultItem| r.entity_kind, SearchEntityKind::MyWish).len()
+                    + seq_filter_by_key(xs, |r: SearchResultItem| r.entity_kind, SearchEntityKind::OtherWish).len()
+                    + seq_filter_by_key(xs, |r: SearchResultItem| r.entity_kind, SearchEntityKind::Buying).len(),
+        decreases xs.len(),
+    {
+        if xs.len() > 0 {
+            lemma_wish_items_len_matches_entity_counts(xs.drop_last());
+        }
+    }
+
+    /// Theorem 54 (Disjunctive Facet Count Conservation & Grouping Partition Soundness):
+    /// 1. `sum(facets.by_entity)` equals `pool_for_entity_facet(base, q).len()`, and collapses
+    ///    to `resp.total_matches` whenever `q.entity_filter.is_empty()`.
+    /// 2. `sum(facets.by_group)` across duplicate-free authorized groups equals
+    ///    `pool_for_group_facet(base, q).len()`, and collapses to `resp.total_matches` whenever
+    ///    `q.group_filter.is_none()`.
+    /// 3. `sum(facets.by_status)` across all 4 statuses equals `pool_for_status_facet(base, q).len()`
+    ///    (strictly `OtherWish + Buying` in the status pool — excluding Surprise-Shielded `MyWish`!).
+    /// 4. `sum(facets.price_buckets)` across all 5 price buckets equals `pool_for_price_facet(base, q).len()`
+    ///    (strictly `MyWish + OtherWish + Buying` in the price pool!).
+    /// 5. Grouping `resp.results` by entity or group forms an exact disjoint, zero-drop partition.
+    pub proof fn theorem_54_facet_count_conservation_and_grouping_partition(
+        s: SystemState,
+        viewer: UserId,
+        q: SearchQuery,
+        candidates: Seq<SearchItemId>,
+        member_groups: Seq<GroupId>,
+        scoring: SearchScoringModel,
+        rank_fn: spec_fn(SearchItemId) -> nat,
+    )
+        requires
+            no_dup_seq(member_groups),
+            forall|gid: GroupId|
+                s.groups.contains_key(gid) && s.groups[gid].members.contains(viewer)
+                    ==> member_groups.contains(gid),
+        ensures
+            match execute_search(s, viewer, q, candidates, scoring, rank_fn) {
+                Ok(resp) => {
+                    let base = collect_base_matches(s, viewer, q.query_len, candidates, scoring, rank_fn);
+                    let p_entity = pool_for_entity_facet(base, q);
+                    let p_group = pool_for_group_facet(base, q);
+                    let p_status = pool_for_status_facet(base, q);
+                    let p_price = pool_for_price_facet(base, q);
+                    let f = resp.facets;
+                    let entity_sum = f.by_entity[SearchEntityKind::MyWish]
+                        + f.by_entity[SearchEntityKind::OtherWish]
+                        + f.by_entity[SearchEntityKind::Buying]
+                        + f.by_entity[SearchEntityKind::Person]
+                        + f.by_entity[SearchEntityKind::Subgroup]
+                        + f.by_entity[SearchEntityKind::Group];
+                    let status_sum = f.by_status[SearchClaimStatus::Available]
+                        + f.by_status[SearchClaimStatus::ClaimedByMe]
+                        + f.by_status[SearchClaimStatus::ClaimedByOther]
+                        + f.by_status[SearchClaimStatus::Purchased];
+                    let price_sum = f.price_buckets[SearchPriceBucket::Under25]
+                        + f.price_buckets[SearchPriceBucket::From25To50]
+                        + f.price_buckets[SearchPriceBucket::From50To100]
+                        + f.price_buckets[SearchPriceBucket::Over100]
+                        + f.price_buckets[SearchPriceBucket::Unpriced];
+                    // 1. Disjunctive entity facet conservation + unset collapse
+                    entity_sum == p_entity.len()
+                    && (q.entity_filter.is_empty() ==> entity_sum == resp.total_matches)
+                    // 2. Disjunctive group facet conservation + unset collapse
+                    && sum_bucket_lens(p_group, |r: SearchResultItem| r.group_id, member_groups) == p_group.len()
+                    && (q.group_filter.is_none() ==> p_group.len() == resp.total_matches)
+                    // 3. Disjunctive status facet conservation (strictly non-recipient wishes ONLY)
+                    && status_sum == p_status.len()
+                    && status_sum
+                        == seq_filter_by_key(
+                            seq_filter_pred(base, |r: SearchResultItem|
+                                passes_entity_filter(q, r) && passes_group_filter(q, r) && passes_price_filter(q, r)
+                            ),
+                            |r: SearchResultItem| r.entity_kind,
+                            SearchEntityKind::OtherWish,
+                        ).len()
+                        + seq_filter_by_key(
+                            seq_filter_pred(base, |r: SearchResultItem|
+                                passes_entity_filter(q, r) && passes_group_filter(q, r) && passes_price_filter(q, r)
+                            ),
+                            |r: SearchResultItem| r.entity_kind,
+                            SearchEntityKind::Buying,
+                        ).len()
+                    // 4. Disjunctive 5-bucket price facet conservation (all wishes in price pool)
+                    && price_sum == p_price.len()
+                    // 5. Grouping returned results by entity or group preserves exact count
+                    && sum_bucket_lens(resp.results, |r: SearchResultItem| r.entity_kind, all_entity_kinds())
+                        == resp.results.len()
+                    && sum_bucket_lens(resp.results, |r: SearchResultItem| r.group_id, member_groups)
+                        == resp.results.len()
+                }
+                Err(_) => true,
+            },
+    {
+        if let Ok(resp) = execute_search(s, viewer, q, candidates, scoring, rank_fn) {
+            lemma_collect_base_invariants(s, viewer, q.query_len, candidates, scoring, rank_fn);
+            let base = collect_base_matches(s, viewer, q.query_len, candidates, scoring, rank_fn);
+            let inv = |r: SearchResultItem|
+                s.groups.contains_key(r.group_id)
+                    && s.groups[r.group_id].members.contains(viewer)
+                    && (r.claim_status.is_some()
+                        <==> (r.entity_kind == SearchEntityKind::OtherWish
+                            || r.entity_kind == SearchEntityKind::Buying));
+
+            let matched = seq_filter_pred(base, |r: SearchResultItem| passes_all_facets(q, r));
+            lemma_seq_filter_pred_preserves_forall(base, |r: SearchResultItem| passes_all_facets(q, r), inv);
+            lemma_sort_preserves_forall(matched, inv);
+
+            let p_entity = pool_for_entity_facet(base, q);
+            let p_group = pool_for_group_facet(base, q);
+            let status_base = seq_filter_pred(base, |r: SearchResultItem|
+                passes_entity_filter(q, r) && passes_group_filter(q, r) && passes_price_filter(q, r)
+            );
+            let p_status = pool_for_status_facet(base, q);
+            let p_price = pool_for_price_facet(base, q);
+
+            lemma_seq_filter_pred_preserves_forall(
+                base,
+                |r: SearchResultItem| passes_entity_filter(q, r) && passes_status_filter(q, r) && passes_price_filter(q, r),
+                inv,
+            );
+            lemma_seq_filter_pred_preserves_forall(
+                base,
+                |r: SearchResultItem| passes_entity_filter(q, r) && passes_group_filter(q, r) && passes_price_filter(q, r),
+                inv,
+            );
+
+            // 1. Entity facet conservation
+            let ek = all_entity_kinds();
+            assert(no_dup_seq(ek));
+            assert forall|i: int| 0 <= i < p_entity.len()
+                implies ek.contains(#[trigger] p_entity[i].entity_kind)
+            by {
+                match p_entity[i].entity_kind {
+                    SearchEntityKind::MyWish => assert(ek[0] == SearchEntityKind::MyWish),
+                    SearchEntityKind::OtherWish => assert(ek[1] == SearchEntityKind::OtherWish),
+                    SearchEntityKind::Buying => assert(ek[2] == SearchEntityKind::Buying),
+                    SearchEntityKind::Person => assert(ek[3] == SearchEntityKind::Person),
+                    SearchEntityKind::Subgroup => assert(ek[4] == SearchEntityKind::Subgroup),
+                    SearchEntityKind::Group => assert(ek[5] == SearchEntityKind::Group),
+                }
+            }
+            let efn = |r: SearchResultItem| r.entity_kind;
+            lemma_seq_grouping_partition_soundness(p_entity, efn, ek);
+            reveal_with_fuel(sum_bucket_lens, 8);
+            assert(ek.to_set().contains(SearchEntityKind::MyWish)) by { assert(ek[0] == SearchEntityKind::MyWish); }
+            assert(ek.to_set().contains(SearchEntityKind::OtherWish)) by { assert(ek[1] == SearchEntityKind::OtherWish); }
+            assert(ek.to_set().contains(SearchEntityKind::Buying)) by { assert(ek[2] == SearchEntityKind::Buying); }
+            assert(ek.to_set().contains(SearchEntityKind::Person)) by { assert(ek[3] == SearchEntityKind::Person); }
+            assert(ek.to_set().contains(SearchEntityKind::Subgroup)) by { assert(ek[4] == SearchEntityKind::Subgroup); }
+            assert(ek.to_set().contains(SearchEntityKind::Group)) by { assert(ek[5] == SearchEntityKind::Group); }
+            assert(ek.drop_last() =~= seq![
+                SearchEntityKind::MyWish,
+                SearchEntityKind::OtherWish,
+                SearchEntityKind::Buying,
+                SearchEntityKind::Person,
+                SearchEntityKind::Subgroup,
+            ]);
+            assert(ek.drop_last().drop_last() =~= seq![
+                SearchEntityKind::MyWish,
+                SearchEntityKind::OtherWish,
+                SearchEntityKind::Buying,
+                SearchEntityKind::Person,
+            ]);
+            assert(ek.drop_last().drop_last().drop_last() =~= seq![
+                SearchEntityKind::MyWish,
+                SearchEntityKind::OtherWish,
+                SearchEntityKind::Buying,
+            ]);
+            assert(ek.drop_last().drop_last().drop_last().drop_last() =~= seq![
+                SearchEntityKind::MyWish,
+                SearchEntityKind::OtherWish,
+            ]);
+            assert(ek.drop_last().drop_last().drop_last().drop_last().drop_last() =~= seq![
+                SearchEntityKind::MyWish,
+            ]);
+            assert(ek.drop_last().drop_last().drop_last().drop_last().drop_last().drop_last() =~= Seq::<SearchEntityKind>::empty());
+            assert(sum_bucket_lens(p_entity, efn, ek)
+                == seq_filter_by_key(p_entity, efn, SearchEntityKind::MyWish).len()
+                    + seq_filter_by_key(p_entity, efn, SearchEntityKind::OtherWish).len()
+                    + seq_filter_by_key(p_entity, efn, SearchEntityKind::Buying).len()
+                    + seq_filter_by_key(p_entity, efn, SearchEntityKind::Person).len()
+                    + seq_filter_by_key(p_entity, efn, SearchEntityKind::Subgroup).len()
+                    + seq_filter_by_key(p_entity, efn, SearchEntityKind::Group).len());
+
+            if q.entity_filter.is_empty() {
+                lemma_seq_filter_pred_ext(
+                    base,
+                    |r: SearchResultItem| passes_group_filter(q, r) && passes_status_filter(q, r) && passes_price_filter(q, r),
+                    |r: SearchResultItem| passes_all_facets(q, r),
+                );
+            }
+
+            // 2. Group facet conservation
+            assert forall|i: int| 0 <= i < p_group.len()
+                implies member_groups.contains(#[trigger] p_group[i].group_id)
+            by {
+                assert(inv(p_group[i]));
+            }
+            lemma_seq_grouping_partition_soundness(p_group, |r: SearchResultItem| r.group_id, member_groups);
+            if q.group_filter.is_none() {
+                lemma_seq_filter_pred_ext(
+                    base,
+                    |r: SearchResultItem| passes_entity_filter(q, r) && passes_status_filter(q, r) && passes_price_filter(q, r),
+                    |r: SearchResultItem| passes_all_facets(q, r),
+                );
+            }
+
+            // 3. Status facet conservation (non-recipient wishes ONLY)
+            lemma_non_recipient_wishes_len_matches_entity_counts(status_base);
+            let sk = all_claim_statuses();
+            assert(no_dup_seq(sk));
+            assert forall|i: int| 0 <= i < p_status.len()
+                implies sk.contains(#[trigger] p_status[i].claim_status.unwrap())
+            by {
+                match p_status[i].claim_status.unwrap() {
+                    SearchClaimStatus::Available => assert(sk[0] == SearchClaimStatus::Available),
+                    SearchClaimStatus::ClaimedByMe => assert(sk[1] == SearchClaimStatus::ClaimedByMe),
+                    SearchClaimStatus::ClaimedByOther => assert(sk[2] == SearchClaimStatus::ClaimedByOther),
+                    SearchClaimStatus::Purchased => assert(sk[3] == SearchClaimStatus::Purchased),
+                }
+            }
+            let sfn = |r: SearchResultItem| r.claim_status.unwrap();
+            lemma_seq_grouping_partition_soundness(p_status, sfn, sk);
+            assert(sk.to_set().contains(SearchClaimStatus::Available)) by { assert(sk[0] == SearchClaimStatus::Available); }
+            assert(sk.to_set().contains(SearchClaimStatus::ClaimedByMe)) by { assert(sk[1] == SearchClaimStatus::ClaimedByMe); }
+            assert(sk.to_set().contains(SearchClaimStatus::ClaimedByOther)) by { assert(sk[2] == SearchClaimStatus::ClaimedByOther); }
+            assert(sk.to_set().contains(SearchClaimStatus::Purchased)) by { assert(sk[3] == SearchClaimStatus::Purchased); }
+            assert(sk.drop_last() =~= seq![
+                SearchClaimStatus::Available,
+                SearchClaimStatus::ClaimedByMe,
+                SearchClaimStatus::ClaimedByOther,
+            ]);
+            assert(sk.drop_last().drop_last() =~= seq![
+                SearchClaimStatus::Available,
+                SearchClaimStatus::ClaimedByMe,
+            ]);
+            assert(sk.drop_last().drop_last().drop_last() =~= seq![
+                SearchClaimStatus::Available,
+            ]);
+            assert(sk.drop_last().drop_last().drop_last().drop_last() =~= Seq::<SearchClaimStatus>::empty());
+            assert(sum_bucket_lens(p_status, sfn, sk)
+                == seq_filter_by_key(p_status, sfn, SearchClaimStatus::Available).len()
+                    + seq_filter_by_key(p_status, sfn, SearchClaimStatus::ClaimedByMe).len()
+                    + seq_filter_by_key(p_status, sfn, SearchClaimStatus::ClaimedByOther).len()
+                    + seq_filter_by_key(p_status, sfn, SearchClaimStatus::Purchased).len());
+
+            // 4. 5-bucket price facet conservation
+            let pk = all_price_buckets();
+            assert(no_dup_seq(pk));
+            let pfn = |r: SearchResultItem| classify_price_bucket(r.price_cents);
+            assert forall|i: int| 0 <= i < p_price.len()
+                implies pk.contains(pfn(#[trigger] p_price[i]))
+            by {
+                match classify_price_bucket(p_price[i].price_cents) {
+                    SearchPriceBucket::Under25 => assert(pk[0] == SearchPriceBucket::Under25),
+                    SearchPriceBucket::From25To50 => assert(pk[1] == SearchPriceBucket::From25To50),
+                    SearchPriceBucket::From50To100 => assert(pk[2] == SearchPriceBucket::From50To100),
+                    SearchPriceBucket::Over100 => assert(pk[3] == SearchPriceBucket::Over100),
+                    SearchPriceBucket::Unpriced => assert(pk[4] == SearchPriceBucket::Unpriced),
+                }
+            }
+            lemma_seq_grouping_partition_soundness(p_price, pfn, pk);
+            assert(pk.to_set().contains(SearchPriceBucket::Under25)) by { assert(pk[0] == SearchPriceBucket::Under25); }
+            assert(pk.to_set().contains(SearchPriceBucket::From25To50)) by { assert(pk[1] == SearchPriceBucket::From25To50); }
+            assert(pk.to_set().contains(SearchPriceBucket::From50To100)) by { assert(pk[2] == SearchPriceBucket::From50To100); }
+            assert(pk.to_set().contains(SearchPriceBucket::Over100)) by { assert(pk[3] == SearchPriceBucket::Over100); }
+            assert(pk.to_set().contains(SearchPriceBucket::Unpriced)) by { assert(pk[4] == SearchPriceBucket::Unpriced); }
+            assert(pk.drop_last() =~= seq![
+                SearchPriceBucket::Under25,
+                SearchPriceBucket::From25To50,
+                SearchPriceBucket::From50To100,
+                SearchPriceBucket::Over100,
+            ]);
+            assert(pk.drop_last().drop_last() =~= seq![
+                SearchPriceBucket::Under25,
+                SearchPriceBucket::From25To50,
+                SearchPriceBucket::From50To100,
+            ]);
+            assert(pk.drop_last().drop_last().drop_last() =~= seq![
+                SearchPriceBucket::Under25,
+                SearchPriceBucket::From25To50,
+            ]);
+            assert(pk.drop_last().drop_last().drop_last().drop_last() =~= seq![
+                SearchPriceBucket::Under25,
+            ]);
+            assert(pk.drop_last().drop_last().drop_last().drop_last().drop_last() =~= Seq::<SearchPriceBucket>::empty());
+            assert(sum_bucket_lens(p_price, pfn, pk)
+                == seq_filter_by_key(p_price, pfn, SearchPriceBucket::Under25).len()
+                    + seq_filter_by_key(p_price, pfn, SearchPriceBucket::From25To50).len()
+                    + seq_filter_by_key(p_price, pfn, SearchPriceBucket::From50To100).len()
+                    + seq_filter_by_key(p_price, pfn, SearchPriceBucket::Over100).len()
+                    + seq_filter_by_key(p_price, pfn, SearchPriceBucket::Unpriced).len());
+
+            // 5. Returned results partition soundness
+            assert forall|i: int| 0 <= i < resp.results.len()
+                implies ek.contains(#[trigger] resp.results[i].entity_kind)
+                    && member_groups.contains(resp.results[i].group_id)
+            by {
+                assert(resp.results[i] == resp.all_matches[i]);
+                assert(inv(resp.all_matches[i]));
+                match resp.results[i].entity_kind {
+                    SearchEntityKind::MyWish => assert(ek[0] == SearchEntityKind::MyWish),
+                    SearchEntityKind::OtherWish => assert(ek[1] == SearchEntityKind::OtherWish),
+                    SearchEntityKind::Buying => assert(ek[2] == SearchEntityKind::Buying),
+                    SearchEntityKind::Person => assert(ek[3] == SearchEntityKind::Person),
+                    SearchEntityKind::Subgroup => assert(ek[4] == SearchEntityKind::Subgroup),
+                    SearchEntityKind::Group => assert(ek[5] == SearchEntityKind::Group),
+                }
+            }
+            lemma_seq_grouping_partition_soundness(resp.results, efn, ek);
+            lemma_seq_grouping_partition_soundness(resp.results, |r: SearchResultItem| r.group_id, member_groups);
+        }
+    }
+
+    // --- Theorem 55: Formal UI/UX Consistency & Anti-Clutter Progressive Disclosure ---
+
+    #[derive(Debug, PartialEq, Eq, Clone, Copy)]
+    pub enum ListSurfaceId {
+        MyWishlist,
+        MySubgroupWishlist,
+        OthersWishlists,
+        MyBuying,
+        BudgetSubgroups,
+        Subgroups,
+        People,
+        StatusMissingActions,
+        StatusSubgroups,
+        MailActivity,
+    }
+
+    pub open spec fn all_list_surfaces() -> Seq<ListSurfaceId> {
+        seq![
+            ListSurfaceId::MyWishlist,
+            ListSurfaceId::MySubgroupWishlist,
+            ListSurfaceId::OthersWishlists,
+            ListSurfaceId::MyBuying,
+            ListSurfaceId::BudgetSubgroups,
+            ListSurfaceId::Subgroups,
+            ListSurfaceId::People,
+            ListSurfaceId::StatusMissingActions,
+            ListSurfaceId::StatusSubgroups,
+            ListSurfaceId::MailActivity,
+        ]
+    }
+
+    pub ghost struct ListToolbarSpec {
+        pub surface: ListSurfaceId,
+        pub total_items: nat,
+        pub matched_items: nat,
+        pub visible: bool,
+        pub has_search_input: bool,
+        pub active_filter: bool,
+        pub show_reset: bool,
+        pub show_empty_recovery: bool,
+        pub primary_controls: nat,
+        pub control_height_px: nat,
+        pub pad_block_px: nat,
+        pub inner_border_block_px: nat,
+        pub outer_border_block_px: nat,
+        pub gap_px: nat,
+        pub height_px: nat,
+    }
+
+    /// Canonical toolbar geometry modeling BOTH nested CSS vertical borders + `--space-1` (4px) block padding:
+    /// - Standard mode: `44px` input + `2px` `.list-toolbar__search` border + `2*4px` primary pad + `2px` outer border = `56px <= 64px`.
+    /// - High-Contrast AAA mode: `44px` input + `4px` `.list-toolbar__search` border + `2*4px` primary pad + `4px` outer border = `60px <= 64px`.
+    pub open spec fn normalize_list_toolbar(
+        surface: ListSurfaceId,
+        total_items: nat,
+        matched_items: nat,
+        raw_active_filter: bool,
+        primary_controls: nat,
+        control_height_px: nat,
+        inner_border_block_px: nat,
+        outer_border_block_px: nat,
+    ) -> ListToolbarSpec {
+        let pad_block_px = 4nat; // --space-1 (4pt grid)
+        let gap_px = 8nat;       // --space-2 (8pt grid)
+        if total_items < LIST_TOOLBAR_MIN_ITEMS as nat {
+            ListToolbarSpec {
+                surface,
+                total_items,
+                matched_items: total_items,
+                visible: false,
+                has_search_input: false,
+                active_filter: false,
+                show_reset: false,
+                show_empty_recovery: false,
+                primary_controls: 0,
+                control_height_px: 0,
+                pad_block_px,
+                inner_border_block_px: 0,
+                outer_border_block_px: 0,
+                gap_px,
+                height_px: 0,
+            }
+        } else {
+            let eff_matched = if matched_items <= total_items { matched_items } else { total_items };
+            ListToolbarSpec {
+                surface,
+                total_items,
+                matched_items: eff_matched,
+                visible: true,
+                has_search_input: true,
+                active_filter: raw_active_filter,
+                show_reset: raw_active_filter,
+                show_empty_recovery: raw_active_filter && eff_matched == 0,
+                primary_controls,
+                control_height_px,
+                pad_block_px,
+                inner_border_block_px,
+                outer_border_block_px,
+                gap_px,
+                height_px: control_height_px + 2 * pad_block_px + inner_border_block_px + outer_border_block_px,
+            }
+        }
+    }
+
+    /// Theorem 55 (Formal UI/UX Consistency, Progressive Disclosure & Single-Row Header Budget):
+    /// 1. All 10 canonical list surfaces obey strict zero-clutter progressive disclosure:
+    ///    `total_items < 3 ==> !visible && !active_filter && !show_reset && !show_empty_recovery`.
+    /// 2. Any two surfaces with `total_items >= 3` share identical canonical anatomy
+    ///    (`1..=4` primary controls, Fitts `>= 44px`, 4pt/8pt aligned padding/gap, exact dual-border
+    ///    CSS box-model height `<= 64px` across both Standard `56px` and HC AAA `60px`,
+    ///    cross-surface variance `<= 4px`, active-reset & empty-match recovery).
+    /// 3. Adding the compact 44px Global Search trigger to `.app-header__inner` preserves
+    ///    Theorem 44 single-row containment, pairwise disjointness, and zero overflow down to `1024px`.
+    pub proof fn theorem_55_ux_consistency_progressive_disclosure_and_header_budget(
+        s1: ListSurfaceId,
+        s2: ListSurfaceId,
+        total1: nat,
+        total2: nat,
+        matched1: nat,
+        matched2: nat,
+        active1: bool,
+        active2: bool,
+        controls1: nat,
+        controls2: nat,
+        ctrl_h1: nat,
+        ctrl_h2: nat,
+        inner_b1: nat,
+        outer_b1: nat,
+        inner_b2: nat,
+        outer_b2: nat,
+        viewport_w: nat,
+        container_w: nat,
+        container_h: nat,
+        slot_ws: Seq<nat>,
+        slot_hs: Seq<nat>,
+        gap: nat,
+        pad_inline: nat,
+        search_slot_idx: int,
+    )
+        requires
+            1 <= controls1 && controls1 <= MAX_TOOLBAR_PRIMARY_CONTROLS as nat,
+            1 <= controls2 && controls2 <= MAX_TOOLBAR_PRIMARY_CONTROLS as nat,
+            ctrl_h1 == 44 && ctrl_h2 == 44,
+            (inner_b1 == 2 && outer_b1 == 2) || (inner_b1 == 4 && outer_b1 == 4),
+            (inner_b2 == 2 && outer_b2 == 2) || (inner_b2 == 4 && outer_b2 == 4),
+            // Theorem 44 single-row desktop header preconditions WITH compact 44px Global Search trigger
+            viewport_w >= DESKTOP_SINGLE_ROW_MIN_W as nat,
+            container_w <= viewport_w,
+            container_h <= DESKTOP_HEADER_MAX_HEIGHT_PX as nat,
+            slot_ws.len() == slot_hs.len(),
+            0 <= search_slot_idx && search_slot_idx < slot_ws.len(),
+            flex_row_required_width(slot_ws, gap, pad_inline) <= container_w,
+            forall|i: int|
+                0 <= i < slot_ws.len() ==> slot_ws[i] >= FITTS_MIN_TARGET_PX as nat
+                    && slot_hs[i] >= FITTS_MIN_TARGET_PX as nat
+                    && slot_hs[i] <= container_h,
+        ensures
+            all_list_surfaces().len() == UNIVERSAL_LIST_SURFACE_COUNT as nat,
+            // 1. Progressive disclosure zero-clutter bound
+            total1 < LIST_TOOLBAR_MIN_ITEMS as nat ==> {
+                let tb = normalize_list_toolbar(s1, total1, matched1, active1, controls1, ctrl_h1, inner_b1, outer_b1);
+                !tb.visible && !tb.active_filter && !tb.show_reset && !tb.show_empty_recovery
+                    && tb.matched_items == total1
+            },
+            // 2. Canonical cross-surface visual & structural equivalence when visible
+            (total1 >= LIST_TOOLBAR_MIN_ITEMS as nat && total2 >= LIST_TOOLBAR_MIN_ITEMS as nat) ==> {
+                let tb1 = normalize_list_toolbar(s1, total1, matched1, active1, controls1, ctrl_h1, inner_b1, outer_b1);
+                let tb2 = normalize_list_toolbar(s2, total2, matched2, active2, controls2, ctrl_h2, inner_b2, outer_b2);
+                tb1.visible && tb2.visible
+                    && tb1.has_search_input && tb2.has_search_input
+                    && tb1.primary_controls <= MAX_TOOLBAR_PRIMARY_CONTROLS as nat
+                    && tb2.primary_controls <= MAX_TOOLBAR_PRIMARY_CONTROLS as nat
+                    && tb1.height_px <= TOOLBAR_MAX_HEIGHT_PX as nat
+                    && tb2.height_px <= TOOLBAR_MAX_HEIGHT_PX as nat
+                    && (tb1.height_px <= tb2.height_px + TOOLBAR_HEIGHT_VARIANCE_MAX_PX as nat)
+                    && (tb2.height_px <= tb1.height_px + TOOLBAR_HEIGHT_VARIANCE_MAX_PX as nat)
+                    && aligned_4pt(tb1.pad_block_px) && aligned_8pt(tb1.gap_px)
+                    && aligned_4pt(tb2.pad_block_px) && aligned_8pt(tb2.gap_px)
+                    && tb1.control_height_px >= FITTS_MIN_TARGET_PX as nat
+                    && tb2.control_height_px >= FITTS_MIN_TARGET_PX as nat
+                    && (tb1.show_reset <==> tb1.active_filter)
+                    && (tb1.show_empty_recovery <==> (tb1.active_filter && tb1.matched_items == 0))
+            },
+            // 3. Global Search trigger in desktop header preserves Theorem 44 single-row invariants
+            {
+                let header = Rect { x: 0, y: 0, w: container_w, h: container_h };
+                let search_rect = flex_row_rect(
+                    0,
+                    0,
+                    pad_inline,
+                    gap,
+                    slot_ws,
+                    slot_hs,
+                    search_slot_idx,
+                );
+                rect_contained_in(search_rect, header)
+                    && meets_fitts_target(search_rect)
+                    && container_h <= DESKTOP_HEADER_MAX_HEIGHT_PX as nat
+                    && forall|i: int, j: int|
+                        0 <= i < j && j < slot_ws.len() ==> rects_disjoint(
+                            flex_row_rect(0, 0, pad_inline, gap, slot_ws, slot_hs, i),
+                            flex_row_rect(0, 0, pad_inline, gap, slot_ws, slot_hs, j),
+                        )
+            },
+    {
+        lemma_desktop_header_single_row_invariants(
+            viewport_w,
+            container_w,
+            container_h,
+            pad_inline,
+            gap,
+            slot_ws,
+            slot_hs,
+        );
+    }
+
+    // --- Theorem 56: XSS-Safe Highlight Merging & Partitioning, RTL Symmetry & WCAG AA/AAA ---
+
+    pub enum HighlightSpan {
+        Plain(Seq<u32>),
+        Mark(Seq<u32>),
+    }
+
+    pub open spec fn valid_highlight_ranges(
+        text_len: nat,
+        ranges: Seq<(nat, nat)>,
+        cursor: nat,
+    ) -> bool
+        decreases ranges.len(),
+    {
+        if ranges.len() == 0 {
+            cursor <= text_len
+        } else {
+            let (a, b) = ranges[0];
+            cursor <= a && a < b && b <= text_len
+                && valid_highlight_ranges(text_len, ranges.subrange(1, ranges.len() as int), b)
+        }
+    }
+
+    pub open spec fn sorted_raw_ranges(text_len: nat, raw: Seq<(nat, nat)>, min_start: nat) -> bool
+        decreases raw.len(),
+    {
+        if raw.len() == 0 {
+            true
+        } else {
+            let (a, b) = raw[0];
+            min_start <= a && a < b && b <= text_len
+                && sorted_raw_ranges(text_len, raw.subrange(1, raw.len() as int), a)
+        }
+    }
+
+    /// Merges sorted, possibly overlapping or adjacent raw highlight intervals `[a, b)`
+    /// (models `computeHighlightRanges` interval coalescence in `static/js/list_tools.js`).
+    pub open spec fn merge_ranges_acc(
+        cur_start: nat,
+        cur_end: nat,
+        rest: Seq<(nat, nat)>,
+    ) -> Seq<(nat, nat)>
+        decreases rest.len(),
+    {
+        if rest.len() == 0 {
+            seq![(cur_start, cur_end)]
+        } else {
+            let (a, b) = rest[0];
+            let tail = rest.subrange(1, rest.len() as int);
+            if a <= cur_end {
+                let next_end = if b > cur_end { b } else { cur_end };
+                merge_ranges_acc(cur_start, next_end, tail)
+            } else {
+                seq![(cur_start, cur_end)] + merge_ranges_acc(a, b, tail)
+            }
+        }
+    }
+
+    pub open spec fn merge_highlight_ranges(raw: Seq<(nat, nat)>) -> Seq<(nat, nat)> {
+        if raw.len() == 0 {
+            Seq::empty()
+        } else {
+            merge_ranges_acc(raw[0].0, raw[0].1, raw.subrange(1, raw.len() as int))
+        }
+    }
+
+    proof fn lemma_merge_ranges_acc_valid(
+        text_len: nat,
+        cur_start: nat,
+        cur_end: nat,
+        rest: Seq<(nat, nat)>,
+        cursor: nat,
+    )
+        requires
+            cursor <= cur_start && cur_start < cur_end && cur_end <= text_len,
+            sorted_raw_ranges(text_len, rest, cur_start),
+        ensures
+            valid_highlight_ranges(text_len, merge_ranges_acc(cur_start, cur_end, rest), cursor),
+            merge_ranges_acc(cur_start, cur_end, rest).len() <= rest.len() + 1,
+        decreases rest.len(),
+    {
+        reveal_with_fuel(valid_highlight_ranges, 2);
+        if rest.len() == 0 {
+            let res = seq![(cur_start, cur_end)];
+            assert(res[0] == (cur_start, cur_end));
+            assert(res.subrange(1, 1) =~= Seq::empty());
+            assert(valid_highlight_ranges(text_len, res.subrange(1, 1), cur_end));
+        } else {
+            let (a, b) = rest[0];
+            let tail = rest.subrange(1, rest.len() as int);
+            if a <= cur_end {
+                let next_end = if b > cur_end { b } else { cur_end };
+                assert(sorted_raw_ranges(text_len, tail, cur_start)) by {
+                    lemma_sorted_raw_weaken(text_len, tail, a, cur_start);
+                }
+                lemma_merge_ranges_acc_valid(text_len, cur_start, next_end, tail, cursor);
+            } else {
+                lemma_merge_ranges_acc_valid(text_len, a, b, tail, cur_end);
+                let sub = merge_ranges_acc(a, b, tail);
+                let res = seq![(cur_start, cur_end)] + sub;
+                assert(res[0] == (cur_start, cur_end));
+                assert(res.subrange(1, res.len() as int) =~= sub);
+            }
+        }
+    }
+
+    proof fn lemma_sorted_raw_weaken(
+        text_len: nat,
+        raw: Seq<(nat, nat)>,
+        lo_high: nat,
+        lo_low: nat,
+    )
+        requires
+            lo_low <= lo_high,
+            sorted_raw_ranges(text_len, raw, lo_high),
+        ensures
+            sorted_raw_ranges(text_len, raw, lo_low),
+        decreases raw.len(),
+    {
+        if raw.len() > 0 {
+            // Immediate from transitivity on raw[0].0; tail keeps raw[0].0
+        }
+    }
+
+    pub proof fn lemma_merge_ranges_valid(text_len: nat, raw: Seq<(nat, nat)>)
+        requires
+            sorted_raw_ranges(text_len, raw, 0),
+        ensures
+            valid_highlight_ranges(text_len, merge_highlight_ranges(raw), 0),
+            merge_highlight_ranges(raw).len() <= raw.len(),
+    {
+        if raw.len() > 0 {
+            lemma_merge_ranges_acc_valid(text_len, raw[0].0, raw[0].1, raw.subrange(1, raw.len() as int), 0);
+        }
+    }
+
+    pub open spec fn build_highlight_spans(
+        text: Seq<u32>,
+        ranges: Seq<(nat, nat)>,
+        cursor: nat,
+    ) -> Seq<HighlightSpan>
+        decreases ranges.len(),
+    {
+        if ranges.len() == 0 {
+            if cursor < text.len() {
+                seq![HighlightSpan::Plain(text.subrange(cursor as int, text.len() as int))]
+            } else {
+                Seq::empty()
+            }
+        } else {
+            let (a, b) = ranges[0];
+            let prefix = if cursor < a {
+                seq![HighlightSpan::Plain(text.subrange(cursor as int, a as int))]
+            } else {
+                Seq::empty()
+            };
+            let mark = seq![HighlightSpan::Mark(text.subrange(a as int, b as int))];
+            prefix + mark + build_highlight_spans(text, ranges.subrange(1, ranges.len() as int), b)
+        }
+    }
+
+    pub open spec fn span_text(sp: HighlightSpan) -> Seq<u32> {
+        match sp {
+            HighlightSpan::Plain(s) => s,
+            HighlightSpan::Mark(s) => s,
+        }
+    }
+
+    pub open spec fn concat_highlight_spans(spans: Seq<HighlightSpan>) -> Seq<u32>
+        decreases spans.len(),
+    {
+        if spans.len() == 0 {
+            Seq::empty()
+        } else {
+            span_text(spans[0]) + concat_highlight_spans(spans.subrange(1, spans.len() as int))
+        }
+    }
+
+    proof fn lemma_concat_highlight_append(a: Seq<HighlightSpan>, b: Seq<HighlightSpan>)
+        ensures
+            concat_highlight_spans(a + b) =~= concat_highlight_spans(a) + concat_highlight_spans(b),
+        decreases a.len(),
+    {
+        if a.len() == 0 {
+            assert(a + b =~= b);
+        } else {
+            let tail = a.subrange(1, a.len() as int);
+            assert((a + b)[0] == a[0]);
+            assert((a + b).subrange(1, (a + b).len() as int) =~= tail + b);
+            lemma_concat_highlight_append(tail, b);
+        }
+    }
+
+    proof fn lemma_build_highlight_spans_conservation(
+        text: Seq<u32>,
+        ranges: Seq<(nat, nat)>,
+        cursor: nat,
+    )
+        requires
+            valid_highlight_ranges(text.len(), ranges, cursor),
+        ensures
+            concat_highlight_spans(build_highlight_spans(text, ranges, cursor))
+                =~= text.subrange(cursor as int, text.len() as int),
+            build_highlight_spans(text, ranges, cursor).len() <= 2 * ranges.len() + 1,
+        decreases ranges.len(),
+    {
+        reveal_with_fuel(concat_highlight_spans, 2);
+        if ranges.len() == 0 {
+            if cursor < text.len() {
+                let sp = HighlightSpan::Plain(text.subrange(cursor as int, text.len() as int));
+                assert(seq![sp].subrange(1, 1) =~= Seq::empty());
+            } else {
+                assert(text.subrange(cursor as int, text.len() as int) =~= Seq::empty());
+            }
+        } else {
+            let (a, b) = ranges[0];
+            let rest_ranges = ranges.subrange(1, ranges.len() as int);
+            lemma_build_highlight_spans_conservation(text, rest_ranges, b);
+            let prefix = if cursor < a {
+                seq![HighlightSpan::Plain(text.subrange(cursor as int, a as int))]
+            } else {
+                Seq::empty()
+            };
+            let mark = seq![HighlightSpan::Mark(text.subrange(a as int, b as int))];
+            let rest_spans = build_highlight_spans(text, rest_ranges, b);
+            lemma_concat_highlight_append(prefix + mark, rest_spans);
+            lemma_concat_highlight_append(prefix, mark);
+            assert(mark.subrange(1, 1) =~= Seq::empty());
+            assert(concat_highlight_spans(mark) =~= text.subrange(a as int, b as int));
+            if cursor < a {
+                assert(prefix.subrange(1, 1) =~= Seq::empty());
+                assert(concat_highlight_spans(prefix) =~= text.subrange(cursor as int, a as int));
+                assert(text.subrange(cursor as int, a as int) + text.subrange(a as int, b as int)
+                    + text.subrange(b as int, text.len() as int)
+                    =~= text.subrange(cursor as int, text.len() as int));
+            } else {
+                assert(concat_highlight_spans(prefix) =~= Seq::empty());
+                assert(text.subrange(a as int, b as int) + text.subrange(b as int, text.len() as int)
+                    =~= text.subrange(cursor as int, text.len() as int));
+            }
+        }
+    }
+
+    /// Theorem 56 (XSS-Safe Highlight Merging & Conservation, RTL Symmetry, WCAG AA/AAA Contrast
+    /// & 6-Locale Key Parity):
+    /// 1. Merging arbitrary sorted overlapping raw match spans produces valid disjoint ranges,
+    ///    and splitting plain text into DOM text / `<mark>` nodes preserves exact string equality
+    ///    (`concat_highlight_spans(build_highlight_spans(text, merged, 0)) =~= text`) with
+    ///    bounded DOM node count `<= 2 * raw.len() + 1` and zero HTML parsing.
+    /// 2. Toolbar & Search Modal RTL mirroring is an involution preserving containment,
+    ///    disjointness, and Fitts `>= 44px` targets.
+    /// 3. All search highlight `<mark>`, active row, facet chip, and shield footer token pairs
+    ///    satisfy WCAG AA (`>= 4.5:1`) in Standard mode and WCAG AAA (`>= 7.0:1`) in High-Contrast.
+    /// 4. Every `search.*` and `list_tools.*` i18n key enjoys 100% 6-locale parity.
+    pub proof fn theorem_56_search_a11y_rtl_symmetry_and_xss_safe_highlighting(
+        text: Seq<u32>,
+        raw_ranges: Seq<(nat, nat)>,
+        a: Rect,
+        b: Rect,
+        cx: int,
+        cw: nat,
+        cy: int,
+        ch: nat,
+        c: I18nCatalog,
+        k: KeyId,
+        l: Locale,
+    )
+        requires
+            sorted_raw_ranges(text.len(), raw_ranges, 0),
+            rect_contained_in(a, Rect { x: cx, y: cy, w: cw, h: ch }),
+            rect_contained_in(b, Rect { x: cx, y: cy, w: cw, h: ch }),
+            rect_right(a) <= b.x,
+            meets_fitts_target(a) && meets_fitts_target(b),
+            wf_i18n_catalog(c),
+            required_keys(c).contains(k),
+        ensures
+            // 1. Overlapping range merge + exact text conservation & bounded DOM span count
+            valid_highlight_ranges(text.len(), merge_highlight_ranges(raw_ranges), 0),
+            concat_highlight_spans(build_highlight_spans(text, merge_highlight_ranges(raw_ranges), 0)) =~= text,
+            build_highlight_spans(text, merge_highlight_ranges(raw_ranges), 0).len() <= 2 * raw_ranges.len() + 1,
+            // 2. RTL mirroring involution & layout preservation
+            mirror_rect_rtl(mirror_rect_rtl(a, cx, cw), cx, cw) == a,
+            rects_disjoint(mirror_rect_rtl(a, cx, cw), mirror_rect_rtl(b, cx, cw)),
+            rect_right(mirror_rect_rtl(b, cx, cw)) <= mirror_rect_rtl(a, cx, cw).x,
+            meets_fitts_target(mirror_rect_rtl(a, cx, cw)),
+            // 3. WCAG AA (Standard) & AAA (High-Contrast) contrast soundness for all search tokens
+            //    Trust boundary: `sorted_raw_ranges` models validated UTF-16 code-unit intervals produced
+            //    by `computeHighlightRanges` (verified against astral/combining/BiDi inputs in Playwright).
+            wcag_contrast_meets(LUM_AMBER as nat, LUM_AMBER_SOFT as nat, 450),
+            wcag_contrast_meets(LUM_ACCENT as nat, LUM_ACCENT_SOFT as nat, 450),
+            wcag_contrast_meets(LUM_ACCENT as nat, LUM_CANVAS as nat, 450),
+            wcag_contrast_meets(LUM_SURFACE as nat, LUM_ACCENT as nat, 450),
+            wcag_contrast_meets(LUM_ACCENT_HOVER as nat, LUM_SURFACE_HOVER as nat, 450),
+            wcag_contrast_meets(LUM_INK as nat, LUM_ACCENT_SOFT as nat, 700),
+            wcag_contrast_meets(LUM_INK_SECONDARY as nat, LUM_ACCENT_SOFT as nat, 450),
+            wcag_contrast_meets(LUM_SHIELD as nat, LUM_SHIELD_SOFT as nat, 700),
+            wcag_contrast_meets(LUM_SHIELD as nat, LUM_SURFACE_SUBTLE as nat, 450),
+            wcag_contrast_meets(LUM_HC_INK as nat, LUM_HC_AMBER_SOFT as nat, 700),
+            wcag_contrast_meets(LUM_HC_AMBER as nat, LUM_HC_AMBER_SOFT as nat, 700),
+            wcag_contrast_meets(LUM_HC_ACCENT as nat, LUM_HC_ACCENT_SOFT as nat, 700),
+            wcag_contrast_meets(LUM_HC_SURFACE as nat, LUM_HC_ACCENT as nat, 700),
+            wcag_contrast_meets(LUM_HC_INK as nat, LUM_HC_ACCENT_SOFT as nat, 700),
+            wcag_contrast_meets(LUM_HC_INK_SECONDARY as nat, LUM_HC_ACCENT_SOFT as nat, 700),
+            wcag_contrast_meets(LUM_HC_SHIELD as nat, LUM_HC_SHIELD_SOFT as nat, 700),
+            wcag_contrast_meets(LUM_HC_SHIELD as nat, LUM_HC_SURFACE_SUBTLE as nat, 700),
+            // 4. 6-locale parity & RTL directionality
+            c.dicts[l].contains_key(k),
+            c.dicts[l][k].placeholders == c.dicts[Locale::En][k].placeholders,
+            is_rtl(l) <==> l == Locale::Ar,
+    {
+        lemma_merge_ranges_valid(text.len(), raw_ranges);
+        let merged = merge_highlight_ranges(raw_ranges);
+        lemma_build_highlight_spans_conservation(text, merged, 0);
+        assert(text.subrange(0, text.len() as int) =~= text);
+        lemma_rtl_mirror_involution_preserves_layout_invariants(
+            a,
+            b,
+            Rect { x: cx, y: cy, w: cw, h: ch },
+            0,
+        );
+        lemma_i18n_total_coverage_and_parity(c, l, Locale::En, k);
+    }
+
+    // --- Checked Executable Refinements ---
+
+    pub fn exec_validate_search_query(
+        raw_query_bytes: u64,
+        query_len: u64,
+        token_count: u64,
+        limit: u64,
+        unpriced_only: bool,
+        min_price_cents: Option<u64>,
+        max_price_cents: Option<u64>,
+    ) -> (res: bool)
+        ensures
+            res == (raw_query_bytes <= SEARCH_MAX_RAW_QUERY_BYTES
+                && query_len <= SEARCH_MAX_QUERY_LEN
+                && token_count <= SEARCH_MAX_TOKENS
+                && limit >= 1
+                && limit <= SEARCH_MAX_LIMIT
+                && !(min_price_cents.is_some()
+                    && max_price_cents.is_some()
+                    && min_price_cents.unwrap() > max_price_cents.unwrap())
+                && !(unpriced_only && (min_price_cents.is_some() || max_price_cents.is_some()))),
+    {
+        let range_inverted = match (min_price_cents, max_price_cents) {
+            (Some(lo), Some(hi)) => lo > hi,
+            _ => false,
+        };
+        let unpriced_conflict =
+            unpriced_only && (min_price_cents.is_some() || max_price_cents.is_some());
+        raw_query_bytes <= SEARCH_MAX_RAW_QUERY_BYTES
+            && query_len <= SEARCH_MAX_QUERY_LEN
+            && token_count <= SEARCH_MAX_TOKENS
+            && limit >= 1
+            && limit <= SEARCH_MAX_LIMIT
+            && !range_inverted
+            && !unpriced_conflict
+    }
+
+    pub fn exec_authorize_group_filter(
+        has_filter: bool,
+        group_exists: bool,
+        is_member: bool,
+    ) -> (res: Result<(), SearchError>)
+        ensures
+            (!has_filter || (group_exists && is_member)) ==> res.is_ok(),
+            (has_filter && (!group_exists || !is_member))
+                ==> res == Err(SearchError::GroupNotFoundOrForbidden),
+    {
+        if has_filter && (!group_exists || !is_member) {
+            Err(SearchError::GroupNotFoundOrForbidden)
+        } else {
+            Ok(())
+        }
+    }
+
+    pub fn exec_toolbar_visible(total_items: u64) -> (res: bool)
+        ensures
+            res == (total_items >= LIST_TOOLBAR_MIN_ITEMS),
+    {
+        total_items >= LIST_TOOLBAR_MIN_ITEMS
+    }
+
+    pub fn exec_validate_toolbar_contract(
+        total_items: u64,
+        primary_controls: u64,
+        control_height_px: u64,
+        inner_border_block_px: u64,
+        outer_border_block_px: u64,
+    ) -> (res: bool)
+        ensures
+            ({
+                let tb = normalize_list_toolbar(
+                    ListSurfaceId::MyWishlist,
+                    total_items as nat,
+                    total_items as nat,
+                    false,
+                    primary_controls as nat,
+                    control_height_px as nat,
+                    inner_border_block_px as nat,
+                    outer_border_block_px as nat,
+                );
+                if total_items < LIST_TOOLBAR_MIN_ITEMS {
+                    res && !tb.visible && tb.height_px == 0
+                } else {
+                    res == (
+                        tb.visible
+                            && tb.primary_controls >= 1
+                            && tb.primary_controls <= MAX_TOOLBAR_PRIMARY_CONTROLS as nat
+                            && tb.control_height_px == 44
+                            && ((tb.inner_border_block_px == 2 && tb.outer_border_block_px == 2)
+                                || (tb.inner_border_block_px == 4 && tb.outer_border_block_px == 4))
+                            && tb.height_px <= TOOLBAR_MAX_HEIGHT_PX as nat
+                    )
+                }
+            }),
+    {
+        if total_items < LIST_TOOLBAR_MIN_ITEMS {
+            true
+        } else {
+            let borders_ok = (inner_border_block_px == 2 && outer_border_block_px == 2)
+                || (inner_border_block_px == 4 && outer_border_block_px == 4);
+            primary_controls >= 1
+                && primary_controls <= MAX_TOOLBAR_PRIMARY_CONTROLS
+                && control_height_px == 44
+                && borders_ok
+                && control_height_px + 8 + inner_border_block_px + outer_border_block_px
+                    <= TOOLBAR_MAX_HEIGHT_PX
+        }
+    }
+
+    pub fn exec_max_highlight_spans(range_count: u64) -> (res: u64)
+        requires
+            range_count <= 1_000_000,
+        ensures
+            res == 2 * range_count + 1,
+    {
+        2 * range_count + 1
+    }
+
+    pub fn scenario_search_and_ux_consistency() {
+        // Query boundary & price-range checks (Theorem 53)
+        let q_ok = exec_validate_search_query(
+            SEARCH_MAX_RAW_QUERY_BYTES,
+            SEARCH_MAX_QUERY_LEN,
+            SEARCH_MAX_TOKENS,
+            SEARCH_MAX_LIMIT,
+            false,
+            Some(1000),
+            Some(5000),
+        );
+        let q_raw_over = exec_validate_search_query(
+            SEARCH_MAX_RAW_QUERY_BYTES + 1,
+            10,
+            1,
+            SEARCH_DEFAULT_LIMIT,
+            false,
+            None,
+            None,
+        );
+        let q_len_over = exec_validate_search_query(
+            201,
+            SEARCH_MAX_QUERY_LEN + 1,
+            1,
+            SEARCH_DEFAULT_LIMIT,
+            false,
+            None,
+            None,
+        );
+        let q_tok_over = exec_validate_search_query(
+            20,
+            20,
+            SEARCH_MAX_TOKENS + 1,
+            SEARCH_DEFAULT_LIMIT,
+            false,
+            None,
+            None,
+        );
+        let q_lim_zero = exec_validate_search_query(10, 10, 1, 0, false, None, None);
+        let q_lim_over = exec_validate_search_query(10, 10, 1, SEARCH_MAX_LIMIT + 1, false, None, None);
+        let q_price_inv = exec_validate_search_query(10, 10, 1, 20, false, Some(5000), Some(1000));
+        let q_unpriced_rng = exec_validate_search_query(10, 10, 1, 20, true, Some(1000), None);
+        assert(
+            q_ok
+                && !q_raw_over
+                && !q_len_over
+                && !q_tok_over
+                && !q_lim_zero
+                && !q_lim_over
+                && !q_price_inv
+                && !q_unpriced_rng
+        );
+
+        // Uniform zero-oracle group filter authorization (Theorem 53)
+        let g_ok = exec_authorize_group_filter(true, true, true);
+        let g_unauth = exec_authorize_group_filter(true, true, false);
+        let g_missing = exec_authorize_group_filter(true, false, false);
+        assert(g_ok.is_ok() && g_unauth == g_missing);
+
+        // Progressive disclosure & exact dual-border CSS height (Standard 56px & HC AAA 60px <= 64px)
+        let tb_0 = exec_toolbar_visible(0);
+        let tb_2 = exec_toolbar_visible(2);
+        let tb_3 = exec_toolbar_visible(3);
+        let tb_std_ok = exec_validate_toolbar_contract(10, 3, 44, 2, 2);
+        let tb_hc_ok = exec_validate_toolbar_contract(10, 4, 44, 4, 4);
+        let tb_cluttered = exec_validate_toolbar_contract(10, 5, 44, 2, 2);
+        assert(!tb_0 && !tb_2 && tb_3 && tb_std_ok && tb_hc_ok && !tb_cluttered);
+
+        // Concrete 10-slot desktop header width budget at 1024px aligned with static/css/layout.css:
+        // [brand(160), group-select(152), new-group(112), join-group(108), global-search(44),
+        //  lang-select(96), a11y(44), mail(44), avatar(46), logout(44)] + 9*4px gaps + 2*16px pad = 918px <= 1024px!
+        proof {
+            let slot_ws: Seq<nat> = seq![160nat, 152, 112, 108, 44, 96, 44, 44, 46, 44];
+            let slot_hs: Seq<nat> = seq![44nat, 44, 44, 44, 44, 44, 44, 44, 44, 44];
+            reveal_with_fuel(sum_nats, 12);
+            assert(sum_nats(slot_ws) == 850nat);
+            assert(flex_row_required_width(slot_ws, 4nat, 16nat) == 918nat);
+            assert(flex_row_required_width(slot_ws, 4nat, 16nat) <= DESKTOP_SINGLE_ROW_MIN_W as nat);
+            theorem_55_ux_consistency_progressive_disclosure_and_header_budget(
+                ListSurfaceId::MyWishlist,
+                ListSurfaceId::OthersWishlists,
+                5,
+                6,
+                5,
+                6,
+                false,
+                true,
+                3,
+                4,
+                44,
+                44,
+                2,
+                2,
+                4,
+                4,
+                1024,
+                1024,
+                73,
+                slot_ws,
+                slot_hs,
+                4,
+                16,
+                4,
+            );
+        }
+
+        // Safe highlight span bound (Theorem 56)
+        let spans = exec_max_highlight_spans(3);
+        assert(spans == 7);
+    }
+}
+
+// ============================================================================
+// SECTION 15: CONTINUOUS INTEGRATION (THEOREM 57)
+// ============================================================================
+
+pub mod ci_proofs {
+    use vstd::prelude::*;
+
+    pub ghost enum Outcome {
+        Success,
+        Failure,
+        Cancelled,
+        Skipped,
+    }
+
+    /// Ordered, mandatory steps with no tolerated errors. Keep the first
+    /// unsuccessful outcome even if later steps succeed or are skipped.
+    pub open spec fn job_result(steps: Seq<Outcome>) -> Outcome
+        decreases steps.len(),
+    {
+        if steps.len() == 0 {
+            Outcome::Skipped
+        } else if steps.len() == 1 {
+            steps.last()
+        } else {
+            let prefix = job_result(steps.drop_last());
+            if prefix == Outcome::Success { steps.last() } else { prefix }
+        }
+    }
+
+    pub proof fn lemma_job_success(steps: Seq<Outcome>)
+        ensures
+            job_result(steps) == Outcome::Success <==> (
+                steps.len() > 0
+                && forall|i: int| 0 <= i < steps.len() ==> steps[i] == Outcome::Success
+            ),
+        decreases steps.len(),
+    {
+        if steps.len() > 1 {
+            let prefix = steps.drop_last();
+            lemma_job_success(prefix);
+            assert forall|i: int| 0 <= i < prefix.len() implies prefix[i] == steps[i] by {}
+        }
+    }
+
+    /// Theorem 57: Both parallel CI jobs must contain steps. No unsuccessful
+    /// step in either job can be masked by a successful sibling job.
+    pub proof fn theorem_57_ci_requires_all_steps(rust: Seq<Outcome>, formal: Seq<Outcome>)
+        ensures
+            (job_result(rust) == Outcome::Success && job_result(formal) == Outcome::Success)
+            <==> (
+                rust.len() > 0 && formal.len() > 0
+                && (forall|i: int| 0 <= i < rust.len() ==> rust[i] == Outcome::Success)
+                && (forall|i: int| 0 <= i < formal.len() ==> formal[i] == Outcome::Success)
+            ),
+    {
+        lemma_job_success(rust);
+        lemma_job_success(formal);
+    }
+}
+
+// ============================================================================
+// SECTION 16: FAMILY PHOTOS AND ASSIGNED AVATAR STACKS (Theorems 58–60)
+// ============================================================================
+pub mod family_photo_proofs {
+    use super::*;
+
+    // Each entry is a subgroup's current avatar ID after validation and quota checks.
+    pub type Photos = Map<SubgroupId, nat>;
+
+    pub open spec fn can_edit(s: SystemState, actor: UserId, group: GroupId, sg: SubgroupId) -> bool {
+        s.groups.contains_key(group) && s.groups[group].members.contains(actor)
+            && s.subgroups.contains_key(sg) && s.subgroups[sg].group_id == group
+    }
+
+    pub open spec fn set_photo(
+        s: SystemState, photos: Photos, actor: UserId, group: GroupId,
+        sg: SubgroupId, replacement: Option<nat>,
+    ) -> Photos {
+        if !can_edit(s, actor, group, sg) {
+            photos
+        } else {
+            match replacement {
+                Some(id) => photos.insert(sg, id),
+                None => photos.remove(sg),
+            }
+        }
+    }
+
+    // GET /avatars/{id} receives only the ID. It needs a live reference in a viewer's group.
+    pub open spec fn can_read(s: SystemState, photos: Photos, viewer: UserId, id: nat) -> bool {
+        exists|sg: SubgroupId| photos.contains_key(sg) && photos[sg] == id
+            && s.subgroups.contains_key(sg)
+            && s.groups.contains_key(s.subgroups[sg].group_id)
+            && s.groups[s.subgroups[sg].group_id].members.contains(viewer)
+    }
+
+    /// Theorem 58. Rejected edits are atomic, and accepted edits preserve every other
+    /// family. A fresh upload becomes readable exactly by the owning group's members.
+    pub proof fn theorem_58_family_photo_isolation(
+        s: SystemState, photos: Photos, actor: UserId, group: GroupId,
+        sg: SubgroupId, replacement: Option<nat>, viewer: UserId,
+    )
+        requires
+            match replacement { Some(id) => !photos.values().contains(id), None => true },
+        ensures
+            ({
+                let next = set_photo(s, photos, actor, group, sg, replacement);
+                &&& (!s.groups.contains_key(group) || !s.groups[group].members.contains(actor)
+                    || !s.subgroups.contains_key(sg) || s.subgroups[sg].group_id != group)
+                    ==> next == photos
+                &&& forall|other: SubgroupId| other != sg ==>
+                    (next.contains_key(other) == photos.contains_key(other)
+                        && (photos.contains_key(other) ==> next[other] == photos[other]))
+                &&& can_edit(s, actor, group, sg) ==> match replacement {
+                    Some(id) => next.contains_key(sg) && next[sg] == id
+                        && (can_read(s, next, viewer, id) == s.groups[group].members.contains(viewer)),
+                    None => !next.contains_key(sg),
+                }
+            }),
+    {
+        let next = set_photo(s, photos, actor, group, sg, replacement);
+        if can_edit(s, actor, group, sg) {
+            if let Some(id) = replacement {
+                assert forall|other: SubgroupId| next.contains_key(other) && next[other] == id
+                    implies other == sg by {
+                    if other != sg {
+                        assert(photos.values().contains(id));
+                    }
+                }
+                assert(next.contains_key(sg) && next[sg] == id);
+            }
+        }
+    }
+
+    /// Theorem 59. Replacing or deleting the sole reference revokes the old URL
+    /// for all viewers, even if physical deletion of the file is delayed.
+    pub proof fn theorem_59_family_photo_revocation(
+        s: SystemState, photos: Photos, actor: UserId, group: GroupId,
+        sg: SubgroupId, replacement: Option<nat>, viewer: UserId,
+    )
+        requires
+            can_edit(s, actor, group, sg),
+            photos.contains_key(sg),
+            forall|other: SubgroupId| photos.contains_key(other) && other != sg
+                ==> photos[other] != photos[sg],
+            replacement != Some(photos[sg]),
+        ensures
+            !can_read(s, set_photo(s, photos, actor, group, sg, replacement), viewer, photos[sg]),
+    {
+        let next = set_photo(s, photos, actor, group, sg, replacement);
+        assert forall|other: SubgroupId| next.contains_key(other)
+            implies next[other] != photos[sg] by {
+            if other != sg {
+                assert(photos.contains_key(other) && next[other] == photos[other]);
+            }
+        }
+    }
+
+    // Each row represents one effective avatar or initials in the group detail response.
+    #[derive(PartialEq, Eq, Structural, Copy, Clone)]
+    pub enum Person {
+        Account(UserId),
+        Managed(ManagedPersonId),
+        Pending(u64),
+    }
+
+    pub type Row = (Person, Option<SubgroupId>);
+
+    #[derive(PartialEq, Eq, Structural, Copy, Clone)]
+    pub enum Mode { Photo, Stack, Emblem }
+
+    pub open spec fn assigned(rows: Seq<Row>, sg: SubgroupId) -> Seq<Row> {
+        rows.filter(|r: Row| r.1 == Some(sg))
+    }
+
+    /// Theorem 60. An arbitrary row is in the fallback iff it belongs to this family.
+    /// No limit on the number of people or requirement for a personal image.
+    pub proof fn theorem_60_family_stack_exact(rows: Seq<Row>, sg: SubgroupId, row: Row)
+        ensures
+            assigned(rows, sg).contains(row) == (rows.contains(row) && row.1 == Some(sg)),
+    {
+        let pred = |r: Row| r.1 == Some(sg);
+        if assigned(rows, sg).contains(row) {
+            rows.lemma_filter_contains_rev(pred, row);
+            rows.lemma_filter_pred(pred, assigned(rows, sg).index_of(row));
+        }
+        if rows.contains(row) && row.1 == Some(sg) {
+            rows.lemma_filter_contains(pred, rows.index_of(row));
+        }
+    }
+
+    /// Executable refinement of the display rule over account + managed + pending
+    /// rows. A failed image load takes the same path as an absent family photo.
+    pub fn exec_family_avatar(
+        rows: &Vec<Row>, sg: SubgroupId, has_photo: bool, load_failed: bool,
+    ) -> (out: (Mode, Vec<Row>))
+        ensures
+            (out.0 == Mode::Photo) == (has_photo && !load_failed),
+            out.1@ == if has_photo && !load_failed { Seq::empty() } else { assigned(rows@, sg) },
+            (out.0 == Mode::Stack) == (out.1.len() > 0),
+            (out.0 == Mode::Emblem) == ((!has_photo || load_failed) && assigned(rows@, sg).len() == 0),
+    {
+        let mut stack = Vec::new();
+        if has_photo && !load_failed {
+            return (Mode::Photo, stack);
+        }
+        let mut i = 0;
+        while i < rows.len()
+            invariant
+                i <= rows.len(),
+                stack@ == assigned(rows@.take(i as int), sg),
+            decreases rows.len() - i,
+        {
+            let row = rows[i];
+            proof {
+                let prefix = rows@.take(i as int);
+                assert(rows@.take(i + 1) =~= prefix.push(row));
+                prefix.lemma_filter_push(row, |r: Row| r.1 == Some(sg));
+            }
+            if let Some(id) = row.1 {
+                if id == sg {
+                    stack.push(row);
+                }
+            }
+            i += 1;
+        }
+        assert(rows@.take(i as int) =~= rows@);
+        (if stack.len() == 0 { Mode::Emblem } else { Mode::Stack }, stack)
+    }
+}
+
+// ============================================================================
+// Post-Quantum Hybrid Encryption Formal Proofs (Theorems 61–66)
 //
 // Formally verifies the security, isolation, anti-downgrade, crypto-shredding,
 // keyring monotonicity, and GDPR Art. 20 / Art. 15(4) export invariants of the
@@ -20982,14 +23576,14 @@ pub mod pqc_proofs {
         mode_ok && b.aad_valid && !b.reveals_own_claimers
     }
 
-    /// Theorem 52 (Hybrid KEM Security Composition & Key Validation):
+    /// Theorem 61 (Hybrid KEM Security Composition & Key Validation):
     /// 1. Under a quantum adversary breaking classical X25519 (`!x25519_secure`), X-Wing remains
     ///    secure whenever ML-KEM-768 holds and key validation passes.
     /// 2. Under a cryptanalytic break of ML-KEM-768 (`!mlkem768_secure`), X-Wing remains
     ///    secure whenever X25519 holds and key validation passes.
     /// 3. Any non-canonical FIPS 203 §7.2 encapsulation key or non-contributory X25519 point
     ///    is unconditionally rejected.
-    pub proof fn theorem_52_hybrid_kem_security_composition(
+    pub proof fn theorem_61_hybrid_kem_security_composition(
         mlkem768_secure: bool,
         x25519_secure: bool,
         fips203_ek_canonical: bool,
@@ -21006,11 +23600,11 @@ pub mod pqc_proofs {
     {
     }
 
-    /// Theorem 53 (Envelope AAD Domain & Canonical Path Binding):
+    /// Theorem 62 (Envelope AAD Domain & Canonical Path Binding):
     /// Transplants across scopes (instance <-> group or group A <-> group B), renames across
     /// canonical relative paths, tampered header commitments, invalid Poly1305 tags, or unknown
     /// key IDs are unconditionally rejected.
-    pub proof fn theorem_53_envelope_aad_domain_and_path_binding(
+    pub proof fn theorem_62_envelope_aad_domain_and_path_binding(
         rec: EnvelopeRecord,
         expected_scope: KeyScopeSpec,
         expected_path_id: nat,
@@ -21026,11 +23620,11 @@ pub mod pqc_proofs {
     {
     }
 
-    /// Theorem 54 (Fail-Closed Startup & Anti-Downgrade Invariant):
+    /// Theorem 63 (Fail-Closed Startup & Anti-Downgrade Invariant):
     /// 1. Any PQC-enabled mode without a valid 32-byte master key fails closed at startup.
     /// 2. `Disabled` mode fails closed whenever `DATA_DIR` already contains `pq_keys/` or `APFAPQ01` files.
     /// 3. `PqHybridStrict` unconditionally forbids plaintext reads at rest.
-    pub proof fn theorem_54_fail_closed_startup_and_downgrade_prevention(cfg: StartupConfigSpec)
+    pub proof fn theorem_63_fail_closed_startup_and_downgrade_prevention(cfg: StartupConfigSpec)
         ensures
             ((cfg.mode == PqcModeSpec::PqHybrid || cfg.mode == PqcModeSpec::PqHybridStrict)
                 && !cfg.has_valid_master_key)
@@ -21041,13 +23635,13 @@ pub mod pqc_proofs {
     {
     }
 
-    /// Theorem 55 (Per-Group Key Isolation & Immediate Crypto-Shredding):
+    /// Theorem 64 (Per-Group Key Isolation & Immediate Crypto-Shredding):
     /// 1. Group A's ciphertext cannot open under Group B's scope (`gid_a != gid_b`).
     /// 2. After `shred_group_keyring(ks, gid_a)`, ZERO ciphertexts scoped to `gid_a` can open
     ///    (even if an adversary retains historical disk snapshots of `groups/`, `presents/`, or `budgets/`).
     /// 3. Shredding `gid_a` preserves the exact keys and decryptability of every sibling group `gid_b != gid_a`
     ///    and of the `Instance` scope.
-    pub proof fn theorem_55_per_group_key_isolation_and_crypto_shredding(
+    pub proof fn theorem_64_per_group_key_isolation_and_crypto_shredding(
         ks: KeyStoreState,
         gid_a: GroupId,
         gid_b: GroupId,
@@ -21089,13 +23683,13 @@ pub mod pqc_proofs {
     {
     }
 
-    /// Theorem 56 (Keyring Manifest Integrity & Idempotent Epoch Monotonicity):
+    /// Theorem 65 (Keyring Manifest Integrity & Idempotent Epoch Monotonicity):
     /// 1. Invalid HMAC or mismatched scope rejects the manifest.
     /// 2. Re-applying `target_epoch <= m.epoch` is an exact no-op (idempotent across Fly restarts).
     /// 3. Advancing `m.epoch < target_epoch <= PQC_MAX_KEY_EPOCH` with a fresh `kid` preserves
     ///    `manifest_valid_for_scope`, strictly increases `epoch`, and retains the previous `active_kid`
     ///    in `retired_kids` for zero-downtime decryption of existing ciphertexts.
-    pub proof fn theorem_56_keyring_manifest_integrity_and_epoch_monotonicity(
+    pub proof fn theorem_65_keyring_manifest_integrity_and_epoch_monotonicity(
         m: KeyringManifestSpec,
         expected_scope: KeyScopeSpec,
         target_epoch: nat,
@@ -21118,12 +23712,12 @@ pub mod pqc_proofs {
     {
     }
 
-    /// Theorem 57 (Post-Quantum GDPR Art. 20 Export Confidentiality & Art. 15(4) Surprise Shield):
+    /// Theorem 66 (Post-Quantum GDPR Art. 20 Export Confidentiality & Art. 15(4) Surprise Shield):
     /// 1. Weak passphrases (< 12 chars), out-of-policy Argon2id parameters, non-1216-byte X-Wing
     ///    recipient public keys, or invalid AAD are unconditionally rejected.
     /// 2. Every admitted encrypted export preserves GDPR Art. 15(4) Surprise Shield blindness
     ///    (`!reveals_own_claimers`).
-    pub proof fn theorem_57_pq_export_confidentiality_and_surprise_shield(b: PqExportBundleSpec)
+    pub proof fn theorem_66_pq_export_confidentiality_and_surprise_shield(b: PqExportBundleSpec)
         ensures
             (b.mode == PqcExportModeSpec::Passphrase
                 && (b.passphrase_len < PQC_EXPORT_MIN_PASSPHRASE_LEN as nat
@@ -21195,6 +23789,7 @@ fn main() {
     i18n_proofs::scenario_i18n_invariants();
     visual_layout_proofs::scenario_visual_layout_and_a11y();
     avatar_proofs::scenario_avatar_invariants();
+    search_and_ux_consistency_proofs::scenario_search_and_ux_consistency();
     pqc_proofs::scenario_pqc_invariants();
 }
 

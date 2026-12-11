@@ -11,6 +11,26 @@ A warm, privacy-preserving gift coordination web app built in **Rust** with **He
 - **Group Coordination (No Double-Buying)**: Everyone else in the group sees exactly which presents are available and who has claimed each present, preventing duplicate purchases.
 - **Presents I'm Buying**: Each member gets a private shopping checklist of all gifts they have committed to buy for others, with one-click purchase tracking and claim release.
 
+## Origins EU product links
+
+Paste a mobile product link into a wish. The app keeps the selected SKU when Origins redirects to the same product on its desktop site. Check the [autofill and saved wish](proofs/origins_autofill.png) for an example.
+
+If the store times out, denies access or serves an empty page, the app can suggest a [draft from the link](proofs/origins_mocked_link_only.png) for recognized product paths with a numeric `#/sku/…` selector. The warning asks you to review the suggested name and SKU. The app never infers a price or photo from the link.
+
+## Family photos
+
+In **People & Families**, select the camera on a family card to add, change, or remove its photo. Any member of the circle can edit the family and see the photo. Without a usable photo, the card stacks the avatars or initials of everyone assigned to the family, including people without logins and pending invitees. Empty families keep the house icon.
+
+The browser crops and resizes uploads to 256 × 256 pixels. API clients can send PNG, JPEG, or WebP bytes (up to 512 KiB) with `PUT /api/groups/{group_id}/subgroups/{subgroup_id}/avatar`. Use `DELETE` on the same path to restore the stack. Circle exports omit photos. Merging preserves photos on matching families, and wiping removes them.
+
+[Desktop example](proofs/family_photo_desktop.png) · [Photo editor](proofs/family_photo_editor.png) · [Mobile after removal](proofs/family_photo_restored.png) · [Large family in Arabic](proofs/family_photo_rtl.png)
+
+## Changing a wish recipient
+
+Choose **Edit** on a wish you manage and select a new recipient. Moving the wish releases any claim and clears its purchase status. Editing other details keeps the claim intact.
+
+The web app sends the recipient shown on the card as `expected_target_kind` and `expected_target_id` query parameters when editing, deleting or claiming a wish. If the recipient has changed, an otherwise authorized request returns HTTP 409 without applying the action. Refresh and review the new recipient before retrying. API clients can omit both parameters to act on the current recipient.
+
 ## Architecture (Hexagonal / Ports & Adapters, SOLID & CLEAN)
 
 ```text
@@ -34,19 +54,20 @@ src/
 └── main.rs                   # Composition root (Dependency Injection)
 
 static/                       # Vanilla HTML5, modular CSS3 (4pt/8pt grid, WCAG AA/AAA), XSS-safe ES6 JS (zero innerHTML)
-formal/                       # Verus formal specifications, proofs (57 verified, 0 errors), and executable refinement
+formal/                       # Verus specifications, proofs and executable refinement
 tests/                        # Rust unit/integration/concurrency/SSRF/API tests + Playwright E2E & visual proof suite
 proofs/                       # Recorded HD MP4/WebM walkthrough videos, screenshots, and annotated UI/UX proof plates
 ```
 
 ## Plain-File Disk Storage Layout
 
-All application state is stored as pretty-printed, human-readable JSON files under `DATA_DIR` (default `./data`):
+Application records are stored as pretty-printed JSON and uploaded images as separate files under `DATA_DIR` (default `./data`):
 
 ```text
 data/
 ├── users/<user_id>.json
 ├── groups/<group_id>.json
+├── avatars/<avatar_id>.<extension>   # Sanitized PNG, JPEG or WebP
 ├── presents/<present_id>.json
 ├── sessions/<session_id>.json
 ├── budgets/<group_id>/<user_id>.json
@@ -104,15 +125,13 @@ Deploy **A Present For All** to Fly.io as an HTTPS-enforced, single-machine (`--
 
 See the complete guides in [`docs/GOOGLE_CLOUD_SETUP.md`](docs/GOOGLE_CLOUD_SETUP.md) (step-by-step Google Cloud & OAuth 2.0 setup), [`docs/DEPLOY_FLY.md`](docs/DEPLOY_FLY.md) (Fly.io token setup, persistent volume architecture, `LEGAL_*` operator config, and backup/restore commands), [`docs/POST_QUANTUM_ENCRYPTION.md`](docs/POST_QUANTUM_ENCRYPTION.md) (NIST FIPS 203 ML-KEM-768 + X25519 X-Wing storage encryption, per-group key isolation & crypto-shredding, outbound PQ TLS 1.3, and `apfa_pqc_tool`), [`docs/EMAIL_RESEND_SETUP.md`](docs/EMAIL_RESEND_SETUP.md) (optional Resend email notifications), and [`docs/COMPLIANCE_AND_ACCESSIBILITY.md`](docs/COMPLIANCE_AND_ACCESSIBILITY.md) (multi-country privacy compliance, 6-locale i18n/RTL, WCAG 2.2 AA / EAA accessibility, and Verus Theorems 30–37).
 
-## Post-Quantum Hybrid Encryption (Optional, Fail-Closed)
+## Optional post-quantum encryption
 
-Protect every plain-file record at rest, outbound OAuth/Resend TLS 1.3 handshakes, and offline GDPR Art. 20 exports against "Harvest Now, Decrypt Later" quantum threats using 100% pure-Rust cryptography:
+The server can encrypt all nine collections with X-Wing (ML-KEM-768 and X25519), HKDF-SHA256 and XChaCha20-Poly1305. Each circle has its own key for groups, presents and budgets. Deleting a circle removes its live key. **Backups containing the old keyring can still be decrypted with the matching master key.**
 
-- **At-Rest X-Wing Hybrid Envelopes (`APFAPQ01`)**: Combines NIST FIPS 203 **`ML-KEM-768`** + **`X25519`** (IETF X-Wing) + **`HKDF-SHA256`** + **`XChaCha20-Poly1305`** across all 9 storage collections (`users`, `groups`, `presents`, `sessions`, `budgets`, `mail_prefs`, `mail_logs`, `consents`, `avatars`).
-- **Per-Group Key Isolation & Crypto-Shredding**: Each gift circle gets an isolated X-Wing keypair (`pq_keys/groups/<group_id>.json`) for its `groups/`, `presents/`, and `budgets/` records. Deleting a circle (or solo-group GDPR Art. 17 erasure) immediately zero-overwrites, fsyncs, and unlinks that circle's key—cryptographically shredding all backups of that circle while leaving sibling circles untouched.
-- **Outbound Post-Quantum TLS 1.3**: Pure-Rust **`X25519MLKEM768`** (`0x11EC`) key exchange on `rustls` + `ring` with transparent 1-RTT classical fallback for Google OAuth2 and Resend API calls.
-- **Post-Quantum Encrypted GDPR Art. 20 Exports**: Download `.pqc.json` archives sealed with `Argon2id` + X-Wing (passphrase mode) or a personal 1,216-byte X-Wing public key, decrypted offline with `apfa_pqc_tool` while preserving Art. 15(4) Surprise Shield blindness.
-- **Setup & Rotation Guide**: Generate a key with `cargo run --bin apfa_pqc_tool -- generate-master-key`, configure `PQ_MASTER_KEY` (and optional `PQ_ENCRYPTION_MODE` / `PQ_PREVIOUS_MASTER_KEY` / `PQ_KEY_EPOCH`), and inspect non-secret status at `GET /api/security/pqc`. See [`docs/POST_QUANTUM_ENCRYPTION.md`](docs/POST_QUANTUM_ENCRYPTION.md).
+Google OAuth and Resend offer hybrid TLS 1.3 with classical fallback. Users can also download encrypted personal exports and decrypt them offline with `apfa_pqc_tool`.
+
+Read the [setup, migration and recovery guide](docs/POST_QUANTUM_ENCRYPTION.md) before enabling storage encryption. For an existing volume, back up the data and keys, migrate once in `pq-hybrid` on a trusted volume and verify completion before switching to `pq-hybrid-strict`.
 
 ## Third-Party Email (Resend — Optional)
 
@@ -138,7 +157,11 @@ Both `./scripts/deploy_fly.sh` (via stdin `flyctl secrets import --stage` / `fly
 
 ## Verification & Proofs
 
-### 1. Verus Formal Verification (Theorems 1–57)
+[CI](.github/workflows/ci.yml) runs on pull requests and every push to `main`, including merges. It runs two independent jobs with read-only repository access. One runs Clippy, Rust tests, workflow checks, mocked Fly deployment tests and the Origins, full application and encrypted export Playwright suites. The other verifies the Verus proofs. Deployment remains manual.
+
+### 1. Verus Formal Verification
+
+CI uses Rust 1.100.1 and [Verus 0.2026.12.06.d8ac11a](https://github.com/verus-lang/verus/releases/tag/release/0.2026.12.06.d8ac11a). Install the matching Rust toolchain with `rustup toolchain install 1.100.1 --profile minimal --component clippy` and set `VERUS_BIN` to the extracted `verus` executable or put it on your PATH.
 
 ```bash
 ./scripts/verify_formal.sh
@@ -151,18 +174,30 @@ Formally proves in [`formal/gift_protocol_proofs.rs`](formal/gift_protocol_proof
 - Authorization of unclaim, purchase, edit, and delete operations
 - Inductive invariant preservation across arbitrary finite action traces
 - Checked executable refinement (`ExecSystemState`)
+- CI success in the two-job model (Theorem 57). Both jobs must be nonempty and every step must succeed. [Workflow tests](tests/e2e/test_ci_workflow.py) check the job names, required commands and unconditional execution against the YAML. GitHub scheduling and branch protection are outside the model.
+- Family photo permissions, isolation and revocation, with an executable model of the photo, complete member stack and empty family states (Theorems 58–60)
+
+- The encryption model covers key validation, path binding, startup, group isolation, epoch transitions and export admission (Theorems 61–66). See [verification scope](docs/POST_QUANTUM_ENCRYPTION.md#verification-scope).
 
 ### 2. Rust Unit, Concurrency, SSRF, CSRF & API Integration Tests
 
 ```bash
-cargo clippy --all-targets -- -D warnings
-cargo test
+cargo clippy --locked --all-targets -- -D warnings
+cargo test --locked
 ```
 
 ### 3. Playwright End-to-End UI + API Tests, HD Videos & Visual UI/UX Proofs
 
 ```bash
-python3 tests/e2e/test_e2e_full.py       # 10/10 E2E scenarios incl. OAuth2+PKCE, URL scraping, blindness, CSRF, restart persistence
+# In a Python 3.12 virtual environment
+python3 -m pip install PyYAML==6.0.3 Pillow==13.0.0 playwright==1.62.0
+python3 -m playwright install --with-deps chromium
+cargo build --locked
+python3 tests/e2e/test_ci_workflow.py
+python3 tests/e2e/test_fly_deploy_script.py
+python3 tests/e2e/test_origins_extractor.py --proof  # Replay the Origins mobile redirect and simulate an outage
+python3 tests/e2e/test_e2e_full.py       # 11 E2E scenarios incl. OAuth2+PKCE, URL scraping, blindness, CSRF, restart persistence
+python3 tests/e2e/test_family_photos.py --proofs  # Regenerate the desktop, editor and mobile screenshots
 python3 tests/e2e/record_demo_videos.py  # Records proofs/demo_full_workflow.mp4, proofs/demo_mobile_responsive.mp4 & storyboard
 python3 tests/e2e/generate_ux_proofs.py  # Runs live WCAG/8pt/Fitts's Law/typography audit & builds proofs/ux_proof_1..4.png
 ```

@@ -73,6 +73,9 @@ jobs:
           MAIL_REPLY_TO: ${{ vars.MAIL_REPLY_TO || secrets.MAIL_REPLY_TO }}
           APP_PUBLIC_URL: ${{ vars.APP_PUBLIC_URL || secrets.APP_PUBLIC_URL }}
           PQ_ENCRYPTION_MODE: ${{ vars.PQ_ENCRYPTION_MODE || secrets.PQ_ENCRYPTION_MODE }}
+          PQ_KEY_EPOCH: ${{ vars.PQ_KEY_EPOCH }}
+          PQ_MIGRATE_ON_STARTUP: ${{ vars.PQ_MIGRATE_ON_STARTUP }}
+          PQ_REENCRYPT_RETIRED_ON_STARTUP: ${{ vars.PQ_REENCRYPT_RETIRED_ON_STARTUP }}
           # Optional multi-country Legal Notice / Impressum / Privacy / DPO overrides (Repository Variables or Secrets)
           LEGAL_OPERATOR_NAME: ${{ vars.LEGAL_OPERATOR_NAME || secrets.LEGAL_OPERATOR_NAME }}
           LEGAL_OPERATOR_ADDRESS: ${{ vars.LEGAL_OPERATOR_ADDRESS || secrets.LEGAL_OPERATOR_ADDRESS }}

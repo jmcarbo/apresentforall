@@ -7,6 +7,7 @@ use axum_extra::extract::cookie::{Cookie, SameSite};
 use serde::Deserialize;
 use time::Duration;
 use uuid::Uuid;
+use zeroize::Zeroizing;
 
 use crate::adapters::inbound::http::AppState;
 use crate::adapters::inbound::http::dto::{
@@ -21,7 +22,7 @@ use crate::adapters::inbound::http::extractors::{
 };
 use crate::application::compliance_service::{anon_consent_subject_key, user_consent_subject_key};
 use crate::domain::errors::DomainError;
-use crate::domain::pqc::{PqExportMode, PqExportSealParams};
+use crate::domain::pqc::{PQC_MAX_EXPORT_PLAINTEXT_BYTES, PqExportMode, PqExportSealParams};
 use crate::domain::rules::CONSENT_TTL_DAYS;
 
 const CONSENT_COOKIE_MAX_AGE_SECS: i64 = CONSENT_TTL_DAYS * 24 * 60 * 60;
@@ -199,12 +200,33 @@ pub async fn export_my_data(
         [
             (
                 header::CONTENT_DISPOSITION,
-                HeaderValue::from_static("attachment; filename=\"apresentforall-data-export.json\""),
+                HeaderValue::from_static(
+                    "attachment; filename=\"apresentforall-data-export.json\"",
+                ),
             ),
             (header::CACHE_CONTROL, HeaderValue::from_static("no-store")),
         ],
         Json(DsarExportDto::from(export)),
     ))
+}
+
+// Enforce the offline bundle limit during serialization, before starting
+// the expensive KDF or allocating an unbounded copy of the user's data.
+#[derive(Default)]
+struct ExportBuffer(Zeroizing<Vec<u8>>);
+
+impl std::io::Write for ExportBuffer {
+    fn write(&mut self, bytes: &[u8]) -> std::io::Result<usize> {
+        if bytes.len() > PQC_MAX_EXPORT_PLAINTEXT_BYTES - self.0.len() {
+            return Err(std::io::ErrorKind::FileTooLarge.into());
+        }
+        self.0.extend_from_slice(bytes);
+        Ok(bytes.len())
+    }
+
+    fn flush(&mut self) -> std::io::Result<()> {
+        Ok(())
+    }
 }
 
 /// `POST /api/compliance/export-encrypted` — GDPR Art. 15 / Art. 20 offline-portable Post-Quantum
@@ -217,7 +239,6 @@ pub async fn export_my_data_encrypted(
 ) -> Result<impl IntoResponse, ApiError> {
     use base64::Engine;
     use base64::engine::general_purpose::STANDARD as BASE64_STD;
-    use zeroize::Zeroizing;
 
     let params = match (
         payload.mode,
@@ -257,16 +278,22 @@ pub async fn export_my_data_encrypted(
         .await?;
     let exported_at = export_view.exported_at;
     // Serialize the exact canonical `DsarExportDto` schema matching `GET /api/compliance/export`.
-    let dto = DsarExportDto::from(export_view);
-    let plaintext_json = Zeroizing::new(serde_json::to_vec_pretty(&dto).map_err(|e| {
-        ApiError(DomainError::StorageError(format!(
-            "failed to serialize DSAR export JSON: {e}"
-        )))
-    })?);
+    let mut buffer = ExportBuffer::default();
+    serde_json::to_writer_pretty(&mut buffer, &DsarExportDto::from(export_view)).map_err(|e| {
+        if e.io_error_kind() == Some(std::io::ErrorKind::FileTooLarge) {
+            ApiError(DomainError::ValidationError(
+                "Export exceeds the offline tool's 32 MiB bundle limit.".to_owned(),
+            ))
+        } else {
+            ApiError(DomainError::StorageError(
+                "failed to serialize DSAR export JSON".to_owned(),
+            ))
+        }
+    })?;
 
     let bundle = state
         .compliance_service
-        .seal_prepared_export(permit, plaintext_json, exported_at, params)
+        .seal_prepared_export(permit, buffer.0, exported_at, params)
         .await?;
 
     Ok((
@@ -324,4 +351,20 @@ pub async fn erase_my_account(
             erased: AccountErasureResultDto::from(result),
         }),
     ))
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use std::io::Write;
+
+    #[test]
+    fn encrypted_export_stops_serializing_at_the_bundle_limit() {
+        let mut buffer = ExportBuffer::default();
+        buffer.0.resize(PQC_MAX_EXPORT_PLAINTEXT_BYTES - 1, 0);
+        buffer.write_all(b"x").unwrap();
+        let err = serde_json::to_writer_pretty(&mut buffer, "y").unwrap_err();
+        assert_eq!(err.io_error_kind(), Some(std::io::ErrorKind::FileTooLarge));
+        assert_eq!(buffer.0.len(), PQC_MAX_EXPORT_PLAINTEXT_BYTES);
+    }
 }

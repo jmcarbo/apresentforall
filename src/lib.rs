@@ -30,7 +30,7 @@ use crate::adapters::outbound::fs::present_repo::FilePresentRepository;
 use crate::adapters::outbound::fs::session_repo::FileSessionRepository;
 use crate::adapters::outbound::fs::storage::{
     cleanup_stale_temp_files, count_legacy_plaintext_files, find_stale_orphaned_group_key_ids,
-    migrate_data_dir_to_pqc,
+    migrate_data_dir_to_pqc, verify_strict_storage,
 };
 use crate::adapters::outbound::fs::user_repo::FileUserRepository;
 use crate::adapters::outbound::mail::DisabledEmailGateway;
@@ -44,12 +44,14 @@ use crate::application::budget_service::BudgetService;
 use crate::application::compliance_service::ComplianceService;
 use crate::application::group_service::GroupService;
 use crate::application::group_status_service::GroupStatusService;
+use crate::application::group_transfer_service::GroupTransferService;
 use crate::application::mail_service::MailService;
 use crate::application::metadata_service::MetadataService;
 use crate::application::ports::{
     BudgetRepository, EmailGateway, GroupLock, GroupRepository, PresentRepository, StorageCipher,
 };
 use crate::application::present_service::PresentService;
+use crate::application::search_service::SearchService;
 use crate::config::{AppConfig, MailProviderKind};
 use crate::domain::errors::DomainError;
 use crate::domain::pqc::PqMigrationReport;
@@ -88,11 +90,30 @@ pub struct AppRuntime {
 pub fn initialize_storage_cipher(
     config: &AppConfig,
 ) -> Result<(Arc<dyn StorageCipher>, Option<PqMigrationReport>), DomainError> {
+    // A legacy session filename is itself a bearer token. Keep the directory
+    // actionable in startup diagnostics without logging the path or its AAD.
+    initialize_storage_inner(config).map_err(redact_session_path)
+}
+
+fn redact_session_path(error: DomainError) -> DomainError {
+    match error {
+        DomainError::StorageError(message) if message.replace('\\', "/").contains("sessions/") => {
+            DomainError::StorageError(
+                "failed to inspect or migrate a session record (path redacted)".into(),
+            )
+        }
+        other => other,
+    }
+}
+
+fn initialize_storage_inner(
+    config: &AppConfig,
+) -> Result<(Arc<dyn StorageCipher>, Option<PqMigrationReport>), DomainError> {
     config.pqc.validate().map_err(DomainError::StorageError)?;
 
     if !config.pqc.mode.is_enabled() {
         // Fail closed if an encrypted volume is booted with PQ_ENCRYPTION_MODE=disabled!
-        if config.data_dir.exists() && data_dir_has_pqc_artifacts(&config.data_dir)? {
+        if data_dir_has_pqc_artifacts(&config.data_dir)? {
             return Err(DomainError::StorageError(
                 "DATA_DIR contains post-quantum encrypted files or keyrings, but PQ_ENCRYPTION_MODE is disabled; set PQ_MASTER_KEY to boot safely".to_owned(),
             ));
@@ -112,21 +133,17 @@ pub fn initialize_storage_cipher(
             config.pqc.reencrypt_retired_on_startup,
         )?)
     } else {
-        let remaining = count_legacy_plaintext_files(&config.data_dir)?;
-        cipher.set_migration_complete(remaining == 0);
-        if config.pqc.mode.is_strict() && remaining > 0 {
-            return Err(DomainError::StorageError(format!(
-                "PQ_ENCRYPTION_MODE=pq-hybrid-strict refused startup: {remaining} legacy plaintext file(s) remain in DATA_DIR while PQ_MIGRATE_ON_STARTUP=false"
-            )));
+        if !config.pqc.mode.is_strict() {
+            cipher.set_migration_complete(count_legacy_plaintext_files(&config.data_dir)? == 0);
         }
         None
     };
 
     if config.pqc.mode.is_strict() {
-        let remaining = count_legacy_plaintext_files(&config.data_dir)?;
+        let remaining = verify_strict_storage(&config.data_dir, cipher.as_ref())?;
         if remaining > 0 {
             return Err(DomainError::StorageError(format!(
-                "PQ_ENCRYPTION_MODE=pq-hybrid-strict refused startup: {remaining} unencrypted file(s) remain after migration"
+                "PQ_ENCRYPTION_MODE=pq-hybrid-strict refused startup: {remaining} unencrypted file(s) remain in DATA_DIR"
             )));
         }
         cipher.set_migration_complete(true);
@@ -168,6 +185,16 @@ pub fn build_app_runtime(config: &AppConfig) -> Result<AppRuntime, DomainError> 
         &config.data_dir,
         storage_cipher.clone(),
     )?);
+    // Upgrading legacy bearer-token filenames also seals those sessions,
+    // even if the operator deferred the general plaintext migration.
+    if config.pqc.mode.is_enabled()
+        && !config.pqc.migrate_on_startup
+        && !storage_cipher.posture().migration_complete
+    {
+        let remaining =
+            count_legacy_plaintext_files(&config.data_dir).map_err(redact_session_path)?;
+        storage_cipher.set_migration_complete(remaining == 0);
+    }
     let consent_repo = Arc::new(FileConsentRepository::with_cipher(
         &config.data_dir,
         storage_cipher.clone(),
@@ -184,7 +211,9 @@ pub fn build_app_runtime(config: &AppConfig) -> Result<AppRuntime, DomainError> 
     let group_lock = Arc::new(InMemoryGroupLock::new());
 
     let oauth_gateway = Arc::new(GoogleOAuthGateway::new(config.google_oauth.clone())?);
-    let url_fetcher = Arc::new(HttpUrlMetadataFetcher::new(config.allow_private_scrape_urls)?);
+    let url_fetcher = Arc::new(HttpUrlMetadataFetcher::new(
+        config.allow_private_scrape_urls,
+    )?);
 
     let email_gateway: Arc<dyn EmailGateway> = match config.mail.provider {
         MailProviderKind::Resend if config.mail.is_resend_ready() => {
@@ -263,6 +292,27 @@ pub fn build_app_runtime(config: &AppConfig) -> Result<AppRuntime, DomainError> 
         group_lock.clone(),
     ));
 
+    let search_service = Arc::new(SearchService::new(
+        group_repo.clone(),
+        present_repo.clone(),
+        user_repo.clone(),
+        group_lock.clone(),
+    ));
+
+    let group_transfer_service = Arc::new(
+        GroupTransferService::new(
+            group_repo.clone(),
+            present_repo.clone(),
+            budget_repo.clone(),
+            user_repo.clone(),
+            group_lock.clone(),
+            id_gen.clone(),
+            clock.clone(),
+        )
+        .with_avatar_repo(avatar_repo.clone())
+        .with_storage_cipher(storage_cipher.clone()),
+    );
+
     let present_service = Arc::new(
         PresentService::new(
             group_repo.clone(),
@@ -333,11 +383,13 @@ pub fn build_app_runtime(config: &AppConfig) -> Result<AppRuntime, DomainError> 
         avatar_service: avatar_service.clone(),
         group_service,
         group_status_service,
+        group_transfer_service,
         present_service,
         budget_service,
         metadata_service,
         mail_service,
         compliance_service: compliance_service.clone(),
+        search_service,
         cookie_secure: config.cookie_secure,
         allow_private_scrape_urls: config.allow_private_scrape_urls,
         allowed_origin: OriginTuple::from_url_str(&config.google_oauth.redirect_uri),
@@ -379,7 +431,9 @@ pub async fn run_storage_maintenance(
         cleanup_stale_temp_files(&dir, STALE_TEMP_FILE_MAX_AGE)
     })
     .await
-    .map_err(|e| DomainError::StorageError(format!("storage maintenance task join error: {e}")))??;
+    .map_err(|e| {
+        DomainError::StorageError(format!("storage maintenance task join error: {e}"))
+    })??;
 
     let expired_sessions_pruned = auth_service.prune_expired_sessions().await?;
     let expired_consents_pruned = compliance_service.prune_expired_consents().await?;

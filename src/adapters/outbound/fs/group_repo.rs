@@ -7,8 +7,7 @@ use tokio::sync::RwLock;
 
 use crate::adapters::outbound::crypto::storage_cipher::PassthroughStorageCipher;
 use crate::adapters::outbound::fs::storage::{
-    atomic_write_json_with_cipher, delete_file, ensure_dir, entity_file_path,
-    read_json_with_cipher,
+    atomic_write_json_with_cipher, delete_file, ensure_dir, entity_file_path, read_json_with_cipher,
 };
 use crate::application::ports::{GroupMutator, GroupRepository, StorageCipher};
 use crate::domain::entities::Group;
@@ -72,7 +71,10 @@ fn list_all_groups_verified(
         return Ok(Vec::new());
     }
     let entries = fs::read_dir(dir).map_err(|e| {
-        DomainError::StorageError(format!("failed to list groups directory {}: {e}", dir.display()))
+        DomainError::StorageError(format!(
+            "failed to list groups directory {}: {e}",
+            dir.display()
+        ))
     })?;
     let mut groups = Vec::new();
     for entry in entries {
@@ -119,6 +121,34 @@ impl GroupRepository for FileGroupRepository {
         let path = entity_file_path(&self.dir, id.as_str())?;
         tokio::task::spawn_blocking(move || {
             read_verified_group(&data_dir, &path, &expected_id, cipher.as_ref())
+        })
+        .await
+        .map_err(|e| DomainError::StorageError(format!("task join error: {e}")))?
+    }
+
+    async fn find_many_by_ids(&self, ids: &[GroupId]) -> Result<Vec<Group>, DomainError> {
+        if ids.is_empty() {
+            return Ok(Vec::new());
+        }
+        let _guard = self.lock.read().await;
+        let data_dir = self.data_dir.clone();
+        let cipher = self.cipher.clone();
+        let mut paths = Vec::with_capacity(ids.len());
+        let mut seen = std::collections::HashSet::with_capacity(ids.len());
+        for id in ids {
+            if !id.is_valid() || !seen.insert(id.as_str()) {
+                continue;
+            }
+            paths.push((id.clone(), entity_file_path(&self.dir, id.as_str())?));
+        }
+        tokio::task::spawn_blocking(move || {
+            let mut groups = Vec::with_capacity(paths.len());
+            for (id, path) in paths {
+                if let Some(group) = read_verified_group(&data_dir, &path, &id, cipher.as_ref())? {
+                    groups.push(group);
+                }
+            }
+            Ok(groups)
         })
         .await
         .map_err(|e| DomainError::StorageError(format!("task join error: {e}")))?
@@ -183,11 +213,7 @@ impl GroupRepository for FileGroupRepository {
         .map_err(|e| DomainError::StorageError(format!("task join error: {e}")))?
     }
 
-    async fn mutate_group(
-        &self,
-        id: &GroupId,
-        mutate: GroupMutator,
-    ) -> Result<Group, DomainError> {
+    async fn mutate_group(&self, id: &GroupId, mutate: GroupMutator) -> Result<Group, DomainError> {
         if !id.is_valid() {
             return Err(DomainError::NotFound);
         }
@@ -221,8 +247,19 @@ impl GroupRepository for FileGroupRepository {
         let path = entity_file_path(&self.dir, id.as_str())?;
         let cipher = self.cipher.clone();
         let gid = id.clone();
+        #[cfg(unix)]
+        let dir = self.dir.clone();
         tokio::task::spawn_blocking(move || {
             delete_file(&path)?;
+            #[cfg(unix)]
+            if cipher.mode().is_enabled() {
+                // Commit the unlink before the irreversible loss of the decryption key.
+                fs::File::open(&dir)
+                    .and_then(|file| file.sync_all())
+                    .map_err(|e| {
+                        DomainError::StorageError(format!("failed to sync groups directory: {e}"))
+                    })?;
+            }
             // Crypto-shred the circle's isolated PQ keypair immediately after removing the group
             // file so BOTH `GroupService::delete_group` and GDPR Art. 17 empty-group GC shred it!
             let _ = cipher.shred_group_key(&gid)?;

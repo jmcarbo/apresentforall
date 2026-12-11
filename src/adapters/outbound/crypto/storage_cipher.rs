@@ -11,19 +11,21 @@ use std::collections::{HashMap, HashSet, VecDeque};
 use std::fs;
 use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicBool, Ordering};
-use std::sync::{Arc, Mutex, RwLock};
+use std::sync::{Arc, Mutex, RwLock, RwLockReadGuard, RwLockWriteGuard};
 
 use zeroize::Zeroizing;
 
 use crate::adapters::outbound::crypto::envelope::{
-    has_envelope_magic, open_envelope, peek_envelope_header, seal_envelope,
+    has_envelope_magic, open_for_storage, peek_envelope_header, seal_envelope,
 };
 use crate::adapters::outbound::crypto::keyring::{
     LoadedKeyring, create_and_persist_keyring, group_keyring_path, group_keyrings_dir,
     instance_keyring_path, load_and_verify_keyring, rotate_and_persist_keyring, shred_keyring_file,
     verify_manifest_and_extract_kids,
 };
-use crate::adapters::outbound::fs::storage::ensure_dir;
+use crate::adapters::outbound::fs::storage::{
+    ENTITY_COLLECTIONS, directory_exists, ensure_dir, peek_file_magic,
+};
 use crate::application::ports::StorageCipher;
 use crate::config::PqcConfig;
 use crate::domain::errors::DomainError;
@@ -166,6 +168,21 @@ impl GroupKeyLru {
     }
 }
 
+/// Keep the read lock for the entire cryptographic operation. A shred must wait
+/// for in-flight users, including those whose key was evicted from the LRU.
+struct GroupKeyGuard<'a> {
+    ring: Arc<LoadedKeyring>,
+    _usage: RwLockReadGuard<'a, ()>,
+}
+
+impl std::ops::Deref for GroupKeyGuard<'_> {
+    type Target = LoadedKeyring;
+
+    fn deref(&self) -> &Self::Target {
+        &self.ring
+    }
+}
+
 /// Lightweight, non-secret index decoupled from the bounded secret LRU cache.
 /// NEVER evicts live entries, so > 256 groups always route `kid_raw` accurately.
 struct KeyIndexState {
@@ -181,8 +198,8 @@ pub struct PostQuantumStorageCipher {
     instance_keyring: RwLock<LoadedKeyring>,
     index: RwLock<KeyIndexState>,
     group_lru: Mutex<GroupKeyLru>,
-    /// Serializes group keyring creation/shredding per disk mutation (short sync lock).
-    group_io_lock: Mutex<()>,
+    /// Shared for cache hits, exclusive for keyring loads, creation and shredding.
+    group_io_lock: RwLock<()>,
     migration_complete: AtomicBool,
 }
 
@@ -248,7 +265,9 @@ impl PostQuantumStorageCipher {
             ));
         }
         let master_key = config.master_key.clone().ok_or_else(|| {
-            DomainError::StorageError("PQ_MASTER_KEY is required when PQ mode is enabled".to_owned())
+            DomainError::StorageError(
+                "PQ_MASTER_KEY is required when PQ mode is enabled".to_owned(),
+            )
         })?;
         let prev_key = config.previous_master_key.as_deref();
 
@@ -268,6 +287,18 @@ impl PostQuantumStorageCipher {
             }
             loaded
         } else {
+            // Never replace a lost keyring with an unrelated key. This check also applies
+            // when migration is off and the encrypted records would otherwise go unread.
+            let has_group_keys = fs::read_dir(&groups_dir)
+                .map_err(|e| DomainError::StorageError(format!("failed to list group keys: {e}")))?
+                .next()
+                .is_some();
+            if has_group_keys || has_encrypted_records(data_dir)? {
+                return Err(DomainError::StorageError(
+                    "missing instance PQ keyring on encrypted volume; restore it from backup"
+                        .to_owned(),
+                ));
+            }
             create_and_persist_keyring(
                 &inst_path,
                 KeyScope::Instance,
@@ -289,7 +320,7 @@ impl PostQuantumStorageCipher {
         // Eagerly verify & index ALL per-group keyrings before allowing rotation or serving traffic.
         let mut group_active_info: HashMap<GroupId, PqGroupKeyInfoView> = HashMap::new();
         let mut rewrapped_groups = 0usize;
-        if groups_dir.exists() {
+        {
             let entries = fs::read_dir(&groups_dir).map_err(|e| {
                 DomainError::StorageError(format!(
                     "failed to list group keyrings directory {}: {e}",
@@ -306,6 +337,16 @@ impl PostQuantumStorageCipher {
                 let Some(file_name) = path.file_name().and_then(|s| s.to_str()) else {
                     continue;
                 };
+                if let Some(id) = file_name.strip_suffix(".shredding") {
+                    let live = group_keyring_path(data_dir, &GroupId::new(id))?;
+                    if regular_file_exists_no_symlink(&live)? {
+                        return Err(DomainError::StorageError(format!(
+                            "conflicting live and pending keyring for {id}"
+                        )));
+                    }
+                    shred_keyring_file(&live)?;
+                    continue;
+                }
                 if file_name.starts_with('.') || !file_name.ends_with(".json") {
                     continue;
                 }
@@ -368,75 +409,96 @@ impl PostQuantumStorageCipher {
                 group_active_info,
             }),
             group_lru: Mutex::new(GroupKeyLru::new(lru_capacity)),
-            group_io_lock: Mutex::new(()),
+            group_io_lock: RwLock::new(()),
             migration_complete: AtomicBool::new(false),
         })
     }
 
-    /// Loads or lazily creates the per-group keyring for `gid` in a race-free way.
-    fn get_or_create_group_keyring(&self, gid: &GroupId) -> Result<Arc<LoadedKeyring>, DomainError> {
-        if let Some(cached) = self.lru_get(gid)? {
-            return Ok(cached);
-        }
-
-        let _io_guard = self.lock_group_io()?;
-        // Double-check cache after acquiring I/O serialization lock.
-        if let Some(cached) = self.lru_get(gid)? {
-            return Ok(cached);
-        }
-
-        let path = group_keyring_path(&self.data_dir, gid)?;
-        let scope = KeyScope::Group(gid.clone());
-        let loaded = if regular_file_exists_no_symlink(&path)? {
-            let (kr, _) = load_and_verify_keyring(&path, &scope, &self.master_key, None)?;
-            kr
-        } else {
-            let existing_kids: HashSet<[u8; 16]> = {
-                let idx = self.read_index()?;
-                idx.kid_to_scope.keys().copied().collect()
-            };
-            create_and_persist_keyring(&path, scope.clone(), 1, &self.master_key, &existing_kids)?
-        };
-
-        let active_info = loaded.active_group_key_info().ok_or_else(|| {
-            DomainError::StorageError("group keyring missing active key".to_owned())
-        })?;
-        let kids: Vec<[u8; 16]> = loaded.keys.iter().map(|k| k.kid_raw).collect();
-
-        {
-            let mut idx = self.write_index()?;
-            for kid_raw in kids {
-                idx.kid_to_scope.insert(kid_raw, scope.clone());
-            }
-            idx.group_active_info.insert(gid.clone(), active_info);
-        }
-
-        let arc = Arc::new(loaded);
-        self.lru_insert(gid.clone(), arc.clone())?;
-        Ok(arc)
-    }
-
-    /// Loads an existing per-group keyring (NEVER creates a new one!).
-    fn get_existing_group_keyring(
+    /// Only provision a new key on first write. Loss of an indexed keyring is a
+    /// storage failure, including when its old key is still cached in memory.
+    fn group_keyring(
         &self,
         gid: &GroupId,
-    ) -> Result<Option<Arc<LoadedKeyring>>, DomainError> {
-        if let Some(cached) = self.lru_get(gid)? {
-            return Ok(Some(cached));
+        create: bool,
+    ) -> Result<Option<GroupKeyGuard<'_>>, DomainError> {
+        {
+            let usage = self
+                .group_io_lock
+                .read()
+                .map_err(|_| DomainError::StorageError("PQ group I/O lock poisoned".to_owned()))?;
+            if let Some(ring) = self.lru_get(gid)? {
+                if create
+                    && !regular_file_exists_no_symlink(&group_keyring_path(&self.data_dir, gid)?)?
+                {
+                    return Err(DomainError::StorageError(format!(
+                        "missing cached group keyring for {gid}"
+                    )));
+                }
+                return Ok(Some(GroupKeyGuard {
+                    ring,
+                    _usage: usage,
+                }));
+            }
         }
-        let _io_guard = self.lock_group_io()?;
-        if let Some(cached) = self.lru_get(gid)? {
-            return Ok(Some(cached));
-        }
+        let io_guard = self.lock_group_io()?;
         let path = group_keyring_path(&self.data_dir, gid)?;
-        if !regular_file_exists_no_symlink(&path)? {
-            return Ok(None);
+        let known = self.read_index()?.group_active_info.get(gid).cloned();
+        if regular_file_exists_no_symlink(&path)? != known.is_some() {
+            return Err(DomainError::StorageError(format!(
+                "group PQ keyring for {gid} appeared or disappeared unexpectedly"
+            )));
+        }
+        if let Some(ring) = self.lru_get(gid)? {
+            return Ok(Some(GroupKeyGuard {
+                ring,
+                _usage: RwLockWriteGuard::downgrade(io_guard),
+            }));
         }
         let scope = KeyScope::Group(gid.clone());
-        let (loaded, _) = load_and_verify_keyring(&path, &scope, &self.master_key, None)?;
+        let loaded = if let Some(info) = known {
+            let (loaded, _) = load_and_verify_keyring(&path, &scope, &self.master_key, None)?;
+            let index = self.read_index()?;
+            if loaded.active_group_key_info() != Some(info)
+                || loaded
+                    .keys
+                    .iter()
+                    .any(|key| index.kid_to_scope.get(&key.kid_raw) != Some(&scope))
+            {
+                return Err(DomainError::StorageError(format!(
+                    "group PQ keyring for {gid} changed after startup"
+                )));
+            }
+            loaded
+        } else if create {
+            if regular_file_exists_no_symlink(&path.with_extension("shredding"))? {
+                return Err(DomainError::StorageError(format!(
+                    "group PQ keyring for {gid} is pending deletion"
+                )));
+            }
+            let existing_kids = self.read_index()?.kid_to_scope.keys().copied().collect();
+            let loaded = create_and_persist_keyring(
+                &path,
+                scope.clone(),
+                1,
+                &self.master_key,
+                &existing_kids,
+            )?;
+            let info = loaded.active_group_key_info().ok_or_else(|| {
+                DomainError::StorageError("group keyring missing active key".to_owned())
+            })?;
+            let mut index = self.write_index()?;
+            index.kid_to_scope.insert(loaded.active_kid_raw, scope);
+            index.group_active_info.insert(gid.clone(), info);
+            loaded
+        } else {
+            return Ok(None);
+        };
         let arc = Arc::new(loaded);
         self.lru_insert(gid.clone(), arc.clone())?;
-        Ok(Some(arc))
+        Ok(Some(GroupKeyGuard {
+            ring: arc,
+            _usage: RwLockWriteGuard::downgrade(io_guard),
+        }))
     }
 
     fn decrypt_with_scope_and_kid(
@@ -454,16 +516,30 @@ impl PostQuantumStorageCipher {
                 let entry = kr.find_by_kid_raw(kid_raw).ok_or_else(|| {
                     DomainError::StorageError("unknown instance PQ key id".to_owned())
                 })?;
-                open_envelope(&entry.keypair, kid_raw, scope, rel_path, stored)
+                open_for_storage(
+                    &entry.keypair,
+                    kid_raw,
+                    scope,
+                    rel_path,
+                    stored,
+                    !self.mode.is_strict(),
+                )
             }
             KeyScope::Group(gid) => {
-                let kr = self.get_existing_group_keyring(gid)?.ok_or_else(|| {
+                let kr = self.group_keyring(gid, false)?.ok_or_else(|| {
                     DomainError::StorageError("group PQ keyring no longer exists".to_owned())
                 })?;
                 let entry = kr.find_by_kid_raw(kid_raw).ok_or_else(|| {
                     DomainError::StorageError("unknown group PQ key id".to_owned())
                 })?;
-                open_envelope(&entry.keypair, kid_raw, scope, rel_path, stored)
+                open_for_storage(
+                    &entry.keypair,
+                    kid_raw,
+                    scope,
+                    rel_path,
+                    stored,
+                    !self.mode.is_strict(),
+                )
             }
         }
     }
@@ -497,9 +573,9 @@ impl PostQuantumStorageCipher {
             .map_err(|_| DomainError::StorageError("PQ key index write lock poisoned".to_owned()))
     }
 
-    fn lock_group_io(&self) -> Result<std::sync::MutexGuard<'_, ()>, DomainError> {
+    fn lock_group_io(&self) -> Result<RwLockWriteGuard<'_, ()>, DomainError> {
         self.group_io_lock
-            .lock()
+            .write()
             .map_err(|_| DomainError::StorageError("PQ group I/O lock poisoned".to_owned()))
     }
 }
@@ -532,7 +608,9 @@ impl StorageCipher for PostQuantumStorageCipher {
                 seal_envelope(&active.keypair, &active.kid_raw, scope, rel_path, plaintext)
             }
             KeyScope::Group(gid) => {
-                let kr = self.get_or_create_group_keyring(gid)?;
+                let kr = self.group_keyring(gid, true)?.ok_or_else(|| {
+                    DomainError::StorageError("missing group keyring after provisioning".to_owned())
+                })?;
                 let active = kr.active_entry()?;
                 seal_envelope(&active.keypair, &active.kid_raw, scope, rel_path, plaintext)
             }
@@ -629,13 +707,20 @@ impl StorageCipher for PostQuantumStorageCipher {
             }
             KeyScope::Group(gid) => {
                 // Handle concurrent group crypto-shredding racing between index lookup and keyring load.
-                let Some(kr) = self.get_existing_group_keyring(gid)? else {
+                let Some(kr) = self.group_keyring(gid, false)? else {
                     return Ok(ResolvedDecryption::ShreddedGroupKey);
                 };
                 let Some(entry) = kr.find_by_kid_raw(&peek.kid_raw) else {
                     return Ok(ResolvedDecryption::ShreddedGroupKey);
                 };
-                open_envelope(&entry.keypair, &peek.kid_raw, &actual_scope, rel_path, stored)?
+                open_for_storage(
+                    &entry.keypair,
+                    &peek.kid_raw,
+                    &actual_scope,
+                    rel_path,
+                    stored,
+                    !self.mode.is_strict(),
+                )?
             }
         };
         Ok(ResolvedDecryption::Decrypted {
@@ -701,7 +786,7 @@ impl StorageCipher for PostQuantumStorageCipher {
         let Ok(Some(peek)) = peek_envelope_header(stored) else {
             return true; // Plaintext or malformed -> needs migration/attention
         };
-        if peek.scope_kind != expected_scope.scope_kind_byte() {
+        if peek.version == 1 || peek.scope_kind != expected_scope.scope_kind_byte() {
             return true;
         }
         let actual_scope = {
@@ -723,7 +808,7 @@ impl StorageCipher for PostQuantumStorageCipher {
                 .map(|kr| kr.active_kid_raw != peek.kid_raw)
                 .unwrap_or(false),
             KeyScope::Group(gid) => self
-                .get_existing_group_keyring(gid)
+                .group_keyring(gid, false)
                 .ok()
                 .flatten()
                 .map(|kr| kr.active_kid_raw != peek.kid_raw)
@@ -756,37 +841,16 @@ impl StorageCipher for PostQuantumStorageCipher {
 /// so booting with `PQ_ENCRYPTION_MODE=disabled` fails closed rather than silently corrupting
 /// or returning 500s on an encrypted volume.
 pub fn data_dir_has_pqc_artifacts(data_dir: &Path) -> Result<bool, DomainError> {
-    if fs::symlink_metadata(instance_keyring_path(data_dir)).is_ok() {
+    if directory_exists(&data_dir.join("pq_keys"))? {
         return Ok(true);
     }
-    let groups_dir = group_keyrings_dir(data_dir);
-    if groups_dir.exists()
-        && let Ok(entries) = fs::read_dir(&groups_dir)
-    {
-        for entry in entries.flatten() {
-            let path = entry.path();
-            if let Some(name) = path.file_name().and_then(|s| s.to_str())
-                && !name.starts_with('.')
-                && name.ends_with(".json")
-            {
-                return Ok(true);
-            }
-        }
-    }
-    // Also check the first 8 bytes of any entity file across all 9 collections.
-    for sub in [
-        "users",
-        "groups",
-        "presents",
-        "sessions",
-        "budgets",
-        "mail_prefs",
-        "mail_logs",
-        "consents",
-        "avatars",
-    ] {
+    has_encrypted_records(data_dir)
+}
+
+fn has_encrypted_records(data_dir: &Path) -> Result<bool, DomainError> {
+    for sub in ENTITY_COLLECTIONS {
         let dir = data_dir.join(sub);
-        if dir.exists() && dir_contains_pqc_envelope(&dir)? {
+        if directory_exists(&dir)? && dir_contains_pqc_envelope(&dir)? {
             return Ok(true);
         }
     }
@@ -794,41 +858,30 @@ pub fn data_dir_has_pqc_artifacts(data_dir: &Path) -> Result<bool, DomainError> 
 }
 
 fn dir_contains_pqc_envelope(dir: &Path) -> Result<bool, DomainError> {
-    let entries = match fs::read_dir(dir) {
-        Ok(e) => e,
-        Err(e) if e.kind() == std::io::ErrorKind::NotFound => return Ok(false),
-        Err(e) => {
-            return Err(DomainError::StorageError(format!(
-                "failed to scan {} for PQC artifacts: {e}",
-                dir.display()
-            )));
-        }
+    let io_error = |e| {
+        DomainError::StorageError(format!(
+            "failed to scan {} for PQC artifacts: {e}",
+            dir.display()
+        ))
     };
-    for entry in entries.flatten() {
-        let path = entry.path();
-        let Some(name) = path.file_name().and_then(|s| s.to_str()) else {
-            continue;
-        };
-        if name.starts_with('.') {
+    for entry in fs::read_dir(dir).map_err(io_error)? {
+        let entry = entry.map_err(io_error)?;
+        if entry.file_name().as_encoded_bytes().starts_with(b".") {
             continue;
         }
-        let Ok(meta) = fs::symlink_metadata(&path) else {
-            continue;
-        };
-        if meta.file_type().is_dir() {
+        let path = entry.path();
+        let kind = entry.file_type().map_err(io_error)?;
+        if kind.is_dir() {
             if dir_contains_pqc_envelope(&path)? {
                 return Ok(true);
             }
-            continue;
-        }
-        if meta.file_type().is_file() && meta.len() >= 8 {
-            use std::io::Read;
-            if let Ok(mut f) = fs::File::open(&path) {
-                let mut magic = [0u8; 8];
-                if f.read_exact(&mut magic).is_ok() && has_envelope_magic(&magic) {
-                    return Ok(true);
-                }
-            }
+        } else if !kind.is_file() {
+            return Err(DomainError::StorageError(format!(
+                "refusing to scan non-regular storage entry {}",
+                path.display()
+            )));
+        } else if peek_file_magic(&path)?.is_some_and(|magic| has_envelope_magic(&magic)) {
+            return Ok(true);
         }
     }
     Ok(false)
@@ -839,3 +892,112 @@ const _: () = {
     assert!(PQC_SCOPE_KIND_INSTANCE == 0x00);
     assert!(PQC_SCOPE_KIND_GROUP == 0x01);
 };
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use tempfile::TempDir;
+
+    fn config() -> PqcConfig {
+        PqcConfig {
+            mode: PqEncryptionMode::PqHybridStrict,
+            master_key: Some(Zeroizing::new([1u8; 32])),
+            ..PqcConfig::default()
+        }
+    }
+
+    #[test]
+    fn missing_instance_keys_fail_closed_before_provisioning() {
+        let dir = TempDir::new().unwrap();
+        let root = dir.path();
+        assert!(!data_dir_has_pqc_artifacts(root).unwrap());
+        fs::create_dir(root.join("pq_keys")).unwrap();
+        assert!(data_dir_has_pqc_artifacts(root).unwrap());
+
+        let cipher = PostQuantumStorageCipher::initialize(root, &config()).unwrap();
+        let user = "users/u.json";
+        fs::create_dir(root.join("users")).unwrap();
+        let record = cipher
+            .encrypt(&KeyScope::Instance, user, b"record")
+            .unwrap();
+        fs::write(root.join(user), record).unwrap();
+        drop(cipher);
+        let key = instance_keyring_path(root);
+        fs::remove_file(&key).unwrap();
+        assert!(PostQuantumStorageCipher::initialize(root, &config()).is_err());
+        assert!(!key.exists());
+    }
+
+    #[test]
+    fn cached_and_evicted_group_keys_are_never_silently_replaced() {
+        let dir = TempDir::new().unwrap();
+        let root = dir.path();
+        let cipher = PostQuantumStorageCipher::initialize_with_lru_cap(root, &config(), 1).unwrap();
+        let gid = GroupId::new("one");
+        let scope = KeyScope::Group(gid.clone());
+        let record = "groups/one.json";
+        let path = group_keyring_path(root, &gid).unwrap();
+        cipher.encrypt(&scope, record, b"group").unwrap();
+        fs::remove_file(&path).unwrap();
+        assert!(cipher.encrypt(&scope, record, b"new").is_err());
+        cipher
+            .encrypt(
+                &KeyScope::Group(GroupId::new("two")),
+                "groups/two.json",
+                b"group",
+            )
+            .unwrap();
+        assert!(cipher.encrypt(&scope, record, b"new").is_err());
+        assert!(!path.exists());
+    }
+
+    #[test]
+    fn in_flight_key_use_blocks_shredding_even_after_cache_eviction() {
+        let dir = TempDir::new().unwrap();
+        let cipher = PostQuantumStorageCipher::initialize(dir.path(), &config()).unwrap();
+        let gid = GroupId::new("one");
+        let guard = cipher.group_keyring(&gid, true).unwrap().unwrap();
+        cipher.group_lru.lock().unwrap().remove(&gid);
+        assert!(cipher.group_io_lock.try_write().is_err());
+        drop(guard);
+        assert!(cipher.shred_group_key(&gid).unwrap());
+        assert!(!cipher.shred_group_key(&gid).unwrap());
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn artifact_scan_rejects_dangling_symlinks() {
+        use std::os::unix::fs::symlink;
+        let dir = TempDir::new().unwrap();
+        let root = dir.path();
+        symlink(root.join("absent"), root.join("pq_keys")).unwrap();
+        assert!(data_dir_has_pqc_artifacts(root).is_err());
+        assert!(PostQuantumStorageCipher::initialize(root, &config()).is_err());
+    }
+
+    #[test]
+    fn startup_resumes_interrupted_shredding_without_losing_sibling_keys() {
+        let dir = TempDir::new().unwrap();
+        let root = dir.path();
+        let cipher = PostQuantumStorageCipher::initialize(root, &config()).unwrap();
+        let gid = GroupId::new("one");
+        let other = KeyScope::Group(GroupId::new("two"));
+        cipher
+            .encrypt(&KeyScope::Group(gid.clone()), "groups/one.json", b"one")
+            .unwrap();
+        let sibling = cipher.encrypt(&other, "groups/two.json", b"two").unwrap();
+        drop(cipher);
+        let live = group_keyring_path(root, &gid).unwrap();
+        let pending = live.with_extension("shredding");
+        fs::rename(&live, &pending).unwrap();
+        fs::write(&pending, [0; 128]).unwrap();
+        let cipher = PostQuantumStorageCipher::initialize(root, &config()).unwrap();
+        assert!(!pending.exists());
+        assert!(!live.exists());
+        assert!(cipher.group_key_info(&gid).is_none());
+        assert_eq!(
+            cipher.decrypt(&other, "groups/two.json", &sibling).unwrap(),
+            b"two"
+        );
+    }
+}

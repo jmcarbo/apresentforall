@@ -1,123 +1,89 @@
-# Post-Quantum Hybrid Encryption Architecture & Operations Guide
+# Post-quantum encryption and recovery
 
-**A Present For All** supports NIST-standardized **Post-Quantum Hybrid Encryption** built in 100% pure Rust (zero C/C++/OpenSSL/CMake native dependencies beyond `ring`), protecting data **at rest**, **in transit**, and in **offline-portable GDPR Art. 20 exports**, with **per-group cryptographic isolation and immediate crypto-shredding**.
+The server can encrypt data on disk, offer hybrid TLS for Google OAuth and Resend, and produce encrypted personal exports. Each feature has its own trust boundary. The server sees plaintext during use, including passphrases submitted for export. Inbound HTTPS is handled by the hosting provider.
 
----
+## Choose a storage mode
 
-## 1. Cryptographic Primitives & Standards
-
-| Layer | Suite / Standard | Properties |
-| --- | --- | --- |
-| **Hybrid KEM** | **IETF X-Wing** (`ML-KEM-768` FIPS 203 + `X25519` RFC 7748 + `SHA3-256` / `SHAKE256`) | IND-CCA2 secure if *either* ML-KEM-768 or X25519 remains unbroken; canonical FIPS 203 §7.2 encapsulation key validation + contributory X25519 check |
-| **Authenticated Encryption** | **XChaCha20-Poly1305** (256-bit key, 192-bit random OS nonce) + **HKDF-SHA256** | 256-bit post-quantum symmetric security (Grover-resistant 128-bit effective strength), safe random nonces, full-header + scope + path AAD commitment |
-| **At-Rest Envelope** | **`APFAPQ01`** binary envelope (1,188 bytes overhead: 1,172 B header + 16 B Poly1305 tag) | Per-record fresh X-Wing encapsulation + fresh 192-bit nonce; binds `SHA256(header[28..1172])`, length-prefixed `scope_id`, and canonical POSIX `rel_path` into HKDF `info` and AEAD AAD |
-| **Keyring Protection** | **HMAC-SHA256** manifest authentication + scope-bound `HKDF-SHA256` + `XChaCha20-Poly1305` seed wrapping | Prevents `active_kid` rollback, retired-key stripping, and cross-group keyring transplantation |
-| **Outbound TLS 1.3** | Pure-Rust **`X25519MLKEM768`** (`0x11EC`) over `rustls` + `ring` + `webpki-roots` | Enabled automatically for Google OAuth2 and Resend gateways with transparent 1-RTT classical `X25519` fallback |
-| **GDPR Art. 20 Export** | `POST /api/compliance/export-encrypted` (`.pqc.json`, v1) + offline **`apfa_pqc_tool`** CLI | Supports **Passphrase** (`Argon2id` 19 MiB / 2 iter / 1 lane + ephemeral X-Wing) and **Recipient X-Wing Public Key** (1,216 B) modes; strictly preserves Art. 15(4) Surprise Shield blindness |
-
----
-
-## 2. Per-Group Cryptographic Isolation & Crypto-Shredding
-
-To limit blast radius and guarantee cryptographic erasure when a gift circle ends, persistent files are partitioned across two key scopes:
-
-- **`KeyScope::Instance`** (`pq_keys/keyring.json`):
-  - `users/<uid>.json`, `sessions/<sid>.json`, `mail_prefs/<uid>.json`, `mail_logs/<uid>.json`, `consents/<subject>.json`, `avatars/<aid>.{png,jpg,webp}`
-- **`KeyScope::Group(group_id)`** (`pq_keys/groups/<group_id>.json`):
-  - `groups/<group_id>.json`
-  - `presents/<present_id>.json` (sealed under its owning `group_id`)
-  - `budgets/<group_id>/<user_id>.json`
-
-### Security Properties
-1. **Blast-Radius Isolation**: Each gift circle holds an independent X-Wing (`ML-KEM-768` + `X25519`) keypair wrapped with a group-scope-bound KEK derived from `PQ_MASTER_KEY` and wire scope encoding (`0x01 || u32_be(len) || group_id`). Compromise or export of one group's key material cannot decrypt any other group's presents, budgets, or membership records.
-2. **Anti-Transplant Binding**: Every `APFAPQ01` ciphertext commits to its wire `scope_kind` (`0x00` for instance, `0x01` for group), length-prefixed `scope_id` (`""` for instance or `<group_id>` for group), and canonical relative path (`presents/<pid>.json`, etc.) inside both HKDF `info` and XChaCha20-Poly1305 AAD. Moving or renaming a ciphertext file across paths or across groups causes immediate AEAD verification failure.
-3. **Immediate Crypto-Shredding**:
-   - When a group is deleted (`DELETE /api/groups/:id`) or automatically purged as a solo-member circle during GDPR Art. 17 erasure (`DELETE /api/compliance/account`), its per-group keyring file `pq_keys/groups/<group_id>.json` is **zero-overwritten, fsynced, unlinked, and evicted from memory** (`group_key_shredded: true`).
-   - Any historical filesystem snapshot or backup of that circle's `groups/`, `presents/`, or `budgets/` ciphertexts becomes permanently undecryptable even with `PQ_MASTER_KEY`.
-   - Periodic maintenance (`run_full_storage_maintenance`) also shreds any stale orphaned group keyrings whose group file no longer exists.
-4. **Bounded Memory Footprint (Fly.io 256 MiB Safe)**: Active per-group keys are cached in a bounded 256-entry LRU (`~1 MiB` total RAM for expanded ML-KEM-768 + X25519 keys) backed by a lightweight non-evicting `kid_raw -> KeyScope` index, so instances with thousands of groups remain well under the 256 MiB Fly Machine ceiling.
-
----
-
-## 3. Configuration & Environment Variables
-
-Post-quantum at-rest encryption is **opt-in by default** (matching `RESEND_API_KEY`) so local development and existing plaintext JSON deployments continue working without friction, while enforcing **fail-closed** invariants once activated.
-
-| Variable | Allowed Values / Format | Default | Description |
+| `PQ_ENCRYPTION_MODE` | Read policy | New writes | Default `PQ_MIGRATE_ON_STARTUP` |
 | --- | --- | --- | --- |
-| `PQ_MASTER_KEY` | 32-byte key: 64 hex chars, 44 padded standard base64, or 43 unpadded base64url (rejects degenerate/all-zero keys & whitespace) | *(unset)* | Root master secret that wraps instance and per-group X-Wing seeds. Generate with `apfa_pqc_tool generate-master-key`. |
-| `PQ_ENCRYPTION_MODE` | `disabled`, `pq-hybrid`, `pq-hybrid-strict` | `pq-hybrid` if `PQ_MASTER_KEY` is set, else `disabled` | `pq-hybrid` reads legacy plaintext & writes `APFAPQ01`; `pq-hybrid-strict` rejects any plaintext at rest and requires full PQC. **Fails closed at startup** if `disabled` is requested on a `DATA_DIR` containing `pq_keys/` or `APFAPQ01` files, or if `pq-hybrid*` is requested without `PQ_MASTER_KEY`. |
-| `PQ_PREVIOUS_MASTER_KEY` | Same 32-byte format as `PQ_MASTER_KEY` | *(unset)* | Enables atomic zero-downtime re-wrapping of `pq_keys/keyring.json` and every `pq_keys/groups/*.json` keyring during master key rotation. Unset after deployment succeeds. |
-| `PQ_KEY_EPOCH` | Integer `1..=64` | `1` | Idempotent target X-Wing keypair epoch for the instance keyring (`pq_keys/keyring.json`). Incrementing `PQ_KEY_EPOCH` generates a new active instance X-Wing keypair while retaining prior keypairs as `decrypt_only` for seamless reads. Safe across repeated machine restarts. |
-| `PQ_MIGRATE_ON_STARTUP` | `true` / `false` | `true` | Automatically migrates legacy plaintext records in `DATA_DIR` to `APFAPQ01` envelopes (using per-group scopes for `groups/`, `presents/`, `budgets/`) on startup. |
-| `PQ_REENCRYPT_RETIRED_ON_STARTUP` | `true` / `false` | `false` | When `true`, re-encrypts records still sealed under `decrypt_only` `kid`s onto the active X-Wing keypair on startup. |
+| `disabled` | Plaintext. Startup refuses existing PQ keyrings or encrypted records. | Plaintext | `false` |
+| `pq-hybrid` | Allows plaintext and earlier envelopes on a trusted volume. | Encrypted | `true` |
+| `pq-hybrid-strict` | Requires current encrypted records. | Encrypted | `false` |
 
----
+If you omit the mode, setting `PQ_MASTER_KEY` selects `pq-hybrid`. Without a key the default is `disabled`. Both encrypted modes require a key. Strict startup checks headers, scope and key availability. Records are authenticated when opened. These checks do not constitute a full integrity scan.
 
-## 4. Quick Start & Fly.io Deployment
+### New deployment
 
-### Generate a Master Key Locally
+1. Run `cargo run --bin apfa_pqc_tool -- generate-master-key` in a private terminal. Store the generated 32-byte secret separately from the volume and its backups. Losing the secret or the keyrings can permanently prevent recovery.
+2. Set `PQ_MASTER_KEY` in GitHub **Actions secrets**. Set `PQ_ENCRYPTION_MODE=pq-hybrid-strict` in **Repository variables** for an empty volume. Deploy using **Actions → Deploy to Fly.io**.
+3. Check `GET /api/health` and `GET /api/security/pqc`. Confirm that `enabled`, `strict_mode` and `migration_complete` are true. Verify a read and a write before enabling traffic.
+
+For the deployment script, supply keys through the environment and keep them off the command line. The key parser accepts 64 hexadecimal characters, 44 characters of standard padded base64 or 43 characters of unpadded base64url.
 
 ```bash
-cargo run --bin apfa_pqc_tool -- generate-master-key
+(
+  set +x
+  IFS= read -rs -p "PQ master key " PQ_MASTER_KEY || exit 1
+  export PQ_MASTER_KEY
+  ./scripts/deploy_fly.sh --app your-app-name --region iad --pq-encryption-mode pq-hybrid-strict
+)
 ```
 
-### Enable on Fly.io (GitHub Actions or CLI)
+### Upgrade an existing volume
 
-1. Store the generated 32-byte key in GitHub **Actions Secrets** as `PQ_MASTER_KEY` (strictly `secrets.*` — never Repository Variables).
-2. Optionally set `PQ_ENCRYPTION_MODE=pq-hybrid-strict` in Repository Variables (or omit to auto-select `pq-hybrid` whenever `PQ_MASTER_KEY` is present).
-3. Deploy via **Actions → Deploy to Fly.io** or:
-   ```bash
-   printf 'PQ_MASTER_KEY: ' && IFS= read -rs PQ_MASTER_KEY && printf '\n'
-   export PQ_MASTER_KEY
-   ./scripts/deploy_fly.sh --app your-app-name --region iad --pq-encryption-mode pq-hybrid-strict
-   unset PQ_MASTER_KEY
-   ```
+**Take a consistent backup first.** Stop writes and keep the service isolated from users during migration. Only migrate data whose origin and integrity you trust. Earlier builds of PR #28 used storage envelope version 1. Anyone holding the public key could create those records.
 
-### Zero-Downtime Master Key Rotation
+1. For plaintext or version 1 data, start once with `PQ_ENCRYPTION_MODE=pq-hybrid`, `PQ_MIGRATE_ON_STARTUP=true` and the matching master key. For an encrypted volume, retain the entire `pq_keys/` directory and the configured key epoch. The server rewrites records before serving requests. Migration is resumable per file.
+2. Confirm `migration_complete` and inspect the startup report for skipped orphans. Investigate skipped records and any missing keyrings before continuing. Test access to existing groups and sessions.
+3. Switch to `pq-hybrid-strict`, remove the migration override and restart. Version 1 records require the hybrid migration above. An explicit `PQ_MIGRATE_ON_STARTUP=true` in strict mode allows importing trusted plaintext on every boot, so remove it after a one-time migration.
+4. Keep the backup under a retention policy. Earlier builds cannot read version 2 envelopes. To roll back, restore the complete matching backup in isolation and account for writes since the backup.
 
-1. Generate a fresh key: `NEW_KEY=$(apfa_pqc_tool generate-master-key)`.
-2. Stage `PQ_PREVIOUS_MASTER_KEY=<old-key>` and `PQ_MASTER_KEY=<new-key>`, then deploy.
-3. On startup, the server atomically re-wraps `pq_keys/keyring.json` and every `pq_keys/groups/<gid>.json` file (per-file crash-safe and resumable).
-4. Once `/api/security/pqc` and `/api/health` confirm healthy startup, remove the old secret:
-   ```bash
-   flyctl secrets unset PQ_PREVIOUS_MASTER_KEY --app your-app-name
-   ```
+Encrypted startup also migrates legacy session filenames even when general migration is off. Session files use `sessions/<digest>.v1.json` with a domain-separated SHA-256 digest of the random session ID. The filename version is independent of the envelope version. This change preserves existing logins and keeps bearer tokens out of directory listings.
 
----
+## Rotation and backups
 
-## 5. Offline Post-Quantum GDPR Art. 20 Exports (`apfa_pqc_tool`)
+Use **Actions secrets** for `PQ_MASTER_KEY` and `PQ_PREVIOUS_MASTER_KEY`. The workflow accepts `PQ_ENCRYPTION_MODE`, `PQ_KEY_EPOCH`, `PQ_MIGRATE_ON_STARTUP` and `PQ_REENCRYPT_RETIRED_ON_STARTUP` as repository variables. The script accepts the same environment variables. Plan for startup time on the single Fly machine.
 
-Users can download a post-quantum encrypted copy of their personal data from **My Data & Privacy** (`POST /api/compliance/export-encrypted`), choosing either:
-- **Passphrase mode** (recommended for most users): sealed with `Argon2id` (19 MiB, 2 iterations, 1 lane — OWASP minimum safe on 256 MB Fly.io VMs) mixed into a fresh X-Wing encapsulation, or
-- **Recipient X-Wing Public Key mode** (advanced): sealed directly to a user-owned 1,216-byte X-Wing public key encoded in standard padded base64 (`recipient_public_key_b64`, printed by `apfa_pqc_tool keygen`).
+- **Master key rotation**. Back up the volume and record which key protects it. Stage the old secret as `PQ_PREVIOUS_MASTER_KEY` and a fresh secret as `PQ_MASTER_KEY`. Deploy with both. Each instance and group keyring is rewrapped atomically. If interrupted, retry with both keys. After a successful startup and read checks, remove the previous key from Actions and Fly with `flyctl secrets unset PQ_PREVIOUS_MASTER_KEY --app your-app-name`. Retain the old secret separately if older backups still require it.
+- **Instance key rotation**. Increase `PQ_KEY_EPOCH` (1 through 64, default 1) to generate a new active instance keypair. Keep this value on subsequent deployments. Existing keys remain available for decryption. Repeating the same epoch is idempotent. To rewrite retired records, set both migration and re-encryption flags to `true` on a trusted volume for one startup. Re-encryption defaults to `false`. Each keyring is limited to 192 KiB.
+- **Backup and restore**. Follow the [Fly backup guide](DEPLOY_FLY.md#backup-restore--day-2-operations). Restore records and keyrings together. Keep an independent record of snapshot freshness. HMAC-SHA256 detects edits to a keyring manifest, but a complete, valid older snapshot can still be replayed.
 
-### Companion CLI Usage
+## What deletion covers
+
+| Scope | Keyring | Collections |
+| --- | --- | --- |
+| Instance | `pq_keys/keyring.json` | users, sessions, mail preferences, mail logs, consents, avatars |
+| Group | `pq_keys/groups/<group_id>.json` | groups, presents and budgets for that group |
+
+Deleting a group or erasing its sole member removes the live group key. The server drains active key users, evicts the cached keys, renames the keyring to a pending `.shredding` file, overwrites and syncs it, then unlinks it. Startup resumes pending deletions. Periodic maintenance also checks for abandoned group keys. Up to 256 group keyrings are cached, with a separate index for locating keys.
+
+The master key alone cannot recover a deleted group key. **Backups containing the old keyring and the matching master secret remain decryptable.** Overwriting a file cannot guarantee physical erasure on copy-on-write storage, snapshots or flash media. Apply separate retention policies to backups, instance-scoped records and downloaded exports.
+
+## Wire formats and transport
+
+- Storage uses the `APFAPQ01` magic and version byte 2. Each record has a 1,172-byte header and a 16-byte Poly1305 tag. It uses a fresh X-Wing encapsulation (ML-KEM-768 and X25519), a random 24-byte nonce and XChaCha20-Poly1305. HKDF-SHA256 combines the shared secret with a domain-separated writer secret derived from the private seed. The authenticated data commits to the header, key scope and canonical relative path. Moving or renaming files requires resealing them. Collection names, file sizes and most record identifiers remain visible.
+- Google OAuth and Resend clients offer `X25519MLKEM768` (0x11EC) with TLS 1.3. Classical fallback is available. The `GET /api/security/pqc` endpoint reports configuration and public fingerprints. The actual TLS group depends on the peer.
+
+## Offline personal exports
+
+Use **My Data & Privacy** to request a `.pqc.json` download. The server serializes the same recipient-blind data as the plaintext export. Encrypted bundles are limited to 32 MiB. Keep downloads, private keys and decrypted files private.
+
+**Passphrase mode** uses Argon2id (19 MiB, two iterations and one lane) with an ephemeral X-Wing keypair. Choose a long, unique passphrase. The CLI accepts redirected standard input or a private UTF-8 passphrase file. It refuses passphrases on the command line and interactive input that could echo the secret.
 
 ```bash
-# 1. Generate an offline X-Wing keypair JSON (written atomically with 0600 permissions)
-apfa_pqc_tool keygen --out my-xwing-keypair.json
-
-# 2. Inspect a downloaded .pqc.json bundle without decrypting
 apfa_pqc_tool inspect my-export.pqc.json
-
-# 3. Decrypt with passphrase (reads from stdin or --passphrase-file; NEVER argv)
-apfa_pqc_tool decrypt my-export.pqc.json --passphrase-file passphrase.txt --out decrypted-export.json
-
-# 4. Decrypt with an offline X-Wing keypair file
-apfa_pqc_tool decrypt my-export.pqc.json --secret-key my-xwing-keypair.json --out decrypted-export.json
+apfa_pqc_tool decrypt my-export.pqc.json --passphrase-file passphrase.txt --out export.json
 ```
 
----
+**Recipient mode** uses the 1,216-byte X-Wing public key printed by `keygen`. Paste only the public key into the browser. Keep the keypair file offline.
 
-## 6. Public Inspection & Formal Verification
+```bash
+apfa_pqc_tool keygen --out my-xwing-keypair.json
+apfa_pqc_tool decrypt my-export.pqc.json --secret-key my-xwing-keypair.json --out export.json
+```
 
-- **Non-Secret Posture API**: `GET /api/security/pqc` (and the embedded `pqc` object in `GET /api/compliance/legal-notice`) reports active encryption mode, algorithm suite (`X-Wing(ML-KEM-768+X25519)+HKDF-SHA256+XChaCha20-Poly1305`), outbound TLS group (`X25519MLKEM768`), per-group isolation flag, and the full SHA-256 public key fingerprint (`sha256:<64-hex>`) — never exposing raw keys, seeds, or secrets.
-- **Verus Formal Verification (Theorems 52–57)**: [`formal/gift_protocol_proofs.rs`](../formal/gift_protocol_proofs.rs) (`pub mod pqc_proofs`) formally proves:
-  - **Theorem 52**: Hybrid KEM security composition (secure if either classical X25519 or post-quantum ML-KEM-768 holds).
-  - **Theorem 53**: Envelope AAD domain & path binding (cross-scope and cross-path ciphertext transplants are rejected).
-  - **Theorem 54**: Fail-closed startup & downgrade prevention (PQC-enabled `DATA_DIR` cannot silently downgrade to plaintext).
-  - **Theorem 55**: Per-group key isolation & immediate crypto-shredding on group deletion / GDPR Art. 17 erasure while preserving sibling circles.
-  - **Theorem 56**: Keyring manifest integrity, idempotent epoch monotonicity, and rollback prevention.
-  - **Theorem 57**: Post-quantum GDPR Art. 20 encrypted export confidentiality & Art. 15(4) Surprise Shield blindness preservation.
-- **Executable Verification Suite**: [`tests/formal_pqc_verification.rs`](../tests/formal_pqc_verification.rs) and [`tests/e2e/test_pqc_encryption.py`](../tests/e2e/test_pqc_encryption.py).
+The CLI creates private files with mode 0600 on Unix and refuses to overwrite an existing output. Inspection checks the structure only. Recipient encryption provides confidentiality but does not prove sender identity. Anyone with the public key can create a bundle. Obtain exports over authenticated HTTPS.
+
+## Verification scope
+
+[Verus theorems 61–66](../formal/gift_protocol_proofs.rs) check a model of key validation, authenticated data, mode selection, scope isolation, epoch transitions and export admission. The model assumes properties of the cryptographic primitives. It cannot certify the Rust implementation or physical erasure. [Rust integration tests](../tests/formal_pqc_verification.rs) exercise the implementation, and [Chromium tests](../tests/e2e/test_pqc_encryption.py) cover downloads, offline decryption, localized disclosures and group deletion.

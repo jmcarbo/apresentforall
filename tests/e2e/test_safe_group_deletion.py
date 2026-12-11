@@ -48,6 +48,7 @@ from harness import (
 )
 from mock_google_oauth import MockGoogleOAuthServer
 from mock_store_server import MockStoreServer
+from test_family_photos import make_landscape, upload as upload_photo
 
 CSRF_HEADERS = {"X-Requested-With": "fetch"}
 
@@ -375,6 +376,11 @@ def run_safe_group_deletion_suite() -> dict[str, Any]:
                 rivera_card.wait_for(state="visible", timeout=10000)
                 rivera_sg_id = rivera_card.get_attribute("data-subgroup-id")
                 assert rivera_sg_id
+                photo_url = upload_photo(
+                    page_alice, rivera_card.locator(".avatar-trigger"), make_landscape(Path(tmp) / "family.png")
+                )
+                photo_id = photo_url.rsplit("/", 1)[-1]
+                [photo_file] = (data_dir / "avatars").glob(f"{photo_id}.*")
 
                 # Non-login child Leo Rivera (no email) in The Rivera Household
                 page_alice.click("#btn-add-managed-person")
@@ -632,7 +638,7 @@ def run_safe_group_deletion_suite() -> dict[str, Any]:
                     "#btn-confirm-delete-group": measure_height(page_alice, "#btn-confirm-delete-group"),
                     "#btn-cancel-delete-group": measure_height(page_alice, "#btn-cancel-delete-group"),
                     "#input-delete-group-confirm": measure_height(page_alice, "#input-delete-group-confirm"),
-                    "label.delete-group-ack": measure_height(page_alice, "label.delete-group-ack"),
+                    "label.delete-group-ack": measure_height(page_alice, "#modal-delete-group label.delete-group-ack"),
                 }
                 for sel, h in desktop_heights.items():
                     assert h >= 44.0, f"Desktop Fitts violation on {sel}: {h}px < 44px"
@@ -641,10 +647,10 @@ def run_safe_group_deletion_suite() -> dict[str, Any]:
                 contrast_checks = [
                     measure_contrast(page_alice, "#btn-confirm-delete-group", "Armed Delete CTA"),
                     measure_contrast(page_alice, "#btn-cancel-delete-group", "Cancel CTA"),
-                    measure_contrast(page_alice, ".delete-group-warning__text", "Amber Claims Warning"),
-                    measure_contrast(page_alice, ".delete-group-shield-note__text", "Surprise Shield Note"),
+                    measure_contrast(page_alice, "#modal-delete-group .delete-group-warning__text", "Amber Claims Warning"),
+                    measure_contrast(page_alice, "#modal-delete-group .delete-group-shield-note__text", "Surprise Shield Note"),
                     measure_contrast(page_alice, "#delete-group-expected-name", "Expected Circle Name"),
-                    measure_contrast(page_alice, ".delete-group-ack__text", "Acknowledge Label"),
+                    measure_contrast(page_alice, "#modal-delete-group .delete-group-ack__text", "Acknowledge Label"),
                 ]
                 for cc in contrast_checks:
                     assert cc["wcag_pass"], f"WCAG contrast failure: {cc}"
@@ -657,7 +663,7 @@ def run_safe_group_deletion_suite() -> dict[str, Any]:
                     "#btn-confirm-delete-group": measure_height(page_alice, "#btn-confirm-delete-group"),
                     "#btn-cancel-delete-group": measure_height(page_alice, "#btn-cancel-delete-group"),
                     "#input-delete-group-confirm": measure_height(page_alice, "#input-delete-group-confirm"),
-                    "label.delete-group-ack": measure_height(page_alice, "label.delete-group-ack"),
+                    "label.delete-group-ack": measure_height(page_alice, "#modal-delete-group label.delete-group-ack"),
                 }
                 for sel, h in mobile_heights.items():
                     assert h >= 44.0, f"Mobile Fitts violation on {sel}: {h}px < 44px"
@@ -739,6 +745,8 @@ def run_safe_group_deletion_suite() -> dict[str, Any]:
                 assert del_body["deleted_presents"] == 4
                 assert del_body["deleted_budgets"] == 1
                 assert del_body["deleted_subgroups"] == 1
+                assert del_body["deleted_avatars"] == 1
+                assert not photo_file.exists(), "Deleted circle left a family photo on disk"
                 assert del_body["deleted_managed_persons"] == 1
 
                 # Inspect plain files on disk in DATA_DIR

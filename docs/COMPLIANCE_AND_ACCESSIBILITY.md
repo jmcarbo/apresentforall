@@ -121,12 +121,13 @@ flowchart TD
 
 ## 3. Data Retention & Plain-File Lifecycle Schedule
 
-All persistent data resides as pretty-printed, human-readable JSON files with `0700` directory and `0600` file permissions under `DATA_DIR` (`/data` on Fly.io), written atomically via temp-file + `fsync` + `rename`:
+The table describes default plaintext storage under `DATA_DIR` (`/data` on Fly.io). Records use JSON and avatars use binary image files. On Unix, directories use mode 0700 and files use mode 0600. With [encrypted storage](POST_QUANTUM_ENCRYPTION.md), session filenames use `sessions/<digest>.v1.json`. Family photos remain accessible only to circle members and use the instance key, like other avatars.
 
 | Storage Location | Data Stored | Retention / TTL | Deletion & Maintenance Lifecycle |
 | :--- | :--- | :--- | :--- |
 | `/data/users/<user_id>.json` | `id`, `google_sub`, `email`, `name`, `avatar_url`, timestamps | Active account lifetime | Deleted immediately on `DELETE /api/compliance/account`. |
 | `/data/groups/<group_id>.json` | Circle metadata, `invite_code`, `created_by`, `member_ids`, `admin_ids`, `admin_reveal_own_claims`, `pending_members`, `subgroups`, `managed_persons` (incl. `is_minor`, `parental_consent_attested`), `member_subgroups`, `member_contact_emails` | Active circle lifetime | Deleted immediately on organizer safe group deletion (`DELETE /api/groups/{group_id}`) or when the last member erases their account (`DELETE /api/compliance/account` empty-group GC). |
+| `/data/avatars/<avatar_id>.<extension>` (family photos) | Private PNG, JPEG or WebP file with camera metadata stripped. The subgroup record holds the optional `avatar_id`. | Circle members can view and edit it while the family exists, even after the uploader leaves. | Replacement, removal, family deletion, circle wipe and circle deletion retire the photo. Storage maintenance collects orphaned files. Circle transfer exports omit images and their IDs. |
 | `/data/presents/<present_id>.json` | Wish metadata (`name`, `description`, `url`, `image_url`, `price_cents`), `recipient_target`, `created_by`, `claimed_by`, `claimed_at`, `purchased` | Active wish/circle lifetime | Deleted individually by authorized user/admin, wiped in full on `DELETE /api/groups/{group_id}`, or (on `DELETE /api/compliance/account`) own personal wishes deleted, surviving `created_by` scrubbed, and active claims by the departing user released (`claimed_by: null`, `purchased: false`). |
 | `/data/sessions/<session_id>.json` | Opaque session ID, `user_id`, `created_at`, `expires_at` | **14 days** (`SESSION_TTL_DAYS = 14`) | Deleted immediately on `POST /auth/logout` and `DELETE /api/compliance/account` (session-first across all devices); expired sessions auto-pruned on startup and every **6 hours** (`run_storage_maintenance`). |
 | `/data/budgets/<group_id>/<user_id>.json` | Strictly private `total_budget_cents` and per-subgroup `subgroup_budgets` | Active account/circle lifetime | Deleted immediately on `DELETE /api/groups/{group_id}` (entire `<group_id>/` budget folder) and on `DELETE /api/compliance/account` across all groups. |
@@ -205,7 +206,7 @@ Authenticated users can permanently erase their account and all associated perso
 
 **Atomic, Deadlock-Free Erasure Algorithm:**
 1. Authenticate caller (`AuthenticatedUser(user)`), validate `{ "confirm": "DELETE MY ACCOUNT" }`, and verify CSRF `Origin`/`Referer`.
-2. **Session-first invalidation:** Delete all `/data/sessions/<sid>.json` files belonging to `user_id` immediately so active tokens on other devices cannot race subsequent steps.
+2. **Session-first invalidation:** Delete all files in `/data/sessions/` belonging to `user_id` immediately so active tokens on other devices cannot race subsequent steps.
 3. Enumerate all `group_id`s where the user is a member or holds any present, claim, or budget; **sort `group_id`s lexicographically** before acquiring per-group `GroupLock`s (strict total lock ordering prevents deadlocks under concurrent requests).
 4. For each affected group (while holding its `GroupLock`):
    - **Release active claims:** For every present `p` where `p.claimed_by == Some(user_id)`, set `p.claimed_by = None`, `p.claimed_at = None`, `p.purchased = false`, update `p.updated_at`, and atomically persist `p` (returns gifts cleanly to `Available` for other relatives).

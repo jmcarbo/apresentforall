@@ -108,8 +108,28 @@ pub struct Subgroup {
     pub name: String,
     #[serde(default)]
     pub description: String,
+    #[serde(default)]
+    pub avatar_id: Option<AvatarId>,
     pub created_by: UserId,
     pub created_at: DateTime<Utc>,
+}
+
+impl Subgroup {
+    pub fn effective_avatar_url(&self) -> Option<String> {
+        self.avatar_id.as_ref().map(AvatarId::public_url)
+    }
+
+    pub fn has_custom_avatar(&self) -> bool {
+        self.avatar_id.is_some()
+    }
+
+    pub fn avatar_source(&self) -> AvatarSource {
+        if self.has_custom_avatar() {
+            AvatarSource::Custom
+        } else {
+            AvatarSource::None
+        }
+    }
 }
 
 /// Indicates which layer supplies a member's effective displayed avatar in a group.
@@ -263,12 +283,16 @@ impl Group {
         }
     }
 
-    /// Returns `true` if `avatar_id` is actively referenced by this group (any managed person,
-    /// active member's group-scoped override, or pending member invitation).
+    /// Returns `true` if `avatar_id` is actively referenced by this group (any subgroup,
+    /// managed person, active member's group-scoped override, or pending member invitation).
     pub fn contains_avatar_id(&self, avatar_id: &AvatarId) -> bool {
         self.managed_persons
             .iter()
             .any(|mp| mp.avatar_id.as_ref() == Some(avatar_id))
+            || self
+                .subgroups
+                .iter()
+                .any(|sg| sg.avatar_id.as_ref() == Some(avatar_id))
             || self
                 .member_avatars
                 .iter()
@@ -279,10 +303,10 @@ impl Group {
                 .any(|pm| pm.avatar_id.as_ref() == Some(avatar_id))
     }
 
-    /// Returns the deduplicated list of ALL avatar IDs owned by this group (managed persons,
-    /// group-scoped member overrides, and pending member invitations) for cleanup & orphan GC.
+    /// Returns the deduplicated list of ALL avatar IDs owned by this group for cleanup & orphan GC.
     pub fn all_group_avatar_ids(&self) -> Vec<AvatarId> {
         let mut ids: BTreeSet<AvatarId> = BTreeSet::new();
+        ids.extend(self.subgroups.iter().filter_map(|sg| sg.avatar_id.clone()));
         for mp in &self.managed_persons {
             if let Some(ref aid) = mp.avatar_id {
                 ids.insert(aid.clone());
@@ -389,6 +413,9 @@ pub struct OAuthUserProfile {
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct ExtractedPresentMetadata {
+    /// The store was unavailable. Only details inferred from the submitted URL are present.
+    #[serde(default)]
+    pub link_only: bool,
     pub url: String,
     pub name: Option<String>,
     pub description: Option<String>,

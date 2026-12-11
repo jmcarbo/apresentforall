@@ -1,5 +1,8 @@
 #!/usr/bin/env bash
+# Keep keys out of shell traces and the environment of child processes.
+set +x
 set -euo pipefail
+export -n PQ_MASTER_KEY PQ_PREVIOUS_MASTER_KEY
 
 # ==============================================================================
 # Idempotent Fly.io Deployment Script for "A Present For All"
@@ -101,7 +104,12 @@ Required Environment Variables (never printed to stdout/stderr):
 Optional Post-Quantum Encryption Environment Variables (never printed to stdout/stderr):
   PQ_MASTER_KEY                          32-byte master key (64 hex, 44 std base64, or 43 base64url) for X-Wing ML-KEM-768+X25519
   PQ_PREVIOUS_MASTER_KEY                 Optional previous 32-byte master key during zero-downtime keyring re-wrap
-  PQ_ENCRYPTION_MODE                     Optional mode override: disabled|pq-hybrid|pq-hybrid-strict (rendered into fly.toml [env])
+
+Optional Post-Quantum Configuration (rendered into fly.toml [env]):
+  PQ_ENCRYPTION_MODE                     Optional mode override: disabled|pq-hybrid|pq-hybrid-strict
+  PQ_KEY_EPOCH                           Idempotent instance key rotation target (1..64)
+  PQ_MIGRATE_ON_STARTUP                  Migrate existing data on startup (true|false, defaults to true only in pq-hybrid)
+  PQ_REENCRYPT_RETIRED_ON_STARTUP         Re-encrypt retired records during migration (true|false, default false)
 
 Optional Email (Resend) Environment Variables (never printed to stdout/stderr):
   RESEND_API_KEY                         Resend API key (enables optional transactional email notifications)
@@ -739,10 +747,36 @@ validate_inputs() {
                 PQ_ENCRYPTION_MODE_VALUE="$pqm_norm"
                 ;;
             *)
-                log_error "Invalid --pq-encryption-mode / PQ_ENCRYPTION_MODE '${PQ_ENCRYPTION_MODE_VALUE}'. Allowed values: disabled, pq-hybrid, pq-hybrid-strict."
+                log_error "Invalid --pq-encryption-mode / PQ_ENCRYPTION_MODE. Allowed values: disabled, pq-hybrid, pq-hybrid-strict."
                 exit 2
                 ;;
         esac
+    fi
+
+    if [[ -n "${PQ_KEY_EPOCH:-}" && ! "$PQ_KEY_EPOCH" =~ ^([1-9]|[1-5][0-9]|6[0-4])$ ]]; then
+        log_error "PQ_KEY_EPOCH must be an integer from 1 to 64."
+        exit 2
+    fi
+    local flag
+    for flag in PQ_MIGRATE_ON_STARTUP PQ_REENCRYPT_RETIRED_ON_STARTUP; do
+        case "${!flag:-}" in
+            ""|true|false) ;;
+            *) log_error "$flag must be true or false."; exit 2 ;;
+        esac
+    done
+    local default_migration=true
+    if [[ "$PQ_ENCRYPTION_MODE_VALUE" == pq-hybrid-strict ]]; then
+        default_migration=false
+    fi
+    if [[ "${PQ_REENCRYPT_RETIRED_ON_STARTUP:-}" == true && "${PQ_MIGRATE_ON_STARTUP:-$default_migration}" == false ]]; then
+        log_error "PQ_REENCRYPT_RETIRED_ON_STARTUP requires PQ_MIGRATE_ON_STARTUP."
+        exit 2
+    fi
+    if [[ "${PQ_KEY_EPOCH:-1}" != 1 || "${PQ_MIGRATE_ON_STARTUP:-}" == true || "${PQ_REENCRYPT_RETIRED_ON_STARTUP:-}" == true ]]; then
+        if [[ "$PQ_ENCRYPTION_MODE_VALUE" == disabled || -z "${PQ_MASTER_KEY:-}" ]]; then
+            log_error "Key rotation and migration require enabled PQ encryption with PQ_MASTER_KEY."
+            exit 2
+        fi
     fi
 
     normalize_optional_config_vars
@@ -845,60 +879,41 @@ is_valid_pqc_master_key() {
     if [[ -n "$(printf '%s' "$key" | LC_ALL=C tr -d '\041-\176')" ]]; then
         return 1
     fi
-    local fmt=""
+    local LC_ALL=C
     local hex_re='^[0-9A-Fa-f]{64}$'
     local b64_re='^[A-Za-z0-9+/]{42}[AEIMQUYcgkosw048]=$'
     local b64u_re='^[A-Za-z0-9_-]{42}[AEIMQUYcgkosw048]$'
     if [[ "$key" =~ $hex_re ]]; then
-        fmt="hex"
-    elif [[ "$key" =~ $b64_re ]]; then
-        fmt="b64"
-    elif [[ "$key" =~ $b64u_re ]]; then
-        fmt="b64u"
-    else
+        local lower
+        lower="$(printf '%s' "$key" | tr '[:upper:]' '[:lower:]')"
+        [[ -n "${lower//"${lower:0:2}"/}" ]]
+        return
+    fi
+    if [[ ! "$key" =~ $b64_re && ! "$key" =~ $b64u_re ]]; then
         return 1
     fi
 
-    if command -v python3 >/dev/null 2>&1; then
-        # Pass key via stdin (never CLI argv!) to verify decoded length == 32 and non-degenerate bytes
-        printf '%s' "$key" | python3 -c '
-import base64, sys
-fmt = sys.argv[1]
-s = sys.stdin.read()
-try:
-    if fmt == "hex":
-        raw = bytes.fromhex(s)
-    elif fmt == "b64":
-        raw = base64.b64decode(s, validate=True)
-    else:
-        raw = base64.urlsafe_b64decode(s + "=")
-except Exception:
-    sys.exit(1)
-sys.exit(0 if len(raw) == 32 and len(set(raw)) > 1 else 1)
-' "$fmt"
-        return $?
-    fi
-
-    # Pure-Bash degeneracy check fallback
-    if [[ "$fmt" == "hex" ]]; then
-        local lower pair repeated="" i
-        lower="$(printf '%s' "$key" | tr '[:upper:]' '[:lower:]')"
-        pair="${lower:0:2}"
-        for (( i = 0; i < 32; i++ )); do
-            repeated+="$pair"
-        done
-        if [[ "$lower" == "$repeated" ]]; then
-            return 1
+    # Compare decoded bytes in Bash, including when Python is unavailable.
+    # A repeated byte typically encodes to several different base64 characters.
+    local alphabet='ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789+/'
+    [[ ${#key} == 44 ]] || alphabet="${alphabet:0:62}-_"
+    local i prefix bits=0 buffer=0 byte first=-1
+    for ((i = 0; i < 43; i++)); do
+        prefix="${alphabet%%"${key:i:1}"*}"
+        buffer=$(( (buffer << 6) | ${#prefix} ))
+        bits=$(( bits + 6 ))
+        if (( bits >= 8 )); then
+            bits=$(( bits - 8 ))
+            byte=$(( buffer >> bits ))
+            buffer=$(( buffer & ((1 << bits) - 1) ))
+            if (( first == -1 )); then
+                first=$byte
+            elif (( byte != first )); then
+                return 0
+            fi
         fi
-    else
-        # Reject all-zero or single-character base64/base64url encodings
-        local c0="${key:0:1}" stripped
-        stripped="${key%=}"
-        if [[ -z "${stripped//"$c0"/}" ]]; then
-            return 1
-        fi
-    fi
-    return 0
+    done
+    return 1
 }
 
 normalize_optional_config_vars() {
@@ -1250,6 +1265,9 @@ generate_deploy_fly_toml() {
         RENDER_MAIL_PROVIDER="$MAIL_PROVIDER_VALUE" \
         RENDER_RESEND_API_BASE_URL="$RESEND_API_BASE_URL_VALUE" \
         RENDER_PQ_ENCRYPTION_MODE="$PQ_ENCRYPTION_MODE_VALUE" \
+        RENDER_PQ_REENCRYPT_RETIRED_ON_STARTUP="${PQ_REENCRYPT_RETIRED_ON_STARTUP:-}" \
+        RENDER_PQ_MIGRATE_ON_STARTUP="${PQ_MIGRATE_ON_STARTUP:-}" \
+        RENDER_PQ_KEY_EPOCH="${PQ_KEY_EPOCH:-}" \
         RENDER_LEGAL_OPERATOR_NAME="${LEGAL_OPERATOR_NAME:-}" \
         RENDER_LEGAL_OPERATOR_ADDRESS="${LEGAL_OPERATOR_ADDRESS:-}" \
         RENDER_LEGAL_CONTACT_EMAIL="${LEGAL_CONTACT_EMAIL:-}" \
@@ -1284,6 +1302,9 @@ optional_env_map = [
     ("MAIL_PROVIDER", "RENDER_MAIL_PROVIDER"),
     ("RESEND_API_BASE_URL", "RENDER_RESEND_API_BASE_URL"),
     ("PQ_ENCRYPTION_MODE", "RENDER_PQ_ENCRYPTION_MODE"),
+    ("PQ_REENCRYPT_RETIRED_ON_STARTUP", "RENDER_PQ_REENCRYPT_RETIRED_ON_STARTUP"),
+    ("PQ_MIGRATE_ON_STARTUP", "RENDER_PQ_MIGRATE_ON_STARTUP"),
+    ("PQ_KEY_EPOCH", "RENDER_PQ_KEY_EPOCH"),
     ("LEGAL_OPERATOR_NAME", "RENDER_LEGAL_OPERATOR_NAME"),
     ("LEGAL_OPERATOR_ADDRESS", "RENDER_LEGAL_OPERATOR_ADDRESS"),
     ("LEGAL_CONTACT_EMAIL", "RENDER_LEGAL_CONTACT_EMAIL"),
@@ -1410,6 +1431,9 @@ PY
             MAIL_PROVIDER) printf '%s' "$MAIL_PROVIDER_VALUE" ;;
             RESEND_API_BASE_URL) printf '%s' "$RESEND_API_BASE_URL_VALUE" ;;
             PQ_ENCRYPTION_MODE) printf '%s' "$PQ_ENCRYPTION_MODE_VALUE" ;;
+            PQ_REENCRYPT_RETIRED_ON_STARTUP) printf '%s' "${PQ_REENCRYPT_RETIRED_ON_STARTUP:-}" ;;
+            PQ_MIGRATE_ON_STARTUP) printf '%s' "${PQ_MIGRATE_ON_STARTUP:-}" ;;
+            PQ_KEY_EPOCH) printf '%s' "${PQ_KEY_EPOCH:-}" ;;
             LEGAL_OPERATOR_NAME) printf '%s' "${LEGAL_OPERATOR_NAME:-}" ;;
             LEGAL_OPERATOR_ADDRESS) printf '%s' "${LEGAL_OPERATOR_ADDRESS:-}" ;;
             LEGAL_CONTACT_EMAIL) printf '%s' "${LEGAL_CONTACT_EMAIL:-}" ;;
@@ -1429,6 +1453,9 @@ PY
             MAIL_PROVIDER \
             RESEND_API_BASE_URL \
             PQ_ENCRYPTION_MODE \
+            PQ_REENCRYPT_RETIRED_ON_STARTUP \
+            PQ_MIGRATE_ON_STARTUP \
+            PQ_KEY_EPOCH \
             LEGAL_OPERATOR_NAME \
             LEGAL_OPERATOR_ADDRESS \
             LEGAL_CONTACT_EMAIL \
@@ -1525,6 +1552,12 @@ print_target_config() {
     printf '  RUST_LOG:      %s\n' "$RUST_LOG_VALUE"
     printf '  Mail provider: %s\n' "${MAIL_PROVIDER_VALUE:-auto}"
     printf '  PQ storage:    %s\n' "${PQ_ENCRYPTION_MODE_VALUE:-auto}"
+    local setting
+    for setting in PQ_KEY_EPOCH PQ_MIGRATE_ON_STARTUP PQ_REENCRYPT_RETIRED_ON_STARTUP; do
+        if [[ -n "${!setting:-}" ]]; then
+            printf '  %s=%s\n' "$setting" "${!setting}"
+        fi
+    done
     if [[ -n "$RESEND_API_BASE_URL_VALUE" ]]; then
         printf '  Resend URL:    %s\n' "$RESEND_API_BASE_URL_VALUE"
     fi
@@ -1788,7 +1821,10 @@ main() {
     elif [[ -n "${PQ_MASTER_KEY:-}" ]]; then
         printf 'Post-Quantum Storage (X-Wing):      ENABLED (%s)\n' "${PQ_ENCRYPTION_MODE_VALUE:-pq-hybrid}"
     else
-        printf 'Post-Quantum Storage (X-Wing):      Disabled (optional; set PQ_MASTER_KEY to enable)\n'
+        printf 'Post-Quantum Storage (X-Wing):      Auto (existing Fly secrets unchanged, verify at %s/api/security/pqc)\n' "$app_url"
+    fi
+    if [[ -n "${PQ_PREVIOUS_MASTER_KEY:-}" ]]; then
+        printf 'After verifying rotation, remove PQ_PREVIOUS_MASTER_KEY from Fly secrets and deployment settings.\n'
     fi
     printf '\n'
     printf 'Google Cloud Console OAuth 2.0 Settings (must match exactly):\n'

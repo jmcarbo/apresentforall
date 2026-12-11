@@ -490,7 +490,22 @@ impl ComplianceService {
         let mut created_managed_persons = Vec::new();
         let mut created_subgroups = Vec::new();
 
-        for group in &user_groups {
+        // Keep only one circle's unfiltered wishes in memory. Recheck
+        // membership and read the wishes under the same lock so an import
+        // or removal cannot mix different versions of the circle.
+        for candidate in user_groups {
+            let (group, group_presents) = {
+                let _guard = self.group_lock.read_lock(&candidate.id).await;
+                let Some(group) = self.groups.find_by_id(&candidate.id).await? else {
+                    continue;
+                };
+                if !group.is_member(actor) {
+                    continue;
+                }
+                let presents = self.presents.list_by_group(&group.id).await?;
+                (group, presents)
+            };
+            let group = &group;
             let subgroup_id = group.user_subgroup_id(actor).cloned();
             let subgroup_name = subgroup_id
                 .as_ref()
@@ -547,7 +562,6 @@ impl ComplianceService {
             let users_map: HashMap<UserId, User> =
                 members.into_iter().map(|u| (u.id.clone(), u)).collect();
 
-            let group_presents = self.presents.list_by_group(&group.id).await?;
             for present in &group_presents {
                 if is_present_recipient(present, actor, group) {
                     let target_name = resolve_target_name(present, group, &users_map);
