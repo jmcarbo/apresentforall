@@ -29,7 +29,7 @@ import traceback
 from pathlib import Path
 from typing import Any
 
-from playwright.sync_api import Page, sync_playwright
+from playwright.sync_api import Page, expect, sync_playwright
 
 sys.path.insert(0, str(Path(__file__).resolve().parent))
 
@@ -85,6 +85,28 @@ def accept_cookies_if_shown(page: Page) -> None:
         ):
             page.click("#btn-cookie-accept")
         banner.wait_for(state="hidden", timeout=10000)
+
+
+def check_size_reselection(page: Page, origin: str) -> None:
+    """Replay link-only responses to test pasting a previously used size again."""
+    page.context.grant_permissions(["clipboard-read", "clipboard-write"], origin=origin)
+    field = page.locator("#input-present-url")
+    for size in ("M", "L", "M"):
+        url = f"https://www.asics.com/es/en-es/asics-core-jacket/p/2012D180-001.html?size={size}"
+        draft = {
+            "url": url,
+            "link_only": True,
+            "name": "ASICS Core Jacket",
+            "description": f"Size {size} · ASICS 2012D180-001",
+        }
+        page.route("**/api/presents/extract-url", lambda route: route.fulfill(json=draft), times=1)
+        page.evaluate("url => navigator.clipboard.writeText(url)", url)
+        with page.expect_response("**/api/presents/extract-url", timeout=5000) as response:
+            field.press("Control+v")
+        assert response.value.request.post_data_json["url"] == url
+        expect(field).to_have_value(url)
+        expect(page.locator("#input-present-description")).to_have_value(draft["description"])
+        expect(page.locator("#fetch-status.fetch-status--warning")).to_be_visible()
 
 
 def fetch_and_add_present(
@@ -310,6 +332,8 @@ def run_e2e_suite() -> dict[str, Any]:
             # 4. URL-Only Present + Price Auto-Extraction, Unpriced Handling, Edit & Delete
             # ------------------------------------------------------------------
             assert page_alice.locator("#surprise-shield-banner").is_visible()
+
+            check_size_reselection(page_alice, rust_server.base_url)
 
             # Present #1: JSON-LD price 68.00 EUR (Ceramic Pour-Over)
             fetch_and_add_present(

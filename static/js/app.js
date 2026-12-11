@@ -5453,6 +5453,9 @@ async function extractIntoWishForm(kind, rawUrl, { isAuto = false } = {}) {
 
   const prevSourceUrl = ctx.state.sourceUrl;
   const isUrlChanged = Boolean(prevSourceUrl && prevSourceUrl !== safeUrl);
+  // Only deduplicate the current lookup and its canonical URL. A previous
+  // size must be fetched again when switching back to it.
+  ctx.state.lastAutoUrls.clear();
   ctx.state.lastAutoUrls.add(safeUrl);
 
   const expectedGroupId = state.activeGroupId;

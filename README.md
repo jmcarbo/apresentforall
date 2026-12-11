@@ -11,6 +11,12 @@ A warm, privacy-preserving gift coordination web app built in **Rust** with **He
 - **Group Coordination (No Double-Buying)**: Everyone else in the group sees exactly which presents are available and who has claimed each present, preventing duplicate purchases.
 - **Presents I'm Buying**: Each member gets a private shopping checklist of all gifts they have committed to buy for others, with one-click purchase tracking and claim release.
 
+## ASICS apparel links
+
+Paste the [ASICS Core Jacket in size M](https://www.asics.com/es/en-es/asics-core-jacket/p/2012D180-001.html?size=M) into a wish. The selected size appears first in the description and stays in the saved link. This [autofill example](proofs/asics_autofill.png) uses a replay of the product page. The preview waits for permission to load external images.
+
+If the store times out, denies access or serves an empty page, the app offers an [editable draft](proofs/asics_link_only.png) for recognized apparel links. Review the suggested name, size and style code before saving. The app leaves the price and image fields empty.
+
 ## Origins EU product links
 
 Paste a mobile product link into a wish. The app keeps the selected SKU when Origins redirects to the same product on its desktop site. Check the [autofill and saved wish](proofs/origins_autofill.png) for an example.
