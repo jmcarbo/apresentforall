@@ -475,6 +475,8 @@ html[data-reading="enhanced"] .app-header__inner {
   align-items: center;
   gap: var(--space-2);
   flex-shrink: 0;
+  flex-wrap: wrap;
+  max-width: 100%;
 }
 
 .group-bar__desc {
@@ -534,9 +536,9 @@ html[data-reading="enhanced"] .app-header__inner {
 
 .onboarding-grid {
   display: grid;
-  grid-template-columns: repeat(2, minmax(0, 1fr));
+  grid-template-columns: repeat(3, minmax(0, 1fr));
   gap: var(--space-5);
-  max-width: 840px;
+  max-width: 1080px;
   margin-inline: auto;
   margin-top: var(--space-6);
 }
@@ -635,6 +637,11 @@ html[data-reading="enhanced"] .app-header__inner {
     flex-wrap: wrap;
   }
 
+  .onboarding-grid {
+    grid-template-columns: 1fr;
+    max-width: 640px;
+  }
+
   .workspace-tabs {
     grid-template-columns: repeat(6, minmax(0, 1fr));
   }
@@ -679,6 +686,18 @@ html[data-reading="enhanced"] .app-header__inner {
   grid-column: span 3;
 }
 
+:where(
+  html[data-text-scale="115"],
+  html[data-font-scale="115"],
+  html[data-text-scale="130"],
+  html[data-font-scale="130"],
+  html[data-reading-spacing="true"],
+  html[data-reading="enhanced"]
+) .onboarding-grid {
+  grid-template-columns: 1fr;
+  max-width: 640px;
+}
+
 @media (max-width: 960px) {
   .auth-hero {
     grid-template-columns: 1fr;
@@ -691,6 +710,11 @@ html[data-reading="enhanced"] .app-header__inner {
 
   .auth-main {
     padding-block: var(--space-6);
+  }
+
+  .onboarding-grid {
+    grid-template-columns: 1fr;
+    max-width: 640px;
   }
 
   .status-gauges-grid,
@@ -825,6 +849,18 @@ html[data-reading="enhanced"] .app-header__inner {
   html[data-text-scale="130"] body.has-cookie-banner,
   html[data-font-scale="130"] body.has-cookie-banner {
     padding-bottom: 360px;
+  }
+
+  .group-bar__actions {
+    width: 100%;
+  }
+
+  .group-bar__actions .btn {
+    flex: 1 1 auto;
+    justify-content: center;
+    white-space: normal;
+    text-align: center;
+    padding-block: var(--space-2);
   }
 
   .app-header__right {

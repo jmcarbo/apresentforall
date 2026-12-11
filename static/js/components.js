@@ -1808,7 +1808,12 @@ export const buildGroupPresentCard = buildOtherPresentCard;
  * @param {string} currency
  * @returns {HTMLElement}
  */
-export function buildSubgroupWishlistSection(entry, busyIds, currency = 'EUR', { isAdmin = false } = {}) {
+export function buildSubgroupWishlistSection(
+  entry,
+  busyIds,
+  currency = 'EUR',
+  { isAdmin = false } = {}
+) {
   const sg = entry.subgroup || entry;
   const presents = Array.isArray(entry.presents) ? entry.presents : [];
   const availableCount = presents.filter((p) => !p.claimed_by_id && !p.claimed_by_me).length;
@@ -1817,6 +1822,7 @@ export function buildSubgroupWishlistSection(entry, busyIds, currency = 'EUR', {
     className: 'recipient-section',
     'aria-label': t('others.shared_aria', { name: sg.name }),
     dataset: {
+      recipientKey: `subgroup:${sg.id}`,
       recipientKind: 'subgroup',
       recipientId: String(sg.id),
       subgroupId: String(sg.id),
@@ -1893,7 +1899,7 @@ export function buildSubgroupWishlistSection(entry, busyIds, currency = 'EUR', {
     for (const present of presents) {
       grid.appendChild(
         buildOtherPresentCard(present, busyIds.has(String(present.id)), currency, {
-          canManage: isAdmin,
+          canManage: Boolean(present.can_manage ?? isAdmin),
         })
       );
     }
@@ -1926,6 +1932,7 @@ export function buildManagedPersonWishlistSection(
     className: 'recipient-section',
     'aria-label': t('others.person_wishlist_aria', { name: person.name }),
     dataset: {
+      recipientKey: `person:${person.id}`,
       recipientKind: 'managed_person',
       recipientId: String(person.id),
       personId: String(person.id),
@@ -2040,7 +2047,7 @@ export function buildManagedPersonWishlistSection(
     for (const present of presents) {
       grid.appendChild(
         buildOtherPresentCard(present, busyIds.has(String(present.id)), currency, {
-          canManage: isAdmin,
+          canManage: Boolean(present.can_manage ?? true),
         })
       );
     }
@@ -2074,6 +2081,7 @@ export function buildRecipientSection(
     className: 'recipient-section',
     'aria-label': t('others.person_wishlist_aria', { name: user.name }),
     dataset: {
+      recipientKey: `user:${user.id}`,
       recipientKind: 'account_user',
       recipientId: String(user.id),
       userId: String(user.id),
@@ -2158,7 +2166,7 @@ export function buildRecipientSection(
     for (const present of presents) {
       grid.appendChild(
         buildOtherPresentCard(present, busyIds.has(String(present.id)), currency, {
-          canManage: isAdmin,
+          canManage: Boolean(present.can_manage ?? isAdmin),
         })
       );
     }

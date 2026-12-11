@@ -582,21 +582,36 @@ pub fn render_wish_added_email(
     }
 }
 
-/// 7. Private buyer-only heads-up when a wish they claimed was edited.
+/// 7. Private buyer-only heads-up when a wish they claimed was edited or reassigned.
+///
+/// When `previous.claimed_by.is_some() && updated.claimed_by.is_none()` (a recipient target
+/// change automatically released the claim), renders dedicated reassignment copy that states
+/// old recipient -> new recipient and confirms the claim was released (never claiming it is
+/// "still active"), and omits any re-claim suggestion if `buyer_is_new_recipient` is `true`.
+#[allow(clippy::too_many_arguments)]
 pub fn render_claimed_wish_edited_email(
     buyer_name: &str,
     group_name: &str,
-    wish_target_name: &str,
+    previous_target_name: &str,
+    updated_target_name: &str,
+    buyer_is_new_recipient: bool,
     previous: &Present,
     updated: &Present,
     currency: &str,
     app_public_url: &str,
 ) -> RenderedEmail {
     let base = app_base_url(app_public_url);
-    let subject = sanitize_header_text(
-        &format!("Heads-up: a gift you claimed in \"{group_name}\" was updated"),
-        MAX_SUBJECT_LEN,
-    );
+    let claim_released = previous.claimed_by.is_some() && updated.claimed_by.is_none();
+
+    // A name can contain line breaks or bidi overrides even after validation.
+    // Keep each label on one line in the plain-text copy, HTML and preheader.
+    let clean_label = |value: &str| sanitize_header_text(value, value.len());
+    let buyer_name = clean_label(buyer_name);
+    let group_name = clean_label(group_name);
+    let previous_target_name = clean_label(previous_target_name);
+    let updated_target_name = clean_label(updated_target_name);
+    let previous_name = clean_label(&previous.name);
+    let updated_name = clean_label(&updated.name);
 
     let prev_price = previous
         .price_cents
@@ -617,6 +632,85 @@ pub fn render_claimed_wish_edited_email(
         .unwrap_or_else(|| escape_html(&updated.url));
 
     let cta = render_cta_button("Review My Shopping List", &base);
+
+    if claim_released {
+        let subject = sanitize_header_text(
+            &format!("Heads-up: a gift you claimed in \"{group_name}\" was reassigned"),
+            MAX_SUBJECT_LEN,
+        );
+
+        let purchased_note_html = if previous.purchased {
+            r#"<p style="margin:0 0 14px 0;padding:10px 12px;background-color:#FFF7ED;border:1px solid #F5D0A9;border-radius:8px;font-size:13px;color:#7C3A00;"><strong>Note:</strong> You had previously marked this item as purchased. Please review your shopping list and budget.</p>"#
+        } else {
+            ""
+        };
+        let purchased_note_text = if previous.purchased {
+            "\nNote: You had previously marked this item as purchased. Please review your shopping list and budget.\n"
+        } else {
+            ""
+        };
+
+        let next_step = if buyer_is_new_recipient {
+            "Your claim has been automatically released and removed from your shopping list."
+        } else {
+            "Your claim has been automatically released so your shopping list and budget stay accurate. If you still want to buy this gift for its new recipient, you can claim it again in the app."
+        };
+        let body_html = format!(
+            r#"<p style="margin:0 0 14px 0;">Hi {},</p>
+<p style="margin:0 0 14px 0;">A gift you had claimed for <strong>{}</strong> in <strong>{}</strong> was moved to <strong>{}</strong>. {next_step}</p>
+{purchased_note_html}
+<div style="margin:14px 0;padding:14px 16px;background-color:#FAF7F2;border:1px solid #E8E1D6;border-radius:10px;font-size:14px;">
+  <div style="font-size:12px;font-weight:700;text-transform:uppercase;letter-spacing:0.06em;color:#8A5A44;margin-bottom:6px;">Before</div>
+  <div style="font-size:12px;color:#6E665E;margin-bottom:4px;">For: <strong>{}</strong></div>
+  <div><strong>{}</strong> · {}</div>
+  <div style="font-size:12px;color:#6E665E;word-break:break-all;margin-top:2px;">{}</div>
+  <hr style="border:none;border-top:1px solid #E8E1D6;margin:12px 0;" />
+  <div style="font-size:12px;font-weight:700;text-transform:uppercase;letter-spacing:0.06em;color:#2C436E;margin-bottom:6px;">Updated</div>
+  <div style="font-size:12px;color:#2C436E;margin-bottom:4px;">For: <strong>{}</strong></div>
+  <div><strong>{}</strong> · {}</div>
+  <div style="font-size:12px;word-break:break-all;margin-top:2px;">{new_link_html}</div>
+</div>
+{cta}"#,
+            escape_html(&buyer_name),
+            escape_html(&previous_target_name),
+            escape_html(&group_name),
+            escape_html(&updated_target_name),
+            escape_html(&previous_target_name),
+            escape_html(&previous_name),
+            escape_html(&prev_price),
+            escape_html(&previous.url),
+            escape_html(&updated_target_name),
+            escape_html(&updated_name),
+            escape_html(&new_price),
+        );
+
+        let html = wrap_editorial_html(
+            &format!(
+                "A gift you claimed for {previous_target_name} was moved to {updated_target_name} and your claim was released."
+            ),
+            "Private Buyer Heads-Up",
+            "A claimed gift was reassigned",
+            &body_html,
+            "Only you received this notice because you previously claimed the gift.",
+        );
+
+        let text = format!(
+            "Hi {buyer_name},\n\nA gift you had claimed for {previous_target_name} in \"{group_name}\" was moved to {updated_target_name}. {next_step}\n{purchased_note_text}\nBefore (For: {previous_target_name}): {} ({prev_price}) — {}\nUpdated (For: {updated_target_name}): {} ({new_price}) — {}\n\nOpen app: {base}\n",
+            previous_name, previous.url, updated_name, updated.url
+        );
+
+        return RenderedEmail {
+            subject,
+            html,
+            text,
+        };
+    }
+
+    let subject = sanitize_header_text(
+        &format!("Heads-up: a gift you claimed in \"{group_name}\" was updated"),
+        MAX_SUBJECT_LEN,
+    );
+
     let body_html = format!(
         r#"<p style="margin:0 0 14px 0;">Hi {},</p>
 <p style="margin:0 0 14px 0;">A gift you claimed for <strong>{}</strong> in <strong>{}</strong> was updated. Your claim is still active, so you may want to double-check the updated details before purchasing.</p>
@@ -630,18 +724,18 @@ pub fn render_claimed_wish_edited_email(
   <div style="font-size:12px;word-break:break-all;margin-top:2px;">{new_link_html}</div>
 </div>
 {cta}"#,
-        escape_html(buyer_name),
-        escape_html(wish_target_name),
-        escape_html(group_name),
-        escape_html(&previous.name),
+        escape_html(&buyer_name),
+        escape_html(&updated_target_name),
+        escape_html(&group_name),
+        escape_html(&previous_name),
         escape_html(&prev_price),
         escape_html(&previous.url),
-        escape_html(&updated.name),
+        escape_html(&updated_name),
         escape_html(&new_price),
     );
 
     let html = wrap_editorial_html(
-        &format!("A gift you claimed for {wish_target_name} was edited."),
+        &format!("A gift you claimed for {updated_target_name} was edited."),
         "Private Buyer Heads-Up",
         "A claimed gift was updated",
         &body_html,
@@ -649,8 +743,8 @@ pub fn render_claimed_wish_edited_email(
     );
 
     let text = format!(
-        "Hi {buyer_name},\n\nA gift you claimed for {wish_target_name} in \"{group_name}\" was updated (your claim remains active):\n\nBefore: {} ({prev_price}) — {}\nUpdated: {} ({new_price}) — {}\n\nOpen app: {base}\n",
-        previous.name, previous.url, updated.name, updated.url
+        "Hi {buyer_name},\n\nA gift you claimed for {updated_target_name} in \"{group_name}\" was updated (your claim remains active):\n\nBefore: {} ({prev_price}) — {}\nUpdated: {} ({new_price}) — {}\n\nOpen app: {base}\n",
+        previous_name, previous.url, updated_name, updated.url
     );
 
     RenderedEmail {
@@ -959,6 +1053,8 @@ mod tests {
             "Bob",
             "Holiday",
             "Alice",
+            "Alice",
+            false,
             &present,
             &updated,
             "EUR",
@@ -966,6 +1062,57 @@ mod tests {
         );
         assert!(edited.html.contains("€68.00"));
         assert!(edited.html.contains("€75.00"));
+        assert!(edited.html.contains("Your claim is still active"));
         assert!(edited.text.contains("Cast Iron Oven 7qt"));
+
+        // Reassigned wish releases claim -> never says "still active", shows old & new recipient,
+        // includes purchased note when previously marked purchased, and escapes XSS.
+        let mut prev_claimed = present.clone();
+        prev_claimed.claimed_by = Some(UserId::new("u_bob"));
+        prev_claimed.purchased = true;
+        let mut moved = prev_claimed.clone();
+        moved.claimed_by = None;
+        moved.claimed_at = None;
+        moved.purchased = false;
+        moved.name = "Cast\r\nIron\u{202E} Oven".to_owned();
+        let reassigned = render_claimed_wish_edited_email(
+            "Bob",
+            "Holiday",
+            "Alice <script>alert(1)</script>",
+            "Leo\u{2066} Rivera",
+            false,
+            &prev_claimed,
+            &moved,
+            "EUR",
+            "https://gifts.example.com",
+        );
+        assert!(reassigned.subject.contains("was reassigned"));
+        assert!(!reassigned.html.contains("still active"));
+        assert!(!reassigned.text.contains("remains active"));
+        assert!(reassigned.html.contains("automatically released"));
+        assert!(reassigned.html.contains("previously marked this item as purchased"));
+        for body in [&reassigned.html, &reassigned.text] {
+            assert!(body.contains("Leo Rivera"));
+            assert!(body.contains("Cast Iron Oven"));
+            assert!(!body.contains(['\r', '\u{2066}', '\u{202E}']));
+        }
+        assert!(!reassigned.html.contains("<script>alert(1)</script>"));
+        assert!(reassigned.html.contains("claim it again"));
+
+        // When buyer becomes the new recipient, omit the "claim it again" suggestion.
+        let moved_to_buyer = render_claimed_wish_edited_email(
+            "Bob",
+            "Holiday",
+            "Alice",
+            "Bob",
+            true,
+            &prev_claimed,
+            &moved,
+            "EUR",
+            "https://gifts.example.com",
+        );
+        assert!(moved_to_buyer.html.contains("automatically released"));
+        assert!(!moved_to_buyer.html.contains("claim it again"));
+        assert!(!moved_to_buyer.text.contains("claim it again"));
     }
 }

@@ -221,9 +221,45 @@ html[data-contrast="high"] .avatar-dropzone,
 html[data-contrast="high"] .avatar-inline-picker,
 html[data-contrast="high"] .avatar-privacy-note,
 html[data-contrast="high"] .avatar-modal__error,
-html[data-contrast="high"] .avatar-edit-pip {
+html[data-contrast="high"] .avatar-edit-pip,
+html[data-contrast="high"] .group-transfer-card,
+html[data-contrast="high"] .import-dropzone,
+html[data-contrast="high"] .import-preview-card,
+html[data-contrast="high"] .import-stat-tile,
+html[data-contrast="high"] .import-choice-card,
+html[data-contrast="high"] .import-wipe-callout,
+html[data-contrast="high"] .import-result-card {
   border-width: 2px;
   border-color: #1A1A1A;
+}
+
+html[data-contrast="high"] .import-choice-card:has(input:checked) {
+  border-color: var(--color-accent);
+  border-inline-start-width: 4px;
+}
+
+html[data-contrast="high"] .import-choice-card--danger:has(input:checked),
+html[data-contrast="high"] .import-wipe-callout {
+  border-color: var(--color-danger);
+  border-inline-start: 4px solid var(--color-danger);
+}
+
+html[data-contrast="high"] .import-result-card {
+  border-color: var(--color-sage);
+  border-inline-start: 4px solid var(--color-sage);
+}
+
+html[data-contrast="high"] .import-dropzone--dragover {
+  border-color: var(--color-accent);
+}
+
+html[data-contrast="high"] .import-dropzone--loaded {
+  border-color: var(--color-sage);
+}
+
+html[data-contrast="high"] .import-choice-card--disabled {
+  border-style: dashed;
+  opacity: 0.85;
 }
 
 html[data-contrast="high"] .btn--primary {
@@ -241,7 +277,8 @@ html[data-contrast="high"] .avatar-modal__error {
 }
 
 html[data-contrast="high"] .shield-banner,
-html[data-contrast="high"] .avatar-privacy-note {
+html[data-contrast="high"] .avatar-privacy-note,
+html[data-contrast="high"] .group-transfer-card {
   border-inline-start: 4px solid var(--color-shield);
 }
 
@@ -330,9 +367,45 @@ html[data-contrast="high"] .btn--resend-invite:disabled {
   html:not([data-contrast="standard"]) .avatar-inline-picker,
   html:not([data-contrast="standard"]) .avatar-privacy-note,
   html:not([data-contrast="standard"]) .avatar-modal__error,
-  html:not([data-contrast="standard"]) .avatar-edit-pip {
+  html:not([data-contrast="standard"]) .avatar-edit-pip,
+  html:not([data-contrast="standard"]) .group-transfer-card,
+  html:not([data-contrast="standard"]) .import-dropzone,
+  html:not([data-contrast="standard"]) .import-preview-card,
+  html:not([data-contrast="standard"]) .import-stat-tile,
+  html:not([data-contrast="standard"]) .import-choice-card,
+  html:not([data-contrast="standard"]) .import-wipe-callout,
+  html:not([data-contrast="standard"]) .import-result-card {
     border-width: 2px;
     border-color: #1A1A1A;
+  }
+
+  html:not([data-contrast="standard"]) .import-choice-card:has(input:checked) {
+    border-color: var(--color-accent);
+    border-inline-start-width: 4px;
+  }
+
+  html:not([data-contrast="standard"]) .import-choice-card--danger:has(input:checked),
+  html:not([data-contrast="standard"]) .import-wipe-callout {
+    border-color: var(--color-danger);
+    border-inline-start: 4px solid var(--color-danger);
+  }
+
+  html:not([data-contrast="standard"]) .import-result-card {
+    border-color: var(--color-sage);
+    border-inline-start: 4px solid var(--color-sage);
+  }
+
+  html:not([data-contrast="standard"]) .import-dropzone--dragover {
+    border-color: var(--color-accent);
+  }
+
+  html:not([data-contrast="standard"]) .import-dropzone--loaded {
+    border-color: var(--color-sage);
+  }
+
+  html:not([data-contrast="standard"]) .import-choice-card--disabled {
+    border-style: dashed;
+    opacity: 0.85;
   }
 
   html:not([data-contrast="standard"]) .btn--primary {
@@ -350,7 +423,8 @@ html[data-contrast="high"] .btn--resend-invite:disabled {
   }
 
   html:not([data-contrast="standard"]) .shield-banner,
-  html:not([data-contrast="standard"]) .avatar-privacy-note {
+  html:not([data-contrast="standard"]) .avatar-privacy-note,
+  html:not([data-contrast="standard"]) .group-transfer-card {
     border-inline-start: 4px solid var(--color-shield);
   }
 
@@ -473,7 +547,10 @@ html[data-motion="reduced"] *::after {
   .shield-banner,
   .status-spotlight,
   .avatar-privacy-note,
-  .pending-mail-hint {
+  .pending-mail-hint,
+  .group-transfer-card,
+  .import-wipe-callout,
+  .import-result-card {
     border: 1px solid CanvasText;
     border-inline-start: 4px solid Highlight;
   }
@@ -481,24 +558,37 @@ html[data-motion="reduced"] *::after {
   .btn--resend-invite:disabled,
   .btn--resend-invite[aria-disabled="true"] {
     border-style: dashed;
+    color: GrayText;
   }
 
   .avatar,
   .avatar-modal__stage,
-  .avatar-inline-picker {
+  .avatar-inline-picker,
+  .import-stat-tile {
     border: 1px solid CanvasText;
   }
 
   .avatar-dropzone,
   .avatar-edit-pip,
-  .avatar-modal__error {
+  .avatar-modal__error,
+  .import-dropzone,
+  .import-preview-card,
+  .import-choice-card {
     border: 2px solid CanvasText;
   }
 
   .avatar-dropzone--dragover,
+  .import-dropzone--dragover,
+  .import-choice-card:has(input:checked),
   .avatar-trigger:hover .avatar,
   .avatar-trigger:focus-visible .avatar {
     border-color: Highlight;
+  }
+
+  .import-choice-card.import-choice-card--disabled {
+    border-style: dashed;
+    border-color: GrayText;
+    color: GrayText;
   }
 
   .mail-status-dot--on {

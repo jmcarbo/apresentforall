@@ -317,6 +317,13 @@ export default {
   // Modal: Edit Present
   'modal.edit_present.title': 'Edit wish',
   'modal.edit_present.url_placeholder': 'https://example.com/product',
+  'modal.edit_present.target_hint':
+    'Changing this moves the wish to another wishlist and releases any active claim.',
+  'modal.edit_present.target_moving_self_hint':
+    'Saving will move this wish to your wishlist and release any active claim.',
+  'modal.edit_present.target_moving_hint':
+    "Saving will move this wish to {target}'s wishlist and release any active claim.",
+  'modal.edit_present.target_current_group': 'Current recipient',
 
   // Modal: Add Gift for Target
   'modal.target_present.default_title': 'Add a gift',
@@ -431,6 +438,9 @@ export default {
   'toast.present_added': 'Added "{name}" to your wishlist.',
   'toast.present_add_error': 'Could not add wish.',
   'toast.present_updated': 'Updated "{name}".',
+  'toast.present_moved_self': 'Moved "{name}" to your wishlist.',
+  'toast.present_moved_person': 'Moved "{name}" to {target}\'s wishlist.',
+  'toast.present_moved_family': 'Moved "{name}" to {target}\'s shared wishlist.',
   'toast.present_save_error': 'Could not save changes.',
   'toast.target_added': 'Added "{name}".',
   'toast.target_add_error': 'Could not add gift.',
@@ -1454,4 +1464,162 @@ export default {
   'list_tools.sort_severity': "Priority",
   'list_tools.sort_most_affected': "Most affected",
   'list_tools.sort_most_wishes': "Most wishes",
+
+  // Group Export & Import (Backup & Transfer)
+  'onboarding.import.title': 'Import from a backup',
+  'onboarding.import.text':
+    'Have a circle backup (.json) from another server or previous year? Restore families, people, and wishlists into a brand-new circle.',
+  'onboarding.import.cta': 'Import Backup (JSON)',
+
+  'transfer.bar_export_btn': 'Export',
+  'transfer.bar_export_aria': 'Export active gift circle as JSON backup',
+  'transfer.bar_import_btn': 'Import',
+  'transfer.bar_import_aria': 'Import a gift circle from a JSON backup',
+  'transfer.section_title': 'Backup & Transfer',
+  'transfer.shield_pill': 'Surprise Shield Safe',
+  'transfer.section_desc':
+    'Download a portable JSON backup of this circle’s families, people, pending invites, and wishlists — or import a backup to merge, replace, or create a new circle.',
+  'transfer.export_shield_note':
+    'Private gift claims, purchases, shopping lists, and personal budgets are strictly excluded from export files.',
+  'transfer.non_admin_export_note':
+    'Only circle admins can export this circle’s full backup. You can still import any backup file into a brand-new circle.',
+  'transfer.export_btn': 'Export Circle (JSON)',
+  'transfer.exporting': 'Exporting…',
+  'transfer.export_success': 'Exported "{name}" to {file}.',
+  'transfer.export_error': 'Could not export this gift circle. Please try again.',
+  'transfer.import_btn': 'Import Circle (JSON)',
+
+  'transfer.import_modal_title': 'Import gift circle',
+  'transfer.import_modal_subtitle':
+    'Upload a circle backup (.json) to create a new circle, merge into an existing circle, or replace a circle’s data.',
+  'transfer.step1_title': '1. Choose backup file (.json)',
+  'transfer.dropzone_prompt':
+    'Drag and drop a circle backup (.json) here, or choose from your device',
+  'transfer.choose_file': 'Choose JSON file',
+  'transfer.choose_other_file': 'Choose another file',
+  'transfer.dropzone_specs': 'JSON backup exported from A Present For All · Max {maxMb} MB',
+  'transfer.remove_file': 'Remove file',
+  'transfer.file_size_kb': '{size} KB',
+  'transfer.file_size_mb': '{size} MB',
+  'transfer.schema_badge': 'Schema v{version}',
+  'transfer.exported_at_meta': 'Exported {date}',
+  'transfer.stat_families': 'Families',
+  'transfer.stat_members': 'Members',
+  'transfer.stat_nologin': 'No-login people',
+  'transfer.stat_pending': 'Pending invites',
+  'transfer.stat_wishes': 'Wishes',
+  'transfer.preview_minors_note_one': 'Includes {count} minor profile',
+  'transfer.preview_minors_note_other': 'Includes {count} minor profiles',
+  'transfer.preview_shield_note':
+    'Backup files contain circle structure and wishlists only. Private claims, purchases, and budgets are never included.',
+  'transfer.error_not_json': 'Please choose a valid .json backup file.',
+  'transfer.error_file_too_large': 'This file is too large. Maximum backup size is {maxMb} MB.',
+  'transfer.error_invalid_json':
+    'Could not read this file as valid JSON. Please check the file and try again.',
+  'transfer.error_invalid_schema':
+    'This JSON file is not a recognized A Present For All group backup.',
+  'transfer.error_rate_limited':
+    'Too many group imports in a short time. Please wait a few minutes and try again.',
+  'transfer.error_forbidden':
+    'You do not have permission to perform this import on the selected circle.',
+
+  'transfer.step2_title': '2. Choose destination',
+  'transfer.dest_new_title': 'Create a new gift circle',
+  'transfer.dest_new_desc':
+    'Creates a brand-new circle with a fresh invite code and you as organizer. Keep the exported name or rename it.',
+  'transfer.dest_new_badge': 'New circle',
+  'transfer.dest_existing_title': 'Import into an existing circle',
+  'transfer.dest_existing_desc':
+    'Merge into or replace a circle you organize — whether it has the same name or a different one.',
+  'transfer.dest_existing_badge': 'Existing circle',
+  'transfer.dest_existing_no_admin_hint':
+    'You must be an organizer (admin) of at least one existing circle to import into it.',
+  'transfer.new_name_label': 'New circle name',
+  'transfer.new_name_hint':
+    'Pre-filled with the exported circle’s name. Keep it as-is or edit to rename.',
+  'transfer.restore_exported_name': 'Use exported name',
+  'transfer.new_name_required': 'Please enter a name for the new circle.',
+  'transfer.target_group_label': 'Target circle',
+  'transfer.target_current_option': '{name} · {currency} (Current)',
+  'transfer.target_other_option': '{name} · {currency}',
+  'transfer.name_strategy_label': 'Circle name after import',
+  'transfer.name_strategy_keep': 'Keep target circle’s current name (“{targetName}”)',
+  'transfer.name_strategy_exported': 'Rename to exported name (“{exportedName}”)',
+  'transfer.name_strategy_custom': 'Rename to a custom name…',
+  'transfer.custom_name_label': 'Custom circle name',
+  'transfer.custom_name_placeholder': 'Enter new circle name',
+  'transfer.custom_name_required': 'Please enter a custom name for the target circle.',
+  'transfer.unregistered_label': 'Members not yet signed in on this server',
+  'transfer.unregistered_pending':
+    'Add as pending invitations (they auto-join when signing in)',
+  'transfer.unregistered_managed':
+    'Import as non-login people (preserve all their wishes immediately)',
+  'transfer.unregistered_hint':
+    'Co-members who already share a circle with you are linked directly with all their wishes.',
+
+  'transfer.step3_title': '3. Choose import mode',
+  'transfer.mode_merge_title': 'Merge into existing data',
+  'transfer.mode_merge_badge': 'Recommended · Safe',
+  'transfer.mode_merge_desc':
+    'Matches existing families and members, adds missing people and wishes, and preserves all current wishes, gift claims, purchases, and private budgets.',
+  'transfer.mode_replace_title': 'Wipe & replace existing data',
+  'transfer.mode_replace_badge': 'Destructive',
+  'transfer.mode_replace_desc':
+    'Permanently deletes current families, non-login people, pending invites, wishes, and claims in the target circle, then replaces them (and the circle’s currency and description) with the backup. Your organizer access stays intact.',
+  'transfer.wipe_creator_only_hint':
+    'Only the circle creator can wipe and replace existing circle data. As a co-admin, you can safely merge into this circle or create a new circle.',
+  'transfer.wipe_warning_title': 'Permanent data erasure in “{targetName}”',
+  'transfer.wipe_impact_wishes':
+    'All existing wishes, active gift claims, and purchase checkmarks in this circle',
+  'transfer.wipe_impact_families':
+    'All existing families / subgroups and per-family budgets tied to them',
+  'transfer.wipe_impact_people': 'All existing non-login people and pending member invitations',
+  'transfer.wipe_impact_safe':
+    'Your organizer membership is preserved; members’ user accounts are never deleted.',
+  'transfer.wipe_confirm_label': 'Type the target circle name to confirm wipe:',
+  'transfer.wipe_confirm_placeholder': 'Enter exact target circle name',
+  'transfer.wipe_ack_label':
+    'I understand this permanently wipes existing wishes, families, non-login people, and claims in the target circle before importing and cannot be undone.',
+
+  'transfer.submit_create': 'Create & Import Circle',
+  'transfer.submit_merge': 'Merge Backup into Circle',
+  'transfer.submit_replace': 'Wipe & Replace Circle',
+  'transfer.importing': 'Importing…',
+  'transfer.import_error': 'Could not complete the import. Your data was not changed.',
+  'transfer.result_title_created': 'Created “{name}” from backup',
+  'transfer.result_title_merged': 'Merged backup into “{name}”',
+  'transfer.result_title_replaced': 'Replaced “{name}” from backup',
+  'transfer.result_subtitle': 'Your workspace has been updated and switched to this circle.',
+  'transfer.result_families_added': 'Families added',
+  'transfer.result_families_matched': 'Families matched',
+  'transfer.result_members_linked': 'Members linked',
+  'transfer.result_pending_added': 'Pending invites',
+  'transfer.result_nologin_added': 'No-login people',
+  'transfer.result_nologin_matched': 'No-login matched',
+  'transfer.result_wishes_imported': 'Wishes imported',
+  'transfer.result_wishes_skipped': 'Duplicate wishes skipped',
+  'transfer.result_wishes_unregistered': 'Wishes waiting for sign-in',
+  'transfer.result_warnings_title': 'Import notes',
+  'transfer.result_open_btn': 'Open “{name}”',
+  'transfer.import_success_toast': 'Imported backup into “{name}”.',
+  'sr.import_preview_ready': 'Backup loaded for {name} with {wishes} wishes.',
+
+  'transfer.warning.unregistered_wishes_one':
+    'Skipped {count} wish for {email} because they have not signed in yet. Re-import in Merge mode after they join to restore it without duplicates.',
+  'transfer.warning.unregistered_wishes_other':
+    'Skipped {count} wishes for {email} because they have not signed in yet. Re-import in Merge mode after they join to restore them without duplicates.',
+  'transfer.warning.member_as_nologin':
+    'Imported {email} as a non-login person so their wishes are preserved immediately.',
+  'transfer.warning.subgroup_shield':
+    'Skipped assigning {email} to your family/subgroup to preserve Surprise Shield privacy.',
+  'transfer.warning.subgroup_claim_conflict':
+    'Skipped assigning {email} to a family/subgroup because they hold an active gift claim for that family.',
+  'transfer.warning.pending_active':
+    'Skipped pending invitation for {email} because they are already an active member.',
+  'transfer.warning.group_limit':
+    'Could not enroll {email} automatically because of group membership limits.',
+  'transfer.warning.group_limit_with_wishes_one':
+    'Could not enroll {email} automatically because of group membership limits ({count} wish skipped).',
+  'transfer.warning.group_limit_with_wishes_other':
+    'Could not enroll {email} automatically because of group membership limits ({count} wishes skipped).',
 };

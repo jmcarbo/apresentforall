@@ -730,19 +730,24 @@ export function findMyPresentById(presentId) {
   );
 }
 
-export function findAnyPresentById(presentId) {
+// These lists refresh independently. A moved wish may still appear in the
+// previous tab's cache, so use the tab whose card triggered the action.
+export function findAnyPresentById(presentId, tab = null) {
   const idStr = String(presentId);
-  const mine = state.myWishlist.find((p) => String(p.id) === idStr);
-  if (mine) {
-    return { present: mine, source: 'my', ownerName: state.user?.name || '' };
-  }
-  const mySg = state.mySubgroupWishlist.find((p) => String(p.id) === idStr);
-  if (mySg) {
-    return {
-      present: mySg,
-      source: 'my_subgroup',
-      ownerName: getMySubgroup()?.name || t('people.family_fallback'),
-    };
+  if (tab !== 'others-wishlists') {
+    const mine = state.myWishlist.find((p) => String(p.id) === idStr);
+    if (mine) {
+      return { present: mine, source: 'my', ownerName: state.user?.name || '' };
+    }
+    const mySg = state.mySubgroupWishlist.find((p) => String(p.id) === idStr);
+    if (mySg) {
+      return {
+        present: mySg,
+        source: 'my_subgroup',
+        ownerName: getMySubgroup()?.name || t('people.family_fallback'),
+      };
+    }
+    if (tab === 'my-wishlist') return null;
   }
   for (const entry of state.othersWishlists) {
     const presents = Array.isArray(entry.presents) ? entry.presents : [];

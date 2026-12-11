@@ -398,6 +398,21 @@
               </p>
               <button type="button" id="btn-empty-join-group" class="btn btn--secondary btn--full" data-i18n="onboarding.join.cta">Enter Invite Code</button>
             </article>
+
+            <article class="onboarding-card">
+              <div class="onboarding-card__icon onboarding-card__icon--shield" aria-hidden="true">
+                <svg width="24" height="24" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round">
+                  <path d="M21 15v4a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2v-4"/>
+                  <polyline points="17 8 12 3 7 8"/>
+                  <line x1="12" y1="3" x2="12" y2="15"/>
+                </svg>
+              </div>
+              <h2 data-i18n="onboarding.import.title">Import from a backup</h2>
+              <p class="onboarding-card__text" data-i18n="onboarding.import.text">
+                Have a circle backup (.json) from another server or previous year? Restore families, people, and wishlists into a brand-new circle.
+              </p>
+              <button type="button" id="btn-empty-import-group" class="btn btn--secondary btn--full" data-i18n="onboarding.import.cta">Import Backup (JSON)</button>
+            </article>
           </div>
         </section>
 
@@ -420,6 +435,35 @@
                     <path d="M18.5 2.5a2.121 2.121 0 0 1 3 3L12 15l-4 1 1-4 9.5-9.5z"/>
                   </svg>
                   <span data-i18n="admin.edit_circle_btn">Edit Circle</span>
+                </button>
+                <button
+                  type="button"
+                  id="btn-group-bar-export"
+                  class="btn btn--secondary btn--group-transfer"
+                  data-i18n-aria-label="transfer.bar_export_aria"
+                  aria-label="Export active gift circle as JSON backup"
+                  hidden
+                >
+                  <svg width="15" height="15" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
+                    <path d="M21 15v4a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2v-4"/>
+                    <polyline points="7 10 12 15 17 10"/>
+                    <line x1="12" y1="15" x2="12" y2="3"/>
+                  </svg>
+                  <span id="btn-group-bar-export-label" data-i18n="transfer.bar_export_btn">Export</span>
+                </button>
+                <button
+                  type="button"
+                  id="btn-group-bar-import"
+                  class="btn btn--secondary btn--group-transfer"
+                  data-i18n-aria-label="transfer.bar_import_aria"
+                  aria-label="Import a gift circle from a JSON backup"
+                >
+                  <svg width="15" height="15" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
+                    <path d="M21 15v4a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2v-4"/>
+                    <polyline points="17 8 12 3 7 8"/>
+                    <line x1="12" y1="3" x2="12" y2="15"/>
+                  </svg>
+                  <span data-i18n="transfer.bar_import_btn">Import</span>
                 </button>
               </div>
             </div>
@@ -895,6 +939,60 @@
                   <p id="admin-shield-control-desc" class="admin-shield-card__desc"></p>
                 </div>
                 <div id="admin-shield-control-actions" class="admin-shield-card__actions"></div>
+              </div>
+            </section>
+
+            <!-- Section 2.75: Backup & Transfer (Export & Import JSON) -->
+            <section id="group-transfer-section" class="management-section group-transfer-section" aria-labelledby="group-transfer-title">
+              <div class="group-transfer-card">
+                <div class="group-transfer-card__copy">
+                  <div class="group-transfer-card__head">
+                    <span class="group-transfer-card__icon" aria-hidden="true">
+                      <svg width="18" height="18" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round">
+                        <path d="M21 15v4a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2v-4"/>
+                        <polyline points="7 10 12 15 17 10"/>
+                        <line x1="12" y1="15" x2="12" y2="3"/>
+                      </svg>
+                    </span>
+                    <h2 id="group-transfer-title" class="group-transfer-card__title" data-i18n="transfer.section_title">Backup &amp; Transfer</h2>
+                    <span class="status-badge status-badge--shield" data-i18n="transfer.shield_pill">Surprise Shield Safe</span>
+                  </div>
+                  <p class="group-transfer-card__desc" data-i18n="transfer.section_desc">
+                    Download a portable JSON backup of this circle’s families, people, pending invites, and wishlists — or import a backup to merge, replace, or create a new circle.
+                  </p>
+                  <div class="delete-group-shield-note" role="note">
+                    <span class="delete-group-shield-note__icon" aria-hidden="true">
+                      <svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round">
+                        <path d="M12 22s8-4 8-10V5l-8-3-8 3v7c0 6 8 10 8 10z"/>
+                        <path d="m9 12 2 2 4-4"/>
+                      </svg>
+                    </span>
+                    <p class="delete-group-shield-note__text" data-i18n="transfer.export_shield_note">
+                      Private gift claims, purchases, shopping lists, and personal budgets are strictly excluded from export files.
+                    </p>
+                  </div>
+                  <p id="group-transfer-non-admin-note" class="group-transfer-card__note" data-i18n="transfer.non_admin_export_note" hidden>
+                    Only circle admins can export this circle’s full backup. You can still import any backup file into a brand-new circle.
+                  </p>
+                </div>
+                <div class="group-transfer-card__actions">
+                  <button type="button" id="btn-export-group" class="btn btn--secondary" hidden>
+                    <svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
+                      <path d="M21 15v4a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2v-4"/>
+                      <polyline points="7 10 12 15 17 10"/>
+                      <line x1="12" y1="15" x2="12" y2="3"/>
+                    </svg>
+                    <span id="btn-export-group-label" data-i18n="transfer.export_btn">Export Circle (JSON)</span>
+                  </button>
+                  <button type="button" id="btn-import-group" class="btn btn--secondary">
+                    <svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
+                      <path d="M21 15v4a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2v-4"/>
+                      <polyline points="17 8 12 3 7 8"/>
+                      <line x1="12" y1="3" x2="12" y2="15"/>
+                    </svg>
+                    <span data-i18n="transfer.import_btn">Import Circle (JSON)</span>
+                  </button>
+                </div>
               </div>
             </section>
 
@@ -1590,6 +1688,17 @@
           </div>
           <p id="input-edit-price-error" class="field__error" role="alert" hidden></p>
           <div id="edit-price-currency-note" class="price-currency-note" role="status" aria-live="polite" aria-atomic="true" hidden></div>
+        </div>
+
+        <div id="field-edit-present-target" class="field" hidden>
+          <label for="edit-present-target" class="field__label" data-i18n="composer.target_label">Who is this wish for?</label>
+          <select id="edit-present-target" name="target" class="select" aria-describedby="edit-present-target-hint">
+            <option value="self" data-i18n="composer.target_self">Myself</option>
+          </select>
+          <p id="edit-present-target-hint" class="field__hint" role="status" aria-live="polite" aria-atomic="true">
+            Changing this moves the wish to another wishlist and releases any active claim.
+          </p>
+          <p id="edit-present-target-error" class="field__error" role="alert" hidden></p>
         </div>
 
         <div class="modal-image-row">
@@ -2830,6 +2939,347 @@
       </span>
       <span class="search-modal__kbd-hints" aria-hidden="true" data-i18n="search.kbd_hints">↑↓ Navigate · ↵ Open · Esc Close</span>
     </div>
+  </dialog>
+
+  <!-- Import Gift Circle Modal (#modal-import-group) -->
+  <dialog id="modal-import-group" class="modal modal--wide modal--import" aria-labelledby="modal-import-group-title" aria-describedby="modal-import-group-subtitle">
+    <form id="form-import-group" method="dialog" novalidate>
+      <div id="modal-import-header" class="modal__header modal__header--top">
+        <div class="modal__title-group">
+          <h2 id="modal-import-group-title" data-i18n="transfer.import_modal_title">Import gift circle</h2>
+          <p id="modal-import-group-subtitle" class="modal__subtitle" data-i18n="transfer.import_modal_subtitle">
+            Upload a circle backup (.json) to create a new circle, merge into an existing circle, or replace a circle’s data.
+          </p>
+        </div>
+        <button type="button" id="btn-import-close" class="btn btn--ghost modal__close" data-close-modal="modal-import-group" data-i18n-aria-label="modal.close_aria" aria-label="Close dialog">✕</button>
+      </div>
+
+      <div class="modal__body import-modal__body">
+        <div id="import-form-steps" class="import-form-steps">
+          <!-- Step 1: Choose & Inspect JSON Backup File -->
+          <section id="import-step-file" class="import-step" aria-labelledby="import-step1-heading">
+            <h3 id="import-step1-heading" class="import-step__title" data-i18n="transfer.step1_title">1. Choose backup file (.json)</h3>
+
+            <div id="import-dropzone" class="import-dropzone">
+              <input
+                id="input-import-file"
+                type="file"
+                accept=".json,application/json"
+                class="sr-only"
+                hidden
+                tabindex="-1"
+                aria-hidden="true"
+              >
+              <span class="import-dropzone__icon" aria-hidden="true">
+                <svg width="24" height="24" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round">
+                  <path d="M21 15v4a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2v-4"/>
+                  <polyline points="17 8 12 3 7 8"/>
+                  <line x1="12" y1="3" x2="12" y2="15"/>
+                </svg>
+              </span>
+              <p class="import-dropzone__prompt" data-i18n="transfer.dropzone_prompt">Drag and drop a circle backup (.json) here, or choose from your device</p>
+              <button type="button" id="btn-import-choose-file" class="btn btn--secondary" aria-describedby="import-dropzone-specs">
+                <svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
+                  <path d="M21 15v4a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2v-4"/>
+                  <polyline points="17 8 12 3 7 8"/>
+                  <line x1="12" y1="3" x2="12" y2="15"/>
+                </svg>
+                <span id="btn-import-choose-file-label" data-i18n="transfer.choose_file">Choose JSON file</span>
+              </button>
+              <p id="import-dropzone-specs" class="import-dropzone__specs"></p>
+            </div>
+
+            <div id="import-file-error" class="avatar-modal__error" role="alert" hidden></div>
+
+            <!-- Live Client-Side Inspection Preview Card -->
+            <div id="import-file-preview" class="import-preview-card" hidden>
+              <div class="import-preview-card__bar">
+                <div class="import-preview-card__file-meta">
+                  <code id="import-preview-filename" class="import-file-name" dir="ltr"></code>
+                  <span id="import-preview-filesize" class="import-file-size"></span>
+                  <span id="import-preview-schema" class="status-badge status-badge--neutral"></span>
+                </div>
+                <button type="button" id="btn-import-clear-file" class="btn btn--ghost" data-i18n="transfer.remove_file">Remove file</button>
+              </div>
+
+              <div class="import-preview-card__identity">
+                <div class="import-preview-card__name-row">
+                  <strong id="import-preview-group-name" class="import-preview-card__group-name"></strong>
+                  <span id="import-preview-currency" class="currency-pill" dir="ltr"></span>
+                </div>
+                <p id="import-preview-exported-at" class="import-preview-card__date" hidden></p>
+                <p id="import-preview-group-desc" class="import-preview-card__desc" hidden></p>
+              </div>
+
+              <div id="import-preview-stats" class="import-preview-stats" aria-live="polite"></div>
+              <p id="import-preview-minors-note" class="import-preview-card__minors" hidden></p>
+
+              <div class="delete-group-shield-note" role="note">
+                <span class="delete-group-shield-note__icon" aria-hidden="true">
+                  <svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round">
+                    <path d="M12 22s8-4 8-10V5l-8-3-8 3v7c0 6 8 10 8 10z"/>
+                    <path d="m9 12 2 2 4-4"/>
+                  </svg>
+                </span>
+                <p class="delete-group-shield-note__text" data-i18n="transfer.preview_shield_note">
+                  Backup files contain circle structure and wishlists only. Private claims, purchases, and budgets are never included.
+                </p>
+              </div>
+            </div>
+          </section>
+
+          <!-- Step 2: Choose Destination & Naming -->
+          <fieldset id="import-step-destination" class="import-step import-fieldset" hidden>
+            <legend class="import-step__title" data-i18n="transfer.step2_title">2. Choose destination</legend>
+
+            <div class="import-choice-grid">
+              <label for="radio-import-dest-new" id="card-import-dest-new" class="import-choice-card">
+                <input id="radio-import-dest-new" type="radio" name="import_destination" value="new" class="import-choice-card__radio">
+                <span class="import-choice-card__content">
+                  <span class="import-choice-card__head">
+                    <span class="import-choice-card__title" data-i18n="transfer.dest_new_title">Create a new gift circle</span>
+                    <span class="status-badge status-badge--available" data-i18n="transfer.dest_new_badge">New circle</span>
+                  </span>
+                  <span class="import-choice-card__desc" data-i18n="transfer.dest_new_desc">
+                    Creates a brand-new circle with a fresh invite code and you as organizer. Keep the exported name or rename it.
+                  </span>
+                </span>
+              </label>
+
+              <label for="radio-import-dest-existing" id="card-import-dest-existing" class="import-choice-card">
+                <input id="radio-import-dest-existing" type="radio" name="import_destination" value="existing" class="import-choice-card__radio">
+                <span class="import-choice-card__content">
+                  <span class="import-choice-card__head">
+                    <span class="import-choice-card__title" data-i18n="transfer.dest_existing_title">Import into an existing circle</span>
+                    <span class="status-badge status-badge--neutral" data-i18n="transfer.dest_existing_badge">Existing circle</span>
+                  </span>
+                  <span class="import-choice-card__desc" data-i18n="transfer.dest_existing_desc">
+                    Merge into or replace a circle you organize — whether it has the same name or a different one.
+                  </span>
+                </span>
+              </label>
+            </div>
+
+            <p id="import-dest-existing-hint" class="field__hint" data-i18n="transfer.dest_existing_no_admin_hint" hidden>
+              You must be an organizer (admin) of at least one existing circle to import into it.
+            </p>
+
+            <!-- Sub-panel A: Create New Circle -->
+            <div id="import-dest-new-panel" class="import-subpanel" hidden>
+              <div class="field">
+                <div class="import-field-label-row">
+                  <label for="input-import-new-name" class="field__label">
+                    <span data-i18n="transfer.new_name_label">New circle name</span> <span aria-hidden="true">*</span>
+                  </label>
+                  <button type="button" id="btn-import-reset-new-name" class="btn btn--ghost import-inline-reset" data-i18n="transfer.restore_exported_name" hidden>Use exported name</button>
+                </div>
+                <input
+                  id="input-import-new-name"
+                  name="new_group_name"
+                  type="text"
+                  class="input"
+                  required
+                  aria-required="true"
+                  aria-describedby="import-new-name-hint"
+                  maxlength="100"
+                  autocomplete="off"
+                >
+                <span id="import-new-name-hint" class="field__hint" data-i18n="transfer.new_name_hint">Pre-filled with the exported circle’s name. Keep it as-is or edit to rename.</span>
+                <p id="input-import-new-name-error" class="field__error" role="alert" hidden></p>
+              </div>
+
+              <div class="import-meta-grid">
+                <div class="field">
+                  <label for="select-import-new-currency" class="field__label" data-i18n="modal.create_group.currency_label">Currency</label>
+                  <select id="select-import-new-currency" name="new_group_currency" class="select">
+                    <option value="EUR" data-i18n="modal.create_group.currency_eur">EUR (€) — Euro</option>
+                    <option value="USD" data-i18n="modal.create_group.currency_usd">USD ($) — US Dollar</option>
+                    <option value="GBP" data-i18n="modal.create_group.currency_gbp">GBP (£) — British Pound</option>
+                  </select>
+                </div>
+                <div class="field">
+                  <label for="input-import-new-desc" class="field__label" data-i18n="modal.create_group.desc_label">Description (optional)</label>
+                  <input
+                    id="input-import-new-desc"
+                    name="new_group_description"
+                    type="text"
+                    class="input"
+                    maxlength="500"
+                    autocomplete="off"
+                  >
+                </div>
+              </div>
+            </div>
+
+            <!-- Sub-panel B: Import into Existing Circle -->
+            <div id="import-dest-existing-panel" class="import-subpanel" hidden>
+              <div class="field">
+                <label for="select-import-target-group" class="field__label" data-i18n="transfer.target_group_label">Target circle</label>
+                <select id="select-import-target-group" name="target_group_id" class="select"></select>
+              </div>
+
+              <div class="field">
+                <label for="select-import-name-strategy" class="field__label" data-i18n="transfer.name_strategy_label">Circle name after import</label>
+                <select id="select-import-name-strategy" name="name_strategy" class="select"></select>
+              </div>
+
+              <div id="field-import-existing-custom-name" class="field" hidden>
+                <label for="input-import-existing-custom-name" class="field__label">
+                  <span data-i18n="transfer.custom_name_label">Custom circle name</span> <span aria-hidden="true">*</span>
+                </label>
+                <input
+                  id="input-import-existing-custom-name"
+                  name="custom_group_name"
+                  type="text"
+                  class="input"
+                  aria-required="true"
+                  data-i18n-placeholder="transfer.custom_name_placeholder"
+                  placeholder="Enter new circle name"
+                  maxlength="100"
+                  autocomplete="off"
+                >
+                <p id="input-import-existing-custom-name-error" class="field__error" role="alert" hidden></p>
+              </div>
+            </div>
+
+            <!-- Optional Unregistered Member Handling (shown when backup contains members) -->
+            <div id="field-import-unregistered-strategy" class="field import-unregistered-field" hidden>
+              <label for="select-import-unregistered-strategy" class="field__label" data-i18n="transfer.unregistered_label">Members not yet signed in on this server</label>
+              <select id="select-import-unregistered-strategy" name="unregistered_member_strategy" class="select">
+                <option value="pending_member" selected data-i18n="transfer.unregistered_pending">Add as pending invitations (they auto-join when signing in)</option>
+                <option value="managed_person" data-i18n="transfer.unregistered_managed">Import as non-login people (preserve all their wishes immediately)</option>
+              </select>
+              <span class="field__hint" data-i18n="transfer.unregistered_hint">Co-members who already share a circle with you are linked directly with all their wishes.</span>
+            </div>
+          </fieldset>
+
+          <!-- Step 3: Choose Import Mode (Existing Circle Only) -->
+          <fieldset id="import-step-mode" class="import-step import-fieldset" hidden>
+            <legend class="import-step__title" data-i18n="transfer.step3_title">3. Choose import mode</legend>
+
+            <div class="import-choice-grid">
+              <label for="radio-import-mode-merge" id="card-import-mode-merge" class="import-choice-card">
+                <input id="radio-import-mode-merge" type="radio" name="import_mode" value="merge" class="import-choice-card__radio" checked>
+                <span class="import-choice-card__content">
+                  <span class="import-choice-card__head">
+                    <span class="import-choice-card__title" data-i18n="transfer.mode_merge_title">Merge into existing data</span>
+                    <span class="status-badge status-badge--available" data-i18n="transfer.mode_merge_badge">Recommended · Safe</span>
+                  </span>
+                  <span class="import-choice-card__desc" data-i18n="transfer.mode_merge_desc">
+                    Matches existing families and members, adds missing people and wishes, and preserves all current wishes, gift claims, purchases, and private budgets.
+                  </span>
+                </span>
+              </label>
+
+              <label for="radio-import-mode-replace" id="card-import-mode-replace" class="import-choice-card import-choice-card--danger">
+                <input id="radio-import-mode-replace" type="radio" name="import_mode" value="wipe" class="import-choice-card__radio">
+                <span class="import-choice-card__content">
+                  <span class="import-choice-card__head">
+                    <span class="import-choice-card__title" data-i18n="transfer.mode_replace_title">Wipe &amp; replace existing data</span>
+                    <span class="status-badge status-badge--over" data-i18n="transfer.mode_replace_badge">Destructive</span>
+                  </span>
+                  <span class="import-choice-card__desc" data-i18n="transfer.mode_replace_desc">
+                    Permanently deletes current families, non-login people, pending invites, wishes, and claims in the target circle, then replaces them (and the circle’s currency and description) with the backup. Your organizer access stays intact.
+                  </span>
+                </span>
+              </label>
+            </div>
+
+            <p id="import-wipe-creator-only-hint" class="field__hint" data-i18n="transfer.wipe_creator_only_hint" hidden>
+              Only the circle creator can wipe and replace existing circle data. As a co-admin, you can safely merge into this circle or create a new circle.
+            </p>
+
+            <!-- Explicit Wipe Safety Confirmation Gate -->
+            <div id="import-wipe-danger-panel" class="import-wipe-panel" hidden>
+              <div class="import-wipe-callout" role="note">
+                <span class="import-wipe-callout__icon" aria-hidden="true">
+                  <svg width="18" height="18" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round">
+                    <path d="M10.29 3.86 1.82 18a2 2 0 0 0 1.71 3h16.94a2 2 0 0 0 1.71-3L13.71 3.86a2 2 0 0 0-3.42 0z"/>
+                    <line x1="12" y1="9" x2="12" y2="13"/>
+                    <line x1="12" y1="17" x2="12.01" y2="17"/>
+                  </svg>
+                </span>
+                <div class="import-wipe-callout__body">
+                  <p id="import-wipe-warning-title" class="import-wipe-callout__title"></p>
+                  <ul class="import-wipe-callout__list">
+                    <li data-i18n="transfer.wipe_impact_wishes">All existing wishes, active gift claims, and purchase checkmarks in this circle</li>
+                    <li data-i18n="transfer.wipe_impact_families">All existing families / subgroups and per-family budgets tied to them</li>
+                    <li data-i18n="transfer.wipe_impact_people">All existing non-login people and pending member invitations</li>
+                    <li data-i18n="transfer.wipe_impact_safe">Your organizer membership is preserved; members’ user accounts are never deleted.</li>
+                  </ul>
+                </div>
+              </div>
+
+              <div class="delete-group-shield-note" role="note">
+                <span class="delete-group-shield-note__icon" aria-hidden="true">
+                  <svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round">
+                    <path d="M12 22s8-4 8-10V5l-8-3-8 3v7c0 6 8 10 8 10z"/>
+                    <path d="m9 12 2 2 4-4"/>
+                  </svg>
+                </span>
+                <p class="delete-group-shield-note__text" data-i18n="delete_group.shield_note">Claims on your own wishes are never shown here.</p>
+              </div>
+
+              <div class="field delete-group-confirm-field">
+                <label for="input-import-wipe-confirm" class="field__label">
+                  <span data-i18n="transfer.wipe_confirm_label">Type the target circle name to confirm wipe:</span>
+                  <strong id="import-wipe-expected-name" class="delete-group-expected-name"></strong>
+                </label>
+                <input
+                  id="input-import-wipe-confirm"
+                  name="confirm_group_name"
+                  type="text"
+                  class="input"
+                  aria-required="true"
+                  data-i18n-placeholder="transfer.wipe_confirm_placeholder"
+                  placeholder="Enter exact target circle name"
+                  autocomplete="off"
+                  autocapitalize="off"
+                  spellcheck="false"
+                >
+              </div>
+
+              <label for="input-import-wipe-ack" class="delete-group-ack">
+                <input id="input-import-wipe-ack" name="wipe_ack" type="checkbox" class="delete-group-ack__checkbox">
+                <span class="delete-group-ack__text" data-i18n="transfer.wipe_ack_label">
+                  I understand this permanently wipes existing wishes, families, non-login people, and claims in the target circle before importing and cannot be undone.
+                </span>
+              </label>
+            </div>
+          </fieldset>
+
+          <div id="import-submit-error" class="avatar-modal__error" role="alert" tabindex="-1" hidden></div>
+        </div>
+
+        <!-- Step 4: Import Result Summary Panel -->
+        <section id="import-result-panel" class="import-result-card" aria-live="polite" hidden>
+          <div class="import-result-card__head">
+            <span class="import-result-card__icon" aria-hidden="true">
+              <svg width="20" height="20" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.2" stroke-linecap="round" stroke-linejoin="round">
+                <polyline points="20 6 9 17 4 12"/>
+              </svg>
+            </span>
+            <div>
+              <h3 id="import-result-title" class="import-result-card__title"></h3>
+              <p class="import-result-card__subtitle" data-i18n="transfer.result_subtitle">Your workspace has been updated and switched to this circle.</p>
+            </div>
+          </div>
+          <div id="import-result-stats" class="import-preview-stats"></div>
+          <div id="import-result-warnings" class="mail-warning-banner import-result-warnings" role="note" hidden>
+            <div class="import-result-warnings__body">
+              <p class="import-result-warnings__title" data-i18n="transfer.result_warnings_title">Import notes</p>
+              <ul id="import-result-warnings-list" class="import-result-warnings__list"></ul>
+            </div>
+          </div>
+        </section>
+      </div>
+
+      <div class="modal__footer import-modal__footer">
+        <button type="button" id="btn-import-cancel" class="btn btn--secondary" data-close-modal="modal-import-group" data-i18n="modal.cancel">Cancel</button>
+        <button type="submit" id="btn-submit-import" class="btn btn--primary" disabled data-i18n="transfer.submit_create">Create &amp; Import Circle</button>
+        <button type="button" id="btn-import-done" class="btn btn--primary" hidden></button>
+      </div>
+    </form>
   </dialog>
 
   <!-- Toast Notification Live Region -->

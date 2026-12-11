@@ -35,7 +35,6 @@ import {
   getAvailableOthersCount,
   getTotalOthersPresentsCount,
   getBuyingCounts,
-  findMyPresentById,
   findAnyPresentById,
   findSubgroupBudget,
   isMailConfigured,
@@ -92,13 +91,16 @@ import {
   getLocale,
   formatNumber,
   formatList,
+  formatDateTime,
   onLocaleChange,
 } from './i18n/index.js';
 import {
   announce,
+  announceAssertive,
   notify,
   openModal,
   closeModal,
+  setModalReturnFocus,
   setupModals,
   loadComplianceAndConsent,
   bindComplianceEvents,
@@ -158,12 +160,16 @@ const dom = {
   emptyGroupsView: document.getElementById('empty-groups-view'),
   btnEmptyCreateGroup: document.getElementById('btn-empty-create-group'),
   btnEmptyJoinGroup: document.getElementById('btn-empty-join-group'),
+  btnEmptyImportGroup: document.getElementById('btn-empty-import-group'),
   workspaceView: document.getElementById('workspace-view'),
 
   activeGroupName: document.getElementById('active-group-name'),
   activeGroupCurrency: document.getElementById('active-group-currency'),
   activeGroupRoleBadge: document.getElementById('active-group-role-badge'),
   btnEditGroup: document.getElementById('btn-edit-group'),
+  btnGroupBarExport: document.getElementById('btn-group-bar-export'),
+  btnGroupBarExportLabel: document.getElementById('btn-group-bar-export-label'),
+  btnGroupBarImport: document.getElementById('btn-group-bar-import'),
   activeGroupDesc: document.getElementById('active-group-desc'),
   groupMembersList: document.getElementById('group-members-list'),
   groupInviteCode: document.getElementById('group-invite-code'),
@@ -279,6 +285,79 @@ const dom = {
   dangerZoneDescription: document.getElementById('danger-zone-description'),
   dangerZoneAction: document.getElementById('danger-zone-action'),
 
+  groupTransferSection: document.getElementById('group-transfer-section'),
+  groupTransferNonAdminNote: document.getElementById('group-transfer-non-admin-note'),
+  btnExportGroup: document.getElementById('btn-export-group'),
+  btnExportGroupLabel: document.getElementById('btn-export-group-label'),
+  btnImportGroup: document.getElementById('btn-import-group'),
+
+  modalImportGroup: document.getElementById('modal-import-group'),
+  modalImportHeader: document.getElementById('modal-import-header'),
+  btnImportClose: document.getElementById('btn-import-close'),
+  formImportGroup: document.getElementById('form-import-group'),
+  importFormSteps: document.getElementById('import-form-steps'),
+  importDropzone: document.getElementById('import-dropzone'),
+  inputImportFile: document.getElementById('input-import-file'),
+  btnImportChooseFile: document.getElementById('btn-import-choose-file'),
+  btnImportChooseFileLabel: document.getElementById('btn-import-choose-file-label'),
+  importDropzoneSpecs: document.getElementById('import-dropzone-specs'),
+  importFileError: document.getElementById('import-file-error'),
+  importFilePreview: document.getElementById('import-file-preview'),
+  importPreviewFilename: document.getElementById('import-preview-filename'),
+  importPreviewFilesize: document.getElementById('import-preview-filesize'),
+  importPreviewSchema: document.getElementById('import-preview-schema'),
+  btnImportClearFile: document.getElementById('btn-import-clear-file'),
+  importPreviewGroupName: document.getElementById('import-preview-group-name'),
+  importPreviewCurrency: document.getElementById('import-preview-currency'),
+  importPreviewExportedAt: document.getElementById('import-preview-exported-at'),
+  importPreviewGroupDesc: document.getElementById('import-preview-group-desc'),
+  importPreviewStats: document.getElementById('import-preview-stats'),
+  importPreviewMinorsNote: document.getElementById('import-preview-minors-note'),
+
+  importStepDestination: document.getElementById('import-step-destination'),
+  cardImportDestNew: document.getElementById('card-import-dest-new'),
+  radioImportDestNew: document.getElementById('radio-import-dest-new'),
+  cardImportDestExisting: document.getElementById('card-import-dest-existing'),
+  radioImportDestExisting: document.getElementById('radio-import-dest-existing'),
+  importDestExistingHint: document.getElementById('import-dest-existing-hint'),
+  importDestNewPanel: document.getElementById('import-dest-new-panel'),
+  inputImportNewName: document.getElementById('input-import-new-name'),
+  btnImportResetNewName: document.getElementById('btn-import-reset-new-name'),
+  inputImportNewNameError: document.getElementById('input-import-new-name-error'),
+  selectImportNewCurrency: document.getElementById('select-import-new-currency'),
+  inputImportNewDesc: document.getElementById('input-import-new-desc'),
+
+  importDestExistingPanel: document.getElementById('import-dest-existing-panel'),
+  selectImportTargetGroup: document.getElementById('select-import-target-group'),
+  selectImportNameStrategy: document.getElementById('select-import-name-strategy'),
+  fieldImportExistingCustomName: document.getElementById('field-import-existing-custom-name'),
+  inputImportExistingCustomName: document.getElementById('input-import-existing-custom-name'),
+  inputImportExistingCustomNameError: document.getElementById('input-import-existing-custom-name-error'),
+  fieldImportUnregisteredStrategy: document.getElementById('field-import-unregistered-strategy'),
+  selectImportUnregisteredStrategy: document.getElementById('select-import-unregistered-strategy'),
+
+  importStepMode: document.getElementById('import-step-mode'),
+  cardImportModeMerge: document.getElementById('card-import-mode-merge'),
+  radioImportModeMerge: document.getElementById('radio-import-mode-merge'),
+  cardImportModeReplace: document.getElementById('card-import-mode-replace'),
+  radioImportModeReplace: document.getElementById('radio-import-mode-replace'),
+  importWipeCreatorOnlyHint: document.getElementById('import-wipe-creator-only-hint'),
+  importWipeDangerPanel: document.getElementById('import-wipe-danger-panel'),
+  importWipeWarningTitle: document.getElementById('import-wipe-warning-title'),
+  importWipeExpectedName: document.getElementById('import-wipe-expected-name'),
+  inputImportWipeConfirm: document.getElementById('input-import-wipe-confirm'),
+  inputImportWipeAck: document.getElementById('input-import-wipe-ack'),
+
+  importSubmitError: document.getElementById('import-submit-error'),
+  importResultPanel: document.getElementById('import-result-panel'),
+  importResultTitle: document.getElementById('import-result-title'),
+  importResultStats: document.getElementById('import-result-stats'),
+  importResultWarnings: document.getElementById('import-result-warnings'),
+  importResultWarningsList: document.getElementById('import-result-warnings-list'),
+  btnImportCancel: document.getElementById('btn-import-cancel'),
+  btnSubmitImport: document.getElementById('btn-submit-import'),
+  btnImportDone: document.getElementById('btn-import-done'),
+
   modalCreateGroup: document.getElementById('modal-create-group'),
   formCreateGroup: document.getElementById('form-create-group'),
   inputGroupName: document.getElementById('input-group-name'),
@@ -302,6 +381,9 @@ const dom = {
   editCurrencyPrefix: document.getElementById('edit-currency-prefix'),
   inputEditPrice: document.getElementById('input-edit-price'),
   editPriceCurrencyNote: document.getElementById('edit-price-currency-note'),
+  fieldEditPresentTarget: document.getElementById('field-edit-present-target'),
+  editPresentTarget: document.getElementById('edit-present-target'),
+  editPresentTargetHint: document.getElementById('edit-present-target-hint'),
   editPresentImageUrl: document.getElementById('edit-present-image-url'),
   editImagePreview: document.getElementById('edit-image-preview'),
   previewEditImageBox: document.getElementById('preview-edit-image-box'),
@@ -733,6 +815,16 @@ function setupAppModalHooks() {
       resetDeleteGroupModalState();
     });
   }
+  if (dom.modalImportGroup) {
+    dom.modalImportGroup.addEventListener('cancel', (event) => {
+      if (importModalState.submitting) {
+        event.preventDefault();
+      }
+    });
+    dom.modalImportGroup.addEventListener('close', () => {
+      resetImportGroupModalState();
+    });
+  }
 }
 
 /* ==========================================================================
@@ -897,6 +989,9 @@ function renderActiveGroupBar() {
   if (dom.btnEditGroup) {
     dom.btnEditGroup.hidden = !isAdmin;
   }
+  if (dom.btnGroupBarExport) {
+    dom.btnGroupBarExport.hidden = !isAdmin;
+  }
 
   const description = (detail?.description ?? summary?.description ?? '').trim();
   if (description) {
@@ -1028,11 +1123,89 @@ function syncComposerSubmitButtonLabel() {
     targetVal === 'self' ? t('composer.submit') : t('admin.add_wish_btn');
 }
 
-function renderComposerTargetSelector() {
-  if (!dom.selectPresentTarget) return;
-  const prevVal = dom.selectPresentTarget.value || 'self';
+// A fresh object per opening distinguishes even two edits of the same wish.
+let editModalTargetState = null;
+
+function resolvePresentTargetValue(present, found = null) {
+  const myUserId = state.user?.id ? String(state.user.id) : '';
+  const kind = String(present?.target_kind || '').trim().toLowerCase();
+  const id = present?.target_id != null ? String(present.target_id) : '';
+
+  if (kind === 'subgroup' && id) {
+    return `subgroup:${id}`;
+  }
+  if (kind === 'managed_person' && id) {
+    return `person:${id}`;
+  }
+  if (kind === 'account_user' && id) {
+    return id === myUserId ? 'self' : `user:${id}`;
+  }
+
+  // Fallback for legacy payloads without target_kind/target_id
+  const mySgId = getMySubgroup()?.id || state.mySubgroup?.id;
+  if (found?.source === 'my_subgroup' && mySgId) {
+    return `subgroup:${mySgId}`;
+  }
+  const recipientId = present?.recipient_id != null ? String(present.recipient_id) : '';
+  if (recipientId && recipientId !== myUserId) {
+    return `user:${recipientId}`;
+  }
+  return 'self';
+}
+
+function resolveTargetCleanLabel(targetVal, fallbackLabel = '') {
+  if (!targetVal || targetVal === 'self') {
+    return t('composer.target_self');
+  }
+  if (targetVal.startsWith('subgroup:')) {
+    const sgId = targetVal.slice('subgroup:'.length);
+    const sg = getSubgroups().find((s) => String(s.id) === sgId);
+    return sg?.name || fallbackLabel || t('people.family_fallback');
+  }
+  if (targetVal.startsWith('person:')) {
+    const pId = targetVal.slice('person:'.length);
+    const person = getManagedPersons().find((mp) => String(mp.id) === pId);
+    return person?.name || fallbackLabel || t('people.person_fallback');
+  }
+  if (targetVal.startsWith('user:')) {
+    const uId = targetVal.slice('user:'.length);
+    const member = getMembers().find((m) => String(m.id) === uId);
+    return member?.name || fallbackLabel || t('app.member_fallback');
+  }
+  return fallbackLabel || t('composer.target_self');
+}
+
+function encodeTargetValueToApiPayload(targetVal) {
+  const myUserId = state.user?.id ? String(state.user.id) : '';
+  if (!targetVal || targetVal === 'self') {
+    return myUserId ? { kind: 'account_user', id: myUserId } : null;
+  }
+  if (targetVal.startsWith('subgroup:')) {
+    const id = targetVal.slice('subgroup:'.length);
+    return id ? { kind: 'subgroup', id } : null;
+  }
+  if (targetVal.startsWith('person:')) {
+    const id = targetVal.slice('person:'.length);
+    return id ? { kind: 'managed_person', id } : null;
+  }
+  if (targetVal.startsWith('user:')) {
+    const id = targetVal.slice('user:'.length);
+    return id ? { kind: 'account_user', id } : null;
+  }
+  return null;
+}
+
+function populateWishTargetSelect(
+  selectEl,
+  {
+    selectedValue = 'self',
+    fallbackLabel = '',
+    allowOtherSubgroups = true,
+    includeFallbackOption = false,
+  } = {}
+) {
   const mySg = getMySubgroup();
-  const subgroups = getSubgroups();
+  const allSubgroups = getSubgroups();
   const managedPersons = getManagedPersons();
   const isAdmin = isActiveGroupAdmin();
   const myUserId = state.user?.id ? String(state.user.id) : '';
@@ -1040,14 +1213,19 @@ function renderComposerTargetSelector() {
     ? getMembers().filter((m) => String(m.id) !== myUserId)
     : [];
 
-  dom.selectPresentTarget.replaceChildren();
-  dom.selectPresentTarget.appendChild(el('option', { value: 'self', text: t('composer.target_self') }));
+  const visibleSubgroups =
+    isAdmin || allowOtherSubgroups
+      ? allSubgroups
+      : allSubgroups.filter((sg) => Boolean(mySg && String(sg.id) === String(mySg.id)));
+
+  selectEl.replaceChildren();
+  selectEl.appendChild(el('option', { value: 'self', text: t('composer.target_self') }));
 
   const validValues = new Set(['self']);
 
-  if (subgroups.length > 0) {
+  if (visibleSubgroups.length > 0) {
     const sgGroup = el('optgroup', { label: t('admin.composer_group_subgroups') });
-    for (const sg of subgroups) {
+    for (const sg of visibleSubgroups) {
       const val = `subgroup:${sg.id}`;
       const isMine = Boolean(mySg && String(mySg.id) === String(sg.id));
       sgGroup.appendChild(
@@ -1058,7 +1236,7 @@ function renderComposerTargetSelector() {
       );
       validValues.add(val);
     }
-    dom.selectPresentTarget.appendChild(sgGroup);
+    selectEl.appendChild(sgGroup);
   }
 
   if (managedPersons.length > 0) {
@@ -1070,7 +1248,7 @@ function renderComposerTargetSelector() {
       );
       validValues.add(val);
     }
-    dom.selectPresentTarget.appendChild(mpGroup);
+    selectEl.appendChild(mpGroup);
   }
 
   if (isAdmin && otherMembers.length > 0) {
@@ -1082,12 +1260,38 @@ function renderComposerTargetSelector() {
       );
       validValues.add(val);
     }
-    dom.selectPresentTarget.appendChild(memberGroup);
+    selectEl.appendChild(memberGroup);
   }
+
+  if (includeFallbackOption && selectedValue && !validValues.has(selectedValue)) {
+    const fallbackGroup = el('optgroup', {
+      label: t('modal.edit_present.target_current_group'),
+    });
+    fallbackGroup.appendChild(
+      el('option', {
+        value: selectedValue,
+        text: resolveTargetCleanLabel(selectedValue, fallbackLabel),
+      })
+    );
+    selectEl.insertBefore(fallbackGroup, selectEl.firstChild);
+    validValues.add(selectedValue);
+  }
+
+  selectEl.value = validValues.has(selectedValue) ? selectedValue : 'self';
+  return validValues;
+}
+
+function renderComposerTargetSelector() {
+  if (!dom.selectPresentTarget) return;
+  const prevVal = dom.selectPresentTarget.value || 'self';
+  const validValues = populateWishTargetSelect(dom.selectPresentTarget, {
+    selectedValue: prevVal,
+    allowOtherSubgroups: true,
+    includeFallbackOption: false,
+  });
 
   const hasExtraTargets = validValues.size > 1;
   if (hasExtraTargets) {
-    dom.selectPresentTarget.value = validValues.has(prevVal) ? prevVal : 'self';
     if (dom.fieldPresentTarget) dom.fieldPresentTarget.hidden = false;
     if (dom.composerMetaRow) dom.composerMetaRow.classList.remove('composer-meta-row--single');
   } else {
@@ -1097,6 +1301,85 @@ function renderComposerTargetSelector() {
   }
 
   syncComposerSubmitButtonLabel();
+}
+
+/**
+ * Updates the Edit Wish modal's recipient hint strictly from target selection state
+ * (`selectedValue !== initialValue`). NEVER inspects claim or purchase fields so the
+ * Surprise Shield holds unconditionally across all roles and views.
+ */
+function syncEditPresentTargetHint() {
+  if (!editModalTargetState || !dom.editPresentTargetHint || !dom.editPresentTarget) return;
+  const currentVal = dom.editPresentTarget.value || 'self';
+  const isMoving = currentVal !== editModalTargetState.initialValue;
+  const message = !isMoving
+    ? t('modal.edit_present.target_hint')
+    : currentVal === 'self'
+      ? t('modal.edit_present.target_moving_self_hint')
+      : t('modal.edit_present.target_moving_hint', {
+          target: resolveTargetCleanLabel(currentVal, editModalTargetState.fallbackLabel),
+        });
+  const desiredState = isMoving ? 'moving' : 'default';
+
+  // Skip no-op DOM mutations on this role="status" live region so screen readers never
+  // receive duplicate or spurious announcements on modal open or unchanged state.
+  if (
+    dom.editPresentTargetHint.dataset.hintState === desiredState &&
+    dom.editPresentTargetHint.textContent === message
+  ) {
+    return;
+  }
+
+  dom.editPresentTargetHint.dataset.hintState = desiredState;
+  dom.editPresentTargetHint.replaceChildren();
+  if (!isMoving) {
+    dom.editPresentTargetHint.classList.remove('edit-target-hint--moving');
+    dom.editPresentTargetHint.textContent = message;
+    return;
+  }
+
+  dom.editPresentTargetHint.classList.add('edit-target-hint--moving');
+  dom.editPresentTargetHint.appendChild(svgIcon('alert-circle', 14));
+  dom.editPresentTargetHint.appendChild(el('span', { text: message }));
+}
+
+function renderEditPresentTargetSelector({ preserveSelection = false } = {}) {
+  if (!editModalTargetState || !dom.editPresentTarget || !dom.fieldEditPresentTarget) return;
+  const desiredVal = preserveSelection
+    ? dom.editPresentTarget.value || editModalTargetState.initialValue
+    : editModalTargetState.initialValue;
+  const validValues = populateWishTargetSelect(dom.editPresentTarget, {
+    selectedValue: desiredVal,
+    fallbackLabel: editModalTargetState.fallbackLabel,
+    allowOtherSubgroups: editModalTargetState.allowOtherSubgroups,
+    includeFallbackOption: true,
+  });
+
+  // Ensure the initial target stays selectable even when preserveSelection switched away
+  if (
+    preserveSelection &&
+    editModalTargetState.initialValue &&
+    !validValues.has(editModalTargetState.initialValue)
+  ) {
+    const fallbackGroup = el('optgroup', {
+      label: t('modal.edit_present.target_current_group'),
+    });
+    fallbackGroup.appendChild(
+      el('option', {
+        value: editModalTargetState.initialValue,
+        text: resolveTargetCleanLabel(
+          editModalTargetState.initialValue,
+          editModalTargetState.fallbackLabel
+        ),
+      })
+    );
+    dom.editPresentTarget.insertBefore(fallbackGroup, dom.editPresentTarget.firstChild);
+    validValues.add(editModalTargetState.initialValue);
+    dom.editPresentTarget.value = desiredVal;
+  }
+
+  dom.fieldEditPresentTarget.hidden = validValues.size <= 1;
+  syncEditPresentTargetHint();
 }
 
 function renderSurpriseShieldBanner() {
@@ -1704,10 +1987,12 @@ function renderOthersWishlists() {
         recipientName: sg?.name || t('people.family_fallback'),
         subgroupId: sgId,
         subgroupName: sg?.name || t('people.family_fallback'),
-        canManage:
-          isAdmin ||
-          (Boolean(viewerId) && String(p.created_by ?? '') === viewerId) ||
-          (Boolean(viewerSubgroupId) && sgId === viewerSubgroupId),
+        canManage: Boolean(
+          p.can_manage ??
+            (isAdmin ||
+              (Boolean(viewerId) && String(p.created_by ?? '') === viewerId) ||
+              (Boolean(viewerSubgroupId) && sgId === viewerSubgroupId))
+        ),
         entryRef: entry,
       });
     }
@@ -1724,8 +2009,9 @@ function renderOthersWishlists() {
         recipientName: person?.name || t('people.person_fallback'),
         subgroupId: sgId,
         subgroupName: sgName,
-        canManage:
-          isAdmin || (Boolean(viewerId) && String(p.created_by ?? '') === viewerId),
+        canManage: Boolean(
+          p.can_manage ?? (isAdmin || (Boolean(viewerId) && String(p.created_by ?? '') === viewerId))
+        ),
         entryRef: entry,
       });
     }
@@ -1741,7 +2027,7 @@ function renderOthersWishlists() {
         recipientName: entry.user?.name || t('app.member_fallback'),
         subgroupId: sgId,
         subgroupName: sgName,
-        canManage: isAdmin,
+        canManage: Boolean(p.can_manage ?? isAdmin),
         entryRef: entry,
       });
     }
@@ -2857,7 +3143,19 @@ function renderPeopleAndFamilies() {
   }
 
   renderAdminShieldControlCard();
+  renderGroupTransferSection();
   renderDangerZone();
+}
+
+function renderGroupTransferSection() {
+  if (!dom.groupTransferSection) return;
+  const isAdmin = isActiveGroupAdmin();
+  if (dom.btnExportGroup) {
+    dom.btnExportGroup.hidden = !isAdmin;
+  }
+  if (dom.groupTransferNonAdminNote) {
+    dom.groupTransferNonAdminNote.hidden = isAdmin;
+  }
 }
 
 function renderPendingMembersOnly() {
@@ -3610,6 +3908,7 @@ function closeAllGroupScopedModals({ skipReturnFocus = false } = {}) {
   closeGlobalSearch({ skipReturnFocus });
   const groupModals = [
     dom.modalDeleteGroup,
+    dom.modalImportGroup,
     dom.modalEditGroup,
     dom.modalAdminAddMember,
     dom.modalAdminRevealConfirm,
@@ -3645,6 +3944,7 @@ function teardownAuthenticatedSession({ clearInvite = false, resetAppState = tru
   }
   const resettableModals = [
     dom.modalDeleteGroup,
+    dom.modalImportGroup,
     dom.modalEditGroup,
     dom.modalAdminAddMember,
     dom.modalEditPresent,
@@ -4986,6 +5286,7 @@ function getWishFormContext(kind) {
       descInput: dom.editPresentDescription,
       priceInput: dom.inputEditPrice,
       priceNoteBox: dom.editPriceCurrencyNote,
+      targetInput: dom.editPresentTarget,
       imageInput: dom.editPresentImageUrl,
       previewWrapper: dom.editImagePreview,
       previewBox: dom.previewEditImageBox,
@@ -4995,6 +5296,7 @@ function getWishFormContext(kind) {
         name: document.getElementById('edit-present-name-error'),
         description: document.getElementById('edit-present-description-error'),
         price: document.getElementById('input-edit-price-error'),
+        target: document.getElementById('edit-present-target-error'),
         image: document.getElementById('edit-present-image-url-error'),
       },
     };
@@ -5070,6 +5372,7 @@ function clearWishFormErrors(ctx) {
   setWishFieldError(ctx.nameInput, ctx.errors.name, '');
   setWishFieldError(ctx.descInput, ctx.errors.description, '');
   setWishFieldError(ctx.priceInput, ctx.errors.price, '');
+  setWishFieldError(ctx.targetInput, ctx.errors.target, '');
   setWishFieldError(ctx.imageInput, ctx.errors.image, '');
 }
 
@@ -5513,9 +5816,121 @@ async function handleAddPresentSubmit(event) {
   }
 }
 
+function resolveEditPresentOriginContext(presentId, found) {
+  const source = found?.source || 'my';
+  const openedInTab = state.activeTab || 'my-wishlist';
+  let openedCardIndex = 0;
+  let openedRecipientKey = '';
+
+  const panel = openedInTab === 'others-wishlists' ? dom.panelOthersWishlists : dom.panelMyWishlist;
+  const triggerBtn = panel.querySelector(
+    `[data-action="edit-present"][data-present-id="${CSS.escape(String(presentId))}"]`
+  );
+  if (triggerBtn) {
+    const recipientSection = triggerBtn.closest('.recipient-section');
+    if (recipientSection?.dataset?.recipientKey) {
+      openedRecipientKey = recipientSection.dataset.recipientKey;
+    }
+    const grid = triggerBtn.closest('.presents-grid');
+    if (grid) {
+      const buttons = Array.from(grid.querySelectorAll('[data-action="edit-present"]'));
+      const idx = buttons.indexOf(triggerBtn);
+      if (idx >= 0) openedCardIndex = idx;
+    }
+  }
+  return { openedInTab, openedInSource: source, openedCardIndex, openedRecipientKey };
+}
+
+function makeFocusableHeading(elNode) {
+  if (!elNode) return null;
+  if (!elNode.hasAttribute('tabindex')) {
+    elNode.setAttribute('tabindex', '-1');
+  }
+  return elNode;
+}
+
+function resolveEditPresentReturnFocus(presentId, origin) {
+  const idEsc = CSS.escape(String(presentId));
+  const activePanelId =
+    state.activeTab === 'others-wishlists'
+      ? 'panel-others-wishlists'
+      : state.activeTab === 'my-buying'
+        ? 'panel-my-buying'
+        : state.activeTab === 'people-families'
+          ? 'panel-people-families'
+          : state.activeTab === 'group-status'
+            ? 'panel-group-status'
+            : 'panel-my-wishlist';
+  const activePanel = document.getElementById(activePanelId);
+
+  // 1. If the edited card is still visible in the active tab panel, return focus to its Edit button.
+  if (activePanel && !activePanel.hidden) {
+    const sameCardBtn = activePanel.querySelector(
+      `[data-action="edit-present"][data-present-id="${idEsc}"]`
+    );
+    if (sameCardBtn && !sameCardBtn.closest('[hidden]')) {
+      return sameCardBtn;
+    }
+  }
+
+  // 2. If the wish moved away from My Wishlist or My Subgroup Wishlist, focus adjacent Edit button or section heading.
+  if (origin.openedInTab === 'my-wishlist') {
+    const primaryGrid =
+      origin.openedInSource === 'my_subgroup' ? dom.mySubgroupWishlistGrid : dom.myWishlistGrid;
+    if (primaryGrid && !primaryGrid.closest('[hidden]')) {
+      const btns = Array.from(primaryGrid.querySelectorAll('[data-action="edit-present"]'));
+      if (btns.length > 0) {
+        return btns[Math.min(origin.openedCardIndex, btns.length - 1)];
+      }
+    }
+    const fallbackMyBtns = dom.myWishlistGrid
+      ? Array.from(dom.myWishlistGrid.querySelectorAll('[data-action="edit-present"]'))
+      : [];
+    if (fallbackMyBtns.length > 0) {
+      return fallbackMyBtns[0];
+    }
+    const myHeading = document.querySelector('#panel-my-wishlist .section-head h2');
+    if (myHeading) return makeFocusableHeading(myHeading);
+  }
+
+  // 3. If the wish moved away from a Group Wishlists section, focus adjacent Edit button or section CTA/heading.
+  if (origin.openedInTab === 'others-wishlists') {
+    if (origin.openedRecipientKey && dom.othersContainer) {
+      const origSection = dom.othersContainer.querySelector(
+        `.recipient-section[data-recipient-key="${CSS.escape(origin.openedRecipientKey)}"]`
+      );
+      if (origSection && !origSection.closest('[hidden]')) {
+        const btns = Array.from(origSection.querySelectorAll('[data-action="edit-present"]'));
+        if (btns.length > 0) {
+          return btns[Math.min(origin.openedCardIndex, btns.length - 1)];
+        }
+        const addBtn = origSection.querySelector(
+          '[data-action="add-for-target"], [data-action="add-member-wish"]'
+        );
+        if (addBtn) return addBtn;
+        const heading = origSection.querySelector('h3');
+        if (heading) return makeFocusableHeading(heading);
+      }
+    }
+    const activeFilterPill = document.querySelector(
+      '#panel-others-wishlists .filter-pill[aria-pressed="true"]'
+    );
+    if (activeFilterPill) return activeFilterPill;
+    const othersHeading = document.querySelector('#panel-others-wishlists .section-head h2');
+    if (othersHeading) return makeFocusableHeading(othersHeading);
+  }
+
+  // 4. Ultimate non-body fallback: active tab button or main content landmark.
+  return (
+    document.querySelector('.workspace-tab[aria-selected="true"]') ||
+    document.getElementById('app-main-content') ||
+    null
+  );
+}
+
 function openEditPresentModal(presentId) {
-  const found = findAnyPresentById(presentId);
-  const present = found?.present || findMyPresentById(presentId);
+  const found = findAnyPresentById(presentId, state.activeTab);
+  const present = found?.present;
   if (!present) return;
 
   abortWishFormExtraction('edit');
@@ -5538,6 +5953,17 @@ function openEditPresentModal(presentId) {
     wishFormState.edit.dirty.add('image');
   }
 
+  const origin = resolveEditPresentOriginContext(present.id, found);
+  const initialTargetVal = resolvePresentTargetValue(present, found);
+  editModalTargetState = {
+    ...origin,
+    presentId: String(present.id),
+    initialValue: initialTargetVal,
+    fallbackLabel: present.target_name || found?.ownerName || '',
+    allowOtherSubgroups: isActiveGroupAdmin() || present.created_by_me === true,
+  };
+  dom.editPresentTarget.disabled = false;
+
   dom.editPresentId.value = String(present.id);
   dom.editPresentUrl.value = present.url || '';
   dom.editPresentName.value = present.name || '';
@@ -5547,6 +5973,7 @@ function openEditPresentModal(presentId) {
   }
   dom.editPresentImageUrl.value = present.image_url || '';
   clearWishFormErrors(getWishFormContext('edit'));
+  renderEditPresentTargetSelector({ preserveSelection: false });
   syncCurrencyUI();
   setFetchStatus(dom.editFetchStatus, '', '');
   setPriceCurrencyNote(dom.editPriceCurrencyNote, '', dom.inputEditPrice);
@@ -5563,31 +5990,105 @@ function openEditPresentModal(presentId) {
 
 async function handleEditPresentSubmit(event) {
   event.preventDefault();
-  if (!state.activeGroupId) return;
+  if (!state.activeGroupId || !editModalTargetState || dom.btnSavePresent.disabled) return;
 
   abortWishFormExtraction('edit');
+  const ctx = getWishFormContext('edit');
   const presentId = dom.editPresentId.value;
-  const validated = validateWishFormFields(getWishFormContext('edit'));
+  const validated = validateWishFormFields(ctx);
   if (!validated) return;
+
+  const nextTargetVal = dom.editPresentTarget?.value || editModalTargetState.initialValue;
+  const targetChanged = nextTargetVal !== editModalTargetState.initialValue;
+  const payload = { ...validated };
+  if (targetChanged) {
+    const encodedTarget = encodeTargetValueToApiPayload(nextTargetVal);
+    if (encodedTarget) {
+      payload.target = encodedTarget;
+    }
+  }
+
+  const originSnapshot = editModalTargetState;
+  const stillEditing = () => dom.modalEditPresent.open && editModalTargetState === originSnapshot;
+  const targetCleanLabel = resolveTargetCleanLabel(
+    nextTargetVal,
+    editModalTargetState.fallbackLabel
+  );
 
   const groupId = state.activeGroupId;
   dom.btnSavePresent.disabled = true;
+  dom.editPresentTarget.disabled = true;
   dom.btnSavePresent.textContent = t('modal.saving');
+  let focusOnError = null;
 
   try {
-    await api.updatePresent(groupId, presentId, validated);
-    closeModal(dom.modalEditPresent);
-    await Promise.all([
-      refreshMyWishlistData(),
-      refreshCoordinationData({ includeStatus: false }),
-    ]);
-    notify(t('toast.present_updated', { name: validated.name }), 'success');
+    const expected = encodeTargetValueToApiPayload(editModalTargetState.initialValue);
+    await api.updatePresent(groupId, presentId, payload, expected);
+    if (state.activeGroupId !== groupId) return;
+    // The PUT committed. Refresh both sides of the move together. The workspace
+    // loader reports any read failure separately so we never invite a second PUT.
+    await loadActiveGroupWorkspace();
+    if (state.activeGroupId !== groupId) return;
+    if (stillEditing()) {
+      const returnFocusTo = resolveEditPresentReturnFocus(presentId, originSnapshot);
+      closeModal(dom.modalEditPresent, { returnFocusTo });
+    } else if (dom.modalEditPresent.open && editModalTargetState) {
+      // The refresh replaced the button that opened the newer dialog.
+      setModalReturnFocus(
+        dom.modalEditPresent,
+        resolveEditPresentReturnFocus(editModalTargetState.presentId, editModalTargetState)
+      );
+    }
+
+    if (targetChanged) {
+      let movedMsg;
+      if (nextTargetVal === 'self') {
+        movedMsg = t('toast.present_moved_self', { name: validated.name });
+      } else if (nextTargetVal.startsWith('subgroup:')) {
+        movedMsg = t('toast.present_moved_family', {
+          name: validated.name,
+          target: targetCleanLabel,
+        });
+      } else {
+        movedMsg = t('toast.present_moved_person', {
+          name: validated.name,
+          target: targetCleanLabel,
+        });
+      }
+      notify(movedMsg, 'success');
+      announce(movedMsg);
+    } else {
+      notify(t('toast.present_updated', { name: validated.name }), 'success');
+    }
   } catch (err) {
     if (await handlePossibleDeletedGroupError(err, groupId)) return;
-    notify(formatApiErrorToast(err, 'toast.present_save_error'), 'error');
+    if (state.activeGroupId !== groupId) return;
+    const msg = formatApiErrorToast(err, 'toast.present_save_error');
+    if (!stillEditing()) {
+      notify(msg, 'error');
+      return;
+    }
+    if (
+      targetChanged &&
+      (err?.status === 400 || err?.status === 403 || err?.status === 404 || err?.status === 409)
+    ) {
+      setWishFieldError(ctx.targetInput, ctx.errors.target, msg);
+      if (dom.editPresentTarget && !dom.fieldEditPresentTarget?.hidden) {
+        focusOnError = dom.editPresentTarget;
+      } else {
+        focusOnError = dom.btnSavePresent;
+      }
+    } else {
+      focusOnError = dom.btnSavePresent;
+    }
+    notify(msg, 'error');
   } finally {
     dom.btnSavePresent.disabled = false;
+    dom.editPresentTarget.disabled = false;
     dom.btnSavePresent.textContent = t('modal.save_changes');
+    if (focusOnError && dom.modalEditPresent?.open) {
+      focusOnError.focus();
+    }
   }
 }
 
@@ -5703,14 +6204,14 @@ function configureConfirmDeleteModal({ heading, bodyPrefix, strongText, bodySuff
 }
 
 function openDeleteConfirmModal(presentId) {
-  const found = findAnyPresentById(presentId);
-  const present = found?.present || findMyPresentById(presentId);
+  const found = findAnyPresentById(presentId, state.activeTab);
+  const present = found?.present;
   if (!present) return;
 
   const source = found?.source || 'my';
   const ownerName = found?.ownerName || '';
   const whereText =
-    source === 'member' && ownerName
+    (source === 'member' || source === 'managed_person' || source === 'subgroup') && ownerName
       ? t('admin.delete_member_wish_suffix', { name: ownerName })
       : source === 'my_subgroup'
         ? t('admin.delete_family_wish_suffix')
@@ -5769,7 +6270,8 @@ async function handleConfirmDelete() {
 
   try {
     if (pending.type === 'present') {
-      await api.deletePresent(groupId, pending.item.id);
+      const expected = encodeTargetValueToApiPayload(resolvePresentTargetValue(pending.item, pending));
+      await api.deletePresent(groupId, pending.item.id, expected);
       state.pendingDeletePresent = null;
       state.pendingConfirmAction = null;
       closeModal(dom.modalConfirmDelete);
@@ -5778,7 +6280,10 @@ async function handleConfirmDelete() {
         refreshCoordinationData({ includeStatus: false }),
       ]);
       const toastMsg =
-        pending.source === 'member' && pending.ownerName
+        (pending.source === 'member' ||
+          pending.source === 'managed_person' ||
+          pending.source === 'subgroup') &&
+        pending.ownerName
           ? t('admin.removed_member_wish_toast', {
               item: pending.item.name,
               name: pending.ownerName,
@@ -7300,7 +7805,10 @@ async function handleClaimPresent(presentId) {
   renderOthersWishlists();
 
   try {
-    await api.claimPresent(groupId, presentId);
+    const found = findAnyPresentById(presentId, state.activeTab);
+    if (!found) return;
+    const expected = encodeTargetValueToApiPayload(resolvePresentTargetValue(found.present, found));
+    await api.claimPresent(groupId, presentId, expected);
     await refreshCoordinationData();
 
     if (String(state.activeGroupId) !== String(groupId)) return;
@@ -7402,6 +7910,1059 @@ async function handleTogglePurchase(presentId, currentlyPurchased) {
 }
 
 /* ==========================================================================
+   Group Export & Import (Backup & Transfer)
+   ========================================================================== */
+
+const MAX_IMPORT_FILE_BYTES = 4 * 1024 * 1024;
+const MAX_IMPORT_FILE_MB = 4;
+const GROUP_EXPORT_FORMAT = 'apresentforall-group-export';
+const GROUP_EXPORT_SCHEMA_VERSION = 1;
+
+let isExportingGroup = false;
+
+const importModalState = {
+  fileName: '',
+  fileSize: 0,
+  parsedDoc: null,
+  previewStats: null,
+  destination: 'new', // 'new' | 'existing'
+  targetGroupId: '',
+  nameStrategy: 'keep_target', // 'keep_target' | 'use_exported' | 'custom'
+  mode: 'merge', // 'merge' | 'wipe'
+  unregisteredStrategy: 'pending_member',
+  submitting: false,
+  fileErrorState: null, // { key, params } | null
+  submitErrorState: null, // { err, key, params } | null
+  newNameErrorKey: null,
+  customNameErrorKey: null,
+  result: null, // { actionKind, groupName, summary, warnings }
+};
+
+function sanitizeExportFilenameSlug(name) {
+  const raw = String(name || '')
+    .normalize('NFKD')
+    .replace(/[\u0300-\u036f]/g, '');
+  let slug = '';
+  let prevDash = false;
+  for (const ch of raw) {
+    if (/^[A-Za-z0-9]$/.test(ch)) {
+      slug += ch.toLowerCase();
+      prevDash = false;
+    } else if (slug.length > 0 && !prevDash) {
+      slug += '-';
+      prevDash = true;
+    }
+    if (slug.length >= 48) break;
+  }
+  const trimmed = slug.replace(/^-+|-+$/g, '');
+  return trimmed || 'group';
+}
+
+function buildExportFilename(groupName) {
+  return `apresentforall-${sanitizeExportFilenameSlug(groupName)}-export.json`;
+}
+
+function getAdminImportableGroups() {
+  return (Array.isArray(state.groups) ? state.groups : []).filter((g) =>
+    Boolean(g && (g.is_admin || g.is_creator))
+  );
+}
+
+function findImportTargetGroup(groupId) {
+  return getAdminImportableGroups().find((g) => String(g.id) === String(groupId)) || null;
+}
+
+function syncExportButtonsBusy(busy) {
+  const pairs = [
+    [dom.btnExportGroup, dom.btnExportGroupLabel, 'transfer.export_btn'],
+    [dom.btnGroupBarExport, dom.btnGroupBarExportLabel, 'transfer.bar_export_btn'],
+  ];
+  for (const [btn, labelEl, idleKey] of pairs) {
+    if (!btn) continue;
+    btn.disabled = Boolean(busy);
+    btn.setAttribute('aria-busy', busy ? 'true' : 'false');
+    if (labelEl) {
+      labelEl.textContent = busy ? t('transfer.exporting') : t(idleKey);
+    }
+  }
+}
+
+async function handleExportGroup(triggerBtn = null) {
+  if (isExportingGroup || !state.activeGroupId) return;
+  const groupId = state.activeGroupId;
+  const fallbackName =
+    state.activeGroupDetail?.name ||
+    state.groups.find((g) => String(g.id) === String(groupId))?.name ||
+    t('group_bar.default_name');
+
+  isExportingGroup = true;
+  syncExportButtonsBusy(true);
+  try {
+    const data = await api.exportGroup(groupId);
+    if (!state.user) return;
+    const exportedName =
+      typeof data?.group?.name === 'string' && data.group.name.trim()
+        ? data.group.name.trim()
+        : fallbackName;
+    const filename = buildExportFilename(exportedName);
+    const blob = new Blob([JSON.stringify(data, null, 2)], { type: 'application/json' });
+    const url = URL.createObjectURL(blob);
+    try {
+      const link = document.createElement('a');
+      link.href = url;
+      link.download = filename;
+      link.rel = 'noopener';
+      document.body.appendChild(link);
+      link.click();
+      link.remove();
+    } finally {
+      window.setTimeout(() => URL.revokeObjectURL(url), 1000);
+    }
+
+    const msg = t('transfer.export_success', { name: exportedName, file: filename });
+    notify(msg, 'success');
+    announce(msg);
+  } catch (err) {
+    if (await handlePossibleDeletedGroupError(err, groupId)) return;
+    notify(formatApiErrorToast(err, 'transfer.export_error'), 'error');
+  } finally {
+    isExportingGroup = false;
+    syncExportButtonsBusy(false);
+    if (triggerBtn && triggerBtn.isConnected && !triggerBtn.hidden) {
+      focusElementSafely(triggerBtn);
+    }
+  }
+}
+
+function formatBackupFileSize(bytes) {
+  if (bytes >= 1024 * 1024) {
+    return t('transfer.file_size_mb', { size: (bytes / (1024 * 1024)).toFixed(2) });
+  }
+  const kb = Math.max(0.1, bytes / 1024);
+  return t('transfer.file_size_kb', { size: kb.toFixed(1) });
+}
+
+function inspectBackupJsonText(rawText) {
+  let parsed;
+  try {
+    parsed = JSON.parse(rawText);
+  } catch {
+    return { ok: false, errorKey: 'transfer.error_invalid_json' };
+  }
+  if (!parsed || typeof parsed !== 'object' || Array.isArray(parsed)) {
+    return { ok: false, errorKey: 'transfer.error_invalid_schema' };
+  }
+  if (
+    parsed.format !== GROUP_EXPORT_FORMAT ||
+    parsed.schema_version !== GROUP_EXPORT_SCHEMA_VERSION ||
+    !parsed.group ||
+    typeof parsed.group !== 'object' ||
+    typeof parsed.group.name !== 'string' ||
+    !parsed.group.name.trim()
+  ) {
+    return { ok: false, errorKey: 'transfer.error_invalid_schema' };
+  }
+
+  const subgroups = Array.isArray(parsed.subgroups) ? parsed.subgroups : [];
+  const members = Array.isArray(parsed.members) ? parsed.members : [];
+  const pendingMembers = Array.isArray(parsed.pending_members) ? parsed.pending_members : [];
+  const managedPersons = Array.isArray(parsed.managed_persons) ? parsed.managed_persons : [];
+  const presents = Array.isArray(parsed.presents) ? parsed.presents : [];
+  const minorCount = managedPersons.filter((mp) => Boolean(mp && mp.is_minor)).length;
+
+  return {
+    ok: true,
+    doc: parsed,
+    stats: {
+      schemaVersion: parsed.schema_version,
+      exportedAt: typeof parsed.exported_at === 'string' ? parsed.exported_at : '',
+      groupName: parsed.group.name.trim(),
+      groupDesc: typeof parsed.group.description === 'string' ? parsed.group.description.trim() : '',
+      currency:
+        typeof parsed.group.currency === 'string' && parsed.group.currency.trim()
+          ? parsed.group.currency.trim().toUpperCase()
+          : 'EUR',
+      subgroups: subgroups.length,
+      members: members.length,
+      managedPersons: managedPersons.length,
+      pendingMembers: pendingMembers.length,
+      presents: presents.length,
+      minorCount,
+    },
+  };
+}
+
+function buildImportStatTile(label, value) {
+  const tile = el('div', { className: 'import-stat-tile' });
+  tile.appendChild(
+    el('span', { className: 'import-stat-tile__value', text: formatNumber(value) })
+  );
+  tile.appendChild(el('span', { className: 'import-stat-tile__label', text: label }));
+  return tile;
+}
+
+function localizeImportWarning(warning) {
+  if (!warning || typeof warning !== 'object') return '';
+  const code = String(warning.code || '');
+  const email = String(warning.subject || '');
+  const count = Number.isFinite(Number(warning.count)) ? Number(warning.count) : 0;
+
+  switch (code) {
+    case 'unregistered_member_wishes_skipped':
+      return tp('transfer.warning.unregistered_wishes', count || 1, { email });
+    case 'member_imported_as_managed_person':
+      return t('transfer.warning.member_as_nologin', { email });
+    case 'subgroup_assignment_skipped_surprise_shield':
+      return t('transfer.warning.subgroup_shield', { email });
+    case 'subgroup_assignment_skipped_claim_conflict':
+      return t('transfer.warning.subgroup_claim_conflict', { email });
+    case 'pending_member_skipped_active_member':
+      return t('transfer.warning.pending_active', { email });
+    case 'member_skipped_group_limit':
+      return count > 0
+        ? tp('transfer.warning.group_limit_with_wishes', count, { email })
+        : t('transfer.warning.group_limit', { email });
+    default:
+      return String(warning.message || '');
+  }
+}
+
+function localizeImportApiError(err) {
+  const status = Number(err?.status || 0);
+  const code = String(err?.body?.error || '');
+  if (status === 413 || code === 'payload_too_large') {
+    return t('transfer.error_file_too_large', { maxMb: MAX_IMPORT_FILE_MB });
+  }
+  if (status === 415 || code === 'unsupported_media_type') {
+    return t('transfer.error_not_json');
+  }
+  if (status === 429 || code === 'rate_limited') {
+    return t('transfer.error_rate_limited');
+  }
+  if (status === 403 || code === 'forbidden') {
+    return t('transfer.error_forbidden');
+  }
+  return formatApiErrorToast(err, 'transfer.import_error');
+}
+
+function setImportFieldError(inputEl, errorEl, message) {
+  const text = String(message || '').trim();
+  if (errorEl) {
+    errorEl.textContent = text;
+    errorEl.hidden = !text;
+  }
+  if (inputEl) {
+    if (text) {
+      inputEl.setAttribute('aria-invalid', 'true');
+      inputEl.classList.add('input--invalid');
+      syncAriaDescribedBy(inputEl, errorEl?.id, true);
+    } else {
+      inputEl.removeAttribute('aria-invalid');
+      inputEl.classList.remove('input--invalid');
+      syncAriaDescribedBy(inputEl, errorEl?.id, false);
+    }
+  }
+}
+
+function renderImportFileError({ announceNow = false } = {}) {
+  if (!dom.importFileError) return;
+  const errState = importModalState.fileErrorState;
+  if (!errState) {
+    dom.importFileError.textContent = '';
+    dom.importFileError.hidden = true;
+    return;
+  }
+  const message = t(errState.key, errState.params || {});
+  dom.importFileError.textContent = message;
+  dom.importFileError.hidden = false;
+  if (announceNow) {
+    announceAssertive(message);
+  }
+}
+
+function setImportFileError(key = '', params = null) {
+  importModalState.fileErrorState = key ? { key, params: params || {} } : null;
+  renderImportFileError({ announceNow: Boolean(key) });
+}
+
+function renderImportSubmitError({ announceNow = false } = {}) {
+  if (!dom.importSubmitError) return;
+  const errState = importModalState.submitErrorState;
+  if (!errState) {
+    dom.importSubmitError.textContent = '';
+    dom.importSubmitError.hidden = true;
+    return;
+  }
+  const message = errState.err
+    ? localizeImportApiError(errState.err)
+    : t(errState.key, errState.params || {});
+  dom.importSubmitError.textContent = message;
+  dom.importSubmitError.hidden = false;
+  if (announceNow) {
+    announceAssertive(message);
+  }
+}
+
+function setImportSubmitErrorState(nextState = null) {
+  importModalState.submitErrorState = nextState;
+  renderImportSubmitError({ announceNow: Boolean(nextState) });
+}
+
+function clearImportFieldErrors() {
+  importModalState.newNameErrorKey = null;
+  importModalState.customNameErrorKey = null;
+  setImportFieldError(dom.inputImportNewName, dom.inputImportNewNameError, '');
+  setImportFieldError(dom.inputImportExistingCustomName, dom.inputImportExistingCustomNameError, '');
+}
+
+function clearImportWipeConfirmInputs() {
+  if (dom.inputImportWipeConfirm) dom.inputImportWipeConfirm.value = '';
+  if (dom.inputImportWipeAck) dom.inputImportWipeAck.checked = false;
+}
+
+function syncImportSubmittingLock(busy) {
+  if (dom.modalImportGroup) {
+    dom.modalImportGroup.dataset.busy = busy ? 'true' : 'false';
+  }
+  if (dom.btnImportCancel) dom.btnImportCancel.disabled = Boolean(busy);
+  if (dom.btnImportClose) dom.btnImportClose.disabled = Boolean(busy);
+  if (dom.btnImportChooseFile) dom.btnImportChooseFile.disabled = Boolean(busy);
+  if (dom.btnImportClearFile) dom.btnImportClearFile.disabled = Boolean(busy);
+  if (dom.btnImportResetNewName) dom.btnImportResetNewName.disabled = Boolean(busy);
+  if (dom.radioImportDestNew) dom.radioImportDestNew.disabled = Boolean(busy);
+  if (dom.inputImportNewName) dom.inputImportNewName.disabled = Boolean(busy);
+  if (dom.selectImportNewCurrency) dom.selectImportNewCurrency.disabled = Boolean(busy);
+  if (dom.inputImportNewDesc) dom.inputImportNewDesc.disabled = Boolean(busy);
+  if (dom.selectImportTargetGroup) dom.selectImportTargetGroup.disabled = Boolean(busy);
+  if (dom.selectImportNameStrategy) dom.selectImportNameStrategy.disabled = Boolean(busy);
+  if (dom.inputImportExistingCustomName) dom.inputImportExistingCustomName.disabled = Boolean(busy);
+  if (dom.selectImportUnregisteredStrategy) {
+    dom.selectImportUnregisteredStrategy.disabled = Boolean(busy);
+  }
+  if (dom.radioImportModeMerge) dom.radioImportModeMerge.disabled = Boolean(busy);
+  if (dom.inputImportWipeConfirm) dom.inputImportWipeConfirm.disabled = Boolean(busy);
+  if (dom.inputImportWipeAck) dom.inputImportWipeAck.disabled = Boolean(busy);
+}
+
+function resetImportGroupModalState() {
+  importModalState.fileName = '';
+  importModalState.fileSize = 0;
+  importModalState.parsedDoc = null;
+  importModalState.previewStats = null;
+  importModalState.destination = 'new';
+  importModalState.targetGroupId = '';
+  importModalState.nameStrategy = 'keep_target';
+  importModalState.mode = 'merge';
+  importModalState.unregisteredStrategy = 'pending_member';
+  importModalState.submitting = false;
+  importModalState.fileErrorState = null;
+  importModalState.submitErrorState = null;
+  importModalState.newNameErrorKey = null;
+  importModalState.customNameErrorKey = null;
+  importModalState.result = null;
+
+  syncImportSubmittingLock(false);
+  if (dom.inputImportFile) dom.inputImportFile.value = '';
+  if (dom.inputImportNewName) dom.inputImportNewName.value = '';
+  if (dom.selectImportNewCurrency) dom.selectImportNewCurrency.value = 'EUR';
+  if (dom.inputImportNewDesc) dom.inputImportNewDesc.value = '';
+  if (dom.inputImportExistingCustomName) {
+    dom.inputImportExistingCustomName.value = '';
+    dom.inputImportExistingCustomName.placeholder = t('transfer.custom_name_placeholder');
+  }
+  if (dom.selectImportUnregisteredStrategy) {
+    dom.selectImportUnregisteredStrategy.value = 'pending_member';
+  }
+  clearImportWipeConfirmInputs();
+  clearImportFieldErrors();
+  setImportFileError('');
+  setImportSubmitErrorState(null);
+  if (dom.modalImportHeader) {
+    dom.modalImportHeader.classList.remove('modal__header--danger');
+  }
+  if (dom.importDropzone) {
+    dom.importDropzone.classList.remove('import-dropzone--dragover', 'import-dropzone--loaded');
+  }
+  if (dom.importFormSteps) dom.importFormSteps.hidden = false;
+  if (dom.importResultPanel) dom.importResultPanel.hidden = true;
+  if (dom.btnImportCancel) dom.btnImportCancel.hidden = false;
+  if (dom.btnSubmitImport) dom.btnSubmitImport.hidden = false;
+  if (dom.btnImportDone) dom.btnImportDone.hidden = true;
+}
+
+function populateImportTargetDropdown() {
+  if (!dom.selectImportTargetGroup) return;
+  const adminGroups = getAdminImportableGroups();
+  dom.selectImportTargetGroup.replaceChildren();
+  for (const g of adminGroups) {
+    const isCurrent = String(g.id) === String(state.activeGroupId);
+    const label = isCurrent
+      ? t('transfer.target_current_option', { name: g.name, currency: g.currency || 'EUR' })
+      : t('transfer.target_other_option', { name: g.name, currency: g.currency || 'EUR' });
+    const opt = el('option', { value: String(g.id), text: label });
+    if (String(g.id) === String(importModalState.targetGroupId)) {
+      opt.selected = true;
+    }
+    dom.selectImportTargetGroup.appendChild(opt);
+  }
+  if (!findImportTargetGroup(importModalState.targetGroupId) && adminGroups.length > 0) {
+    importModalState.targetGroupId = String(adminGroups[0].id);
+    dom.selectImportTargetGroup.value = importModalState.targetGroupId;
+  }
+}
+
+function populateImportNameStrategyDropdown() {
+  if (!dom.selectImportNameStrategy) return;
+  const target = findImportTargetGroup(importModalState.targetGroupId);
+  const targetName = target?.name || t('group_bar.default_name');
+  const exportedName = importModalState.previewStats?.groupName || t('group_bar.default_name');
+
+  dom.selectImportNameStrategy.replaceChildren(
+    el('option', {
+      value: 'keep_target',
+      text: t('transfer.name_strategy_keep', { targetName }),
+    }),
+    el('option', {
+      value: 'use_exported',
+      text: t('transfer.name_strategy_exported', { exportedName }),
+    }),
+    el('option', {
+      value: 'custom',
+      text: t('transfer.name_strategy_custom'),
+    })
+  );
+  dom.selectImportNameStrategy.value = importModalState.nameStrategy;
+}
+
+function renderImportPreviewCard() {
+  const stats = importModalState.previewStats;
+  const hasFile = Boolean(importModalState.parsedDoc && stats);
+
+  if (dom.importDropzoneSpecs) {
+    dom.importDropzoneSpecs.textContent = t('transfer.dropzone_specs', {
+      maxMb: MAX_IMPORT_FILE_MB,
+    });
+  }
+  if (dom.btnImportChooseFileLabel) {
+    dom.btnImportChooseFileLabel.textContent = hasFile
+      ? t('transfer.choose_other_file')
+      : t('transfer.choose_file');
+  }
+  if (dom.importDropzone) {
+    dom.importDropzone.classList.toggle('import-dropzone--loaded', hasFile);
+  }
+  if (dom.importFilePreview) {
+    dom.importFilePreview.hidden = !hasFile;
+  }
+  if (!hasFile) return;
+
+  if (dom.importPreviewFilename) {
+    dom.importPreviewFilename.textContent = importModalState.fileName;
+  }
+  if (dom.importPreviewFilesize) {
+    dom.importPreviewFilesize.textContent = formatBackupFileSize(importModalState.fileSize);
+  }
+  if (dom.importPreviewSchema) {
+    dom.importPreviewSchema.textContent = t('transfer.schema_badge', {
+      version: stats.schemaVersion,
+    });
+  }
+  if (dom.importPreviewGroupName) {
+    dom.importPreviewGroupName.textContent = stats.groupName;
+  }
+  if (dom.importPreviewCurrency) {
+    dom.importPreviewCurrency.textContent = `${stats.currency} · ${currencySymbol(stats.currency)}`;
+  }
+  if (dom.importPreviewExportedAt) {
+    const formatted = stats.exportedAt ? formatDateTime(stats.exportedAt) : '';
+    if (formatted) {
+      dom.importPreviewExportedAt.textContent = t('transfer.exported_at_meta', { date: formatted });
+      dom.importPreviewExportedAt.hidden = false;
+    } else {
+      dom.importPreviewExportedAt.hidden = true;
+    }
+  }
+  if (dom.importPreviewGroupDesc) {
+    if (stats.groupDesc) {
+      dom.importPreviewGroupDesc.textContent = stats.groupDesc;
+      dom.importPreviewGroupDesc.hidden = false;
+    } else {
+      dom.importPreviewGroupDesc.hidden = true;
+    }
+  }
+  if (dom.importPreviewStats) {
+    dom.importPreviewStats.replaceChildren(
+      buildImportStatTile(t('transfer.stat_families'), stats.subgroups),
+      buildImportStatTile(t('transfer.stat_members'), stats.members),
+      buildImportStatTile(t('transfer.stat_nologin'), stats.managedPersons),
+      buildImportStatTile(t('transfer.stat_pending'), stats.pendingMembers),
+      buildImportStatTile(t('transfer.stat_wishes'), stats.presents)
+    );
+  }
+  if (dom.importPreviewMinorsNote) {
+    if (stats.minorCount > 0) {
+      dom.importPreviewMinorsNote.textContent = tp('transfer.preview_minors_note', stats.minorCount);
+      dom.importPreviewMinorsNote.hidden = false;
+    } else {
+      dom.importPreviewMinorsNote.hidden = true;
+    }
+  }
+}
+
+function renderImportResultPanel() {
+  const res = importModalState.result;
+  if (!res) return;
+
+  syncImportSubmittingLock(false);
+  if (dom.importFormSteps) dom.importFormSteps.hidden = true;
+  if (dom.importResultPanel) dom.importResultPanel.hidden = false;
+  if (dom.modalImportHeader) dom.modalImportHeader.classList.remove('modal__header--danger');
+  if (dom.btnImportCancel) dom.btnImportCancel.hidden = true;
+  if (dom.btnSubmitImport) dom.btnSubmitImport.hidden = true;
+  if (dom.btnImportDone) {
+    dom.btnImportDone.hidden = false;
+    dom.btnImportDone.textContent = t('transfer.result_open_btn', { name: res.groupName });
+  }
+
+  const titleKey =
+    res.actionKind === 'created'
+      ? 'transfer.result_title_created'
+      : res.actionKind === 'wipe'
+        ? 'transfer.result_title_replaced'
+        : 'transfer.result_title_merged';
+  if (dom.importResultTitle) {
+    dom.importResultTitle.textContent = t(titleKey, { name: res.groupName });
+  }
+
+  const s = res.summary || {};
+  if (dom.importResultStats) {
+    const tiles = [
+      buildImportStatTile(t('transfer.result_families_added'), s.subgroups_created || 0),
+      buildImportStatTile(
+        t('transfer.result_members_linked'),
+        (s.members_added || 0) + (s.members_existing || 0)
+      ),
+      buildImportStatTile(t('transfer.result_pending_added'), s.pending_members_created || 0),
+      buildImportStatTile(t('transfer.result_nologin_added'), s.managed_persons_created || 0),
+      buildImportStatTile(t('transfer.result_wishes_imported'), s.presents_created || 0),
+    ];
+    if ((s.subgroups_matched || 0) > 0) {
+      tiles.push(buildImportStatTile(t('transfer.result_families_matched'), s.subgroups_matched));
+    }
+    if ((s.managed_persons_matched || 0) > 0) {
+      tiles.push(
+        buildImportStatTile(t('transfer.result_nologin_matched'), s.managed_persons_matched)
+      );
+    }
+    if ((s.presents_skipped_duplicate || 0) > 0) {
+      tiles.push(
+        buildImportStatTile(t('transfer.result_wishes_skipped'), s.presents_skipped_duplicate)
+      );
+    }
+    if ((s.presents_skipped_unregistered || 0) > 0) {
+      tiles.push(
+        buildImportStatTile(
+          t('transfer.result_wishes_unregistered'),
+          s.presents_skipped_unregistered
+        )
+      );
+    }
+    dom.importResultStats.replaceChildren(...tiles);
+  }
+
+  const warnings = Array.isArray(res.warnings) ? res.warnings : [];
+  if (dom.importResultWarnings && dom.importResultWarningsList) {
+    if (warnings.length > 0) {
+      dom.importResultWarningsList.replaceChildren(
+        ...warnings.map((w) => el('li', { text: localizeImportWarning(w) }))
+      );
+      dom.importResultWarnings.hidden = false;
+    } else {
+      dom.importResultWarningsList.replaceChildren();
+      dom.importResultWarnings.hidden = true;
+    }
+  }
+}
+
+function renderImportModalDynamicContent() {
+  if (importModalState.result) {
+    renderImportResultPanel();
+    return;
+  }
+
+  syncImportSubmittingLock(importModalState.submitting);
+  renderImportPreviewCard();
+  renderImportFileError();
+  renderImportSubmitError();
+  if (importModalState.newNameErrorKey) {
+    setImportFieldError(
+      dom.inputImportNewName,
+      dom.inputImportNewNameError,
+      t(importModalState.newNameErrorKey)
+    );
+  }
+  if (importModalState.customNameErrorKey) {
+    setImportFieldError(
+      dom.inputImportExistingCustomName,
+      dom.inputImportExistingCustomNameError,
+      t(importModalState.customNameErrorKey)
+    );
+  }
+
+  const hasFile = Boolean(importModalState.parsedDoc && importModalState.previewStats);
+  if (dom.importStepDestination) dom.importStepDestination.hidden = !hasFile;
+  if (!hasFile) {
+    if (dom.importStepMode) dom.importStepMode.hidden = true;
+    if (dom.modalImportHeader) dom.modalImportHeader.classList.remove('modal__header--danger');
+    if (dom.btnSubmitImport) {
+      dom.btnSubmitImport.disabled = true;
+      dom.btnSubmitImport.className = 'btn btn--primary';
+      dom.btnSubmitImport.textContent = t('transfer.submit_create');
+    }
+    return;
+  }
+
+  const adminGroups = getAdminImportableGroups();
+  const canImportExisting = adminGroups.length > 0;
+  if (!canImportExisting && importModalState.destination === 'existing') {
+    importModalState.destination = 'new';
+  }
+
+  if (dom.radioImportDestNew) {
+    dom.radioImportDestNew.checked = importModalState.destination === 'new';
+  }
+  if (dom.radioImportDestExisting) {
+    dom.radioImportDestExisting.disabled = importModalState.submitting || !canImportExisting;
+    dom.radioImportDestExisting.checked = importModalState.destination === 'existing';
+    syncAriaDescribedBy(dom.radioImportDestExisting, 'import-dest-existing-hint', !canImportExisting);
+  }
+  if (dom.cardImportDestExisting) {
+    dom.cardImportDestExisting.classList.toggle('import-choice-card--disabled', !canImportExisting);
+  }
+  if (dom.importDestExistingHint) {
+    dom.importDestExistingHint.hidden = canImportExisting;
+  }
+
+  const isNew = importModalState.destination === 'new';
+  if (dom.importDestNewPanel) dom.importDestNewPanel.hidden = !isNew;
+  if (dom.importDestExistingPanel) dom.importDestExistingPanel.hidden = isNew;
+  if (dom.importStepMode) dom.importStepMode.hidden = isNew;
+
+  if (dom.btnImportResetNewName && dom.inputImportNewName) {
+    const exportedName = importModalState.previewStats?.groupName || '';
+    dom.btnImportResetNewName.hidden =
+      !isNew || dom.inputImportNewName.value.trim() === exportedName;
+  }
+
+  if (dom.fieldImportUnregisteredStrategy) {
+    dom.fieldImportUnregisteredStrategy.hidden =
+      (importModalState.previewStats?.members || 0) === 0;
+  }
+
+  let selectedTarget = null;
+  let isWipe = false;
+
+  if (!isNew) {
+    populateImportTargetDropdown();
+    populateImportNameStrategyDropdown();
+    selectedTarget = findImportTargetGroup(importModalState.targetGroupId);
+    const canWipeTarget = Boolean(selectedTarget?.is_creator);
+
+    if (!canWipeTarget && importModalState.mode === 'wipe') {
+      importModalState.mode = 'merge';
+      clearImportWipeConfirmInputs();
+    }
+
+    if (dom.fieldImportExistingCustomName) {
+      dom.fieldImportExistingCustomName.hidden = importModalState.nameStrategy !== 'custom';
+    }
+    if (dom.radioImportModeMerge) {
+      dom.radioImportModeMerge.checked = importModalState.mode === 'merge';
+    }
+    if (dom.radioImportModeReplace) {
+      dom.radioImportModeReplace.disabled = importModalState.submitting || !canWipeTarget;
+      dom.radioImportModeReplace.checked = importModalState.mode === 'wipe';
+      syncAriaDescribedBy(
+        dom.radioImportModeReplace,
+        'import-wipe-creator-only-hint',
+        !canWipeTarget
+      );
+    }
+    if (dom.cardImportModeReplace) {
+      dom.cardImportModeReplace.classList.toggle('import-choice-card--disabled', !canWipeTarget);
+    }
+    if (dom.importWipeCreatorOnlyHint) {
+      dom.importWipeCreatorOnlyHint.hidden = canWipeTarget;
+    }
+
+    isWipe = importModalState.mode === 'wipe' && canWipeTarget;
+    if (dom.importWipeDangerPanel) {
+      dom.importWipeDangerPanel.hidden = !isWipe;
+    }
+    if (isWipe && selectedTarget) {
+      if (dom.importWipeWarningTitle) {
+        dom.importWipeWarningTitle.textContent = t('transfer.wipe_warning_title', {
+          targetName: selectedTarget.name,
+        });
+      }
+      if (dom.importWipeExpectedName) {
+        dom.importWipeExpectedName.textContent = selectedTarget.name;
+      }
+    }
+  }
+
+  if (dom.modalImportHeader) {
+    dom.modalImportHeader.classList.toggle('modal__header--danger', isWipe);
+  }
+
+  // Compute submit readiness
+  let ready = !importModalState.submitting;
+  if (isNew) {
+    const newName = dom.inputImportNewName?.value.trim() || '';
+    if (!newName) ready = false;
+  } else {
+    if (!selectedTarget) {
+      ready = false;
+    } else if (
+      importModalState.nameStrategy === 'custom' &&
+      !(dom.inputImportExistingCustomName?.value.trim() || '')
+    ) {
+      ready = false;
+    } else if (isWipe) {
+      const typed = dom.inputImportWipeConfirm?.value.trim() || '';
+      const ack = Boolean(dom.inputImportWipeAck?.checked);
+      if (typed !== selectedTarget.name.trim() || !ack) {
+        ready = false;
+      }
+    }
+  }
+
+  if (dom.btnSubmitImport) {
+    dom.btnSubmitImport.disabled = !ready;
+    dom.btnSubmitImport.setAttribute('aria-busy', importModalState.submitting ? 'true' : 'false');
+    dom.btnSubmitImport.className = isWipe ? 'btn btn--danger' : 'btn btn--primary';
+    if (importModalState.submitting) {
+      dom.btnSubmitImport.textContent = t('transfer.importing');
+    } else if (isNew) {
+      dom.btnSubmitImport.textContent = t('transfer.submit_create');
+    } else if (isWipe) {
+      dom.btnSubmitImport.textContent = t('transfer.submit_replace');
+    } else {
+      dom.btnSubmitImport.textContent = t('transfer.submit_merge');
+    }
+  }
+}
+
+function openImportGroupModal({ preferCreateNew = false } = {}) {
+  if (!dom.modalImportGroup) return;
+  resetImportGroupModalState();
+
+  const adminGroups = getAdminImportableGroups();
+  const activeIsAdmin = adminGroups.some((g) => String(g.id) === String(state.activeGroupId));
+
+  if (preferCreateNew || adminGroups.length === 0) {
+    importModalState.destination = 'new';
+    importModalState.targetGroupId = adminGroups.length > 0 ? String(adminGroups[0].id) : '';
+  } else if (activeIsAdmin) {
+    importModalState.destination = 'existing';
+    importModalState.targetGroupId = String(state.activeGroupId);
+  } else {
+    importModalState.destination = 'new';
+    importModalState.targetGroupId = String(adminGroups[0].id);
+  }
+
+  renderImportModalDynamicContent();
+  openModal(dom.modalImportGroup);
+  if (dom.btnImportChooseFile) {
+    dom.btnImportChooseFile.focus();
+  }
+}
+
+async function handleImportFileSelected(file) {
+  if (!file || importModalState.submitting || importModalState.result) return;
+  setImportFileError('');
+  setImportSubmitErrorState(null);
+  clearImportFieldErrors();
+
+  const nameLower = String(file.name || '').toLowerCase();
+  const mimeLower = String(file.type || '').toLowerCase();
+  const looksLikeJson =
+    nameLower.endsWith('.json') ||
+    mimeLower === 'application/json' ||
+    mimeLower.endsWith('+json') ||
+    mimeLower === 'text/plain' ||
+    mimeLower === '';
+  if (!looksLikeJson) {
+    importModalState.parsedDoc = null;
+    importModalState.previewStats = null;
+    renderImportModalDynamicContent();
+    setImportFileError('transfer.error_not_json');
+    if (dom.btnImportChooseFile) dom.btnImportChooseFile.focus();
+    return;
+  }
+
+  if (file.size > MAX_IMPORT_FILE_BYTES) {
+    importModalState.parsedDoc = null;
+    importModalState.previewStats = null;
+    renderImportModalDynamicContent();
+    setImportFileError('transfer.error_file_too_large', { maxMb: MAX_IMPORT_FILE_MB });
+    if (dom.btnImportChooseFile) dom.btnImportChooseFile.focus();
+    return;
+  }
+
+  let text;
+  try {
+    text = await file.text();
+  } catch {
+    if (!state.user || !dom.modalImportGroup?.open || importModalState.submitting || importModalState.result) {
+      return;
+    }
+    importModalState.parsedDoc = null;
+    importModalState.previewStats = null;
+    renderImportModalDynamicContent();
+    setImportFileError('transfer.error_invalid_json');
+    if (dom.btnImportChooseFile) dom.btnImportChooseFile.focus();
+    return;
+  }
+
+  if (!state.user || !dom.modalImportGroup?.open || importModalState.submitting || importModalState.result) {
+    return;
+  }
+
+  const inspected = inspectBackupJsonText(text);
+  if (!inspected.ok) {
+    importModalState.parsedDoc = null;
+    importModalState.previewStats = null;
+    renderImportModalDynamicContent();
+    setImportFileError(inspected.errorKey);
+    if (dom.btnImportChooseFile) dom.btnImportChooseFile.focus();
+    return;
+  }
+
+  importModalState.fileName = file.name || 'backup.json';
+  importModalState.fileSize = file.size;
+  importModalState.parsedDoc = inspected.doc;
+  importModalState.previewStats = inspected.stats;
+  clearImportWipeConfirmInputs();
+
+  // Pre-fill Create New fields from exported metadata (user can keep or rename)
+  if (dom.inputImportNewName) {
+    dom.inputImportNewName.value = inspected.stats.groupName;
+  }
+  if (dom.selectImportNewCurrency) {
+    const validCur = ['EUR', 'USD', 'GBP'].includes(inspected.stats.currency)
+      ? inspected.stats.currency
+      : 'EUR';
+    dom.selectImportNewCurrency.value = validCur;
+  }
+  if (dom.inputImportNewDesc) {
+    dom.inputImportNewDesc.value = inspected.stats.groupDesc;
+  }
+  if (dom.inputImportExistingCustomName) {
+    dom.inputImportExistingCustomName.value = '';
+    dom.inputImportExistingCustomName.placeholder = inspected.stats.groupName;
+  }
+
+  renderImportModalDynamicContent();
+  announce(
+    t('sr.import_preview_ready', {
+      name: inspected.stats.groupName,
+      wishes: formatNumber(inspected.stats.presents),
+    })
+  );
+}
+
+async function handleImportGroupSubmit(event) {
+  event.preventDefault();
+  if (importModalState.submitting || !importModalState.parsedDoc || importModalState.result) return;
+  setImportSubmitErrorState(null);
+
+  const isNew = importModalState.destination === 'new';
+  const unregisteredStrategy =
+    dom.selectImportUnregisteredStrategy?.value || 'pending_member';
+
+  let requestPayload;
+  let targetGroupId = '';
+  let actionKind = 'created';
+
+  if (isNew) {
+    const newName = dom.inputImportNewName?.value.trim() || '';
+    if (!newName) {
+      importModalState.newNameErrorKey = 'transfer.new_name_required';
+      setImportFieldError(
+        dom.inputImportNewName,
+        dom.inputImportNewNameError,
+        t('transfer.new_name_required')
+      );
+      dom.inputImportNewName?.focus();
+      return;
+    }
+    importModalState.newNameErrorKey = null;
+    setImportFieldError(dom.inputImportNewName, dom.inputImportNewNameError, '');
+
+    requestPayload = {
+      group_name: newName,
+      group_description: dom.inputImportNewDesc?.value.trim() ?? '',
+      group_currency: dom.selectImportNewCurrency?.value || 'EUR',
+      unregistered_member_strategy: unregisteredStrategy,
+      dry_run: false,
+      data: importModalState.parsedDoc,
+    };
+  } else {
+    const target = findImportTargetGroup(importModalState.targetGroupId);
+    if (!target) {
+      setImportSubmitErrorState({ key: 'transfer.import_error' });
+      dom.importSubmitError?.focus();
+      return;
+    }
+    targetGroupId = String(target.id);
+
+    if (importModalState.nameStrategy === 'custom') {
+      const customName = dom.inputImportExistingCustomName?.value.trim() || '';
+      if (!customName) {
+        importModalState.customNameErrorKey = 'transfer.custom_name_required';
+        setImportFieldError(
+          dom.inputImportExistingCustomName,
+          dom.inputImportExistingCustomNameError,
+          t('transfer.custom_name_required')
+        );
+        dom.inputImportExistingCustomName?.focus();
+        return;
+      }
+      importModalState.customNameErrorKey = null;
+      setImportFieldError(
+        dom.inputImportExistingCustomName,
+        dom.inputImportExistingCustomNameError,
+        ''
+      );
+    }
+
+    const isWipe = importModalState.mode === 'wipe' && Boolean(target.is_creator);
+    if (isWipe) {
+      const typed = dom.inputImportWipeConfirm?.value.trim() || '';
+      const ack = Boolean(dom.inputImportWipeAck?.checked);
+      if (typed !== target.name.trim() || !ack) {
+        dom.inputImportWipeConfirm?.focus();
+        return;
+      }
+    }
+
+    actionKind = isWipe ? 'wipe' : 'merge';
+
+    // CRITICAL: In Merge mode, ALWAYS send `metadata_mode: 'keep_existing'` so renaming to the
+    // exported name never clobbers the target circle's currency or description!
+    let metadataMode = isWipe ? 'use_exported' : 'keep_existing';
+    let groupNameOverride = null;
+    if (isWipe) {
+      if (importModalState.nameStrategy === 'keep_target') {
+        groupNameOverride = target.name;
+      } else if (importModalState.nameStrategy === 'custom') {
+        groupNameOverride = dom.inputImportExistingCustomName.value.trim();
+      }
+    } else if (importModalState.nameStrategy === 'use_exported') {
+      groupNameOverride = importModalState.previewStats?.groupName || null;
+    } else if (importModalState.nameStrategy === 'custom') {
+      groupNameOverride = dom.inputImportExistingCustomName.value.trim();
+    }
+
+    requestPayload = {
+      strategy: isWipe ? 'wipe' : 'merge',
+      metadata_mode: metadataMode,
+      group_name: groupNameOverride,
+      unregistered_member_strategy: unregisteredStrategy,
+      confirm_group_name: isWipe ? dom.inputImportWipeConfirm?.value.trim() || '' : null,
+      dry_run: false,
+      data: importModalState.parsedDoc,
+    };
+  }
+
+  // Guard total serialized request envelope size against the 4 MiB server body cap
+  const encodedBytes = new TextEncoder().encode(JSON.stringify(requestPayload)).length;
+  if (encodedBytes > MAX_IMPORT_FILE_BYTES) {
+    setImportSubmitErrorState({
+      key: 'transfer.error_file_too_large',
+      params: { maxMb: MAX_IMPORT_FILE_MB },
+    });
+    dom.importSubmitError?.focus();
+    return;
+  }
+
+  importModalState.submitting = true;
+  renderImportModalDynamicContent();
+
+  try {
+    const response = isNew
+      ? await api.importNewGroup(requestPayload)
+      : await api.importIntoExistingGroup(targetGroupId, requestPayload);
+
+    if (!state.user || !dom.modalImportGroup?.open) return;
+
+    const importedGroup = response?.group;
+    const summary = response?.summary || {};
+    const warnings = Array.isArray(response?.warnings) ? response.warnings : [];
+    const finalName = importedGroup?.name || summary.group_name || t('group_bar.default_name');
+
+    // Immediately refresh groups & switch workspace to the created/imported circle.
+    // Isolated in its own try/catch so a transient refresh error never falsely tells the user
+    // "Your data was not changed" after the import already committed on the server!
+    try {
+      workspaceLoadSeq += 1;
+      groupStatusLoadSeq += 1;
+      resetPresentComposer();
+      const listRes = await api.listGroups();
+      if (!state.user) return;
+      const groups = Array.isArray(listRes?.groups) ? listRes.groups : [];
+      setGroups(groups);
+      if (importedGroup?.id) {
+        setActiveGroupId(importedGroup.id);
+      }
+      renderGroupSwitcher();
+      renderWorkspace();
+      if (state.activeGroupId) {
+        await loadActiveGroupWorkspace();
+      }
+    } catch {
+      // Import itself succeeded; workspace will resync on next navigation or reload.
+    }
+
+    if (!state.user || !dom.modalImportGroup?.open) return;
+
+    importModalState.submitting = false;
+    importModalState.result = {
+      actionKind,
+      groupName: finalName,
+      summary,
+      warnings,
+    };
+
+    if (dom.activeGroupName) {
+      if (!dom.activeGroupName.hasAttribute('tabindex')) {
+        dom.activeGroupName.setAttribute('tabindex', '-1');
+      }
+      setModalReturnFocus(dom.modalImportGroup, dom.activeGroupName);
+    }
+
+    renderImportResultPanel();
+    const toastMsg = t('transfer.import_success_toast', { name: finalName });
+    notify(toastMsg, 'success');
+    announce(toastMsg);
+    if (dom.btnImportDone) {
+      dom.btnImportDone.focus();
+    }
+  } catch (err) {
+    importModalState.submitting = false;
+    if (!state.user || !dom.modalImportGroup?.open) return;
+    if (!isNew && targetGroupId && (await handlePossibleDeletedGroupError(err, targetGroupId))) {
+      closeModal(dom.modalImportGroup);
+      return;
+    }
+    renderImportModalDynamicContent();
+    setImportSubmitErrorState({ err });
+    dom.importSubmitError?.focus();
+  }
+}
+
+/* ==========================================================================
    Event Wiring
    ========================================================================== */
 
@@ -7436,6 +8997,190 @@ function bindEvents() {
   dom.btnEmptyCreateGroup.addEventListener('click', openCreateGroup);
   dom.btnJoinGroup.addEventListener('click', openJoinGroup);
   dom.btnEmptyJoinGroup.addEventListener('click', openJoinGroup);
+  if (dom.btnEmptyImportGroup) {
+    dom.btnEmptyImportGroup.addEventListener('click', () =>
+      openImportGroupModal({ preferCreateNew: true })
+    );
+  }
+  if (dom.btnGroupBarExport) {
+    dom.btnGroupBarExport.addEventListener('click', () => handleExportGroup(dom.btnGroupBarExport));
+  }
+  if (dom.btnExportGroup) {
+    dom.btnExportGroup.addEventListener('click', () => handleExportGroup(dom.btnExportGroup));
+  }
+  if (dom.btnGroupBarImport) {
+    dom.btnGroupBarImport.addEventListener('click', () => openImportGroupModal());
+  }
+  if (dom.btnImportGroup) {
+    dom.btnImportGroup.addEventListener('click', () => openImportGroupModal());
+  }
+
+  // Import Group Modal events
+  if (dom.btnImportChooseFile && dom.inputImportFile) {
+    dom.btnImportChooseFile.addEventListener('click', () => {
+      if (importModalState.submitting || importModalState.result) return;
+      dom.inputImportFile.value = '';
+      dom.inputImportFile.click();
+    });
+    dom.inputImportFile.addEventListener('change', () => {
+      const file = dom.inputImportFile.files?.[0];
+      if (file) handleImportFileSelected(file);
+    });
+  }
+  if (dom.importDropzone) {
+    dom.importDropzone.addEventListener('dragover', (e) => {
+      e.preventDefault();
+      if (!importModalState.submitting && !importModalState.result) {
+        dom.importDropzone.classList.add('import-dropzone--dragover');
+      }
+    });
+    dom.importDropzone.addEventListener('dragleave', (e) => {
+      if (!dom.importDropzone.contains(e.relatedTarget)) {
+        dom.importDropzone.classList.remove('import-dropzone--dragover');
+      }
+    });
+    dom.importDropzone.addEventListener('drop', (e) => {
+      e.preventDefault();
+      dom.importDropzone.classList.remove('import-dropzone--dragover');
+      if (importModalState.submitting || importModalState.result) return;
+      const file = e.dataTransfer?.files?.[0];
+      if (file) handleImportFileSelected(file);
+    });
+  }
+  if (dom.btnImportClearFile) {
+    dom.btnImportClearFile.addEventListener('click', () => {
+      if (importModalState.submitting) return;
+      importModalState.fileName = '';
+      importModalState.fileSize = 0;
+      importModalState.parsedDoc = null;
+      importModalState.previewStats = null;
+      if (dom.inputImportFile) dom.inputImportFile.value = '';
+      if (dom.inputImportExistingCustomName) {
+        dom.inputImportExistingCustomName.value = '';
+        dom.inputImportExistingCustomName.placeholder = t('transfer.custom_name_placeholder');
+      }
+      clearImportWipeConfirmInputs();
+      clearImportFieldErrors();
+      setImportFileError('');
+      setImportSubmitErrorState(null);
+      renderImportModalDynamicContent();
+      dom.btnImportChooseFile?.focus();
+    });
+  }
+  if (dom.radioImportDestNew) {
+    dom.radioImportDestNew.addEventListener('change', () => {
+      if (!dom.radioImportDestNew.checked) return;
+      importModalState.destination = 'new';
+      clearImportFieldErrors();
+      setImportSubmitErrorState(null);
+      renderImportModalDynamicContent();
+    });
+  }
+  if (dom.radioImportDestExisting) {
+    dom.radioImportDestExisting.addEventListener('change', () => {
+      if (!dom.radioImportDestExisting.checked) return;
+      importModalState.destination = 'existing';
+      clearImportFieldErrors();
+      setImportSubmitErrorState(null);
+      renderImportModalDynamicContent();
+    });
+  }
+  if (dom.inputImportNewName) {
+    dom.inputImportNewName.addEventListener('input', () => {
+      importModalState.newNameErrorKey = null;
+      setImportFieldError(dom.inputImportNewName, dom.inputImportNewNameError, '');
+      renderImportModalDynamicContent();
+    });
+  }
+  if (dom.btnImportResetNewName) {
+    dom.btnImportResetNewName.addEventListener('click', () => {
+      if (dom.inputImportNewName && importModalState.previewStats) {
+        dom.inputImportNewName.value = importModalState.previewStats.groupName;
+        importModalState.newNameErrorKey = null;
+        setImportFieldError(dom.inputImportNewName, dom.inputImportNewNameError, '');
+        dom.inputImportNewName.focus();
+      }
+      renderImportModalDynamicContent();
+    });
+  }
+  if (dom.selectImportTargetGroup) {
+    dom.selectImportTargetGroup.addEventListener('change', () => {
+      importModalState.targetGroupId = dom.selectImportTargetGroup.value;
+      clearImportWipeConfirmInputs();
+      setImportSubmitErrorState(null);
+      renderImportModalDynamicContent();
+    });
+  }
+  if (dom.selectImportNameStrategy) {
+    dom.selectImportNameStrategy.addEventListener('change', () => {
+      importModalState.nameStrategy = dom.selectImportNameStrategy.value;
+      importModalState.customNameErrorKey = null;
+      setImportFieldError(
+        dom.inputImportExistingCustomName,
+        dom.inputImportExistingCustomNameError,
+        ''
+      );
+      renderImportModalDynamicContent();
+      if (importModalState.nameStrategy === 'custom') {
+        dom.inputImportExistingCustomName?.focus();
+      }
+    });
+  }
+  if (dom.inputImportExistingCustomName) {
+    dom.inputImportExistingCustomName.addEventListener('input', () => {
+      importModalState.customNameErrorKey = null;
+      setImportFieldError(
+        dom.inputImportExistingCustomName,
+        dom.inputImportExistingCustomNameError,
+        ''
+      );
+      renderImportModalDynamicContent();
+    });
+  }
+  if (dom.selectImportUnregisteredStrategy) {
+    dom.selectImportUnregisteredStrategy.addEventListener('change', () => {
+      importModalState.unregisteredStrategy = dom.selectImportUnregisteredStrategy.value;
+    });
+  }
+  if (dom.radioImportModeMerge) {
+    dom.radioImportModeMerge.addEventListener('change', () => {
+      if (!dom.radioImportModeMerge.checked) return;
+      importModalState.mode = 'merge';
+      clearImportWipeConfirmInputs();
+      setImportSubmitErrorState(null);
+      renderImportModalDynamicContent();
+    });
+  }
+  if (dom.radioImportModeReplace) {
+    dom.radioImportModeReplace.addEventListener('change', () => {
+      if (!dom.radioImportModeReplace.checked) return;
+      importModalState.mode = 'wipe';
+      clearImportWipeConfirmInputs();
+      setImportSubmitErrorState(null);
+      renderImportModalDynamicContent();
+    });
+  }
+  if (dom.inputImportWipeConfirm) {
+    dom.inputImportWipeConfirm.addEventListener('input', () => {
+      renderImportModalDynamicContent();
+    });
+  }
+  if (dom.inputImportWipeAck) {
+    dom.inputImportWipeAck.addEventListener('change', () => {
+      renderImportModalDynamicContent();
+    });
+  }
+  if (dom.formImportGroup) {
+    dom.formImportGroup.addEventListener('submit', handleImportGroupSubmit);
+  }
+  if (dom.btnImportDone) {
+    dom.btnImportDone.addEventListener('click', () => {
+      if (dom.activeGroupName && !dom.activeGroupName.hasAttribute('tabindex')) {
+        dom.activeGroupName.setAttribute('tabindex', '-1');
+      }
+      closeModal(dom.modalImportGroup, { returnFocusTo: dom.activeGroupName || null });
+    });
+  }
 
   dom.formCreateGroup.addEventListener('submit', handleCreateGroupSubmit);
   dom.formJoinGroup.addEventListener('submit', handleJoinGroupSubmit);
@@ -7602,7 +9347,16 @@ function bindEvents() {
   bindWishFormUX('target');
 
   dom.modalEditPresent?.addEventListener('close', () => {
+    if (dom.modalEditPresent.open) return;
     abortWishFormExtraction('edit');
+    editModalTargetState = null;
+    const editCtx = getWishFormContext('edit');
+    setWishFieldError(editCtx.targetInput, editCtx.errors.target, '');
+    if (dom.editPresentTargetHint?.classList.contains('edit-target-hint--moving')) {
+      dom.editPresentTargetHint.classList.remove('edit-target-hint--moving');
+      dom.editPresentTargetHint.dataset.hintState = 'default';
+      dom.editPresentTargetHint.textContent = t('modal.edit_present.target_hint');
+    }
   });
   dom.modalAddTargetPresent?.addEventListener('close', () => {
     abortWishFormExtraction('target');
@@ -7613,6 +9367,13 @@ function bindEvents() {
 
   // Edit Present & Delete Confirm modals
   dom.formEditPresent.addEventListener('submit', handleEditPresentSubmit);
+  if (dom.editPresentTarget) {
+    dom.editPresentTarget.addEventListener('change', () => {
+      const editCtx = getWishFormContext('edit');
+      setWishFieldError(editCtx.targetInput, editCtx.errors.target, '');
+      syncEditPresentTargetHint();
+    });
+  }
   dom.btnConfirmDelete.addEventListener('click', handleConfirmDelete);
 
   // Add Gift for Specific Child / Family Modal
@@ -8005,8 +9766,17 @@ function bindEvents() {
       syncManagedPersonMinorState();
       renderPersonInlineAvatar();
     }
+    if (dom.modalEditPresent?.open) {
+      renderEditPresentTargetSelector({ preserveSelection: true });
+      if (dom.btnSavePresent && !dom.btnSavePresent.disabled) {
+        dom.btnSavePresent.textContent = t('modal.save_changes');
+      }
+    }
     if (dom.modalAvatar?.open) {
       renderAvatarModal();
+    }
+    if (dom.modalImportGroup?.open) {
+      renderImportModalDynamicContent();
     }
     if (dom.modalEmailReminder?.open) {
       syncReminderTargetField();
