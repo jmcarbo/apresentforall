@@ -46,7 +46,7 @@ src/
 └── main.rs                   # Composition root (Dependency Injection)
 
 static/                       # Vanilla HTML5, modular CSS3 (4pt/8pt grid, WCAG AA/AAA), XSS-safe ES6 JS (zero innerHTML)
-formal/                       # Verus formal specifications, proofs (57 verified, 0 errors), and executable refinement
+formal/                       # Verus specifications, proofs and executable refinement
 tests/                        # Rust unit/integration/concurrency/SSRF/API tests + Playwright E2E & visual proof suite
 proofs/                       # Recorded HD MP4/WebM walkthrough videos, screenshots, and annotated UI/UX proof plates
 ```
@@ -140,7 +140,11 @@ Both `./scripts/deploy_fly.sh` (via stdin `flyctl secrets import --stage` / `fly
 
 ## Verification & Proofs
 
-### 1. Verus Formal Verification (57 Verified, 0 Errors)
+[CI](.github/workflows/ci.yml) runs on pull requests and every push to `main`, including merges. It runs two independent jobs with read-only repository access. One runs Clippy, Rust tests, workflow checks, mocked Fly deployment tests and the Origins and full Playwright suites. The other verifies the Verus proofs. Deployment remains manual.
+
+### 1. Verus Formal Verification
+
+CI uses Rust 1.100.1 and [Verus 0.2026.12.06.d8ac11a](https://github.com/verus-lang/verus/releases/tag/release/0.2026.12.06.d8ac11a). Install the matching Rust toolchain with `rustup toolchain install 1.100.1 --profile minimal --component clippy` and set `VERUS_BIN` to the extracted `verus` executable or put it on your PATH.
 
 ```bash
 ./scripts/verify_formal.sh
@@ -153,20 +157,26 @@ Formally proves in [`formal/gift_protocol_proofs.rs`](formal/gift_protocol_proof
 - Authorization of unclaim, purchase, edit, and delete operations
 - Inductive invariant preservation across arbitrary finite action traces
 - Checked executable refinement (`ExecSystemState`)
+- CI success in the two-job model (Theorem 52). Both jobs must be nonempty and every step must succeed. [Workflow tests](tests/e2e/test_ci_workflow.py) check the job names, required commands and unconditional execution against the YAML. GitHub scheduling and branch protection are outside the model.
 
 ### 2. Rust Unit, Concurrency, SSRF, CSRF & API Integration Tests
 
 ```bash
-cargo clippy --all-targets -- -D warnings
-cargo test
+cargo clippy --locked --all-targets -- -D warnings
+cargo test --locked
 ```
 
 ### 3. Playwright End-to-End UI + API Tests, HD Videos & Visual UI/UX Proofs
 
 ```bash
-cargo build
+# In a Python 3.12 virtual environment
+python3 -m pip install PyYAML==6.0.3 Pillow==13.0.0 playwright==1.62.0
+python3 -m playwright install --with-deps chromium
+cargo build --locked
+python3 tests/e2e/test_ci_workflow.py
+python3 tests/e2e/test_fly_deploy_script.py
 python3 tests/e2e/test_origins_extractor.py --proof  # Replay the Origins mobile redirect and simulate an outage
-python3 tests/e2e/test_e2e_full.py       # 10/10 E2E scenarios incl. OAuth2+PKCE, URL scraping, blindness, CSRF, restart persistence
+python3 tests/e2e/test_e2e_full.py       # 11 E2E scenarios incl. OAuth2+PKCE, URL scraping, blindness, CSRF, restart persistence
 python3 tests/e2e/record_demo_videos.py  # Records proofs/demo_full_workflow.mp4, proofs/demo_mobile_responsive.mp4 & storyboard
 python3 tests/e2e/generate_ux_proofs.py  # Runs live WCAG/8pt/Fitts's Law/typography audit & builds proofs/ux_proof_1..4.png
 ```
