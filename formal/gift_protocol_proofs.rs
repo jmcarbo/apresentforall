@@ -23150,7 +23150,67 @@ pub mod search_and_ux_consistency_proofs {
 }
 
 // ============================================================================
-// SECTION 15: FAMILY PHOTOS AND ASSIGNED AVATAR STACKS (Theorems 57–59)
+// SECTION 15: CONTINUOUS INTEGRATION (THEOREM 57)
+// ============================================================================
+
+pub mod ci_proofs {
+    use vstd::prelude::*;
+
+    pub ghost enum Outcome {
+        Success,
+        Failure,
+        Cancelled,
+        Skipped,
+    }
+
+    /// Ordered, mandatory steps with no tolerated errors. Keep the first
+    /// unsuccessful outcome even if later steps succeed or are skipped.
+    pub open spec fn job_result(steps: Seq<Outcome>) -> Outcome
+        decreases steps.len(),
+    {
+        if steps.len() == 0 {
+            Outcome::Skipped
+        } else if steps.len() == 1 {
+            steps.last()
+        } else {
+            let prefix = job_result(steps.drop_last());
+            if prefix == Outcome::Success { steps.last() } else { prefix }
+        }
+    }
+
+    pub proof fn lemma_job_success(steps: Seq<Outcome>)
+        ensures
+            job_result(steps) == Outcome::Success <==> (
+                steps.len() > 0
+                && forall|i: int| 0 <= i < steps.len() ==> steps[i] == Outcome::Success
+            ),
+        decreases steps.len(),
+    {
+        if steps.len() > 1 {
+            let prefix = steps.drop_last();
+            lemma_job_success(prefix);
+            assert forall|i: int| 0 <= i < prefix.len() implies prefix[i] == steps[i] by {}
+        }
+    }
+
+    /// Theorem 57: Both parallel CI jobs must contain steps. No unsuccessful
+    /// step in either job can be masked by a successful sibling job.
+    pub proof fn theorem_57_ci_requires_all_steps(rust: Seq<Outcome>, formal: Seq<Outcome>)
+        ensures
+            (job_result(rust) == Outcome::Success && job_result(formal) == Outcome::Success)
+            <==> (
+                rust.len() > 0 && formal.len() > 0
+                && (forall|i: int| 0 <= i < rust.len() ==> rust[i] == Outcome::Success)
+                && (forall|i: int| 0 <= i < formal.len() ==> formal[i] == Outcome::Success)
+            ),
+    {
+        lemma_job_success(rust);
+        lemma_job_success(formal);
+    }
+}
+
+// ============================================================================
+// SECTION 16: FAMILY PHOTOS AND ASSIGNED AVATAR STACKS (Theorems 58–60)
 // ============================================================================
 pub mod family_photo_proofs {
     use super::*;
@@ -23185,9 +23245,9 @@ pub mod family_photo_proofs {
             && s.groups[s.subgroups[sg].group_id].members.contains(viewer)
     }
 
-    /// Theorem 57. Rejected edits are atomic, and accepted edits preserve every other
+    /// Theorem 58. Rejected edits are atomic, and accepted edits preserve every other
     /// family. A fresh upload becomes readable exactly by the owning group's members.
-    pub proof fn theorem_57_family_photo_isolation(
+    pub proof fn theorem_58_family_photo_isolation(
         s: SystemState, photos: Photos, actor: UserId, group: GroupId,
         sg: SubgroupId, replacement: Option<nat>, viewer: UserId,
     )
@@ -23223,9 +23283,9 @@ pub mod family_photo_proofs {
         }
     }
 
-    /// Theorem 58. Replacing or deleting the sole reference revokes the old URL
+    /// Theorem 59. Replacing or deleting the sole reference revokes the old URL
     /// for all viewers, even if physical deletion of the file is delayed.
-    pub proof fn theorem_58_family_photo_revocation(
+    pub proof fn theorem_59_family_photo_revocation(
         s: SystemState, photos: Photos, actor: UserId, group: GroupId,
         sg: SubgroupId, replacement: Option<nat>, viewer: UserId,
     )
@@ -23264,9 +23324,9 @@ pub mod family_photo_proofs {
         rows.filter(|r: Row| r.1 == Some(sg))
     }
 
-    /// Theorem 59. An arbitrary row is in the fallback iff it belongs to this family.
+    /// Theorem 60. An arbitrary row is in the fallback iff it belongs to this family.
     /// No limit on the number of people or requirement for a personal image.
-    pub proof fn theorem_59_family_stack_exact(rows: Seq<Row>, sg: SubgroupId, row: Row)
+    pub proof fn theorem_60_family_stack_exact(rows: Seq<Row>, sg: SubgroupId, row: Row)
         ensures
             assigned(rows, sg).contains(row) == (rows.contains(row) && row.1 == Some(sg)),
     {
