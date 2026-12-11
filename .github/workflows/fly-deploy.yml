@@ -4,122 +4,35 @@ on:
   workflow_dispatch:
     inputs:
       app_name:
-        description: "Fly.io app name (blank uses vars.FLY_APP_NAME or apresentforall)"
-        required: false
-        default: ""
+        description: "Fly.io app name (globally unique DNS label, 3-63 lowercase chars)"
+        required: true
+        default: "apresentforall"
         type: string
       region:
-        description: "Primary Fly.io region ('default' uses vars.FLY_REGION or iad)"
-        required: false
-        default: "default"
+        description: "Primary Fly.io region (closest to your gift circle)"
+        required: true
+        default: "iad"
         type: choice
         options:
-          - default
           - iad
-          - ewr
           - ord
-          - dfw
           - sjc
-          - lax
-          - sea
-          - yul
-          - yyz
-          - gru
           - mad
           - lhr
-          - cdg
           - fra
           - ams
-          - arn
-          - waw
-          - jnb
-          - bom
-          - sin
           - nrt
           - syd
-      fly_org:
-        description: "Fly.io organization slug (blank uses vars.FLY_ORG or personal)"
-        required: false
-        default: ""
-        type: string
       volume_size_gb:
-        description: "Initial persistent volume size in GB, 1-500 (blank uses vars.FLY_VOLUME_SIZE_GB or 1)"
-        required: false
-        default: ""
+        description: "Persistent volume size in GB (1 = Fly.io minimum, recommended for small disk budget)"
+        required: true
+        default: "1"
         type: string
-      volume_auto_extend_limit_gb:
-        description: "Max auto-extend volume cap in GB, >= volume_size_gb (blank uses vars.FLY_VOLUME_AUTO_EXTEND_LIMIT_GB or size+1)"
-        required: false
-        default: ""
+      fly_org:
+        description: "Fly.io organization slug"
+        required: true
+        default: "personal"
         type: string
-      vm_memory:
-        description: "Fly Machine RAM ('default' uses vars.FLY_VM_MEMORY or 256mb)"
-        required: false
-        default: "default"
-        type: choice
-        options:
-          - default
-          - 256mb
-          - 512mb
-          - 1gb
-          - 2gb
-          - 4gb
-          - 8gb
-          - 16gb
-      vm_cpu_kind:
-        description: "Fly Machine CPU kind ('default' uses vars.FLY_VM_CPU_KIND or shared)"
-        required: false
-        default: "default"
-        type: choice
-        options:
-          - default
-          - shared
-          - performance
-      vm_cpus:
-        description: "Fly Machine vCPUs ('default' uses vars.FLY_VM_CPUS or 1)"
-        required: false
-        default: "default"
-        type: choice
-        options:
-          - default
-          - "1"
-          - "2"
-          - "4"
-          - "8"
-      auto_stop_machines:
-        description: "Idle auto-stop policy ('default' uses vars.FLY_AUTO_STOP_MACHINES or stop)"
-        required: false
-        default: "default"
-        type: choice
-        options:
-          - default
-          - stop
-          - suspend
-          - "off"
-      min_machines_running:
-        description: "Min running machines: 0 (scale-to-zero) or 1 (always warm; 'default' uses vars.FLY_MIN_MACHINES_RUNNING or 0)"
-        required: false
-        default: "default"
-        type: choice
-        options:
-          - default
-          - "0"
-          - "1"
-      redirect_uri:
-        description: "Custom HTTPS Google OAuth2 callback URI (blank uses vars.GOOGLE_REDIRECT_URI or https://<app>.fly.dev/auth/google/callback)"
-        required: false
-        default: ""
-        type: string
-      rust_log:
-        description: "RUST_LOG filter (blank uses vars.RUST_LOG or apresentforall=info,tower_http=info)"
-        required: false
-        default: ""
-        type: string
-      skip_health_check:
-        description: "Skip post-deploy /api/health verification (also enabled if vars.SKIP_HEALTH_CHECK=true)"
-        required: false
-        default: false
-        type: boolean
       dry_run:
         description: "Preview planned commands without mutating Fly.io resources"
         required: false
@@ -148,249 +61,42 @@ jobs:
       - name: Deploy stateful app to Fly.io
         id: deploy
         env:
-          # Required secrets (secrets.* ONLY — never echoed or logged)
           FLY_API_TOKEN: ${{ secrets.FLY_API_TOKEN }}
           GOOGLE_CLIENT_ID: ${{ secrets.GOOGLE_CLIENT_ID }}
           GOOGLE_CLIENT_SECRET: ${{ secrets.GOOGLE_CLIENT_SECRET }}
-          # Optional email secret (secrets.* ONLY)
           RESEND_API_KEY: ${{ secrets.RESEND_API_KEY }}
-          # Optional email/public URL settings (Repository Variables preferred; legacy Actions Secrets fallback)
-          MAIL_FROM: ${{ vars.MAIL_FROM || secrets.MAIL_FROM }}
-          MAIL_REPLY_TO: ${{ vars.MAIL_REPLY_TO || secrets.MAIL_REPLY_TO }}
-          APP_PUBLIC_URL: ${{ vars.APP_PUBLIC_URL || secrets.APP_PUBLIC_URL }}
-          MAIL_PROVIDER: ${{ vars.MAIL_PROVIDER }}
-          RESEND_API_BASE_URL: ${{ vars.RESEND_API_BASE_URL }}
-          DEPLOY_REPO_URL: ${{ vars.DEPLOY_REPO_URL }}
-          # Multi-country Legal Notice / Impressum / Privacy / DPO (Repository Variables -> fly.toml [env])
-          LEGAL_OPERATOR_NAME: ${{ vars.LEGAL_OPERATOR_NAME }}
-          LEGAL_OPERATOR_ADDRESS: ${{ vars.LEGAL_OPERATOR_ADDRESS }}
-          LEGAL_CONTACT_EMAIL: ${{ vars.LEGAL_CONTACT_EMAIL }}
-          LEGAL_DPO_EMAIL: ${{ vars.LEGAL_DPO_EMAIL }}
-          LEGAL_REGISTER_INFO: ${{ vars.LEGAL_REGISTER_INFO }}
-          LEGAL_VAT_ID: ${{ vars.LEGAL_VAT_ID }}
-          LEGAL_JURISDICTION: ${{ vars.LEGAL_JURISDICTION }}
-          LEGAL_PRIVACY_POLICY_VERSION: ${{ vars.LEGAL_PRIVACY_POLICY_VERSION }}
-          # Persistent Fly.io infrastructure & operational defaults (Repository Variables)
-          FLY_VOLUME_NAME: ${{ vars.FLY_VOLUME_NAME }}
-          FLY_VOLUME_AUTO_EXTEND_THRESHOLD: ${{ vars.FLY_VOLUME_AUTO_EXTEND_THRESHOLD }}
-          FLY_VOLUME_AUTO_EXTEND_INCREMENT_GB: ${{ vars.FLY_VOLUME_AUTO_EXTEND_INCREMENT_GB }}
-          FLY_AUTO_START_MACHINES: ${{ vars.FLY_AUTO_START_MACHINES }}
-          FLY_CONCURRENCY_SOFT_LIMIT: ${{ vars.FLY_CONCURRENCY_SOFT_LIMIT }}
-          FLY_CONCURRENCY_HARD_LIMIT: ${{ vars.FLY_CONCURRENCY_HARD_LIMIT }}
-          HEALTH_CHECK_URL: ${{ vars.HEALTH_CHECK_URL }}
-          HEALTH_CHECK_MAX_ATTEMPTS: ${{ vars.HEALTH_CHECK_MAX_ATTEMPTS }}
-          HEALTH_CHECK_INTERVAL_SECS: ${{ vars.HEALTH_CHECK_INTERVAL_SECS }}
-          # Per-run workflow_dispatch inputs & Repository Variable fallbacks (inputs > vars > script defaults)
-          INPUT_APP_NAME: ${{ inputs.app_name }}
-          VAR_FLY_APP_NAME: ${{ vars.FLY_APP_NAME }}
-          INPUT_REGION: ${{ inputs.region }}
-          VAR_FLY_REGION: ${{ vars.FLY_REGION }}
-          INPUT_FLY_ORG: ${{ inputs.fly_org }}
-          VAR_FLY_ORG: ${{ vars.FLY_ORG }}
-          INPUT_VOLUME_SIZE_GB: ${{ inputs.volume_size_gb }}
-          VAR_FLY_VOLUME_SIZE_GB: ${{ vars.FLY_VOLUME_SIZE_GB }}
-          INPUT_VOLUME_AUTO_EXTEND_LIMIT_GB: ${{ inputs.volume_auto_extend_limit_gb }}
-          VAR_FLY_VOLUME_AUTO_EXTEND_LIMIT_GB: ${{ vars.FLY_VOLUME_AUTO_EXTEND_LIMIT_GB }}
-          INPUT_VM_MEMORY: ${{ inputs.vm_memory }}
-          VAR_FLY_VM_MEMORY: ${{ vars.FLY_VM_MEMORY }}
-          INPUT_VM_CPU_KIND: ${{ inputs.vm_cpu_kind }}
-          VAR_FLY_VM_CPU_KIND: ${{ vars.FLY_VM_CPU_KIND }}
-          INPUT_VM_CPUS: ${{ inputs.vm_cpus }}
-          VAR_FLY_VM_CPUS: ${{ vars.FLY_VM_CPUS }}
-          INPUT_AUTO_STOP_MACHINES: ${{ inputs.auto_stop_machines }}
-          VAR_FLY_AUTO_STOP_MACHINES: ${{ vars.FLY_AUTO_STOP_MACHINES }}
-          INPUT_MIN_MACHINES_RUNNING: ${{ inputs.min_machines_running }}
-          VAR_FLY_MIN_MACHINES_RUNNING: ${{ vars.FLY_MIN_MACHINES_RUNNING }}
-          INPUT_REDIRECT_URI: ${{ inputs.redirect_uri }}
-          VAR_GOOGLE_REDIRECT_URI: ${{ vars.GOOGLE_REDIRECT_URI }}
-          INPUT_RUST_LOG: ${{ inputs.rust_log }}
-          VAR_RUST_LOG: ${{ vars.RUST_LOG }}
-          INPUT_SKIP_HEALTH_CHECK: ${{ inputs.skip_health_check }}
-          VAR_SKIP_HEALTH_CHECK: ${{ vars.SKIP_HEALTH_CHECK }}
+          MAIL_FROM: ${{ secrets.MAIL_FROM }}
+          MAIL_REPLY_TO: ${{ secrets.MAIL_REPLY_TO }}
+          APP_PUBLIC_URL: ${{ secrets.APP_PUBLIC_URL }}
+          APP_NAME: ${{ inputs.app_name }}
+          REGION: ${{ inputs.region }}
+          VOLUME_SIZE_GB: ${{ inputs.volume_size_gb }}
+          FLY_ORG: ${{ inputs.fly_org }}
           DRY_RUN: ${{ inputs.dry_run }}
         run: |
           set -euo pipefail
-
-          resolve_choice() {
-            local inp="$1" var="$2" def="$3"
-            if [[ -n "$inp" && "$inp" != "default" ]]; then
-              printf '%s' "$inp"
-            elif [[ -n "$var" ]]; then
-              printf '%s' "$var"
-            else
-              printf '%s' "$def"
-            fi
-          }
-
-          resolve_string() {
-            local inp="$1" var="$2" def="$3"
-            if [[ -n "$inp" ]]; then
-              printf '%s' "$inp"
-            elif [[ -n "$var" ]]; then
-              printf '%s' "$var"
-            else
-              printf '%s' "$def"
-            fi
-          }
-
-          APP_NAME="$(resolve_string "$INPUT_APP_NAME" "$VAR_FLY_APP_NAME" "apresentforall")"
-          REGION="$(resolve_choice "$INPUT_REGION" "$VAR_FLY_REGION" "iad")"
-          FLY_ORG="$(resolve_string "$INPUT_FLY_ORG" "$VAR_FLY_ORG" "personal")"
-          VOLUME_SIZE_GB="$(resolve_string "$INPUT_VOLUME_SIZE_GB" "$VAR_FLY_VOLUME_SIZE_GB" "1")"
-          VOLUME_AUTO_EXTEND_LIMIT_GB="$(resolve_string "$INPUT_VOLUME_AUTO_EXTEND_LIMIT_GB" "$VAR_FLY_VOLUME_AUTO_EXTEND_LIMIT_GB" "")"
-          VM_MEMORY="$(resolve_choice "$INPUT_VM_MEMORY" "$VAR_FLY_VM_MEMORY" "256mb")"
-          VM_CPU_KIND="$(resolve_choice "$INPUT_VM_CPU_KIND" "$VAR_FLY_VM_CPU_KIND" "shared")"
-          VM_CPUS="$(resolve_choice "$INPUT_VM_CPUS" "$VAR_FLY_VM_CPUS" "1")"
-          AUTO_STOP_MACHINES="$(resolve_choice "$INPUT_AUTO_STOP_MACHINES" "$VAR_FLY_AUTO_STOP_MACHINES" "stop")"
-          MIN_MACHINES_RUNNING="$(resolve_choice "$INPUT_MIN_MACHINES_RUNNING" "$VAR_FLY_MIN_MACHINES_RUNNING" "0")"
-          REDIRECT_URI="$(resolve_string "$INPUT_REDIRECT_URI" "$VAR_GOOGLE_REDIRECT_URI" "")"
-          EFFECTIVE_RUST_LOG="$(resolve_string "$INPUT_RUST_LOG" "$VAR_RUST_LOG" "apresentforall=info,tower_http=info")"
-
           args=(
             --app "$APP_NAME"
             --region "$REGION"
             --org "$FLY_ORG"
             --volume-size "$VOLUME_SIZE_GB"
-            --vm-memory "$VM_MEMORY"
-            --vm-cpu-kind "$VM_CPU_KIND"
-            --vm-cpus "$VM_CPUS"
-            --auto-stop-machines "$AUTO_STOP_MACHINES"
-            --min-machines-running "$MIN_MACHINES_RUNNING"
-            --rust-log "$EFFECTIVE_RUST_LOG"
           )
-
-          if [[ -n "$VOLUME_AUTO_EXTEND_LIMIT_GB" ]]; then
-            args+=(--volume-auto-extend-limit "$VOLUME_AUTO_EXTEND_LIMIT_GB")
-          fi
-          if [[ -n "$REDIRECT_URI" ]]; then
-            args+=(--redirect-uri "$REDIRECT_URI")
-          fi
-          if [[ "$INPUT_SKIP_HEALTH_CHECK" == "true" || "$VAR_SKIP_HEALTH_CHECK" == "true" ]]; then
-            args+=(--skip-health-check)
-          fi
-          if [[ "$DRY_RUN" == "true" ]]; then
+          if [ "$DRY_RUN" = "true" ]; then
             args+=(--dry-run)
           fi
-
           ./scripts/deploy_fly.sh "${args[@]}"
 
       - name: Write deployment summary
         if: always()
         env:
-          # Only non-secret inputs & vars are passed to the summary step (NEVER secrets.*)
-          INPUT_APP_NAME: ${{ inputs.app_name }}
-          VAR_FLY_APP_NAME: ${{ vars.FLY_APP_NAME }}
-          INPUT_REGION: ${{ inputs.region }}
-          VAR_FLY_REGION: ${{ vars.FLY_REGION }}
-          INPUT_FLY_ORG: ${{ inputs.fly_org }}
-          VAR_FLY_ORG: ${{ vars.FLY_ORG }}
-          VAR_FLY_VOLUME_NAME: ${{ vars.FLY_VOLUME_NAME }}
-          INPUT_VOLUME_SIZE_GB: ${{ inputs.volume_size_gb }}
-          VAR_FLY_VOLUME_SIZE_GB: ${{ vars.FLY_VOLUME_SIZE_GB }}
-          INPUT_VOLUME_AUTO_EXTEND_LIMIT_GB: ${{ inputs.volume_auto_extend_limit_gb }}
-          VAR_FLY_VOLUME_AUTO_EXTEND_LIMIT_GB: ${{ vars.FLY_VOLUME_AUTO_EXTEND_LIMIT_GB }}
-          INPUT_VM_MEMORY: ${{ inputs.vm_memory }}
-          VAR_FLY_VM_MEMORY: ${{ vars.FLY_VM_MEMORY }}
-          INPUT_VM_CPU_KIND: ${{ inputs.vm_cpu_kind }}
-          VAR_FLY_VM_CPU_KIND: ${{ vars.FLY_VM_CPU_KIND }}
-          INPUT_VM_CPUS: ${{ inputs.vm_cpus }}
-          VAR_FLY_VM_CPUS: ${{ vars.FLY_VM_CPUS }}
-          INPUT_AUTO_STOP_MACHINES: ${{ inputs.auto_stop_machines }}
-          VAR_FLY_AUTO_STOP_MACHINES: ${{ vars.FLY_AUTO_STOP_MACHINES }}
-          INPUT_MIN_MACHINES_RUNNING: ${{ inputs.min_machines_running }}
-          VAR_FLY_MIN_MACHINES_RUNNING: ${{ vars.FLY_MIN_MACHINES_RUNNING }}
-          INPUT_REDIRECT_URI: ${{ inputs.redirect_uri }}
-          VAR_GOOGLE_REDIRECT_URI: ${{ vars.GOOGLE_REDIRECT_URI }}
-          VAR_HEALTH_CHECK_URL: ${{ vars.HEALTH_CHECK_URL }}
-          VAR_LEGAL_CONFIGURED: ${{ vars.LEGAL_OPERATOR_NAME != '' && vars.LEGAL_OPERATOR_ADDRESS != '' && vars.LEGAL_CONTACT_EMAIL != '' }}
+          APP_NAME: ${{ inputs.app_name }}
+          REGION: ${{ inputs.region }}
+          VOLUME_SIZE_GB: ${{ inputs.volume_size_gb }}
+          FLY_ORG: ${{ inputs.fly_org }}
           DRY_RUN: ${{ inputs.dry_run }}
           DEPLOY_OUTCOME: ${{ steps.deploy.outcome }}
         run: |
           set -euo pipefail
-
-          resolve_choice() {
-            local inp="$1" var="$2" def="$3"
-            if [[ -n "$inp" && "$inp" != "default" ]]; then
-              printf '%s' "$inp"
-            elif [[ -n "$var" ]]; then
-              printf '%s' "$var"
-            else
-              printf '%s' "$def"
-            fi
-          }
-
-          resolve_string() {
-            local inp="$1" var="$2" def="$3"
-            if [[ -n "$inp" ]]; then
-              printf '%s' "$inp"
-            elif [[ -n "$var" ]]; then
-              printf '%s' "$var"
-            else
-              printf '%s' "$def"
-            fi
-          }
-
-          APP_NAME="$(resolve_string "$INPUT_APP_NAME" "$VAR_FLY_APP_NAME" "apresentforall")"
-          REGION="$(resolve_choice "$INPUT_REGION" "$VAR_FLY_REGION" "iad")"
-          FLY_ORG="$(resolve_string "$INPUT_FLY_ORG" "$VAR_FLY_ORG" "personal")"
-          VOLUME_NAME="$(resolve_string "" "$VAR_FLY_VOLUME_NAME" "apfa_data")"
-          VOLUME_SIZE_GB="$(resolve_string "$INPUT_VOLUME_SIZE_GB" "$VAR_FLY_VOLUME_SIZE_GB" "1")"
-          VOLUME_AUTO_EXTEND_LIMIT_GB="$(resolve_string "$INPUT_VOLUME_AUTO_EXTEND_LIMIT_GB" "$VAR_FLY_VOLUME_AUTO_EXTEND_LIMIT_GB" "")"
-          VM_MEMORY="$(resolve_choice "$INPUT_VM_MEMORY" "$VAR_FLY_VM_MEMORY" "256mb")"
-          VM_CPU_KIND="$(resolve_choice "$INPUT_VM_CPU_KIND" "$VAR_FLY_VM_CPU_KIND" "shared")"
-          VM_CPUS="$(resolve_choice "$INPUT_VM_CPUS" "$VAR_FLY_VM_CPUS" "1")"
-          AUTO_STOP_MACHINES="$(resolve_choice "$INPUT_AUTO_STOP_MACHINES" "$VAR_FLY_AUTO_STOP_MACHINES" "stop")"
-          MIN_MACHINES_RUNNING="$(resolve_choice "$INPUT_MIN_MACHINES_RUNNING" "$VAR_FLY_MIN_MACHINES_RUNNING" "0")"
-          CUSTOM_REDIRECT_URI="$(resolve_string "$INPUT_REDIRECT_URI" "$VAR_GOOGLE_REDIRECT_URI" "")"
-
-          # Strictly sanitize every value before writing Markdown to GITHUB_STEP_SUMMARY
-          safe_org="$FLY_ORG"
-          [[ "$safe_org" =~ ^[a-z0-9]([a-z0-9-]{0,61}[a-z0-9])?$ ]] || safe_org="(invalid)"
-          safe_region="$REGION"
-          [[ "$safe_region" =~ ^[a-z]{3}$ ]] || safe_region="(invalid)"
-          safe_vol_name="$VOLUME_NAME"
-          [[ "$safe_vol_name" =~ ^[a-z0-9_]{1,30}$ ]] || safe_vol_name="(invalid)"
-          safe_vol_size="(invalid)"
-          if [[ "$VOLUME_SIZE_GB" =~ ^[1-9][0-9]{0,2}$ ]] && (( VOLUME_SIZE_GB >= 1 && VOLUME_SIZE_GB <= 500 )); then
-            safe_vol_size="$VOLUME_SIZE_GB"
-          fi
-          safe_vol_limit="(invalid)"
-          if [[ -z "$VOLUME_AUTO_EXTEND_LIMIT_GB" && "$safe_vol_size" != "(invalid)" ]]; then
-            safe_vol_limit=$(( safe_vol_size + 1 ))
-            if (( safe_vol_limit > 500 )); then
-              safe_vol_limit=500
-            fi
-          elif [[ "$VOLUME_AUTO_EXTEND_LIMIT_GB" =~ ^[1-9][0-9]{0,2}$ ]] && (( VOLUME_AUTO_EXTEND_LIMIT_GB >= 1 && VOLUME_AUTO_EXTEND_LIMIT_GB <= 500 )); then
-            if [[ "$safe_vol_size" == "(invalid)" ]] || (( VOLUME_AUTO_EXTEND_LIMIT_GB >= safe_vol_size )); then
-              safe_vol_limit="$VOLUME_AUTO_EXTEND_LIMIT_GB"
-            fi
-          fi
-          safe_vm_mem="$VM_MEMORY"
-          [[ "$safe_vm_mem" =~ ^(256mb|512mb|1gb|2gb|4gb|8gb|16gb)$ ]] || safe_vm_mem="(invalid)"
-          safe_vm_kind="$VM_CPU_KIND"
-          [[ "$safe_vm_kind" =~ ^(shared|performance)$ ]] || safe_vm_kind="(invalid)"
-          safe_vm_cpus="$VM_CPUS"
-          [[ "$safe_vm_cpus" =~ ^(1|2|4|8)$ ]] || safe_vm_cpus="(invalid)"
-          safe_auto_stop="$AUTO_STOP_MACHINES"
-          [[ "$safe_auto_stop" =~ ^(stop|suspend|off)$ ]] || safe_auto_stop="(invalid)"
-          safe_min_run="$MIN_MACHINES_RUNNING"
-          [[ "$safe_min_run" =~ ^(0|1)$ ]] || safe_min_run="(invalid)"
-
-          is_valid_summary_https_url() {
-            local url="$1"
-            local re='^https://([A-Za-z0-9]([A-Za-z0-9-]*[A-Za-z0-9])?(\.[A-Za-z0-9]([A-Za-z0-9-]*[A-Za-z0-9])?)+)(:([0-9]{1,5}))?(/[A-Za-z0-9._~:/?@!%+=,-]*)?$'
-            if [[ ! "$url" =~ $re ]]; then
-              return 1
-            fi
-            local port="${BASH_REMATCH[6]:-}"
-            if [[ -n "$port" ]]; then
-              if [[ "$port" =~ ^0 ]] || (( 10#$port < 1 || 10#$port > 65535 )); then
-                return 1
-              fi
-            fi
-            return 0
-          }
-
           {
             echo "## Fly.io Deployment Summary"
             echo ""
@@ -403,38 +109,12 @@ jobs:
             if [[ "$APP_NAME" =~ ^[a-z0-9][a-z0-9-]{1,61}[a-z0-9]$ ]]; then
               APP_URL="https://${APP_NAME}.fly.dev"
               REDIRECT_URI="${APP_URL}/auth/google/callback"
-              OAUTH_ORIGIN="${APP_URL}"
-              if [[ -n "$CUSTOM_REDIRECT_URI" ]]; then
-                if is_valid_summary_https_url "$CUSTOM_REDIRECT_URI"; then
-                  REDIRECT_URI="$CUSTOM_REDIRECT_URI"
-                  if [[ "$REDIRECT_URI" =~ ^(https://[^/]+)(/.*)?$ ]]; then
-                    OAUTH_ORIGIN="${BASH_REMATCH[1]}"
-                  fi
-                else
-                  REDIRECT_URI="(invalid)"
-                  OAUTH_ORIGIN="(invalid)"
-                fi
-              fi
-              HEALTH_URL="${APP_URL}/api/health"
-              if [[ -n "$VAR_HEALTH_CHECK_URL" ]]; then
-                if is_valid_summary_https_url "$VAR_HEALTH_CHECK_URL"; then
-                  HEALTH_URL="$VAR_HEALTH_CHECK_URL"
-                else
-                  HEALTH_URL="(invalid)"
-                fi
-              fi
               echo "- **App Name:** \`${APP_NAME}\`"
-              echo "- **Organization:** \`${safe_org}\`"
-              echo "- **Region:** \`${safe_region}\`"
-              echo "- **Persistent Volume:** \`${safe_vol_name}\` -> \`/data\` (\`${safe_vol_size} GB\`, auto-extend cap \`${safe_vol_limit} GB\`)"
-              echo "- **VM Sizing:** \`${safe_vm_mem}\`, \`${safe_vm_kind}\` CPU x\`${safe_vm_cpus}\` (\`auto_stop=${safe_auto_stop}\`, \`min_running=${safe_min_run}\`)"
-              if [ "$VAR_LEGAL_CONFIGURED" = "true" ]; then
-                echo "- **Legal Notice / Impressum:** Configured via Repository Variables"
-              else
-                echo "- **Legal Notice / Impressum:** Default placeholder (set \`LEGAL_OPERATOR_NAME\`, \`LEGAL_OPERATOR_ADDRESS\`, \`LEGAL_CONTACT_EMAIL\` Repository Variables before public launch)"
-              fi
+              echo "- **Organization:** \`${FLY_ORG}\`"
+              echo "- **Region:** \`${REGION}\`"
+              echo "- **Persistent Volume:** \`apfa_data\` -> \`/data\` (\`${VOLUME_SIZE_GB} GB\`)"
               echo "- **App URL:** ${APP_URL}"
-              echo "- **Health Check:** ${HEALTH_URL}"
+              echo "- **Health Check:** ${APP_URL}/api/health"
               echo ""
               echo "### Google Cloud Console OAuth 2.0 Settings"
               echo ""
@@ -442,7 +122,7 @@ jobs:
               echo ""
               echo "| Setting | Value |"
               echo "| --- | --- |"
-              echo "| **Authorized JavaScript Origin** | \`${OAUTH_ORIGIN}\` |"
+              echo "| **Authorized JavaScript Origin** | \`${APP_URL}\` |"
               echo "| **Authorized Redirect URI** | \`${REDIRECT_URI}\` |"
             else
               echo "- **Note:** Deployment aborted because the supplied \`app_name\` failed DNS label validation."
