@@ -18502,6 +18502,1341 @@ fn scenario_multicountry_compliance_lifecycle() {
     assert(state@.budgets.contains_key((unrelated_group, dave)));
 }
 
+// ============================================================================
+// SECTION 10: GROUP STATUS PRIVACY, SMALL-N GUARD & BUDGET ISOLATION (THMS 38-39)
+// ============================================================================
+
+pub mod group_status_proofs {
+    use super::*;
+
+pub const MIN_COORDINATION_AGGREGATE_WISHES: u64 = 3;
+
+#[derive(Debug, PartialEq, Eq, Clone, Copy)]
+pub enum CoordinationVisibility {
+    NoEligibleWishes,
+    SuppressedSmallSample,
+    Aggregated,
+}
+
+pub ghost struct GroupStatusOverview {
+    pub group_id: GroupId,
+    pub total_wishes: nat,
+    pub eligible_wish_count: nat,
+    pub shielded_own_wish_count: nat,
+    pub visibility: CoordinationVisibility,
+    pub claimed_wish_count: Option<nat>,
+    pub unclaimed_wish_count: Option<nat>,
+}
+
+pub open spec fn group_present_ids(s: SystemState, group_id: GroupId) -> Set<PresentId> {
+    s.presents.dom().filter(|p_id: PresentId| s.presents[p_id].group_id == group_id)
+}
+
+pub open spec fn eligible_status_present_ids(
+    s: SystemState,
+    group_id: GroupId,
+    viewer: UserId,
+) -> Set<PresentId> {
+    group_present_ids(s, group_id).filter(|p_id: PresentId| !is_recipient(s, s.presents[p_id], viewer))
+}
+
+pub open spec fn shielded_status_present_ids(
+    s: SystemState,
+    group_id: GroupId,
+    viewer: UserId,
+) -> Set<PresentId> {
+    group_present_ids(s, group_id).filter(|p_id: PresentId| is_recipient(s, s.presents[p_id], viewer))
+}
+
+pub open spec fn claimed_eligible_present_ids(
+    s: SystemState,
+    group_id: GroupId,
+    viewer: UserId,
+) -> Set<PresentId> {
+    eligible_status_present_ids(s, group_id, viewer)
+        .filter(|p_id: PresentId| s.presents[p_id].claimed_by.is_some())
+}
+
+pub open spec fn unclaimed_eligible_present_ids(
+    s: SystemState,
+    group_id: GroupId,
+    viewer: UserId,
+) -> Set<PresentId> {
+    eligible_status_present_ids(s, group_id, viewer)
+        .filter(|p_id: PresentId| s.presents[p_id].claimed_by.is_none())
+}
+
+pub open spec fn viewer_claimed_eligible_present_ids(
+    s: SystemState,
+    group_id: GroupId,
+    viewer: UserId,
+) -> Set<PresentId> {
+    eligible_status_present_ids(s, group_id, viewer)
+        .filter(|p_id: PresentId| s.presents[p_id].claimed_by == Some(viewer))
+}
+
+pub open spec fn non_viewer_claimed_pool_count(
+    s: SystemState,
+    group_id: GroupId,
+    viewer: UserId,
+) -> nat {
+    let eligible = eligible_status_present_ids(s, group_id, viewer).len();
+    let viewer_claimed = viewer_claimed_eligible_present_ids(s, group_id, viewer).len();
+    if eligible >= viewer_claimed {
+        (eligible - viewer_claimed) as nat
+    } else {
+        0
+    }
+}
+
+/// Structurally reads ONLY `s.groups[group_id].members`, `s.subgroups`, and `s.presents`
+/// (NEVER reads `s.budgets`, NEVER reads `p.purchased`, NEVER reads `g.admin_reveal_own_claims`,
+/// and NEVER distinguishes between distinct non-viewer buyers).
+/// Mirrors `src/domain/rules.rs` exactly: suppresses aggregate counts whenever
+/// `eligible < 3 || non_viewer_claimed_pool < 3` to prevent self-claim subtraction inference.
+#[verifier::opaque]
+pub open spec fn compute_group_status_overview(
+    s: SystemState,
+    group_id: GroupId,
+    viewer: UserId,
+) -> Result<GroupStatusOverview, ProtocolError> {
+    if !s.groups.contains_key(group_id) {
+        Err(ProtocolError::GroupNotFound)
+    } else if !s.groups[group_id].members.contains(viewer) {
+        Err(ProtocolError::NotGroupMember)
+    } else {
+        let total = group_present_ids(s, group_id).len();
+        let eligible = eligible_status_present_ids(s, group_id, viewer).len();
+        let shielded = shielded_status_present_ids(s, group_id, viewer).len();
+        let claimed = claimed_eligible_present_ids(s, group_id, viewer).len();
+        let unclaimed = unclaimed_eligible_present_ids(s, group_id, viewer).len();
+        let non_viewer_pool = non_viewer_claimed_pool_count(s, group_id, viewer);
+        if eligible == 0 {
+            Ok(GroupStatusOverview {
+                group_id,
+                total_wishes: total,
+                eligible_wish_count: 0,
+                shielded_own_wish_count: shielded,
+                visibility: CoordinationVisibility::NoEligibleWishes,
+                claimed_wish_count: None,
+                unclaimed_wish_count: None,
+            })
+        } else if eligible < MIN_COORDINATION_AGGREGATE_WISHES as nat
+            || non_viewer_pool < MIN_COORDINATION_AGGREGATE_WISHES as nat
+        {
+            Ok(GroupStatusOverview {
+                group_id,
+                total_wishes: total,
+                eligible_wish_count: eligible,
+                shielded_own_wish_count: shielded,
+                visibility: CoordinationVisibility::SuppressedSmallSample,
+                claimed_wish_count: None,
+                unclaimed_wish_count: None,
+            })
+        } else {
+            Ok(GroupStatusOverview {
+                group_id,
+                total_wishes: total,
+                eligible_wish_count: eligible,
+                shielded_own_wish_count: shielded,
+                visibility: CoordinationVisibility::Aggregated,
+                claimed_wish_count: Some(claimed),
+                unclaimed_wish_count: Some(unclaimed),
+            })
+        }
+    }
+}
+
+proof fn lemma_finite_set_partition_len<A>(u: Set<A>, pred: spec_fn(A) -> bool)
+    ensures
+        u.filter(pred).len() + u.filter(|x: A| !pred(x)).len() == u.len(),
+{
+    let a = u.filter(pred);
+    let b = u.filter(|x: A| !pred(x));
+    assert(a.subset_of(u));
+    assert(b.subset_of(u));
+    vstd::set_lib::lemma_len_subset(a, u);
+    vstd::set_lib::lemma_len_subset(b, u);
+    assert(a.disjoint(b)) by {
+        assert forall|x: A| !(a.contains(x) && b.contains(x)) by {}
+    };
+    assert(a.union(b) =~= u) by {
+        assert forall|x: A| a.union(b).contains(x) <==> u.contains(x) by {}
+    };
+    vstd::set_lib::lemma_set_disjoint_lens(a, b);
+}
+
+/// Theorem 38 (Group Status Unconditional Surprise-Shield, Zero Bought-Gift Disclosure,
+/// Non-Viewer Buyer-Identity Anonymity, Small-N & Self-Claim Subtraction Suppression, Conservation):
+/// 1. Membership & existence checks are enforced (`GroupNotFound` / `NotGroupMember`).
+/// 2. Unconditional Surprise Shield Non-Interference: mutating claim/purchase status on ANY
+///    present `p_id` for which `viewer` is a recipient (personal OR subgroup wish, EVEN when
+///    `can_reveal_own_claims` is true!) leaves `compute_group_status_overview` 100% identical.
+/// 3. Zero Bought-Gift Disclosure: toggling `purchased` on ANY present `q_id` (even a
+///    non-recipient wish!) leaves `compute_group_status_overview` 100% identical.
+/// 4. Non-Viewer Buyer-Identity Anonymity: swapping `claimed_by` between any two non-viewer
+///    buyers `buyer1 != viewer && buyer2 != viewer` on any present `q_id` leaves
+///    `compute_group_status_overview` 100% identical.
+/// 5. Small-N & Self-Claim Subtraction Privacy Guard + Partition Conservation:
+///    `eligible + shielded == total_wishes`,
+///    `(eligible < 3 || non_viewer_claimed_pool < 3) ==> claimed.is_none() && unclaimed.is_none()`,
+///    and `Aggregated ==> eligible >= 3 && non_viewer_claimed_pool >= 3 && claimed + unclaimed == eligible`.
+pub proof fn lemma_group_status_surprise_shield_and_small_n_guard(
+    s1: SystemState,
+    s2: SystemState,
+    group_id: GroupId,
+    viewer: UserId,
+    p_id: PresentId,
+    q_id: PresentId,
+    new_purchased: bool,
+    buyer1: UserId,
+    buyer2: UserId,
+)
+    requires
+        wf(s1),
+        wf(s2),
+        states_differ_only_in_claim_status(s1, s2, p_id),
+        is_recipient(s1, s1.presents[p_id], viewer),
+    ensures
+        !s1.groups.contains_key(group_id)
+            ==> compute_group_status_overview(s1, group_id, viewer) == Err(ProtocolError::GroupNotFound),
+        (s1.groups.contains_key(group_id) && !s1.groups[group_id].members.contains(viewer))
+            ==> compute_group_status_overview(s1, group_id, viewer) == Err(ProtocolError::NotGroupMember),
+        // Unconditional Surprise Shield non-interference
+        compute_group_status_overview(s1, group_id, viewer)
+            == compute_group_status_overview(s2, group_id, viewer),
+        // Zero bought-gift disclosure (toggling `purchased` on ANY present q_id)
+        s1.presents.contains_key(q_id) ==> (
+            compute_group_status_overview(
+                SystemState {
+                    presents: s1.presents.insert(
+                        q_id,
+                        Present { purchased: new_purchased, ..s1.presents[q_id] },
+                    ),
+                    ..s1
+                },
+                group_id,
+                viewer,
+            ) == compute_group_status_overview(s1, group_id, viewer)
+        ),
+        // Non-viewer buyer-identity anonymity (swapping buyer1 -> buyer2 where neither is viewer)
+        (s1.presents.contains_key(q_id)
+            && s1.presents[q_id].claimed_by == Some(buyer1)
+            && buyer1 != viewer
+            && buyer2 != viewer) ==> (
+            compute_group_status_overview(
+                SystemState {
+                    presents: s1.presents.insert(
+                        q_id,
+                        Present { claimed_by: Some(buyer2), ..s1.presents[q_id] },
+                    ),
+                    ..s1
+                },
+                group_id,
+                viewer,
+            ) == compute_group_status_overview(s1, group_id, viewer)
+        ),
+        // Small-N & self-claim subtraction guard + exact conservation
+        match compute_group_status_overview(s1, group_id, viewer) {
+            Ok(ov) => {
+                &&& ov.eligible_wish_count + ov.shielded_own_wish_count == ov.total_wishes
+                &&& (ov.eligible_wish_count == 0
+                    ==> ov.visibility == CoordinationVisibility::NoEligibleWishes
+                        && ov.claimed_wish_count.is_none()
+                        && ov.unclaimed_wish_count.is_none())
+                &&& (0 < ov.eligible_wish_count
+                    && (ov.eligible_wish_count < MIN_COORDINATION_AGGREGATE_WISHES as nat
+                        || non_viewer_claimed_pool_count(s1, group_id, viewer)
+                            < MIN_COORDINATION_AGGREGATE_WISHES as nat)
+                    ==> ov.visibility == CoordinationVisibility::SuppressedSmallSample
+                        && ov.claimed_wish_count.is_none()
+                        && ov.unclaimed_wish_count.is_none())
+                &&& (ov.visibility == CoordinationVisibility::Aggregated
+                    ==> ov.eligible_wish_count >= MIN_COORDINATION_AGGREGATE_WISHES as nat
+                        && non_viewer_claimed_pool_count(s1, group_id, viewer)
+                            >= MIN_COORDINATION_AGGREGATE_WISHES as nat
+                        && ov.claimed_wish_count.is_some()
+                        && ov.unclaimed_wish_count.is_some()
+                        && ov.claimed_wish_count.unwrap() + ov.unclaimed_wish_count.unwrap()
+                            == ov.eligible_wish_count)
+            },
+            Err(_) => true,
+        },
+{
+    reveal(compute_group_status_overview);
+    // 1. Surprise Shield non-interference between s1 and s2
+    assert(group_present_ids(s1, group_id) =~= group_present_ids(s2, group_id));
+    assert(eligible_status_present_ids(s1, group_id, viewer)
+        =~= eligible_status_present_ids(s2, group_id, viewer)) by {
+        assert forall|id: PresentId|
+            eligible_status_present_ids(s1, group_id, viewer).contains(id)
+                <==> eligible_status_present_ids(s2, group_id, viewer).contains(id) by {
+            if id == p_id {
+                assert(s1.presents[p_id].target == s2.presents[p_id].target);
+                assert(is_recipient(s2, s2.presents[p_id], viewer));
+            }
+        }
+    };
+    assert(shielded_status_present_ids(s1, group_id, viewer)
+        =~= shielded_status_present_ids(s2, group_id, viewer)) by {
+        assert forall|id: PresentId|
+            shielded_status_present_ids(s1, group_id, viewer).contains(id)
+                <==> shielded_status_present_ids(s2, group_id, viewer).contains(id) by {
+            if id == p_id {
+                assert(s1.presents[p_id].target == s2.presents[p_id].target);
+                assert(is_recipient(s2, s2.presents[p_id], viewer));
+            }
+        }
+    };
+    assert(claimed_eligible_present_ids(s1, group_id, viewer)
+        =~= claimed_eligible_present_ids(s2, group_id, viewer)) by {
+        assert forall|id: PresentId|
+            claimed_eligible_present_ids(s1, group_id, viewer).contains(id)
+                <==> claimed_eligible_present_ids(s2, group_id, viewer).contains(id) by {
+            if id == p_id {
+                assert(is_recipient(s1, s1.presents[p_id], viewer));
+                assert(is_recipient(s2, s2.presents[p_id], viewer));
+            }
+        }
+    };
+    assert(unclaimed_eligible_present_ids(s1, group_id, viewer)
+        =~= unclaimed_eligible_present_ids(s2, group_id, viewer)) by {
+        assert forall|id: PresentId|
+            unclaimed_eligible_present_ids(s1, group_id, viewer).contains(id)
+                <==> unclaimed_eligible_present_ids(s2, group_id, viewer).contains(id) by {
+            if id == p_id {
+                assert(is_recipient(s1, s1.presents[p_id], viewer));
+                assert(is_recipient(s2, s2.presents[p_id], viewer));
+            }
+        }
+    };
+    assert(viewer_claimed_eligible_present_ids(s1, group_id, viewer)
+        =~= viewer_claimed_eligible_present_ids(s2, group_id, viewer)) by {
+        assert forall|id: PresentId|
+            viewer_claimed_eligible_present_ids(s1, group_id, viewer).contains(id)
+                <==> viewer_claimed_eligible_present_ids(s2, group_id, viewer).contains(id) by {
+            if id == p_id {
+                assert(is_recipient(s1, s1.presents[p_id], viewer));
+                assert(is_recipient(s2, s2.presents[p_id], viewer));
+            }
+        }
+    };
+
+    // 2. Zero bought-gift disclosure & non-viewer buyer-identity anonymity
+    if s1.presents.contains_key(q_id) {
+        let s_purch = SystemState {
+            presents: s1.presents.insert(
+                q_id,
+                Present { purchased: new_purchased, ..s1.presents[q_id] },
+            ),
+            ..s1
+        };
+        assert(group_present_ids(s_purch, group_id) =~= group_present_ids(s1, group_id));
+        assert(eligible_status_present_ids(s_purch, group_id, viewer)
+            =~= eligible_status_present_ids(s1, group_id, viewer));
+        assert(shielded_status_present_ids(s_purch, group_id, viewer)
+            =~= shielded_status_present_ids(s1, group_id, viewer));
+        assert(claimed_eligible_present_ids(s_purch, group_id, viewer)
+            =~= claimed_eligible_present_ids(s1, group_id, viewer));
+        assert(unclaimed_eligible_present_ids(s_purch, group_id, viewer)
+            =~= unclaimed_eligible_present_ids(s1, group_id, viewer));
+        assert(viewer_claimed_eligible_present_ids(s_purch, group_id, viewer)
+            =~= viewer_claimed_eligible_present_ids(s1, group_id, viewer));
+
+        if s1.presents[q_id].claimed_by == Some(buyer1) && buyer1 != viewer && buyer2 != viewer {
+            let s_swap = SystemState {
+                presents: s1.presents.insert(
+                    q_id,
+                    Present { claimed_by: Some(buyer2), ..s1.presents[q_id] },
+                ),
+                ..s1
+            };
+            assert(group_present_ids(s_swap, group_id) =~= group_present_ids(s1, group_id));
+            assert(eligible_status_present_ids(s_swap, group_id, viewer)
+                =~= eligible_status_present_ids(s1, group_id, viewer));
+            assert(shielded_status_present_ids(s_swap, group_id, viewer)
+                =~= shielded_status_present_ids(s1, group_id, viewer));
+            assert(claimed_eligible_present_ids(s_swap, group_id, viewer)
+                =~= claimed_eligible_present_ids(s1, group_id, viewer));
+            assert(unclaimed_eligible_present_ids(s_swap, group_id, viewer)
+                =~= unclaimed_eligible_present_ids(s1, group_id, viewer));
+            assert(viewer_claimed_eligible_present_ids(s_swap, group_id, viewer)
+                =~= viewer_claimed_eligible_present_ids(s1, group_id, viewer)) by {
+                assert forall|id: PresentId|
+                    viewer_claimed_eligible_present_ids(s_swap, group_id, viewer).contains(id)
+                        <==> viewer_claimed_eligible_present_ids(s1, group_id, viewer).contains(id) by {
+                    if id == q_id {
+                        assert(s1.presents[q_id].claimed_by != Some(viewer));
+                        assert(s_swap.presents[q_id].claimed_by != Some(viewer));
+                    }
+                }
+            };
+        }
+    }
+
+    // 3. Exact finite partition conservation
+    let gp = group_present_ids(s1, group_id);
+    let rec_pred = |id: PresentId| is_recipient(s1, s1.presents[id], viewer);
+    lemma_finite_set_partition_len(gp, rec_pred);
+    assert(shielded_status_present_ids(s1, group_id, viewer) =~= gp.filter(rec_pred));
+    assert(eligible_status_present_ids(s1, group_id, viewer) =~= gp.filter(|id: PresentId| !rec_pred(id)));
+    let el = eligible_status_present_ids(s1, group_id, viewer);
+    let claim_pred = |id: PresentId| s1.presents[id].claimed_by.is_some();
+    lemma_finite_set_partition_len(el, claim_pred);
+    assert(claimed_eligible_present_ids(s1, group_id, viewer) =~= el.filter(claim_pred));
+    assert(unclaimed_eligible_present_ids(s1, group_id, viewer)
+        =~= el.filter(|id: PresentId| !claim_pred(id)));
+}
+
+/// Theorem 39 (Group Status Structural Budget & Admin-Reveal Isolation):
+/// Mutating ANY user's private `BudgetPlan` or toggling `admin_reveal_own_claims` on ANY group
+/// leaves `compute_group_status_overview(s, group_id, viewer)` 100% invariant.
+pub proof fn lemma_group_status_budget_and_reveal_isolation(
+    s: SystemState,
+    group_id: GroupId,
+    viewer: UserId,
+    budget_key: (GroupId, UserId),
+    budget_plan: BudgetPlan,
+    reveal_set: Set<UserId>,
+)
+    requires
+        wf(s),
+    ensures
+        compute_group_status_overview(
+            SystemState { budgets: s.budgets.insert(budget_key, budget_plan), ..s },
+            group_id,
+            viewer,
+        ) == compute_group_status_overview(s, group_id, viewer),
+        s.groups.contains_key(group_id) ==> compute_group_status_overview(
+            SystemState {
+                groups: s.groups.insert(
+                    group_id,
+                    Group { admin_reveal_own_claims: reveal_set, ..s.groups[group_id] },
+                ),
+                ..s
+            },
+            group_id,
+            viewer,
+        ) == compute_group_status_overview(s, group_id, viewer),
+{
+    reveal(compute_group_status_overview);
+    let s_bud = SystemState { budgets: s.budgets.insert(budget_key, budget_plan), ..s };
+    assert(group_present_ids(s_bud, group_id) =~= group_present_ids(s, group_id));
+    assert(eligible_status_present_ids(s_bud, group_id, viewer)
+        =~= eligible_status_present_ids(s, group_id, viewer));
+    assert(shielded_status_present_ids(s_bud, group_id, viewer)
+        =~= shielded_status_present_ids(s, group_id, viewer));
+    assert(claimed_eligible_present_ids(s_bud, group_id, viewer)
+        =~= claimed_eligible_present_ids(s, group_id, viewer));
+    assert(unclaimed_eligible_present_ids(s_bud, group_id, viewer)
+        =~= unclaimed_eligible_present_ids(s, group_id, viewer));
+    assert(viewer_claimed_eligible_present_ids(s_bud, group_id, viewer)
+        =~= viewer_claimed_eligible_present_ids(s, group_id, viewer));
+
+    if s.groups.contains_key(group_id) {
+        let s_rev = SystemState {
+            groups: s.groups.insert(
+                group_id,
+                Group { admin_reveal_own_claims: reveal_set, ..s.groups[group_id] },
+            ),
+            ..s
+        };
+        assert(group_present_ids(s_rev, group_id) =~= group_present_ids(s, group_id));
+        assert(eligible_status_present_ids(s_rev, group_id, viewer)
+            =~= eligible_status_present_ids(s, group_id, viewer));
+        assert(shielded_status_present_ids(s_rev, group_id, viewer)
+            =~= shielded_status_present_ids(s, group_id, viewer));
+        assert(claimed_eligible_present_ids(s_rev, group_id, viewer)
+            =~= claimed_eligible_present_ids(s, group_id, viewer));
+        assert(unclaimed_eligible_present_ids(s_rev, group_id, viewer)
+            =~= unclaimed_eligible_present_ids(s, group_id, viewer));
+        assert(viewer_claimed_eligible_present_ids(s_rev, group_id, viewer)
+            =~= viewer_claimed_eligible_present_ids(s, group_id, viewer));
+    }
+}
+
+} // mod group_status_proofs
+
+// ============================================================================
+// SECTION 11: FORMAL i18n, CACHE COHERENCE, PLACEHOLDER & RTL/XSS PROOFS (THMS 40-43)
+// ============================================================================
+
+pub mod i18n_proofs {
+    use vstd::prelude::*;
+    use vstd::multiset::Multiset;
+
+    pub type KeyId = u64;
+    pub type PlaceholderId = u64;
+    pub type AssetVersion = u64;
+
+    #[derive(Debug, PartialEq, Eq, Clone, Copy)]
+    pub enum Locale {
+        En,
+        Es,
+        Ca,
+        Fr,
+        De,
+        Ar,
+    }
+
+    #[derive(Debug, PartialEq, Eq, Clone, Copy)]
+    pub enum TextDirection {
+        Ltr,
+        Rtl,
+    }
+
+    #[derive(Debug, PartialEq, Eq, Clone, Copy)]
+    pub enum CachePolicy {
+        HeuristicStale,
+        NoCacheRevalidate,
+        NoStore,
+    }
+
+    pub ghost struct TranslationEntry {
+        pub non_empty: bool,
+        pub is_raw_key_token: bool,
+        pub placeholders: Multiset<PlaceholderId>,
+        pub contains_raw_html: bool,
+    }
+
+    pub ghost struct I18nCatalog {
+        pub version: AssetVersion,
+        pub required_dom_keys: Set<KeyId>,
+        pub required_js_keys: Set<KeyId>,
+        pub dicts: Map<Locale, Map<KeyId, TranslationEntry>>,
+    }
+
+    pub ghost enum ResolvedTranslation {
+        Localized(Locale, TranslationEntry),
+        FallbackEn(TranslationEntry),
+        RawKeyLeak(KeyId),
+    }
+
+    pub open spec fn all_locales() -> Set<Locale> {
+        Set::empty()
+            .insert(Locale::En)
+            .insert(Locale::Es)
+            .insert(Locale::Ca)
+            .insert(Locale::Fr)
+            .insert(Locale::De)
+            .insert(Locale::Ar)
+    }
+
+    pub open spec fn required_keys(c: I18nCatalog) -> Set<KeyId> {
+        c.required_dom_keys.union(c.required_js_keys)
+    }
+
+    pub open spec fn locale_dir(l: Locale) -> TextDirection {
+        match l {
+            Locale::Ar => TextDirection::Rtl,
+            _ => TextDirection::Ltr,
+        }
+    }
+
+    pub open spec fn is_rtl(l: Locale) -> bool {
+        locale_dir(l) == TextDirection::Rtl
+    }
+
+    pub open spec fn normalize_locale_spec(raw: Option<Locale>) -> Locale {
+        match raw {
+            Some(l) => l,
+            None => Locale::En,
+        }
+    }
+
+    /// Models `Cache-Control: no-cache` revalidation: when static assets enforce revalidation,
+    /// the loaded locale bundle version always equals the served HTML document version.
+    pub open spec fn asset_version_coherent(
+        policy: CachePolicy,
+        html_ver: AssetVersion,
+        locale_ver: AssetVersion,
+    ) -> bool {
+        match policy {
+            CachePolicy::NoCacheRevalidate | CachePolicy::NoStore => locale_ver == html_ver,
+            CachePolicy::HeuristicStale => true,
+        }
+    }
+
+    /// Mirrors `static/js/i18n/index.js::t(key, params)` exact fallback chain.
+    pub open spec fn resolve_t(c: I18nCatalog, l: Locale, k: KeyId) -> ResolvedTranslation {
+        if c.dicts.contains_key(l) && c.dicts[l].contains_key(k) {
+            ResolvedTranslation::Localized(l, c.dicts[l][k])
+        } else if c.dicts.contains_key(Locale::En) && c.dicts[Locale::En].contains_key(k) {
+            ResolvedTranslation::FallbackEn(c.dicts[Locale::En][k])
+        } else {
+            ResolvedTranslation::RawKeyLeak(k)
+        }
+    }
+
+    /// Mirrors `static/js/i18n/index.js::tp(baseKey, count)` 4-step CLDR fallback chain.
+    pub open spec fn resolve_tp(
+        c: I18nCatalog,
+        l: Locale,
+        cat_key: KeyId,
+        other_key: KeyId,
+    ) -> ResolvedTranslation {
+        if c.dicts.contains_key(l) && c.dicts[l].contains_key(cat_key) {
+            ResolvedTranslation::Localized(l, c.dicts[l][cat_key])
+        } else if c.dicts.contains_key(l) && c.dicts[l].contains_key(other_key) {
+            ResolvedTranslation::Localized(l, c.dicts[l][other_key])
+        } else if c.dicts.contains_key(Locale::En) && c.dicts[Locale::En].contains_key(cat_key) {
+            ResolvedTranslation::FallbackEn(c.dicts[Locale::En][cat_key])
+        } else if c.dicts.contains_key(Locale::En) && c.dicts[Locale::En].contains_key(other_key) {
+            ResolvedTranslation::FallbackEn(c.dicts[Locale::En][other_key])
+        } else {
+            ResolvedTranslation::RawKeyLeak(other_key)
+        }
+    }
+
+    /// Global well-formedness of a 6-locale i18n catalog (enforced on real files by Tier A prover).
+    pub open spec fn wf_i18n_catalog(c: I18nCatalog) -> bool {
+        &&& (forall|l: Locale| #[trigger] c.dicts.contains_key(l))
+        &&& required_keys(c).subset_of(c.dicts[Locale::En].dom())
+        &&& (forall|l: Locale| #[trigger] c.dicts[l].dom() =~= c.dicts[Locale::En].dom())
+        &&& (forall|l: Locale, k: KeyId|
+            #[trigger] c.dicts[l].contains_key(k) ==> {
+                let e = c.dicts[l][k];
+                &&& e.non_empty
+                &&& !e.is_raw_key_token
+                &&& !e.contains_raw_html
+                &&& e.placeholders =~= c.dicts[Locale::En][k].placeholders
+            })
+    }
+
+    /// Theorem 40 (Total Coverage & 6-Locale Key Parity):
+    /// Every DOM `data-i18n*` key and JS `t(...)` key exists in ALL 6 locales (`en`, `es`, `ca`,
+    /// `fr`, `de`, `ar`) with non-empty localized text, and all 6 locale key domains are identical.
+    pub proof fn lemma_i18n_total_coverage_and_parity(
+        c: I18nCatalog,
+        l1: Locale,
+        l2: Locale,
+        k: KeyId,
+    )
+        requires
+            wf_i18n_catalog(c),
+        ensures
+            all_locales().contains(l1),
+            c.dicts[l1].dom() == c.dicts[l2].dom(),
+            required_keys(c).contains(k) ==> (
+                c.dicts[l1].contains_key(k)
+                    && c.dicts[l1][k].non_empty
+                    && !c.dicts[l1][k].is_raw_key_token
+            ),
+    {
+        assert(c.dicts[l1].dom() =~= c.dicts[Locale::En].dom());
+        assert(c.dicts[l2].dom() =~= c.dicts[Locale::En].dom());
+        assert(c.dicts[l1].dom() =~= c.dicts[l2].dom());
+        if required_keys(c).contains(k) {
+            assert(c.dicts[Locale::En].contains_key(k));
+            assert(c.dicts[l1].contains_key(k));
+        }
+    }
+
+    /// Theorem 41 (Zero Raw-Key Leakage & Cache-Coherent Version Lock):
+    /// Under a well-formed catalog and `NoCacheRevalidate` static serving (preventing the
+    /// split-version cache skew that exposed `tabs.status.label`), every required key in `t()`
+    /// and every pluralized key in `tp()` resolves directly to `Localized(l, e)` — never
+    /// `RawKeyLeak` and never an unintended English fallback.
+    pub proof fn lemma_i18n_zero_raw_key_leakage_and_cache_coherence(
+        c_html: I18nCatalog,
+        c_loaded: I18nCatalog,
+        policy: CachePolicy,
+        l: Locale,
+        k: KeyId,
+        cat_key: KeyId,
+        other_key: KeyId,
+    )
+        requires
+            wf_i18n_catalog(c_html),
+            policy == CachePolicy::NoCacheRevalidate,
+            asset_version_coherent(policy, c_html.version, c_loaded.version),
+            c_loaded.version == c_html.version ==> c_loaded == c_html,
+            required_keys(c_html).contains(k),
+            required_keys(c_html).contains(other_key),
+        ensures
+            match resolve_t(c_loaded, l, k) {
+                ResolvedTranslation::Localized(rl, e) => rl == l && e.non_empty && !e.is_raw_key_token,
+                _ => false,
+            },
+            match resolve_tp(c_loaded, l, cat_key, other_key) {
+                ResolvedTranslation::Localized(rl, e) => rl == l && e.non_empty && !e.is_raw_key_token,
+                _ => false,
+            },
+    {
+        assert(c_loaded == c_html);
+        lemma_i18n_total_coverage_and_parity(c_html, l, Locale::En, k);
+        lemma_i18n_total_coverage_and_parity(c_html, l, Locale::En, other_key);
+    }
+
+    /// Theorem 42 (Placeholder Multiset Preservation & Complete Substitution):
+    /// Every key `k` has the exact same placeholder multiset (names AND multiplicities) across
+    /// all 6 locales, so any parameter set covering `en[k]` leaves zero unresolved placeholders
+    /// in every locale `l`.
+    pub proof fn lemma_i18n_placeholder_preservation(
+        c: I18nCatalog,
+        l1: Locale,
+        l2: Locale,
+        k: KeyId,
+        provided_params: Set<PlaceholderId>,
+    )
+        requires
+            wf_i18n_catalog(c),
+            c.dicts[Locale::En].contains_key(k),
+        ensures
+            c.dicts[l1][k].placeholders == c.dicts[l2][k].placeholders,
+            (forall|p: PlaceholderId|
+                c.dicts[Locale::En][k].placeholders.count(p) > 0 ==> provided_params.contains(p))
+            ==> (forall|p: PlaceholderId|
+                c.dicts[l1][k].placeholders.count(p) > 0 ==> provided_params.contains(p)),
+    {
+        assert(c.dicts[l1].contains_key(k));
+        assert(c.dicts[l2].contains_key(k));
+        assert(c.dicts[l1][k].placeholders =~= c.dicts[Locale::En][k].placeholders);
+        assert(c.dicts[l2][k].placeholders =~= c.dicts[Locale::En][k].placeholders);
+        assert(c.dicts[l1][k].placeholders =~= c.dicts[l2][k].placeholders);
+    }
+
+    /// Theorem 43 (RTL Directionality, Fallback Idempotency & Text-Only XSS Soundness):
+    /// 1. `is_rtl(l) <==> l == Locale::Ar`.
+    /// 2. `normalize_locale_spec` is total, idempotent, and defaults unknown tags to `Locale::En`.
+    /// 3. Every localized entry is free of raw HTML tags, preserving XSS-safe `textContent` sinks.
+    pub proof fn lemma_i18n_rtl_fallback_and_xss_soundness(
+        c: I18nCatalog,
+        l: Locale,
+        raw: Option<Locale>,
+        k: KeyId,
+    )
+        requires
+            wf_i18n_catalog(c),
+            required_keys(c).contains(k),
+        ensures
+            is_rtl(l) <==> (l == Locale::Ar),
+            (locale_dir(l) == TextDirection::Ltr) <==> (l != Locale::Ar),
+            all_locales().contains(normalize_locale_spec(raw)),
+            normalize_locale_spec(Some(normalize_locale_spec(raw))) == normalize_locale_spec(raw),
+            !c.dicts[l][k].contains_raw_html,
+    {
+        lemma_i18n_total_coverage_and_parity(c, l, Locale::En, k);
+    }
+
+    // Verified executable refinements
+    pub fn exec_locale_dir(l: Locale) -> (res: TextDirection)
+        ensures
+            res == locale_dir(l),
+    {
+        match l {
+            Locale::Ar => TextDirection::Rtl,
+            _ => TextDirection::Ltr,
+        }
+    }
+
+    pub fn exec_is_rtl(l: Locale) -> (res: bool)
+        ensures
+            res == is_rtl(l),
+    {
+        match exec_locale_dir(l) {
+            TextDirection::Rtl => true,
+            TextDirection::Ltr => false,
+        }
+    }
+
+    pub fn exec_normalize_locale(raw: Option<Locale>) -> (res: Locale)
+        ensures
+            res == normalize_locale_spec(raw),
+    {
+        match raw {
+            Some(l) => l,
+            None => Locale::En,
+        }
+    }
+
+    pub fn scenario_i18n_invariants() {
+        let ar_rtl = exec_is_rtl(Locale::Ar);
+        let en_rtl = exec_is_rtl(Locale::En);
+        let es_rtl = exec_is_rtl(Locale::Es);
+        let ca_rtl = exec_is_rtl(Locale::Ca);
+        let fr_rtl = exec_is_rtl(Locale::Fr);
+        let de_rtl = exec_is_rtl(Locale::De);
+        let fallback_loc = exec_normalize_locale(None);
+        let ca_loc = exec_normalize_locale(Some(Locale::Ca));
+        assert(ar_rtl);
+        assert(!en_rtl && !es_rtl && !ca_rtl && !fr_rtl && !de_rtl);
+        assert(fallback_loc == Locale::En);
+        assert(ca_loc == Locale::Ca);
+    }
+}
+
+// ============================================================================
+// SECTION 12: FORMAL VISUAL DESIGN, RESPONSIVE LAYOUT, RTL & WCAG PROOFS (THMS 44-48)
+// ============================================================================
+
+pub mod visual_layout_proofs {
+    use vstd::prelude::*;
+
+    pub const DESKTOP_SINGLE_ROW_MIN_W: u64 = 1024;
+    pub const DESKTOP_HEADER_1200_W: u64 = 1200;
+    pub const MOBILE_VIEWPORT_W: u64 = 390;
+    pub const MOBILE_TABS_BAR_MAX_H: u64 = 140;
+    pub const FITTS_MIN_TARGET_PX: u64 = 44;
+    pub const WCAG_SC_258_AA_TARGET_PX: u64 = 24;
+
+    // Fixed-point WCAG 2.2 constants: luminance scaled by 10_000 (0.05 -> 500), ratio scaled by 100
+    pub const LUM_SCALE: u64 = 10_000;
+    pub const WCAG_LUM_OFFSET: u64 = 500;
+    pub const WCAG_AA_LARGE_X100: u64 = 300;   // 3.00:1
+    pub const WCAG_AA_NORMAL_X100: u64 = 450;  // 4.50:1
+    pub const WCAG_AAA_NORMAL_X100: u64 = 700; // 7.00:1
+    pub const WCAG_MAX_RATIO_X100: u64 = 2100; // 21.00:1
+
+    // Exact sRGB relative luminances (scaled by 10_000) matching static/css/tokens.css
+    // Cross-checked against tokens.css by tests/formal_i18n_design_verification.rs
+    pub const LUM_CANVAS: u64 = 9326;         // #FAF7F2
+    pub const LUM_SURFACE: u64 = 10000;       // #FFFFFF
+    pub const LUM_SURFACE_SUBTLE: u64 = 8517; // #F3EDE3
+    pub const LUM_INK: u64 = 113;             // #1E1B18
+    pub const LUM_INK_SECONDARY: u64 = 726;   // #534B42
+    pub const LUM_INK_MUTED: u64 = 1184;      // #695F55
+    pub const LUM_ACCENT: u64 = 1417;         // #B8421B
+    pub const LUM_ACCENT_SOFT: u64 = 8621;    // #FBECE6
+    pub const LUM_SAGE: u64 = 969;            // #246342
+    pub const LUM_SAGE_SOFT: u64 = 8837;      // #EAF4EE
+    pub const LUM_AMBER: u64 = 922;           // #7C4A10
+    pub const LUM_AMBER_SOFT: u64 = 9053;     // #FDF3E3
+    pub const LUM_SHIELD: u64 = 568;          // #2C436E
+    pub const LUM_SHIELD_SOFT: u64 = 8846;    // #EEF2F8
+    pub const LUM_DANGER: u64 = 1111;         // #B32626
+    pub const LUM_DANGER_SOFT: u64 = 8693;    // #FDECEC
+
+    pub const LUM_HC_INK: u64 = 0;            // #000000
+    pub const LUM_HC_SURFACE: u64 = 10000;    // #FFFFFF
+    pub const LUM_HC_MUTED: u64 = 194;        // #262626
+    pub const LUM_HC_ACCENT: u64 = 523;       // #7A2104
+    pub const LUM_HC_ACCENT_SOFT: u64 = 8958; // #FFF0EB
+    pub const LUM_HC_SAGE: u64 = 558;         // #0E4D2C
+    pub const LUM_HC_SAGE_SOFT: u64 = 9047;   // #EBF7F0
+    pub const LUM_HC_AMBER: u64 = 574;        // #693700
+    pub const LUM_HC_AMBER_SOFT: u64 = 9439;  // #FFF8EB
+    pub const LUM_HC_SHIELD: u64 = 333;       // #003366
+    pub const LUM_HC_SHIELD_SOFT: u64 = 8973; // #EDF4FC
+    pub const LUM_HC_DANGER: u64 = 595;       // #8C0F0F
+    pub const LUM_HC_DANGER_SOFT: u64 = 8567; // #FDEAEA
+
+    pub ghost struct Rect {
+        pub x: int,
+        pub y: int,
+        pub w: nat,
+        pub h: nat,
+    }
+
+    #[derive(Debug, PartialEq, Eq, Clone, Copy)]
+    pub struct ExecRect {
+        pub x: i64,
+        pub y: i64,
+        pub w: u64,
+        pub h: u64,
+    }
+
+    impl View for ExecRect {
+        type V = Rect;
+        open spec fn view(&self) -> Rect {
+            Rect { x: self.x as int, y: self.y as int, w: self.w as nat, h: self.h as nat }
+        }
+    }
+
+    pub open spec fn rect_right(r: Rect) -> int {
+        r.x + (r.w as int)
+    }
+
+    pub open spec fn rect_bottom(r: Rect) -> int {
+        r.y + (r.h as int)
+    }
+
+    pub open spec fn rect_contained_in(child: Rect, parent: Rect) -> bool {
+        &&& child.x >= parent.x
+        &&& child.y >= parent.y
+        &&& rect_right(child) <= rect_right(parent)
+        &&& rect_bottom(child) <= rect_bottom(parent)
+    }
+
+    pub open spec fn rects_disjoint(a: Rect, b: Rect) -> bool {
+        rect_right(a) <= b.x
+            || rect_right(b) <= a.x
+            || rect_bottom(a) <= b.y
+            || rect_bottom(b) <= a.y
+    }
+
+    /// Horizontal RTL reflection inside container `[cx, cx + cw]`.
+    pub open spec fn mirror_rect_rtl(r: Rect, cx: int, cw: nat) -> Rect {
+        Rect {
+            x: cx + (cw as int) - (r.x - cx) - (r.w as int),
+            y: r.y,
+            w: r.w,
+            h: r.h,
+        }
+    }
+
+    pub open spec fn sum_nats(xs: Seq<nat>) -> nat
+        decreases xs.len(),
+    {
+        if xs.len() == 0 {
+            0
+        } else {
+            sum_nats(xs.drop_last()) + xs.last()
+        }
+    }
+
+    pub open spec fn flex_row_required_width(slot_ws: Seq<nat>, gap: nat, pad_inline: nat) -> nat {
+        if slot_ws.len() == 0 {
+            2 * pad_inline
+        } else {
+            2 * pad_inline + sum_nats(slot_ws) + ((slot_ws.len() - 1) as nat) * gap
+        }
+    }
+
+    pub open spec fn flex_row_x(
+        cx: int,
+        pad_inline: nat,
+        gap: nat,
+        slot_ws: Seq<nat>,
+        idx: int,
+    ) -> int
+        decreases idx,
+    {
+        if idx <= 0 {
+            cx + (pad_inline as int)
+        } else {
+            flex_row_x(cx, pad_inline, gap, slot_ws, idx - 1)
+                + (slot_ws[idx - 1] as int)
+                + (gap as int)
+        }
+    }
+
+    pub open spec fn flex_row_rect(
+        cx: int,
+        cy: int,
+        pad_inline: nat,
+        gap: nat,
+        slot_ws: Seq<nat>,
+        slot_hs: Seq<nat>,
+        idx: int,
+    ) -> Rect {
+        Rect {
+            x: flex_row_x(cx, pad_inline, gap, slot_ws, idx),
+            y: cy,
+            w: slot_ws[idx],
+            h: slot_hs[idx],
+        }
+    }
+
+    pub open spec fn wcag_contrast_meets(l1: nat, l2: nat, min_ratio_x100: nat) -> bool {
+        let hi = if l1 >= l2 { l1 } else { l2 };
+        let lo = if l1 >= l2 { l2 } else { l1 };
+        (hi + WCAG_LUM_OFFSET as nat) * 100 >= (lo + WCAG_LUM_OFFSET as nat) * min_ratio_x100
+    }
+
+    pub open spec fn meets_fitts_target(r: Rect) -> bool {
+        r.w >= FITTS_MIN_TARGET_PX as nat && r.h >= FITTS_MIN_TARGET_PX as nat
+    }
+
+    pub open spec fn aligned_4pt(px: nat) -> bool {
+        px % 4 == 0
+    }
+
+    pub open spec fn aligned_8pt(px: nat) -> bool {
+        px % 8 == 0
+    }
+
+    proof fn lemma_sum_nats_prefix_le(xs: Seq<nat>, k: int)
+        requires
+            0 <= k <= xs.len(),
+        ensures
+            sum_nats(xs.take(k)) <= sum_nats(xs),
+        decreases xs.len() - k,
+    {
+        if k == xs.len() {
+            assert(xs.take(k) =~= xs);
+        } else {
+            assert(xs.drop_last().take(k) =~= xs.take(k));
+            lemma_sum_nats_prefix_le(xs.drop_last(), k);
+        }
+    }
+
+    proof fn lemma_flex_row_x_closed_form(
+        cx: int,
+        pad_inline: nat,
+        gap: nat,
+        slot_ws: Seq<nat>,
+        idx: int,
+    )
+        requires
+            0 <= idx <= slot_ws.len(),
+        ensures
+            flex_row_x(cx, pad_inline, gap, slot_ws, idx)
+                == cx + (pad_inline as int) + (sum_nats(slot_ws.take(idx)) as int)
+                    + idx * (gap as int),
+        decreases idx,
+    {
+        if idx == 0 {
+            assert(slot_ws.take(0).len() == 0);
+        } else {
+            lemma_flex_row_x_closed_form(cx, pad_inline, gap, slot_ws, idx - 1);
+            assert(slot_ws.take(idx).drop_last() =~= slot_ws.take(idx - 1));
+            assert(slot_ws.take(idx).last() == slot_ws[idx - 1]);
+            assert(idx * (gap as int) == (idx - 1) * (gap as int) + (gap as int)) by(nonlinear_arith);
+        }
+    }
+
+    proof fn lemma_flex_row_pair_gap(
+        cx: int,
+        pad_inline: nat,
+        gap: nat,
+        slot_ws: Seq<nat>,
+        i: int,
+        j: int,
+    )
+        requires
+            0 <= i < j,
+            j < slot_ws.len(),
+        ensures
+            flex_row_x(cx, pad_inline, gap, slot_ws, i) + (slot_ws[i] as int) + (gap as int)
+                <= flex_row_x(cx, pad_inline, gap, slot_ws, j),
+        decreases j - i,
+    {
+        if j == i + 1 {
+            // Direct from flex_row_x definition
+        } else {
+            lemma_flex_row_pair_gap(cx, pad_inline, gap, slot_ws, i, j - 1);
+        }
+    }
+
+    /// Theorem 44 (Single-Row Desktop Header Width-Budget, Containment & Zero-Overflow):
+    /// For any desktop viewport `W >= 1024`, container `C <= W`, and non-empty header slots
+    /// whose total width + gaps + inline padding fits within `C`:
+    /// - Every slot sits on 1 single row (`y == 0`) strictly contained inside `C` (zero overflow),
+    /// - Every sibling pair `i < j` is pairwise disjoint with at least `gap` horizontal separation,
+    /// - Total required width never exceeds `viewport_w`.
+    pub proof fn lemma_desktop_header_single_row_invariants(
+        viewport_w: nat,
+        container_w: nat,
+        container_h: nat,
+        pad_inline: nat,
+        gap: nat,
+        slot_ws: Seq<nat>,
+        slot_hs: Seq<nat>,
+    )
+        requires
+            viewport_w >= DESKTOP_SINGLE_ROW_MIN_W as nat,
+            container_w <= viewport_w,
+            slot_ws.len() >= 1,
+            slot_hs.len() == slot_ws.len(),
+            forall|i: int| 0 <= i < slot_ws.len() ==> slot_ws[i] >= 1 && slot_hs[i] <= container_h,
+            flex_row_required_width(slot_ws, gap, pad_inline) <= container_w,
+        ensures
+            forall|i: int| 0 <= i < slot_ws.len() ==>
+                rect_contained_in(
+                    flex_row_rect(0, 0, pad_inline, gap, slot_ws, slot_hs, i),
+                    Rect { x: 0, y: 0, w: container_w, h: container_h },
+                ),
+            forall|i: int, j: int| 0 <= i < j && j < slot_ws.len() ==> (
+                rect_right(#[trigger] flex_row_rect(0, 0, pad_inline, gap, slot_ws, slot_hs, i)) + (gap as int)
+                    <= (#[trigger] flex_row_rect(0, 0, pad_inline, gap, slot_ws, slot_hs, j)).x
+                && rects_disjoint(
+                    flex_row_rect(0, 0, pad_inline, gap, slot_ws, slot_hs, i),
+                    flex_row_rect(0, 0, pad_inline, gap, slot_ws, slot_hs, j),
+                )
+            ),
+            flex_row_required_width(slot_ws, gap, pad_inline) <= viewport_w,
+    {
+        let parent = Rect { x: 0, y: 0, w: container_w, h: container_h };
+        assert forall|i: int| 0 <= i < slot_ws.len() implies
+            rect_contained_in(flex_row_rect(0, 0, pad_inline, gap, slot_ws, slot_hs, i), parent)
+        by {
+            lemma_flex_row_x_closed_form(0, pad_inline, gap, slot_ws, i);
+            assert(slot_ws.take(i + 1).drop_last() =~= slot_ws.take(i));
+            assert(slot_ws.take(i + 1).last() == slot_ws[i]);
+            lemma_sum_nats_prefix_le(slot_ws, i + 1);
+            assert(i <= slot_ws.len() - 1);
+            assert(i * (gap as int) <= (slot_ws.len() - 1) * (gap as int)) by(nonlinear_arith)
+                requires 0 <= i <= slot_ws.len() - 1;
+        };
+
+        assert forall|i: int, j: int| 0 <= i < j && j < slot_ws.len() implies (
+            rect_right(#[trigger] flex_row_rect(0, 0, pad_inline, gap, slot_ws, slot_hs, i)) + (gap as int)
+                <= (#[trigger] flex_row_rect(0, 0, pad_inline, gap, slot_ws, slot_hs, j)).x
+            && rects_disjoint(
+                flex_row_rect(0, 0, pad_inline, gap, slot_ws, slot_hs, i),
+                flex_row_rect(0, 0, pad_inline, gap, slot_ws, slot_hs, j),
+            )
+        ) by {
+            lemma_flex_row_pair_gap(0, pad_inline, gap, slot_ws, i, j);
+            let ri = flex_row_rect(0, 0, pad_inline, gap, slot_ws, slot_hs, i);
+            let rj = flex_row_rect(0, 0, pad_inline, gap, slot_ws, slot_hs, j);
+            assert(rect_right(ri) + (gap as int) <= rj.x);
+            assert(rect_right(ri) <= rj.x);
+            assert(rects_disjoint(ri, rj));
+        };
+    }
+
+    /// Theorem 45 (5-Tab Bar Desktop Single-Row & Mobile 390px Envelope + 2-Band Group Bar):
+    /// 1. Desktop (`W >= 1024`): 5 equal columns in 1 single row (zero orphan tab), every tab
+    ///    satisfies Fitts's Law (`w >= 44`, `h >= 44`) and fits strictly inside `.workspace-tabs`.
+    /// 2. Mobile (`W == 390`): 6-track 2-row partition (Row 1: `3 + 3`, Row 2: `2 + 2 + 2`),
+    ///    every tab satisfies `w >= 44` & `h >= 44`, and total bar height `<= 140px`.
+    /// 3. 2-Band Active Group Bar: moving `[Edit Circle]` into Band 1 (`.group-bar__header`)
+    ///    gives title + badges + action full container width (`>= 900px` at `W >= 1024`),
+    ///    preventing orphan wrap under verbose Catalan/German/French labels.
+    pub proof fn lemma_five_tab_bar_and_group_bar_envelope(
+        desktop_w: nat,
+        desktop_outer_pad: nat,
+        desktop_bar_pad: nat,
+        desktop_gap: nat,
+        desktop_tab_h: nat,
+        mobile_tab_h: nat,
+        title_badges_w: nat,
+        edit_btn_w: nat,
+    )
+        requires
+            desktop_w >= DESKTOP_SINGLE_ROW_MIN_W as nat,
+            desktop_outer_pad <= 24,
+            desktop_bar_pad <= 12,
+            desktop_gap <= 12,
+            desktop_tab_h >= FITTS_MIN_TARGET_PX as nat,
+            mobile_tab_h >= FITTS_MIN_TARGET_PX as nat,
+            mobile_tab_h <= 56,
+            title_badges_w <= 640,
+            edit_btn_w <= 220,
+        ensures
+            ({
+                let inner_w = (desktop_w - 2 * desktop_outer_pad - 2 * desktop_bar_pad) as nat;
+                let tab_w = ((inner_w - 4 * desktop_gap) / 5) as nat;
+                &&& tab_w >= FITTS_MIN_TARGET_PX as nat
+                &&& 5 * tab_w + 4 * desktop_gap <= inner_w
+            }),
+            ({
+                let m_inner_w: nat = (390 - 2 * 12 - 2 * 8) as nat;
+                let row1_tab_w: nat = ((m_inner_w - 8) / 2) as nat;
+                let row2_tab_w: nat = ((m_inner_w - 16) / 3) as nat;
+                let bar_h: nat = 2 * mobile_tab_h + 8 + 2 * 8;
+                &&& row1_tab_w >= FITTS_MIN_TARGET_PX as nat
+                &&& row2_tab_w >= FITTS_MIN_TARGET_PX as nat
+                &&& 2 * row1_tab_w + 8 <= m_inner_w
+                &&& 3 * row2_tab_w + 16 <= m_inner_w
+                &&& bar_h <= MOBILE_TABS_BAR_MAX_H as nat
+            }),
+            ({
+                let group_bar_inner_w = (desktop_w - 2 * desktop_outer_pad - 2 * 24) as nat;
+                title_badges_w + 16 + edit_btn_w <= group_bar_inner_w
+            }),
+    {
+    }
+
+    /// Theorem 46 (RTL Logical Mirroring Involution Preserves Containment, Fitts & Disjointness):
+    /// Proves horizontal reflection `mirror_rect_rtl(r, cx, cw)` is an exact involution that
+    /// preserves container containment, Fitts's Law dimensions, row alignment, and pairwise
+    /// disjointness with exact gap symmetry (reversing left-to-right order into right-to-left).
+    pub proof fn lemma_rtl_mirror_involution_preserves_layout_invariants(
+        a: Rect,
+        b: Rect,
+        container: Rect,
+        gap: nat,
+    )
+        requires
+            rect_contained_in(a, container),
+            rect_contained_in(b, container),
+        ensures
+            mirror_rect_rtl(mirror_rect_rtl(a, container.x, container.w), container.x, container.w) == a,
+            rect_contained_in(mirror_rect_rtl(a, container.x, container.w), container),
+            rect_contained_in(mirror_rect_rtl(b, container.x, container.w), container),
+            meets_fitts_target(a) <==> meets_fitts_target(mirror_rect_rtl(a, container.x, container.w)),
+            rects_disjoint(a, b) <==> rects_disjoint(
+                mirror_rect_rtl(a, container.x, container.w),
+                mirror_rect_rtl(b, container.x, container.w),
+            ),
+            (rect_right(a) + (gap as int) <= b.x) <==> (
+                rect_right(mirror_rect_rtl(b, container.x, container.w)) + (gap as int)
+                    <= mirror_rect_rtl(a, container.x, container.w).x
+            ),
+    {
+    }
+
+    /// Theorem 47 (WCAG 2.2 Fixed-Point Contrast Algebra & Design Token Palette Soundness):
+    /// Proves contrast symmetry, threshold monotonicity (`AAA ==> AA_normal ==> AA_large`),
+    /// luminance monotonicity, exact `21.00:1` extremum, AND verifies EVERY Standard Editorial
+    /// (`>= 4.50:1` AA) and High-Contrast AAA (`>= 7.00:1` AAA) token pair from `tokens.css`.
+    pub proof fn lemma_wcag_contrast_algebra_and_token_soundness(
+        l1: nat,
+        l2: nat,
+        l1_hi: nat,
+        l2_lo: nat,
+        t1: nat,
+        t2: nat,
+    )
+        requires
+            l1 <= LUM_SCALE as nat,
+            l2 <= LUM_SCALE as nat,
+            l1_hi <= LUM_SCALE as nat,
+            l2_lo <= LUM_SCALE as nat,
+        ensures
+            wcag_contrast_meets(l1, l2, t1) <==> wcag_contrast_meets(l2, l1, t1),
+            (t1 >= t2 && wcag_contrast_meets(l1, l2, t1)) ==> wcag_contrast_meets(l1, l2, t2),
+            (l1 >= l2 && l1_hi >= l1 && l2_lo <= l2 && wcag_contrast_meets(l1, l2, t1))
+                ==> wcag_contrast_meets(l1_hi, l2_lo, t1),
+            wcag_contrast_meets(0, LUM_SCALE as nat, WCAG_MAX_RATIO_X100 as nat),
+            // Standard Editorial Palette (static/css/tokens.css) — all >= WCAG 2.2 AA (4.50:1)
+            wcag_contrast_meets(LUM_INK as nat, LUM_CANVAS as nat, WCAG_AAA_NORMAL_X100 as nat),
+            wcag_contrast_meets(LUM_INK_SECONDARY as nat, LUM_CANVAS as nat, WCAG_AAA_NORMAL_X100 as nat),
+            wcag_contrast_meets(LUM_INK_MUTED as nat, LUM_CANVAS as nat, WCAG_AA_NORMAL_X100 as nat),
+            wcag_contrast_meets(LUM_INK_MUTED as nat, LUM_SURFACE_SUBTLE as nat, WCAG_AA_NORMAL_X100 as nat),
+            wcag_contrast_meets(LUM_ACCENT as nat, LUM_SURFACE as nat, WCAG_AA_NORMAL_X100 as nat),
+            wcag_contrast_meets(LUM_ACCENT as nat, LUM_ACCENT_SOFT as nat, WCAG_AA_NORMAL_X100 as nat),
+            wcag_contrast_meets(LUM_SAGE as nat, LUM_SURFACE as nat, WCAG_AAA_NORMAL_X100 as nat),
+            wcag_contrast_meets(LUM_SAGE as nat, LUM_SAGE_SOFT as nat, WCAG_AA_NORMAL_X100 as nat),
+            wcag_contrast_meets(LUM_AMBER as nat, LUM_AMBER_SOFT as nat, WCAG_AA_NORMAL_X100 as nat),
+            wcag_contrast_meets(LUM_SHIELD as nat, LUM_SHIELD_SOFT as nat, WCAG_AAA_NORMAL_X100 as nat),
+            wcag_contrast_meets(LUM_DANGER as nat, LUM_DANGER_SOFT as nat, WCAG_AA_NORMAL_X100 as nat),
+            // High-Contrast AAA Palette (static/css/tokens.css) — all >= WCAG 2.2 AAA (7.00:1)
+            wcag_contrast_meets(LUM_HC_INK as nat, LUM_HC_SURFACE as nat, WCAG_MAX_RATIO_X100 as nat),
+            wcag_contrast_meets(LUM_HC_MUTED as nat, LUM_HC_SURFACE as nat, WCAG_AAA_NORMAL_X100 as nat),
+            wcag_contrast_meets(LUM_HC_ACCENT as nat, LUM_HC_ACCENT_SOFT as nat, WCAG_AAA_NORMAL_X100 as nat),
+            wcag_contrast_meets(LUM_HC_ACCENT as nat, LUM_HC_SURFACE as nat, WCAG_AAA_NORMAL_X100 as nat),
+            wcag_contrast_meets(LUM_HC_SAGE as nat, LUM_HC_SAGE_SOFT as nat, WCAG_AAA_NORMAL_X100 as nat),
+            wcag_contrast_meets(LUM_HC_AMBER as nat, LUM_HC_AMBER_SOFT as nat, WCAG_AAA_NORMAL_X100 as nat),
+            wcag_contrast_meets(LUM_HC_SHIELD as nat, LUM_HC_SHIELD_SOFT as nat, WCAG_AAA_NORMAL_X100 as nat),
+            wcag_contrast_meets(LUM_HC_DANGER as nat, LUM_HC_DANGER_SOFT as nat, WCAG_AAA_NORMAL_X100 as nat),
+    {
+        if t1 >= t2 && wcag_contrast_meets(l1, l2, t1) {
+            let lo = if l1 >= l2 { l2 } else { l1 };
+            assert((lo + WCAG_LUM_OFFSET as nat) * t1 >= (lo + WCAG_LUM_OFFSET as nat) * t2)
+                by(nonlinear_arith)
+                requires t1 >= t2;
+        }
+        if l1 >= l2 && l1_hi >= l1 && l2_lo <= l2 && wcag_contrast_meets(l1, l2, t1) {
+            assert((l2_lo + WCAG_LUM_OFFSET as nat) * t1 <= (l2 + WCAG_LUM_OFFSET as nat) * t1)
+                by(nonlinear_arith)
+                requires l2_lo <= l2;
+        }
+    }
+
+    /// Theorem 48 (Fitts's Law AAA Dominance & 4pt/8pt Spacing Grid Algebraic Closure):
+    /// 1. Every `44x44px` Fitts target strictly dominates WCAG 2.2 SC 2.5.8 AA (`24x24px`).
+    /// 2. Every `--space-1..--space-9` token (`4, 8, 12, 16, 24, 32, 48, 64, 80`) satisfies
+    ///    `aligned_4pt`, `aligned_8pt(x) ==> aligned_4pt(x)`, and `aligned_4pt` is closed under
+    ///    addition and non-negative integer scaling.
+    pub proof fn lemma_fitts_and_spacing_grid_soundness(r: Rect, a: nat, b: nat, k: nat)
+        ensures
+            meets_fitts_target(r)
+                ==> (r.w >= WCAG_SC_258_AA_TARGET_PX as nat && r.h >= WCAG_SC_258_AA_TARGET_PX as nat),
+            aligned_8pt(a) ==> aligned_4pt(a),
+            (aligned_4pt(a) && aligned_4pt(b)) ==> aligned_4pt(a + b),
+            aligned_4pt(a) ==> aligned_4pt(a * k),
+            aligned_4pt(4) && aligned_4pt(8) && aligned_4pt(12) && aligned_4pt(16)
+                && aligned_4pt(24) && aligned_4pt(32) && aligned_4pt(48) && aligned_4pt(64) && aligned_4pt(80),
+    {
+        if aligned_4pt(a) {
+            let q: nat = a / 4;
+            assert(a == 4 * q);
+            assert(a * k == 4 * (q * k)) by(nonlinear_arith)
+                requires a == 4 * q;
+            assert((4 * (q * k)) % 4 == 0);
+        }
+    }
+
+    // Verified executable refinements
+    pub fn exec_wcag_contrast_meets(l1: u64, l2: u64, min_ratio_x100: u64) -> (res: bool)
+        requires
+            l1 <= LUM_SCALE,
+            l2 <= LUM_SCALE,
+            min_ratio_x100 <= WCAG_MAX_RATIO_X100,
+        ensures
+            res == wcag_contrast_meets(l1 as nat, l2 as nat, min_ratio_x100 as nat),
+    {
+        let hi: u128 = if l1 >= l2 { l1 as u128 } else { l2 as u128 };
+        let lo: u128 = if l1 >= l2 { l2 as u128 } else { l1 as u128 };
+        let hi_adj: u128 = hi + WCAG_LUM_OFFSET as u128;
+        let lo_adj: u128 = lo + WCAG_LUM_OFFSET as u128;
+        let ratio_u128: u128 = min_ratio_x100 as u128;
+        proof {
+            assert(hi_adj <= 10_500u128 && lo_adj <= 10_500u128 && ratio_u128 <= 2100u128);
+            assert((lo_adj as nat) * (ratio_u128 as nat) <= 10_500nat * 2100nat) by(nonlinear_arith)
+                requires lo_adj <= 10_500u128 && ratio_u128 <= 2100u128;
+        }
+        hi_adj * 100u128 >= lo_adj * ratio_u128
+    }
+
+    pub fn exec_rect_contained_in(child: ExecRect, parent: ExecRect) -> (res: bool)
+        requires
+            child.x >= 0 && child.y >= 0 && parent.x >= 0 && parent.y >= 0,
+            child.x <= 1_000_000 && child.y <= 1_000_000 && child.w <= 1_000_000 && child.h <= 1_000_000,
+            parent.x <= 1_000_000 && parent.y <= 1_000_000 && parent.w <= 1_000_000 && parent.h <= 1_000_000,
+        ensures
+            res == rect_contained_in(child@, parent@),
+    {
+        child.x >= parent.x
+            && child.y >= parent.y
+            && (child.x as i128) + (child.w as i128) <= (parent.x as i128) + (parent.w as i128)
+            && (child.y as i128) + (child.h as i128) <= (parent.y as i128) + (parent.h as i128)
+    }
+
+    pub fn exec_rects_disjoint(a: ExecRect, b: ExecRect) -> (res: bool)
+        requires
+            a.x >= 0 && a.y >= 0 && b.x >= 0 && b.y >= 0,
+            a.x <= 1_000_000 && a.y <= 1_000_000 && a.w <= 1_000_000 && a.h <= 1_000_000,
+            b.x <= 1_000_000 && b.y <= 1_000_000 && b.w <= 1_000_000 && b.h <= 1_000_000,
+        ensures
+            res == rects_disjoint(a@, b@),
+    {
+        (a.x as i128) + (a.w as i128) <= (b.x as i128)
+            || (b.x as i128) + (b.w as i128) <= (a.x as i128)
+            || (a.y as i128) + (a.h as i128) <= (b.y as i128)
+            || (b.y as i128) + (b.h as i128) <= (a.y as i128)
+    }
+
+    pub fn exec_mirror_rect_rtl(r: ExecRect, cx: i64, cw: u64) -> (res: ExecRect)
+        requires
+            cx >= 0 && cx <= 1_000_000 && cw <= 1_000_000,
+            r.x >= cx && r.y >= 0 && r.y <= 1_000_000 && r.w <= cw,
+            (r.x as int) + (r.w as int) <= (cx as int) + (cw as int),
+        ensures
+            res@ == mirror_rect_rtl(r@, cx as int, cw as nat),
+    {
+        let offset: i64 = r.x - cx;
+        let mirrored_x: i64 = cx + (cw as i64) - offset - (r.w as i64);
+        ExecRect { x: mirrored_x, y: r.y, w: r.w, h: r.h }
+    }
+
+    pub fn scenario_visual_layout_and_a11y() {
+        let ok_ink = exec_wcag_contrast_meets(LUM_INK, LUM_CANVAS, WCAG_AAA_NORMAL_X100);
+        let ok_acc = exec_wcag_contrast_meets(LUM_ACCENT, LUM_ACCENT_SOFT, WCAG_AA_NORMAL_X100);
+        let ok_hc_amb = exec_wcag_contrast_meets(LUM_HC_AMBER, LUM_HC_AMBER_SOFT, WCAG_AAA_NORMAL_X100);
+        let ok_hc_ink = exec_wcag_contrast_meets(LUM_HC_INK, LUM_HC_SURFACE, WCAG_MAX_RATIO_X100);
+        assert(ok_ink && ok_acc && ok_hc_amb && ok_hc_ink);
+
+        // Verify RTL mirroring involution & containment on concrete 1280px header controls
+        let container = ExecRect { x: 0, y: 0, w: 1232, h: 72 };
+        let brand = ExecRect { x: 24, y: 14, w: 180, h: 44 };
+        let logout = ExecRect { x: 1080, y: 14, w: 128, h: 44 };
+        let brand_in = exec_rect_contained_in(brand, container);
+        let logout_in = exec_rect_contained_in(logout, container);
+        let ltr_disj = exec_rects_disjoint(brand, logout);
+        assert(brand_in && logout_in && ltr_disj);
+
+        let brand_rtl = exec_mirror_rect_rtl(brand, 0, 1232);
+        let logout_rtl = exec_mirror_rect_rtl(logout, 0, 1232);
+        let brand_rtl_in = exec_rect_contained_in(brand_rtl, container);
+        let logout_rtl_in = exec_rect_contained_in(logout_rtl, container);
+        let rtl_disj = exec_rects_disjoint(brand_rtl, logout_rtl);
+        let brand_roundtrip = exec_mirror_rect_rtl(brand_rtl, 0, 1232);
+        assert(brand_rtl_in && logout_rtl_in && rtl_disj);
+        assert(brand_roundtrip == brand);
+
+        proof {
+            lemma_five_tab_bar_and_group_bar_envelope(1280, 24, 8, 8, 64, 52, 500, 160);
+            lemma_five_tab_bar_and_group_bar_envelope(1024, 24, 8, 8, 64, 52, 500, 160);
+            lemma_fitts_and_spacing_grid_soundness(brand@, 8, 16, 3);
+        }
+    }
+}
+
 fn main() {
     scenario_individual_privacy();
     scenario_managed_person_visibility();
@@ -18511,6 +19846,8 @@ fn main() {
     scenario_third_party_mail_surprise_shield();
     scenario_group_admins_and_reveal_toggle();
     scenario_multicountry_compliance_lifecycle();
+    i18n_proofs::scenario_i18n_invariants();
+    visual_layout_proofs::scenario_visual_layout_and_a11y();
 }
 
 } // verus!

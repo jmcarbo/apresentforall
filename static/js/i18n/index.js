@@ -132,11 +132,13 @@ export function t(key, params = null) {
       : key;
 
   if (params && typeof params === 'object') {
-    template = template.replace(/\{([A-Za-z0-9_]+)\}/g, (match, token) =>
-      Object.hasOwn(params, token) && params[token] !== undefined && params[token] !== null
-        ? String(params[token])
-        : match
-    );
+    template = template.replace(/\{([A-Za-z0-9_]+)\}/g, (match, token) => {
+      if (!Object.hasOwn(params, token) || params[token] === undefined || params[token] === null) {
+        return match;
+      }
+      const val = params[token];
+      return typeof val === 'number' && Number.isFinite(val) ? formatNumber(val) : String(val);
+    });
   }
   return template;
 }

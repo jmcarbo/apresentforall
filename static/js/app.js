@@ -79,7 +79,15 @@ import {
   buildStatusSubgroupsGrid,
   buildStatusKpiGrid,
 } from './components.js';
-import { t, tp, isRtl, formatNumber, getLocaleMeta, onLocaleChange } from './i18n/index.js';
+import {
+  t,
+  tp,
+  isRtl,
+  getLocale,
+  formatNumber,
+  formatList,
+  onLocaleChange,
+} from './i18n/index.js';
 import {
   announce,
   notify,
@@ -473,6 +481,12 @@ function abortWishFormExtraction(kind) {
    Status & Auth Error Helpers
    ========================================================================== */
 
+function formatApiErrorToast(err, fallbackKey) {
+  return getLocale() === 'en'
+    ? err?.message || t(fallbackKey)
+    : api.localizeApiError(err, fallbackKey);
+}
+
 function setFetchStatus(container, mode, message) {
   if (!container) return;
   container.replaceChildren();
@@ -762,6 +776,9 @@ function renderUserProfile() {
   if (!state.user) return;
   const displayName = state.user.name || state.user.email || t('app.member_fallback');
   dom.userName.textContent = displayName;
+  if (dom.userName.parentElement) {
+    dom.userName.parentElement.setAttribute('title', displayName);
+  }
   populateAvatar(dom.userAvatar, displayName, state.user.avatar_url);
 }
 
@@ -848,9 +865,7 @@ function renderActiveGroupBar() {
     dom.groupMembersList.appendChild(
       el('span', {
         className: 'member-chip',
-        text: t(group.member_count === 1 ? 'group_bar.member_one' : 'group_bar.member_other', {
-          count: group.member_count,
-        }),
+        text: tp('group_bar.member', group.member_count),
       })
     );
   }
@@ -879,9 +894,17 @@ function renderTabNavigation() {
   const missingActionsCount = getMissingActionsCount();
 
   dom.badgeMyWishlist.textContent = formatNumber(myTotalWishes);
-  dom.badgeOthersAvailable.textContent = t('tabs.others.open_badge', {
-    count: formatNumber(availableOthers),
-  });
+  dom.badgeOthersAvailable.replaceChildren(
+    el('span', { className: 'tab-badge__num', text: formatNumber(availableOthers) }),
+    el('span', {
+      className: 'tab-badge__suffix',
+      text: ` ${tp('tabs.others.open_suffix', availableOthers)}`,
+    })
+  );
+  dom.badgeOthersAvailable.setAttribute(
+    'aria-label',
+    tp('tabs.others.open_badge', availableOthers)
+  );
   dom.badgeMyBuying.textContent = formatNumber(myBuyingTotal);
   if (dom.badgePeopleFamilies) {
     dom.badgePeopleFamilies.textContent = formatNumber(totalPeople);
@@ -1150,10 +1173,7 @@ function renderMyWishlist() {
   renderComposerTargetSelector();
 
   const count = state.myWishlist.length;
-  dom.myWishlistCount.textContent = t(
-    count === 1 ? 'my_wishlist.count_one' : 'my_wishlist.count_other',
-    { count }
-  );
+  dom.myWishlistCount.textContent = tp('my_wishlist.count', count);
   dom.myWishlistGrid.replaceChildren();
 
   if (count === 0) {
@@ -1183,10 +1203,7 @@ function renderMyWishlist() {
       dom.mySubgroupWishlistTitle.textContent = t('my_wishlist.shared_heading', { name: mySg.name });
     }
     if (dom.mySubgroupWishlistCount) {
-      dom.mySubgroupWishlistCount.textContent = t(
-        sgPresents.length === 1 ? 'my_wishlist.count_one' : 'my_wishlist.count_other',
-        { count: sgPresents.length }
-      );
+      dom.mySubgroupWishlistCount.textContent = tp('my_wishlist.count', sgPresents.length);
     }
     dom.mySubgroupWishlistGrid.replaceChildren();
     for (const present of sgPresents) {
@@ -1212,9 +1229,7 @@ function renderOthersWishlists() {
   const total = getTotalOthersPresentsCount();
 
   dom.othersSummary.textContent =
-    total === 0
-      ? ''
-      : t(total === 1 ? 'others.summary_one' : 'others.summary_other', { available, total });
+    total === 0 ? '' : tp('others.summary', total, { available, total });
 
   dom.memberFilterBar.replaceChildren();
   dom.othersContainer.replaceChildren();
@@ -1306,7 +1321,7 @@ function renderMyBuying() {
   }
 
   const { total, purchased, committedCents, pricedCount } = getBuyingCounts();
-  const baseStats = t(total === 1 ? 'buying.stats_one' : 'buying.stats_other', {
+  const baseStats = tp('buying.stats', total, {
     total,
     purchased,
   });
@@ -1399,17 +1414,11 @@ function renderPeopleAndFamilies() {
   const pendingMembers = getPendingMembers();
 
   if (dom.subgroupsCount) {
-    dom.subgroupsCount.textContent = t(
-      subgroups.length === 1 ? 'people.families_count_one' : 'people.families_count_other',
-      { count: subgroups.length }
-    );
+    dom.subgroupsCount.textContent = tp('people.families_count', subgroups.length);
   }
   if (dom.peopleCount) {
     const totalPeople = members.length + managedPersons.length;
-    dom.peopleCount.textContent = t(
-      totalPeople === 1 ? 'people.people_count_one' : 'people.people_count_other',
-      { count: totalPeople }
-    );
+    dom.peopleCount.textContent = tp('people.people_count', totalPeople);
   }
 
   dom.subgroupsGrid.replaceChildren();
@@ -1851,7 +1860,7 @@ async function loadActiveGroupWorkspace() {
   } catch (err) {
     if (seq !== workspaceLoadSeq) return;
     if (await handlePossibleDeletedGroupError(err, groupId)) return;
-    notify(err.message || t('toast.group_load_error'), 'error');
+    notify(formatApiErrorToast(err, 'toast.group_load_error'), 'error');
   }
 }
 
@@ -2167,6 +2176,18 @@ function renderFlyMailStatusBadge(info) {
   }
 }
 
+const FLY_REGION_I18N_KEYS = Object.freeze({
+  iad: 'modal.fly.region_iad',
+  ord: 'modal.fly.region_ord',
+  sjc: 'modal.fly.region_sjc',
+  mad: 'modal.fly.region_mad',
+  lhr: 'modal.fly.region_lhr',
+  fra: 'modal.fly.region_fra',
+  ams: 'modal.fly.region_ams',
+  nrt: 'modal.fly.region_nrt',
+  syd: 'modal.fly.region_syd',
+});
+
 function renderFlyRegionOptions(regions) {
   if (!dom.selectFlyRegion || !Array.isArray(regions) || regions.length === 0) return;
 
@@ -2177,12 +2198,17 @@ function renderFlyRegionOptions(regions) {
     const code = String(entry.code || '').trim().toLowerCase();
     if (!FLY_REGION_RE.test(code) || seen.has(code)) continue;
     seen.add(code);
+    const localized = Object.hasOwn(FLY_REGION_I18N_KEYS, code)
+      ? t(FLY_REGION_I18N_KEYS[code])
+      : '';
     const rawLabel = String(entry.label || entry.name || '').trim();
-    const label = rawLabel
-      ? rawLabel.toLowerCase().startsWith(code)
-        ? rawLabel
-        : `${code} — ${rawLabel}`
-      : code;
+    const label =
+      localized ||
+      (rawLabel
+        ? rawLabel.toLowerCase().startsWith(code)
+          ? rawLabel
+          : `${code} — ${rawLabel}`
+        : code);
     normalized.push({ code, label });
   }
   if (normalized.length === 0) return;
@@ -2190,7 +2216,11 @@ function renderFlyRegionOptions(regions) {
   const prevValue = dom.selectFlyRegion.value;
   const frag = document.createDocumentFragment();
   for (const r of normalized) {
-    const opt = el('option', { value: r.code, text: r.label });
+    const attrs = { value: r.code, text: r.label };
+    if (Object.hasOwn(FLY_REGION_I18N_KEYS, r.code)) {
+      attrs['data-i18n'] = FLY_REGION_I18N_KEYS[r.code];
+    }
+    const opt = el('option', attrs);
     if (r.code === prevValue) opt.selected = true;
     frag.appendChild(opt);
   }
@@ -2261,9 +2291,11 @@ function applyFlyDeployInfo(info) {
     flyDeployState.deployScript = info.deploy_script.trim();
   }
 
-  if (Array.isArray(info?.regions) && info.regions.length > 0) {
-    renderFlyRegionOptions(info.regions);
-  }
+  const regions =
+    Array.isArray(info?.regions) && info.regions.length > 0
+      ? info.regions
+      : FLY_DEPLOY_DEFAULTS.regions;
+  renderFlyRegionOptions(regions);
 
   if (!flyDeployState.userEditedAppName && dom.inputFlyAppName) {
     const candidateApp = String(info?.default_app_name || info?.app_name || '').trim().toLowerCase();
@@ -2295,9 +2327,8 @@ function applyFlyDeployInfo(info) {
   renderFlyOptionalSecretsList(optionalSecrets);
   renderFlyMailStatusBadge(info);
 
-  const note = String(info?.storage_note || info?.note || '').trim();
-  if (note && dom.flyStorageNote) {
-    dom.flyStorageNote.textContent = note;
+  if (dom.flyStorageNote) {
+    dom.flyStorageNote.textContent = t('modal.fly.storage_note');
   }
 
   updateFlyDeployPreviews();
@@ -2497,7 +2528,7 @@ async function refreshMailActivity({ silent = false } = {}) {
     renderMailActivity();
   } catch (err) {
     if (!silent) {
-      notify(err.message || t('mail.activity_load_error'), 'error');
+      notify(formatApiErrorToast(err, 'mail.activity_load_error'), 'error');
     }
   } finally {
     if (dom.btnRefreshMailActivity && !silent) {
@@ -2540,7 +2571,7 @@ async function openMailSettingsModal() {
     }
   } catch (err) {
     if (seq === mailSettingsLoadSeq) {
-      notify(err.message || t('mail.load_error'), 'error');
+      notify(formatApiErrorToast(err, 'mail.load_error'), 'error');
     }
   }
 }
@@ -2560,7 +2591,7 @@ async function handleSendTestEmail() {
     const delivery = res?.delivery || {};
     if (delivery.status === 'sent') {
       const idSuffix = delivery.provider_message_id
-        ? ` · ID ${delivery.provider_message_id}`
+        ? t('mail.test_id_suffix', { id: delivery.provider_message_id })
         : '';
       const recipientSuffix = delivery.recipient_email ? ` (${delivery.recipient_email})` : '';
       setMailTestResult(
@@ -2577,7 +2608,7 @@ async function handleSendTestEmail() {
     }
     await refreshMailActivity({ silent: true });
   } catch (err) {
-    const msg = err.message || t('mail.test_failed');
+    const msg = formatApiErrorToast(err, 'mail.test_failed');
     setMailTestResult('error', msg);
     notify(msg, 'error');
   } finally {
@@ -2609,7 +2640,7 @@ async function handleSaveMailPreferences(event) {
     }
     notify(t('mail.prefs_saved_toast'), 'success');
   } catch (err) {
-    notify(err.message || t('mail.prefs_save_error'), 'error');
+    notify(formatApiErrorToast(err, 'mail.prefs_save_error'), 'error');
   } finally {
     dom.btnSaveMailPrefs.disabled = false;
     dom.btnSaveMailPrefs.textContent = t('mail.prefs_save');
@@ -2701,7 +2732,7 @@ async function handleEmailInviteSubmit(event) {
       closeModal(dom.modalEmailInvite);
       dom.formEmailInvite?.reset();
       const idNote = delivery.provider_message_id
-        ? ` (Resend ID ${delivery.provider_message_id})`
+        ? t('mail.invite_id_suffix', { id: delivery.provider_message_id })
         : '';
       notify(
         t('mail.invite_sent_toast', { email: delivery.recipient_email || email, idNote }),
@@ -2715,7 +2746,7 @@ async function handleEmailInviteSubmit(event) {
     }
   } catch (err) {
     if (await handlePossibleDeletedGroupError(err, groupId)) return;
-    notify(err.message || t('mail.invite_send_error'), 'error');
+    notify(formatApiErrorToast(err, 'mail.invite_send_error'), 'error');
   } finally {
     dom.btnSubmitEmailInvite.disabled = !isMailConfigured();
     dom.btnSubmitEmailInvite.textContent = t('mail.invite_submit');
@@ -2750,7 +2781,7 @@ async function handleEmailShoppingList() {
     }
   } catch (err) {
     if (await handlePossibleDeletedGroupError(err, groupId)) return;
-    notify(err.message || t('mail.shopping_failed_toast'), 'error');
+    notify(formatApiErrorToast(err, 'mail.shopping_failed_toast'), 'error');
   } finally {
     if (dom.btnEmailShoppingListLabel) {
       dom.btnEmailShoppingListLabel.textContent = t('mail.shopping_btn');
@@ -2895,7 +2926,7 @@ async function handleEmailReminderSubmit(event) {
     refreshMailActivity({ silent: true });
   } catch (err) {
     if (await handlePossibleDeletedGroupError(err, groupId)) return;
-    notify(err.message || t('mail.reminder_send_error'), 'error');
+    notify(formatApiErrorToast(err, 'mail.reminder_send_error'), 'error');
   } finally {
     dom.btnSubmitEmailReminder.textContent = t('mail.reminder_submit');
     syncReminderSubmitButton();
@@ -2964,7 +2995,7 @@ async function handleCreateGroupSubmit(event) {
     await loadActiveGroupWorkspace();
     notify(t('toast.group_created', { name: created?.name || name }), 'success');
   } catch (err) {
-    notify(err.message || t('toast.group_create_error'), 'error');
+    notify(formatApiErrorToast(err, 'toast.group_create_error'), 'error');
   } finally {
     dom.btnSubmitGroup.disabled = false;
     dom.btnSubmitGroup.textContent = t('modal.create_group.submit');
@@ -3002,7 +3033,7 @@ async function handleJoinGroupSubmit(event) {
     await loadActiveGroupWorkspace();
     notify(t('toast.group_joined', { name: joined?.name || t('group_bar.default_name') }), 'success');
   } catch (err) {
-    notify(err.message || t('toast.group_join_error'), 'error');
+    notify(formatApiErrorToast(err, 'toast.group_join_error'), 'error');
   } finally {
     dom.btnSubmitJoin.disabled = false;
     dom.btnSubmitJoin.textContent = t('modal.join_group.submit');
@@ -3133,8 +3164,10 @@ async function openDeleteGroupModal() {
     if (dom.deleteGroupLoading) dom.deleteGroupLoading.hidden = true;
     if (dom.deleteGroupContent) dom.deleteGroupContent.hidden = true;
     if (dom.deleteGroupPreviewError) {
-      dom.deleteGroupPreviewError.textContent =
-        err.message || t('delete_group.preview_error');
+      dom.deleteGroupPreviewError.textContent = formatApiErrorToast(
+        err,
+        'delete_group.preview_error'
+      );
       dom.deleteGroupPreviewError.hidden = false;
     }
     syncDeleteGroupConfirmState();
@@ -3186,7 +3219,7 @@ async function handleDeleteGroupSubmit(event) {
       dom.btnConfirmDeleteGroup.textContent = t('delete_group.submit');
     }
     syncDeleteGroupConfirmState();
-    notify(err.message || t('delete_group.delete_error'), 'error');
+    notify(formatApiErrorToast(err, 'delete_group.delete_error'), 'error');
   }
 }
 
@@ -3295,18 +3328,7 @@ function clearWishFormErrors(ctx) {
 
 function formatLocalizedFieldList(fieldKeys) {
   const labels = fieldKeys.map((k) => t(k));
-  if (labels.length === 0) return '';
-  try {
-    const meta = getLocaleMeta();
-    if (typeof Intl !== 'undefined' && typeof Intl.ListFormat === 'function') {
-      return new Intl.ListFormat(meta.intlTag, { style: 'long', type: 'conjunction' }).format(
-        labels
-      );
-    }
-  } catch {
-    // Fallback below
-  }
-  return labels.join(', ');
+  return formatList(labels, { type: 'conjunction', style: 'long' });
 }
 
 function mapScrapeErrorToLocalizedMessage(err) {
@@ -3737,7 +3759,7 @@ async function handleAddPresentSubmit(event) {
     }
   } catch (err) {
     if (await handlePossibleDeletedGroupError(err, groupId)) return;
-    notify(err.message || t('toast.present_add_error'), 'error');
+    notify(formatApiErrorToast(err, 'toast.present_add_error'), 'error');
   } finally {
     dom.btnAddPresent.disabled = false;
     syncComposerSubmitButtonLabel();
@@ -3815,7 +3837,7 @@ async function handleEditPresentSubmit(event) {
     notify(t('toast.present_updated', { name: validated.name }), 'success');
   } catch (err) {
     if (await handlePossibleDeletedGroupError(err, groupId)) return;
-    notify(err.message || t('toast.present_save_error'), 'error');
+    notify(formatApiErrorToast(err, 'toast.present_save_error'), 'error');
   } finally {
     dom.btnSavePresent.disabled = false;
     dom.btnSavePresent.textContent = t('modal.save_changes');
@@ -3900,7 +3922,7 @@ async function handleAddTargetPresentSubmit(event) {
     }
   } catch (err) {
     if (await handlePossibleDeletedGroupError(err, groupId)) return;
-    notify(err.message || t('toast.target_add_error'), 'error');
+    notify(formatApiErrorToast(err, 'toast.target_add_error'), 'error');
   } finally {
     dom.btnSubmitTargetPresent.disabled = false;
     dom.btnSubmitTargetPresent.textContent = t('modal.target_present.submit');
@@ -4031,7 +4053,7 @@ async function handleConfirmDelete() {
     }
   } catch (err) {
     if (await handlePossibleDeletedGroupError(err, groupId)) return;
-    notify(err.message || t('toast.remove_error'), 'error');
+    notify(formatApiErrorToast(err, 'toast.remove_error'), 'error');
   } finally {
     dom.btnConfirmDelete.disabled = false;
     dom.btnConfirmDelete.textContent = originalLabel;
@@ -4087,7 +4109,7 @@ async function handleSetAdminRevealOwnClaims(nextReveal) {
     );
   } catch (err) {
     if (await handlePossibleDeletedGroupError(err, groupId)) return;
-    notify(err.message || t('admin.reveal_error'), 'error');
+    notify(formatApiErrorToast(err, 'admin.reveal_error'), 'error');
   } finally {
     adminRevealToggleInFlight = false;
     if (dom.btnConfirmAdminReveal) {
@@ -4163,7 +4185,7 @@ async function handleEditGroupSubmit(event) {
     notify(t('admin.edit_group_updated_toast', { name: res?.group?.name || name }), 'success');
   } catch (err) {
     if (await handlePossibleDeletedGroupError(err, groupId)) return;
-    notify(err.message || t('admin.edit_group_error'), 'error');
+    notify(formatApiErrorToast(err, 'admin.edit_group_error'), 'error');
   } finally {
     dom.btnSubmitEditGroup.disabled = false;
     dom.btnSubmitEditGroup.textContent = t('admin.edit_group_submit');
@@ -4254,7 +4276,7 @@ async function handleAdminAddMemberSubmit(event) {
     }
   } catch (err) {
     if (await handlePossibleDeletedGroupError(err, groupId)) return;
-    notify(err.message || t('admin.add_member_error'), 'error');
+    notify(formatApiErrorToast(err, 'admin.add_member_error'), 'error');
   } finally {
     dom.btnSubmitAdminAddMember.disabled = false;
     dom.btnSubmitAdminAddMember.textContent = t('admin.add_member_submit');
@@ -4287,7 +4309,7 @@ async function handleToggleMemberAdmin(buttonEl) {
     );
   } catch (err) {
     if (await handlePossibleDeletedGroupError(err, groupId)) return;
-    notify(err.message || t('admin.role_update_error'), 'error');
+    notify(formatApiErrorToast(err, 'admin.role_update_error'), 'error');
     buttonEl.disabled = false;
   }
 }
@@ -4310,7 +4332,7 @@ async function handleRemovePendingMember(buttonEl) {
     notify(t('admin.pending_removed_toast', { name: pendingLabel }), 'info');
   } catch (err) {
     if (await handlePossibleDeletedGroupError(err, groupId)) return;
-    notify(err.message || t('admin.pending_remove_error'), 'error');
+    notify(formatApiErrorToast(err, 'admin.pending_remove_error'), 'error');
     buttonEl.disabled = false;
   }
 }
@@ -4418,7 +4440,7 @@ async function handleSaveBudgetsSubmit(event) {
     notify(t('toast.budgets_saved'), 'success');
   } catch (err) {
     if (await handlePossibleDeletedGroupError(err, groupId)) return;
-    notify(err.message || t('toast.budgets_error'), 'error');
+    notify(formatApiErrorToast(err, 'toast.budgets_error'), 'error');
   } finally {
     dom.btnSaveBudgets.disabled = false;
     dom.btnSaveBudgets.textContent = t('modal.budgets.submit');
@@ -4482,7 +4504,7 @@ async function handleSubgroupSubmit(event) {
     await loadActiveGroupWorkspace();
   } catch (err) {
     if (await handlePossibleDeletedGroupError(err, groupId)) return;
-    notify(err.message || t('toast.family_save_error'), 'error');
+    notify(formatApiErrorToast(err, 'toast.family_save_error'), 'error');
   } finally {
     dom.btnSaveSubgroup.disabled = false;
     dom.btnSaveSubgroup.textContent = origLabel;
@@ -4623,7 +4645,7 @@ async function handleManagedPersonSubmit(event) {
     await loadActiveGroupWorkspace();
   } catch (err) {
     if (await handlePossibleDeletedGroupError(err, groupId)) return;
-    notify(err.message || t('toast.person_save_error'), 'error');
+    notify(formatApiErrorToast(err, 'toast.person_save_error'), 'error');
   } finally {
     dom.btnSavePerson.disabled = false;
     dom.btnSavePerson.textContent = origLabel;
@@ -4672,7 +4694,7 @@ async function handleMemberEmailSubmit(event) {
     notify(email ? t('toast.contact_email_updated') : t('toast.contact_email_cleared'), 'success');
   } catch (err) {
     if (await handlePossibleDeletedGroupError(err, groupId)) return;
-    notify(err.message || t('toast.contact_email_error'), 'error');
+    notify(formatApiErrorToast(err, 'toast.contact_email_error'), 'error');
   } finally {
     dom.btnSaveMemberEmail.disabled = false;
     dom.btnSaveMemberEmail.textContent = t('modal.member_email.submit');
@@ -4693,7 +4715,7 @@ async function handleAssignSubgroup(selectEl) {
     notify(subgroup_id ? t('toast.family_assigned') : t('toast.family_unassigned'), 'success');
   } catch (err) {
     if (await handlePossibleDeletedGroupError(err, groupId)) return;
-    notify(err.message || t('toast.family_assign_error'), 'error');
+    notify(formatApiErrorToast(err, 'toast.family_assign_error'), 'error');
     await loadActiveGroupWorkspace().catch(() => {});
   } finally {
     selectEl.disabled = false;
@@ -4749,7 +4771,7 @@ async function handleClaimPresent(presentId) {
   } catch (err) {
     if (await handlePossibleDeletedGroupError(err, groupId)) return;
     await refreshCoordinationData().catch(() => {});
-    notify(err.message || t('toast.claim_error'), 'error');
+    notify(formatApiErrorToast(err, 'toast.claim_error'), 'error');
   } finally {
     state.busyPresentIds.delete(key);
     if (String(state.activeGroupId) === String(groupId)) {
@@ -4777,7 +4799,7 @@ async function handleUnclaimPresent(presentId) {
   } catch (err) {
     if (await handlePossibleDeletedGroupError(err, groupId)) return;
     await refreshCoordinationData().catch(() => {});
-    notify(err.message || t('toast.unclaim_error'), 'error');
+    notify(formatApiErrorToast(err, 'toast.unclaim_error'), 'error');
   } finally {
     state.busyPresentIds.delete(key);
     if (String(state.activeGroupId) === String(groupId)) {
@@ -4805,7 +4827,7 @@ async function handleTogglePurchase(presentId, currentlyPurchased) {
     notify(nextState ? t('toast.marked_purchased') : t('toast.marked_unpurchased'), 'success');
   } catch (err) {
     if (await handlePossibleDeletedGroupError(err, groupId)) return;
-    notify(err.message || t('toast.purchase_error'), 'error');
+    notify(formatApiErrorToast(err, 'toast.purchase_error'), 'error');
   } finally {
     state.busyPresentIds.delete(key);
     if (String(state.activeGroupId) === String(groupId)) {
@@ -5339,10 +5361,20 @@ function bindEvents() {
     renderPrivacyDataStatus();
     renderMailStatusIndicators();
     renderMailActivity();
+    setFetchStatus(dom.fetchStatus, '', '');
+    setFetchStatus(dom.editFetchStatus, '', '');
+    setFetchStatus(dom.targetFetchStatus, '', '');
+    setMailTestResult('', '');
     if (flyDeployState.lastInfo) {
       applyFlyDeployInfo(flyDeployState.lastInfo);
     } else {
-      updateFlyDeployPreviews();
+      applyFlyDeployInfo(FLY_DEPLOY_DEFAULTS);
+    }
+    if (dom.modalManagedPerson?.open) {
+      syncManagedPersonMinorState();
+    }
+    if (dom.modalEmailReminder?.open) {
+      syncReminderTargetField();
     }
     refreshAllWishPreviews();
     if (state.user) {
@@ -5468,9 +5500,9 @@ async function handleRefreshGroupStatus() {
       renderTabNavigation();
       renderGroupStatus();
     }
-    notify(err.message || t('status.refresh_error_toast'), 'error');
+    notify(formatApiErrorToast(err, 'status.refresh_error_toast'), 'error');
   } finally {
-    if (btn && statusSeq === groupStatusLoadSeq) btn.disabled = false;
+    if (btn) btn.disabled = false;
   }
 }
 
@@ -5608,11 +5640,11 @@ async function bootstrap() {
   setupHeroIllustrationFallback();
   setupModals();
   setupAppModalHooks();
-  initFlyDeployModal();
   bindEvents();
 
-  // Load compliance, consent, GPC, locale & accessibility BEFORE rendering views or images
+  // Load compliance, consent, GPC, locale & accessibility BEFORE rendering views, modals, or images
   await loadComplianceAndConsent();
+  initFlyDeployModal();
 
   api.setUnauthorizedHandler(() => {
     closeAllGroupScopedModals();
@@ -5667,7 +5699,7 @@ async function bootstrap() {
       }
     } else {
       showAuthView();
-      notify(err.message || t('auth.connect_error'), 'error');
+      notify(formatApiErrorToast(err, 'auth.connect_error'), 'error');
     }
   }
 }

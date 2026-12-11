@@ -12,6 +12,7 @@ html {
   font-size: 16px;
   -webkit-text-size-adjust: 100%;
   scroll-behavior: smooth;
+  scroll-padding-top: 88px;
 }
 
 /* Scalable Text Accessibility Modes (WCAG 1.4.4 / EAA) */
@@ -176,6 +177,24 @@ html[data-contrast="high"] .textarea,
 html[data-contrast="high"] .present-card,
 html[data-contrast="high"] .modal,
 html[data-contrast="high"] .group-bar,
+html[data-contrast="high"] .workspace-tabs,
+html[data-contrast="high"] .workspace-tab[aria-selected="true"],
+html[data-contrast="high"] .user-pill,
+html[data-contrast="high"] .invite-box,
+html[data-contrast="high"] .filter-pill,
+html[data-contrast="high"] .buying-item,
+html[data-contrast="high"] .buying-summary,
+html[data-contrast="high"] .subgroup-card,
+html[data-contrast="high"] .people-group,
+html[data-contrast="high"] .people-intro,
+html[data-contrast="high"] .onboarding-card,
+html[data-contrast="high"] .empty-state,
+html[data-contrast="high"] .shield-banner,
+html[data-contrast="high"] .toast,
+html[data-contrast="high"] .status-badge,
+html[data-contrast="high"] .tab-badge,
+html[data-contrast="high"] .role-badge,
+html[data-contrast="high"] .currency-pill,
 html[data-contrast="high"] .composer-card,
 html[data-contrast="high"] .budget-card,
 html[data-contrast="high"] .cookie-banner,
@@ -213,6 +232,27 @@ html[data-contrast="high"] .btn--danger {
   border-color: var(--color-danger);
 }
 
+html[data-contrast="high"] .shield-banner {
+  border-inline-start: 4px solid var(--color-shield);
+}
+
+html[data-contrast="high"] .shield-banner--revealed {
+  border-inline-start: 4px solid var(--color-amber);
+}
+
+html[data-contrast="high"] .status-spotlight {
+  border-inline-start: 4px solid var(--color-shield);
+}
+
+html[data-contrast="high"] .status-spotlight--clear {
+  border-inline-start: 4px solid var(--color-sage);
+}
+
+html[data-contrast="high"] .status-spotlight--high,
+html[data-contrast="high"] .status-spotlight--medium {
+  border-inline-start: 4px solid var(--color-amber);
+}
+
 @media (prefers-contrast: more) {
   html:not([data-contrast="standard"]) :focus-visible {
     outline: 3px solid #003366;
@@ -227,6 +267,24 @@ html[data-contrast="high"] .btn--danger {
   html:not([data-contrast="standard"]) .present-card,
   html:not([data-contrast="standard"]) .modal,
   html:not([data-contrast="standard"]) .group-bar,
+  html:not([data-contrast="standard"]) .workspace-tabs,
+  html:not([data-contrast="standard"]) .workspace-tab[aria-selected="true"],
+  html:not([data-contrast="standard"]) .user-pill,
+  html:not([data-contrast="standard"]) .invite-box,
+  html:not([data-contrast="standard"]) .filter-pill,
+  html:not([data-contrast="standard"]) .buying-item,
+  html:not([data-contrast="standard"]) .buying-summary,
+  html:not([data-contrast="standard"]) .subgroup-card,
+  html:not([data-contrast="standard"]) .people-group,
+  html:not([data-contrast="standard"]) .people-intro,
+  html:not([data-contrast="standard"]) .onboarding-card,
+  html:not([data-contrast="standard"]) .empty-state,
+  html:not([data-contrast="standard"]) .shield-banner,
+  html:not([data-contrast="standard"]) .toast,
+  html:not([data-contrast="standard"]) .status-badge,
+  html:not([data-contrast="standard"]) .tab-badge,
+  html:not([data-contrast="standard"]) .role-badge,
+  html:not([data-contrast="standard"]) .currency-pill,
   html:not([data-contrast="standard"]) .composer-card,
   html:not([data-contrast="standard"]) .budget-card,
   html:not([data-contrast="standard"]) .cookie-banner,
@@ -250,6 +308,39 @@ html[data-contrast="high"] .btn--danger {
   html:not([data-contrast="standard"]) .status-mobile-track {
     border-width: 2px;
     border-color: #1A1A1A;
+  }
+
+  html:not([data-contrast="standard"]) .btn--primary {
+    border-color: var(--color-accent);
+  }
+
+  html:not([data-contrast="standard"]) .btn--sage {
+    border-color: var(--color-sage);
+  }
+
+  html:not([data-contrast="standard"]) .btn--danger {
+    border-color: var(--color-danger);
+  }
+
+  html:not([data-contrast="standard"]) .shield-banner {
+    border-inline-start: 4px solid var(--color-shield);
+  }
+
+  html:not([data-contrast="standard"]) .shield-banner--revealed {
+    border-inline-start: 4px solid var(--color-amber);
+  }
+
+  html:not([data-contrast="standard"]) .status-spotlight {
+    border-inline-start: 4px solid var(--color-shield);
+  }
+
+  html:not([data-contrast="standard"]) .status-spotlight--clear {
+    border-inline-start: 4px solid var(--color-sage);
+  }
+
+  html:not([data-contrast="standard"]) .status-spotlight--high,
+  html:not([data-contrast="standard"]) .status-spotlight--medium {
+    border-inline-start: 4px solid var(--color-amber);
   }
 }
 
@@ -327,4 +418,85 @@ html[data-motion="reduced"] *::after {
   animation-duration: 0.01ms !important;
   animation-iteration-count: 1 !important;
   transition-duration: 0.01ms !important;
+}
+
+/* Windows High Contrast / Forced Colors Mode (WCAG 2.2) */
+@media (forced-colors: active) {
+  :focus-visible {
+    outline: 2px solid Highlight;
+    outline-offset: 2px;
+  }
+
+  .workspace-tab[aria-selected="true"] {
+    border: 2px solid Highlight;
+    forced-color-adjust: auto;
+  }
+
+  .shield-banner,
+  .status-spotlight {
+    border: 1px solid CanvasText;
+    border-inline-start: 4px solid Highlight;
+  }
+
+  .mail-status-dot--on {
+    forced-color-adjust: none;
+    background-color: Highlight;
+    border: 1px solid CanvasText;
+  }
+
+  .mail-status-dot--off {
+    forced-color-adjust: none;
+    background-color: Canvas;
+    border: 2px solid CanvasText;
+  }
+
+  .status-progress-track,
+  .status-mobile-track,
+  .budget-progress {
+    border: 1px solid CanvasText;
+  }
+
+  .status-progress-fill,
+  .budget-progress__purchased,
+  .status-mobile-seg--wishes,
+  .status-mobile-seg--active {
+    forced-color-adjust: none;
+    background-color: Highlight;
+    border: 1px solid CanvasText;
+  }
+
+  .budget-progress__committed,
+  .status-mobile-seg--nologin,
+  .status-mobile-seg--shared,
+  .status-mobile-seg--pending {
+    forced-color-adjust: none;
+    background-color: CanvasText;
+    border: 1px dashed Canvas;
+  }
+
+  .status-donut__track,
+  .status-chart__track {
+    stroke: CanvasText;
+  }
+
+  .status-donut__arc,
+  .status-donut__arc--sage,
+  .status-donut__arc--terracotta,
+  .status-donut__arc--shield,
+  .status-donut__arc--amber {
+    stroke: Highlight;
+  }
+
+  .status-chart__seg--wishes,
+  .status-chart__seg--active {
+    fill: Highlight;
+    stroke: CanvasText;
+  }
+
+  .status-chart__seg--nologin,
+  .status-chart__seg--shared,
+  .status-chart__seg--pending {
+    fill: CanvasText;
+    stroke: Canvas;
+  }
 }

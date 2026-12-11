@@ -214,6 +214,10 @@ pub fn build_router(state: AppState, static_dir: PathBuf) -> Router {
         .layer(SetResponseHeaderLayer::overriding(
             HeaderName::from_static("permissions-policy"),
             HeaderValue::from_static(PERMISSIONS_POLICY),
+        ))
+        .layer(SetResponseHeaderLayer::if_not_present(
+            HeaderName::from_static("cache-control"),
+            HeaderValue::from_static("no-cache"),
         ));
 
     if cookie_secure {
