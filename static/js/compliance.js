@@ -159,6 +159,13 @@ export function openModal(dialog, { returnFocusTo = null } = {}) {
   }
 }
 
+export function setModalReturnFocus(dialog, targetEl) {
+  if (!dialog) return;
+  if (targetEl instanceof HTMLElement) {
+    modalReturnFocus.set(dialog, targetEl);
+  }
+}
+
 export function closeModal(dialog, { returnFocusTo = null } = {}) {
   if (!dialog) return;
   if (returnFocusTo instanceof HTMLElement) {
@@ -194,7 +201,10 @@ export function setupModals() {
     const closeBtn = event.target.closest('[data-close-modal]');
     if (closeBtn) {
       const id = closeBtn.getAttribute('data-close-modal');
-      if (id) closeModal(document.getElementById(id));
+      const dialog = id ? document.getElementById(id) : null;
+      if (dialog && dialog.dataset.busy !== 'true') {
+        closeModal(dialog);
+      }
     }
   });
 
@@ -205,7 +215,7 @@ export function setupModals() {
     });
 
     dialog.addEventListener('click', (event) => {
-      if (event.target === dialog) {
+      if (event.target === dialog && dialog.dataset.busy !== 'true') {
         closeModal(dialog);
       }
     });

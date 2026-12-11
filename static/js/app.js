@@ -88,13 +88,16 @@ import {
   getLocale,
   formatNumber,
   formatList,
+  formatDateTime,
   onLocaleChange,
 } from './i18n/index.js';
 import {
   announce,
+  announceAssertive,
   notify,
   openModal,
   closeModal,
+  setModalReturnFocus,
   setupModals,
   loadComplianceAndConsent,
   bindComplianceEvents,
@@ -131,12 +134,16 @@ const dom = {
   emptyGroupsView: document.getElementById('empty-groups-view'),
   btnEmptyCreateGroup: document.getElementById('btn-empty-create-group'),
   btnEmptyJoinGroup: document.getElementById('btn-empty-join-group'),
+  btnEmptyImportGroup: document.getElementById('btn-empty-import-group'),
   workspaceView: document.getElementById('workspace-view'),
 
   activeGroupName: document.getElementById('active-group-name'),
   activeGroupCurrency: document.getElementById('active-group-currency'),
   activeGroupRoleBadge: document.getElementById('active-group-role-badge'),
   btnEditGroup: document.getElementById('btn-edit-group'),
+  btnGroupBarExport: document.getElementById('btn-group-bar-export'),
+  btnGroupBarExportLabel: document.getElementById('btn-group-bar-export-label'),
+  btnGroupBarImport: document.getElementById('btn-group-bar-import'),
   activeGroupDesc: document.getElementById('active-group-desc'),
   groupMembersList: document.getElementById('group-members-list'),
   groupInviteCode: document.getElementById('group-invite-code'),
@@ -240,6 +247,79 @@ const dom = {
   dangerZoneIcon: document.getElementById('danger-zone-icon'),
   dangerZoneDescription: document.getElementById('danger-zone-description'),
   dangerZoneAction: document.getElementById('danger-zone-action'),
+
+  groupTransferSection: document.getElementById('group-transfer-section'),
+  groupTransferNonAdminNote: document.getElementById('group-transfer-non-admin-note'),
+  btnExportGroup: document.getElementById('btn-export-group'),
+  btnExportGroupLabel: document.getElementById('btn-export-group-label'),
+  btnImportGroup: document.getElementById('btn-import-group'),
+
+  modalImportGroup: document.getElementById('modal-import-group'),
+  modalImportHeader: document.getElementById('modal-import-header'),
+  btnImportClose: document.getElementById('btn-import-close'),
+  formImportGroup: document.getElementById('form-import-group'),
+  importFormSteps: document.getElementById('import-form-steps'),
+  importDropzone: document.getElementById('import-dropzone'),
+  inputImportFile: document.getElementById('input-import-file'),
+  btnImportChooseFile: document.getElementById('btn-import-choose-file'),
+  btnImportChooseFileLabel: document.getElementById('btn-import-choose-file-label'),
+  importDropzoneSpecs: document.getElementById('import-dropzone-specs'),
+  importFileError: document.getElementById('import-file-error'),
+  importFilePreview: document.getElementById('import-file-preview'),
+  importPreviewFilename: document.getElementById('import-preview-filename'),
+  importPreviewFilesize: document.getElementById('import-preview-filesize'),
+  importPreviewSchema: document.getElementById('import-preview-schema'),
+  btnImportClearFile: document.getElementById('btn-import-clear-file'),
+  importPreviewGroupName: document.getElementById('import-preview-group-name'),
+  importPreviewCurrency: document.getElementById('import-preview-currency'),
+  importPreviewExportedAt: document.getElementById('import-preview-exported-at'),
+  importPreviewGroupDesc: document.getElementById('import-preview-group-desc'),
+  importPreviewStats: document.getElementById('import-preview-stats'),
+  importPreviewMinorsNote: document.getElementById('import-preview-minors-note'),
+
+  importStepDestination: document.getElementById('import-step-destination'),
+  cardImportDestNew: document.getElementById('card-import-dest-new'),
+  radioImportDestNew: document.getElementById('radio-import-dest-new'),
+  cardImportDestExisting: document.getElementById('card-import-dest-existing'),
+  radioImportDestExisting: document.getElementById('radio-import-dest-existing'),
+  importDestExistingHint: document.getElementById('import-dest-existing-hint'),
+  importDestNewPanel: document.getElementById('import-dest-new-panel'),
+  inputImportNewName: document.getElementById('input-import-new-name'),
+  btnImportResetNewName: document.getElementById('btn-import-reset-new-name'),
+  inputImportNewNameError: document.getElementById('input-import-new-name-error'),
+  selectImportNewCurrency: document.getElementById('select-import-new-currency'),
+  inputImportNewDesc: document.getElementById('input-import-new-desc'),
+
+  importDestExistingPanel: document.getElementById('import-dest-existing-panel'),
+  selectImportTargetGroup: document.getElementById('select-import-target-group'),
+  selectImportNameStrategy: document.getElementById('select-import-name-strategy'),
+  fieldImportExistingCustomName: document.getElementById('field-import-existing-custom-name'),
+  inputImportExistingCustomName: document.getElementById('input-import-existing-custom-name'),
+  inputImportExistingCustomNameError: document.getElementById('input-import-existing-custom-name-error'),
+  fieldImportUnregisteredStrategy: document.getElementById('field-import-unregistered-strategy'),
+  selectImportUnregisteredStrategy: document.getElementById('select-import-unregistered-strategy'),
+
+  importStepMode: document.getElementById('import-step-mode'),
+  cardImportModeMerge: document.getElementById('card-import-mode-merge'),
+  radioImportModeMerge: document.getElementById('radio-import-mode-merge'),
+  cardImportModeReplace: document.getElementById('card-import-mode-replace'),
+  radioImportModeReplace: document.getElementById('radio-import-mode-replace'),
+  importWipeCreatorOnlyHint: document.getElementById('import-wipe-creator-only-hint'),
+  importWipeDangerPanel: document.getElementById('import-wipe-danger-panel'),
+  importWipeWarningTitle: document.getElementById('import-wipe-warning-title'),
+  importWipeExpectedName: document.getElementById('import-wipe-expected-name'),
+  inputImportWipeConfirm: document.getElementById('input-import-wipe-confirm'),
+  inputImportWipeAck: document.getElementById('input-import-wipe-ack'),
+
+  importSubmitError: document.getElementById('import-submit-error'),
+  importResultPanel: document.getElementById('import-result-panel'),
+  importResultTitle: document.getElementById('import-result-title'),
+  importResultStats: document.getElementById('import-result-stats'),
+  importResultWarnings: document.getElementById('import-result-warnings'),
+  importResultWarningsList: document.getElementById('import-result-warnings-list'),
+  btnImportCancel: document.getElementById('btn-import-cancel'),
+  btnSubmitImport: document.getElementById('btn-submit-import'),
+  btnImportDone: document.getElementById('btn-import-done'),
 
   modalCreateGroup: document.getElementById('modal-create-group'),
   formCreateGroup: document.getElementById('form-create-group'),
@@ -695,6 +775,16 @@ function setupAppModalHooks() {
       resetDeleteGroupModalState();
     });
   }
+  if (dom.modalImportGroup) {
+    dom.modalImportGroup.addEventListener('cancel', (event) => {
+      if (importModalState.submitting) {
+        event.preventDefault();
+      }
+    });
+    dom.modalImportGroup.addEventListener('close', () => {
+      resetImportGroupModalState();
+    });
+  }
 }
 
 /* ==========================================================================
@@ -858,6 +948,9 @@ function renderActiveGroupBar() {
 
   if (dom.btnEditGroup) {
     dom.btnEditGroup.hidden = !isAdmin;
+  }
+  if (dom.btnGroupBarExport) {
+    dom.btnGroupBarExport.hidden = !isAdmin;
   }
 
   const description = (detail?.description ?? summary?.description ?? '').trim();
@@ -1476,7 +1569,19 @@ function renderPeopleAndFamilies() {
   }
 
   renderAdminShieldControlCard();
+  renderGroupTransferSection();
   renderDangerZone();
+}
+
+function renderGroupTransferSection() {
+  if (!dom.groupTransferSection) return;
+  const isAdmin = isActiveGroupAdmin();
+  if (dom.btnExportGroup) {
+    dom.btnExportGroup.hidden = !isAdmin;
+  }
+  if (dom.groupTransferNonAdminNote) {
+    dom.groupTransferNonAdminNote.hidden = isAdmin;
+  }
 }
 
 function renderPendingMembersOnly() {
@@ -1828,6 +1933,7 @@ let activeDeletedGroupRecovery = null;
 function closeAllGroupScopedModals() {
   const groupModals = [
     dom.modalDeleteGroup,
+    dom.modalImportGroup,
     dom.modalEditGroup,
     dom.modalAdminAddMember,
     dom.modalAdminRevealConfirm,
@@ -5409,6 +5515,1059 @@ async function handleTogglePurchase(presentId, currentlyPurchased) {
 }
 
 /* ==========================================================================
+   Group Export & Import (Backup & Transfer)
+   ========================================================================== */
+
+const MAX_IMPORT_FILE_BYTES = 4 * 1024 * 1024;
+const MAX_IMPORT_FILE_MB = 4;
+const GROUP_EXPORT_FORMAT = 'apresentforall-group-export';
+const GROUP_EXPORT_SCHEMA_VERSION = 1;
+
+let isExportingGroup = false;
+
+const importModalState = {
+  fileName: '',
+  fileSize: 0,
+  parsedDoc: null,
+  previewStats: null,
+  destination: 'new', // 'new' | 'existing'
+  targetGroupId: '',
+  nameStrategy: 'keep_target', // 'keep_target' | 'use_exported' | 'custom'
+  mode: 'merge', // 'merge' | 'wipe'
+  unregisteredStrategy: 'pending_member',
+  submitting: false,
+  fileErrorState: null, // { key, params } | null
+  submitErrorState: null, // { err, key, params } | null
+  newNameErrorKey: null,
+  customNameErrorKey: null,
+  result: null, // { actionKind, groupName, summary, warnings }
+};
+
+function sanitizeExportFilenameSlug(name) {
+  const raw = String(name || '')
+    .normalize('NFKD')
+    .replace(/[\u0300-\u036f]/g, '');
+  let slug = '';
+  let prevDash = false;
+  for (const ch of raw) {
+    if (/^[A-Za-z0-9]$/.test(ch)) {
+      slug += ch.toLowerCase();
+      prevDash = false;
+    } else if (slug.length > 0 && !prevDash) {
+      slug += '-';
+      prevDash = true;
+    }
+    if (slug.length >= 48) break;
+  }
+  const trimmed = slug.replace(/^-+|-+$/g, '');
+  return trimmed || 'group';
+}
+
+function buildExportFilename(groupName) {
+  return `apresentforall-${sanitizeExportFilenameSlug(groupName)}-export.json`;
+}
+
+function getAdminImportableGroups() {
+  return (Array.isArray(state.groups) ? state.groups : []).filter((g) =>
+    Boolean(g && (g.is_admin || g.is_creator))
+  );
+}
+
+function findImportTargetGroup(groupId) {
+  return getAdminImportableGroups().find((g) => String(g.id) === String(groupId)) || null;
+}
+
+function syncExportButtonsBusy(busy) {
+  const pairs = [
+    [dom.btnExportGroup, dom.btnExportGroupLabel, 'transfer.export_btn'],
+    [dom.btnGroupBarExport, dom.btnGroupBarExportLabel, 'transfer.bar_export_btn'],
+  ];
+  for (const [btn, labelEl, idleKey] of pairs) {
+    if (!btn) continue;
+    btn.disabled = Boolean(busy);
+    btn.setAttribute('aria-busy', busy ? 'true' : 'false');
+    if (labelEl) {
+      labelEl.textContent = busy ? t('transfer.exporting') : t(idleKey);
+    }
+  }
+}
+
+async function handleExportGroup(triggerBtn = null) {
+  if (isExportingGroup || !state.activeGroupId) return;
+  const groupId = state.activeGroupId;
+  const fallbackName =
+    state.activeGroupDetail?.name ||
+    state.groups.find((g) => String(g.id) === String(groupId))?.name ||
+    t('group_bar.default_name');
+
+  isExportingGroup = true;
+  syncExportButtonsBusy(true);
+  try {
+    const data = await api.exportGroup(groupId);
+    if (!state.user) return;
+    const exportedName =
+      typeof data?.group?.name === 'string' && data.group.name.trim()
+        ? data.group.name.trim()
+        : fallbackName;
+    const filename = buildExportFilename(exportedName);
+    const blob = new Blob([JSON.stringify(data, null, 2)], { type: 'application/json' });
+    const url = URL.createObjectURL(blob);
+    try {
+      const link = document.createElement('a');
+      link.href = url;
+      link.download = filename;
+      link.rel = 'noopener';
+      document.body.appendChild(link);
+      link.click();
+      link.remove();
+    } finally {
+      window.setTimeout(() => URL.revokeObjectURL(url), 1000);
+    }
+
+    const msg = t('transfer.export_success', { name: exportedName, file: filename });
+    notify(msg, 'success');
+    announce(msg);
+  } catch (err) {
+    if (await handlePossibleDeletedGroupError(err, groupId)) return;
+    notify(formatApiErrorToast(err, 'transfer.export_error'), 'error');
+  } finally {
+    isExportingGroup = false;
+    syncExportButtonsBusy(false);
+    if (triggerBtn && triggerBtn.isConnected && !triggerBtn.hidden) {
+      focusElementSafely(triggerBtn);
+    }
+  }
+}
+
+function formatBackupFileSize(bytes) {
+  if (bytes >= 1024 * 1024) {
+    return t('transfer.file_size_mb', { size: (bytes / (1024 * 1024)).toFixed(2) });
+  }
+  const kb = Math.max(0.1, bytes / 1024);
+  return t('transfer.file_size_kb', { size: kb.toFixed(1) });
+}
+
+function inspectBackupJsonText(rawText) {
+  let parsed;
+  try {
+    parsed = JSON.parse(rawText);
+  } catch {
+    return { ok: false, errorKey: 'transfer.error_invalid_json' };
+  }
+  if (!parsed || typeof parsed !== 'object' || Array.isArray(parsed)) {
+    return { ok: false, errorKey: 'transfer.error_invalid_schema' };
+  }
+  if (
+    parsed.format !== GROUP_EXPORT_FORMAT ||
+    parsed.schema_version !== GROUP_EXPORT_SCHEMA_VERSION ||
+    !parsed.group ||
+    typeof parsed.group !== 'object' ||
+    typeof parsed.group.name !== 'string' ||
+    !parsed.group.name.trim()
+  ) {
+    return { ok: false, errorKey: 'transfer.error_invalid_schema' };
+  }
+
+  const subgroups = Array.isArray(parsed.subgroups) ? parsed.subgroups : [];
+  const members = Array.isArray(parsed.members) ? parsed.members : [];
+  const pendingMembers = Array.isArray(parsed.pending_members) ? parsed.pending_members : [];
+  const managedPersons = Array.isArray(parsed.managed_persons) ? parsed.managed_persons : [];
+  const presents = Array.isArray(parsed.presents) ? parsed.presents : [];
+  const minorCount = managedPersons.filter((mp) => Boolean(mp && mp.is_minor)).length;
+
+  return {
+    ok: true,
+    doc: parsed,
+    stats: {
+      schemaVersion: parsed.schema_version,
+      exportedAt: typeof parsed.exported_at === 'string' ? parsed.exported_at : '',
+      groupName: parsed.group.name.trim(),
+      groupDesc: typeof parsed.group.description === 'string' ? parsed.group.description.trim() : '',
+      currency:
+        typeof parsed.group.currency === 'string' && parsed.group.currency.trim()
+          ? parsed.group.currency.trim().toUpperCase()
+          : 'EUR',
+      subgroups: subgroups.length,
+      members: members.length,
+      managedPersons: managedPersons.length,
+      pendingMembers: pendingMembers.length,
+      presents: presents.length,
+      minorCount,
+    },
+  };
+}
+
+function buildImportStatTile(label, value) {
+  const tile = el('div', { className: 'import-stat-tile' });
+  tile.appendChild(
+    el('span', { className: 'import-stat-tile__value', text: formatNumber(value) })
+  );
+  tile.appendChild(el('span', { className: 'import-stat-tile__label', text: label }));
+  return tile;
+}
+
+function localizeImportWarning(warning) {
+  if (!warning || typeof warning !== 'object') return '';
+  const code = String(warning.code || '');
+  const email = String(warning.subject || '');
+  const count = Number.isFinite(Number(warning.count)) ? Number(warning.count) : 0;
+
+  switch (code) {
+    case 'unregistered_member_wishes_skipped':
+      return tp('transfer.warning.unregistered_wishes', count || 1, { email });
+    case 'member_imported_as_managed_person':
+      return t('transfer.warning.member_as_nologin', { email });
+    case 'subgroup_assignment_skipped_surprise_shield':
+      return t('transfer.warning.subgroup_shield', { email });
+    case 'subgroup_assignment_skipped_claim_conflict':
+      return t('transfer.warning.subgroup_claim_conflict', { email });
+    case 'pending_member_skipped_active_member':
+      return t('transfer.warning.pending_active', { email });
+    case 'member_skipped_group_limit':
+      return count > 0
+        ? tp('transfer.warning.group_limit_with_wishes', count, { email })
+        : t('transfer.warning.group_limit', { email });
+    default:
+      return String(warning.message || '');
+  }
+}
+
+function localizeImportApiError(err) {
+  const status = Number(err?.status || 0);
+  const code = String(err?.body?.error || '');
+  if (status === 413 || code === 'payload_too_large') {
+    return t('transfer.error_file_too_large', { maxMb: MAX_IMPORT_FILE_MB });
+  }
+  if (status === 415 || code === 'unsupported_media_type') {
+    return t('transfer.error_not_json');
+  }
+  if (status === 429 || code === 'rate_limited') {
+    return t('transfer.error_rate_limited');
+  }
+  if (status === 403 || code === 'forbidden') {
+    return t('transfer.error_forbidden');
+  }
+  return formatApiErrorToast(err, 'transfer.import_error');
+}
+
+function setImportFieldError(inputEl, errorEl, message) {
+  const text = String(message || '').trim();
+  if (errorEl) {
+    errorEl.textContent = text;
+    errorEl.hidden = !text;
+  }
+  if (inputEl) {
+    if (text) {
+      inputEl.setAttribute('aria-invalid', 'true');
+      inputEl.classList.add('input--invalid');
+      syncAriaDescribedBy(inputEl, errorEl?.id, true);
+    } else {
+      inputEl.removeAttribute('aria-invalid');
+      inputEl.classList.remove('input--invalid');
+      syncAriaDescribedBy(inputEl, errorEl?.id, false);
+    }
+  }
+}
+
+function renderImportFileError({ announceNow = false } = {}) {
+  if (!dom.importFileError) return;
+  const errState = importModalState.fileErrorState;
+  if (!errState) {
+    dom.importFileError.textContent = '';
+    dom.importFileError.hidden = true;
+    return;
+  }
+  const message = t(errState.key, errState.params || {});
+  dom.importFileError.textContent = message;
+  dom.importFileError.hidden = false;
+  if (announceNow) {
+    announceAssertive(message);
+  }
+}
+
+function setImportFileError(key = '', params = null) {
+  importModalState.fileErrorState = key ? { key, params: params || {} } : null;
+  renderImportFileError({ announceNow: Boolean(key) });
+}
+
+function renderImportSubmitError({ announceNow = false } = {}) {
+  if (!dom.importSubmitError) return;
+  const errState = importModalState.submitErrorState;
+  if (!errState) {
+    dom.importSubmitError.textContent = '';
+    dom.importSubmitError.hidden = true;
+    return;
+  }
+  const message = errState.err
+    ? localizeImportApiError(errState.err)
+    : t(errState.key, errState.params || {});
+  dom.importSubmitError.textContent = message;
+  dom.importSubmitError.hidden = false;
+  if (announceNow) {
+    announceAssertive(message);
+  }
+}
+
+function setImportSubmitErrorState(nextState = null) {
+  importModalState.submitErrorState = nextState;
+  renderImportSubmitError({ announceNow: Boolean(nextState) });
+}
+
+function clearImportFieldErrors() {
+  importModalState.newNameErrorKey = null;
+  importModalState.customNameErrorKey = null;
+  setImportFieldError(dom.inputImportNewName, dom.inputImportNewNameError, '');
+  setImportFieldError(dom.inputImportExistingCustomName, dom.inputImportExistingCustomNameError, '');
+}
+
+function clearImportWipeConfirmInputs() {
+  if (dom.inputImportWipeConfirm) dom.inputImportWipeConfirm.value = '';
+  if (dom.inputImportWipeAck) dom.inputImportWipeAck.checked = false;
+}
+
+function syncImportSubmittingLock(busy) {
+  if (dom.modalImportGroup) {
+    dom.modalImportGroup.dataset.busy = busy ? 'true' : 'false';
+  }
+  if (dom.btnImportCancel) dom.btnImportCancel.disabled = Boolean(busy);
+  if (dom.btnImportClose) dom.btnImportClose.disabled = Boolean(busy);
+  if (dom.btnImportChooseFile) dom.btnImportChooseFile.disabled = Boolean(busy);
+  if (dom.btnImportClearFile) dom.btnImportClearFile.disabled = Boolean(busy);
+  if (dom.btnImportResetNewName) dom.btnImportResetNewName.disabled = Boolean(busy);
+  if (dom.radioImportDestNew) dom.radioImportDestNew.disabled = Boolean(busy);
+  if (dom.inputImportNewName) dom.inputImportNewName.disabled = Boolean(busy);
+  if (dom.selectImportNewCurrency) dom.selectImportNewCurrency.disabled = Boolean(busy);
+  if (dom.inputImportNewDesc) dom.inputImportNewDesc.disabled = Boolean(busy);
+  if (dom.selectImportTargetGroup) dom.selectImportTargetGroup.disabled = Boolean(busy);
+  if (dom.selectImportNameStrategy) dom.selectImportNameStrategy.disabled = Boolean(busy);
+  if (dom.inputImportExistingCustomName) dom.inputImportExistingCustomName.disabled = Boolean(busy);
+  if (dom.selectImportUnregisteredStrategy) {
+    dom.selectImportUnregisteredStrategy.disabled = Boolean(busy);
+  }
+  if (dom.radioImportModeMerge) dom.radioImportModeMerge.disabled = Boolean(busy);
+  if (dom.inputImportWipeConfirm) dom.inputImportWipeConfirm.disabled = Boolean(busy);
+  if (dom.inputImportWipeAck) dom.inputImportWipeAck.disabled = Boolean(busy);
+}
+
+function resetImportGroupModalState() {
+  importModalState.fileName = '';
+  importModalState.fileSize = 0;
+  importModalState.parsedDoc = null;
+  importModalState.previewStats = null;
+  importModalState.destination = 'new';
+  importModalState.targetGroupId = '';
+  importModalState.nameStrategy = 'keep_target';
+  importModalState.mode = 'merge';
+  importModalState.unregisteredStrategy = 'pending_member';
+  importModalState.submitting = false;
+  importModalState.fileErrorState = null;
+  importModalState.submitErrorState = null;
+  importModalState.newNameErrorKey = null;
+  importModalState.customNameErrorKey = null;
+  importModalState.result = null;
+
+  syncImportSubmittingLock(false);
+  if (dom.inputImportFile) dom.inputImportFile.value = '';
+  if (dom.inputImportNewName) dom.inputImportNewName.value = '';
+  if (dom.selectImportNewCurrency) dom.selectImportNewCurrency.value = 'EUR';
+  if (dom.inputImportNewDesc) dom.inputImportNewDesc.value = '';
+  if (dom.inputImportExistingCustomName) {
+    dom.inputImportExistingCustomName.value = '';
+    dom.inputImportExistingCustomName.placeholder = t('transfer.custom_name_placeholder');
+  }
+  if (dom.selectImportUnregisteredStrategy) {
+    dom.selectImportUnregisteredStrategy.value = 'pending_member';
+  }
+  clearImportWipeConfirmInputs();
+  clearImportFieldErrors();
+  setImportFileError('');
+  setImportSubmitErrorState(null);
+  if (dom.modalImportHeader) {
+    dom.modalImportHeader.classList.remove('modal__header--danger');
+  }
+  if (dom.importDropzone) {
+    dom.importDropzone.classList.remove('import-dropzone--dragover', 'import-dropzone--loaded');
+  }
+  if (dom.importFormSteps) dom.importFormSteps.hidden = false;
+  if (dom.importResultPanel) dom.importResultPanel.hidden = true;
+  if (dom.btnImportCancel) dom.btnImportCancel.hidden = false;
+  if (dom.btnSubmitImport) dom.btnSubmitImport.hidden = false;
+  if (dom.btnImportDone) dom.btnImportDone.hidden = true;
+}
+
+function populateImportTargetDropdown() {
+  if (!dom.selectImportTargetGroup) return;
+  const adminGroups = getAdminImportableGroups();
+  dom.selectImportTargetGroup.replaceChildren();
+  for (const g of adminGroups) {
+    const isCurrent = String(g.id) === String(state.activeGroupId);
+    const label = isCurrent
+      ? t('transfer.target_current_option', { name: g.name, currency: g.currency || 'EUR' })
+      : t('transfer.target_other_option', { name: g.name, currency: g.currency || 'EUR' });
+    const opt = el('option', { value: String(g.id), text: label });
+    if (String(g.id) === String(importModalState.targetGroupId)) {
+      opt.selected = true;
+    }
+    dom.selectImportTargetGroup.appendChild(opt);
+  }
+  if (!findImportTargetGroup(importModalState.targetGroupId) && adminGroups.length > 0) {
+    importModalState.targetGroupId = String(adminGroups[0].id);
+    dom.selectImportTargetGroup.value = importModalState.targetGroupId;
+  }
+}
+
+function populateImportNameStrategyDropdown() {
+  if (!dom.selectImportNameStrategy) return;
+  const target = findImportTargetGroup(importModalState.targetGroupId);
+  const targetName = target?.name || t('group_bar.default_name');
+  const exportedName = importModalState.previewStats?.groupName || t('group_bar.default_name');
+
+  dom.selectImportNameStrategy.replaceChildren(
+    el('option', {
+      value: 'keep_target',
+      text: t('transfer.name_strategy_keep', { targetName }),
+    }),
+    el('option', {
+      value: 'use_exported',
+      text: t('transfer.name_strategy_exported', { exportedName }),
+    }),
+    el('option', {
+      value: 'custom',
+      text: t('transfer.name_strategy_custom'),
+    })
+  );
+  dom.selectImportNameStrategy.value = importModalState.nameStrategy;
+}
+
+function renderImportPreviewCard() {
+  const stats = importModalState.previewStats;
+  const hasFile = Boolean(importModalState.parsedDoc && stats);
+
+  if (dom.importDropzoneSpecs) {
+    dom.importDropzoneSpecs.textContent = t('transfer.dropzone_specs', {
+      maxMb: MAX_IMPORT_FILE_MB,
+    });
+  }
+  if (dom.btnImportChooseFileLabel) {
+    dom.btnImportChooseFileLabel.textContent = hasFile
+      ? t('transfer.choose_other_file')
+      : t('transfer.choose_file');
+  }
+  if (dom.importDropzone) {
+    dom.importDropzone.classList.toggle('import-dropzone--loaded', hasFile);
+  }
+  if (dom.importFilePreview) {
+    dom.importFilePreview.hidden = !hasFile;
+  }
+  if (!hasFile) return;
+
+  if (dom.importPreviewFilename) {
+    dom.importPreviewFilename.textContent = importModalState.fileName;
+  }
+  if (dom.importPreviewFilesize) {
+    dom.importPreviewFilesize.textContent = formatBackupFileSize(importModalState.fileSize);
+  }
+  if (dom.importPreviewSchema) {
+    dom.importPreviewSchema.textContent = t('transfer.schema_badge', {
+      version: stats.schemaVersion,
+    });
+  }
+  if (dom.importPreviewGroupName) {
+    dom.importPreviewGroupName.textContent = stats.groupName;
+  }
+  if (dom.importPreviewCurrency) {
+    dom.importPreviewCurrency.textContent = `${stats.currency} · ${currencySymbol(stats.currency)}`;
+  }
+  if (dom.importPreviewExportedAt) {
+    const formatted = stats.exportedAt ? formatDateTime(stats.exportedAt) : '';
+    if (formatted) {
+      dom.importPreviewExportedAt.textContent = t('transfer.exported_at_meta', { date: formatted });
+      dom.importPreviewExportedAt.hidden = false;
+    } else {
+      dom.importPreviewExportedAt.hidden = true;
+    }
+  }
+  if (dom.importPreviewGroupDesc) {
+    if (stats.groupDesc) {
+      dom.importPreviewGroupDesc.textContent = stats.groupDesc;
+      dom.importPreviewGroupDesc.hidden = false;
+    } else {
+      dom.importPreviewGroupDesc.hidden = true;
+    }
+  }
+  if (dom.importPreviewStats) {
+    dom.importPreviewStats.replaceChildren(
+      buildImportStatTile(t('transfer.stat_families'), stats.subgroups),
+      buildImportStatTile(t('transfer.stat_members'), stats.members),
+      buildImportStatTile(t('transfer.stat_nologin'), stats.managedPersons),
+      buildImportStatTile(t('transfer.stat_pending'), stats.pendingMembers),
+      buildImportStatTile(t('transfer.stat_wishes'), stats.presents)
+    );
+  }
+  if (dom.importPreviewMinorsNote) {
+    if (stats.minorCount > 0) {
+      dom.importPreviewMinorsNote.textContent = tp('transfer.preview_minors_note', stats.minorCount);
+      dom.importPreviewMinorsNote.hidden = false;
+    } else {
+      dom.importPreviewMinorsNote.hidden = true;
+    }
+  }
+}
+
+function renderImportResultPanel() {
+  const res = importModalState.result;
+  if (!res) return;
+
+  syncImportSubmittingLock(false);
+  if (dom.importFormSteps) dom.importFormSteps.hidden = true;
+  if (dom.importResultPanel) dom.importResultPanel.hidden = false;
+  if (dom.modalImportHeader) dom.modalImportHeader.classList.remove('modal__header--danger');
+  if (dom.btnImportCancel) dom.btnImportCancel.hidden = true;
+  if (dom.btnSubmitImport) dom.btnSubmitImport.hidden = true;
+  if (dom.btnImportDone) {
+    dom.btnImportDone.hidden = false;
+    dom.btnImportDone.textContent = t('transfer.result_open_btn', { name: res.groupName });
+  }
+
+  const titleKey =
+    res.actionKind === 'created'
+      ? 'transfer.result_title_created'
+      : res.actionKind === 'wipe'
+        ? 'transfer.result_title_replaced'
+        : 'transfer.result_title_merged';
+  if (dom.importResultTitle) {
+    dom.importResultTitle.textContent = t(titleKey, { name: res.groupName });
+  }
+
+  const s = res.summary || {};
+  if (dom.importResultStats) {
+    const tiles = [
+      buildImportStatTile(t('transfer.result_families_added'), s.subgroups_created || 0),
+      buildImportStatTile(
+        t('transfer.result_members_linked'),
+        (s.members_added || 0) + (s.members_existing || 0)
+      ),
+      buildImportStatTile(t('transfer.result_pending_added'), s.pending_members_created || 0),
+      buildImportStatTile(t('transfer.result_nologin_added'), s.managed_persons_created || 0),
+      buildImportStatTile(t('transfer.result_wishes_imported'), s.presents_created || 0),
+    ];
+    if ((s.subgroups_matched || 0) > 0) {
+      tiles.push(buildImportStatTile(t('transfer.result_families_matched'), s.subgroups_matched));
+    }
+    if ((s.managed_persons_matched || 0) > 0) {
+      tiles.push(
+        buildImportStatTile(t('transfer.result_nologin_matched'), s.managed_persons_matched)
+      );
+    }
+    if ((s.presents_skipped_duplicate || 0) > 0) {
+      tiles.push(
+        buildImportStatTile(t('transfer.result_wishes_skipped'), s.presents_skipped_duplicate)
+      );
+    }
+    if ((s.presents_skipped_unregistered || 0) > 0) {
+      tiles.push(
+        buildImportStatTile(
+          t('transfer.result_wishes_unregistered'),
+          s.presents_skipped_unregistered
+        )
+      );
+    }
+    dom.importResultStats.replaceChildren(...tiles);
+  }
+
+  const warnings = Array.isArray(res.warnings) ? res.warnings : [];
+  if (dom.importResultWarnings && dom.importResultWarningsList) {
+    if (warnings.length > 0) {
+      dom.importResultWarningsList.replaceChildren(
+        ...warnings.map((w) => el('li', { text: localizeImportWarning(w) }))
+      );
+      dom.importResultWarnings.hidden = false;
+    } else {
+      dom.importResultWarningsList.replaceChildren();
+      dom.importResultWarnings.hidden = true;
+    }
+  }
+}
+
+function renderImportModalDynamicContent() {
+  if (importModalState.result) {
+    renderImportResultPanel();
+    return;
+  }
+
+  syncImportSubmittingLock(importModalState.submitting);
+  renderImportPreviewCard();
+  renderImportFileError();
+  renderImportSubmitError();
+  if (importModalState.newNameErrorKey) {
+    setImportFieldError(
+      dom.inputImportNewName,
+      dom.inputImportNewNameError,
+      t(importModalState.newNameErrorKey)
+    );
+  }
+  if (importModalState.customNameErrorKey) {
+    setImportFieldError(
+      dom.inputImportExistingCustomName,
+      dom.inputImportExistingCustomNameError,
+      t(importModalState.customNameErrorKey)
+    );
+  }
+
+  const hasFile = Boolean(importModalState.parsedDoc && importModalState.previewStats);
+  if (dom.importStepDestination) dom.importStepDestination.hidden = !hasFile;
+  if (!hasFile) {
+    if (dom.importStepMode) dom.importStepMode.hidden = true;
+    if (dom.modalImportHeader) dom.modalImportHeader.classList.remove('modal__header--danger');
+    if (dom.btnSubmitImport) {
+      dom.btnSubmitImport.disabled = true;
+      dom.btnSubmitImport.className = 'btn btn--primary';
+      dom.btnSubmitImport.textContent = t('transfer.submit_create');
+    }
+    return;
+  }
+
+  const adminGroups = getAdminImportableGroups();
+  const canImportExisting = adminGroups.length > 0;
+  if (!canImportExisting && importModalState.destination === 'existing') {
+    importModalState.destination = 'new';
+  }
+
+  if (dom.radioImportDestNew) {
+    dom.radioImportDestNew.checked = importModalState.destination === 'new';
+  }
+  if (dom.radioImportDestExisting) {
+    dom.radioImportDestExisting.disabled = importModalState.submitting || !canImportExisting;
+    dom.radioImportDestExisting.checked = importModalState.destination === 'existing';
+    syncAriaDescribedBy(dom.radioImportDestExisting, 'import-dest-existing-hint', !canImportExisting);
+  }
+  if (dom.cardImportDestExisting) {
+    dom.cardImportDestExisting.classList.toggle('import-choice-card--disabled', !canImportExisting);
+  }
+  if (dom.importDestExistingHint) {
+    dom.importDestExistingHint.hidden = canImportExisting;
+  }
+
+  const isNew = importModalState.destination === 'new';
+  if (dom.importDestNewPanel) dom.importDestNewPanel.hidden = !isNew;
+  if (dom.importDestExistingPanel) dom.importDestExistingPanel.hidden = isNew;
+  if (dom.importStepMode) dom.importStepMode.hidden = isNew;
+
+  if (dom.btnImportResetNewName && dom.inputImportNewName) {
+    const exportedName = importModalState.previewStats?.groupName || '';
+    dom.btnImportResetNewName.hidden =
+      !isNew || dom.inputImportNewName.value.trim() === exportedName;
+  }
+
+  if (dom.fieldImportUnregisteredStrategy) {
+    dom.fieldImportUnregisteredStrategy.hidden =
+      (importModalState.previewStats?.members || 0) === 0;
+  }
+
+  let selectedTarget = null;
+  let isWipe = false;
+
+  if (!isNew) {
+    populateImportTargetDropdown();
+    populateImportNameStrategyDropdown();
+    selectedTarget = findImportTargetGroup(importModalState.targetGroupId);
+    const canWipeTarget = Boolean(selectedTarget?.is_creator);
+
+    if (!canWipeTarget && importModalState.mode === 'wipe') {
+      importModalState.mode = 'merge';
+      clearImportWipeConfirmInputs();
+    }
+
+    if (dom.fieldImportExistingCustomName) {
+      dom.fieldImportExistingCustomName.hidden = importModalState.nameStrategy !== 'custom';
+    }
+    if (dom.radioImportModeMerge) {
+      dom.radioImportModeMerge.checked = importModalState.mode === 'merge';
+    }
+    if (dom.radioImportModeReplace) {
+      dom.radioImportModeReplace.disabled = importModalState.submitting || !canWipeTarget;
+      dom.radioImportModeReplace.checked = importModalState.mode === 'wipe';
+      syncAriaDescribedBy(
+        dom.radioImportModeReplace,
+        'import-wipe-creator-only-hint',
+        !canWipeTarget
+      );
+    }
+    if (dom.cardImportModeReplace) {
+      dom.cardImportModeReplace.classList.toggle('import-choice-card--disabled', !canWipeTarget);
+    }
+    if (dom.importWipeCreatorOnlyHint) {
+      dom.importWipeCreatorOnlyHint.hidden = canWipeTarget;
+    }
+
+    isWipe = importModalState.mode === 'wipe' && canWipeTarget;
+    if (dom.importWipeDangerPanel) {
+      dom.importWipeDangerPanel.hidden = !isWipe;
+    }
+    if (isWipe && selectedTarget) {
+      if (dom.importWipeWarningTitle) {
+        dom.importWipeWarningTitle.textContent = t('transfer.wipe_warning_title', {
+          targetName: selectedTarget.name,
+        });
+      }
+      if (dom.importWipeExpectedName) {
+        dom.importWipeExpectedName.textContent = selectedTarget.name;
+      }
+    }
+  }
+
+  if (dom.modalImportHeader) {
+    dom.modalImportHeader.classList.toggle('modal__header--danger', isWipe);
+  }
+
+  // Compute submit readiness
+  let ready = !importModalState.submitting;
+  if (isNew) {
+    const newName = dom.inputImportNewName?.value.trim() || '';
+    if (!newName) ready = false;
+  } else {
+    if (!selectedTarget) {
+      ready = false;
+    } else if (
+      importModalState.nameStrategy === 'custom' &&
+      !(dom.inputImportExistingCustomName?.value.trim() || '')
+    ) {
+      ready = false;
+    } else if (isWipe) {
+      const typed = dom.inputImportWipeConfirm?.value.trim() || '';
+      const ack = Boolean(dom.inputImportWipeAck?.checked);
+      if (typed !== selectedTarget.name.trim() || !ack) {
+        ready = false;
+      }
+    }
+  }
+
+  if (dom.btnSubmitImport) {
+    dom.btnSubmitImport.disabled = !ready;
+    dom.btnSubmitImport.setAttribute('aria-busy', importModalState.submitting ? 'true' : 'false');
+    dom.btnSubmitImport.className = isWipe ? 'btn btn--danger' : 'btn btn--primary';
+    if (importModalState.submitting) {
+      dom.btnSubmitImport.textContent = t('transfer.importing');
+    } else if (isNew) {
+      dom.btnSubmitImport.textContent = t('transfer.submit_create');
+    } else if (isWipe) {
+      dom.btnSubmitImport.textContent = t('transfer.submit_replace');
+    } else {
+      dom.btnSubmitImport.textContent = t('transfer.submit_merge');
+    }
+  }
+}
+
+function openImportGroupModal({ preferCreateNew = false } = {}) {
+  if (!dom.modalImportGroup) return;
+  resetImportGroupModalState();
+
+  const adminGroups = getAdminImportableGroups();
+  const activeIsAdmin = adminGroups.some((g) => String(g.id) === String(state.activeGroupId));
+
+  if (preferCreateNew || adminGroups.length === 0) {
+    importModalState.destination = 'new';
+    importModalState.targetGroupId = adminGroups.length > 0 ? String(adminGroups[0].id) : '';
+  } else if (activeIsAdmin) {
+    importModalState.destination = 'existing';
+    importModalState.targetGroupId = String(state.activeGroupId);
+  } else {
+    importModalState.destination = 'new';
+    importModalState.targetGroupId = String(adminGroups[0].id);
+  }
+
+  renderImportModalDynamicContent();
+  openModal(dom.modalImportGroup);
+  if (dom.btnImportChooseFile) {
+    dom.btnImportChooseFile.focus();
+  }
+}
+
+async function handleImportFileSelected(file) {
+  if (!file || importModalState.submitting || importModalState.result) return;
+  setImportFileError('');
+  setImportSubmitErrorState(null);
+  clearImportFieldErrors();
+
+  const nameLower = String(file.name || '').toLowerCase();
+  const mimeLower = String(file.type || '').toLowerCase();
+  const looksLikeJson =
+    nameLower.endsWith('.json') ||
+    mimeLower === 'application/json' ||
+    mimeLower.endsWith('+json') ||
+    mimeLower === 'text/plain' ||
+    mimeLower === '';
+  if (!looksLikeJson) {
+    importModalState.parsedDoc = null;
+    importModalState.previewStats = null;
+    renderImportModalDynamicContent();
+    setImportFileError('transfer.error_not_json');
+    if (dom.btnImportChooseFile) dom.btnImportChooseFile.focus();
+    return;
+  }
+
+  if (file.size > MAX_IMPORT_FILE_BYTES) {
+    importModalState.parsedDoc = null;
+    importModalState.previewStats = null;
+    renderImportModalDynamicContent();
+    setImportFileError('transfer.error_file_too_large', { maxMb: MAX_IMPORT_FILE_MB });
+    if (dom.btnImportChooseFile) dom.btnImportChooseFile.focus();
+    return;
+  }
+
+  let text;
+  try {
+    text = await file.text();
+  } catch {
+    if (!state.user || !dom.modalImportGroup?.open || importModalState.submitting || importModalState.result) {
+      return;
+    }
+    importModalState.parsedDoc = null;
+    importModalState.previewStats = null;
+    renderImportModalDynamicContent();
+    setImportFileError('transfer.error_invalid_json');
+    if (dom.btnImportChooseFile) dom.btnImportChooseFile.focus();
+    return;
+  }
+
+  if (!state.user || !dom.modalImportGroup?.open || importModalState.submitting || importModalState.result) {
+    return;
+  }
+
+  const inspected = inspectBackupJsonText(text);
+  if (!inspected.ok) {
+    importModalState.parsedDoc = null;
+    importModalState.previewStats = null;
+    renderImportModalDynamicContent();
+    setImportFileError(inspected.errorKey);
+    if (dom.btnImportChooseFile) dom.btnImportChooseFile.focus();
+    return;
+  }
+
+  importModalState.fileName = file.name || 'backup.json';
+  importModalState.fileSize = file.size;
+  importModalState.parsedDoc = inspected.doc;
+  importModalState.previewStats = inspected.stats;
+  clearImportWipeConfirmInputs();
+
+  // Pre-fill Create New fields from exported metadata (user can keep or rename)
+  if (dom.inputImportNewName) {
+    dom.inputImportNewName.value = inspected.stats.groupName;
+  }
+  if (dom.selectImportNewCurrency) {
+    const validCur = ['EUR', 'USD', 'GBP'].includes(inspected.stats.currency)
+      ? inspected.stats.currency
+      : 'EUR';
+    dom.selectImportNewCurrency.value = validCur;
+  }
+  if (dom.inputImportNewDesc) {
+    dom.inputImportNewDesc.value = inspected.stats.groupDesc;
+  }
+  if (dom.inputImportExistingCustomName) {
+    dom.inputImportExistingCustomName.value = '';
+    dom.inputImportExistingCustomName.placeholder = inspected.stats.groupName;
+  }
+
+  renderImportModalDynamicContent();
+  announce(
+    t('sr.import_preview_ready', {
+      name: inspected.stats.groupName,
+      wishes: formatNumber(inspected.stats.presents),
+    })
+  );
+}
+
+async function handleImportGroupSubmit(event) {
+  event.preventDefault();
+  if (importModalState.submitting || !importModalState.parsedDoc || importModalState.result) return;
+  setImportSubmitErrorState(null);
+
+  const isNew = importModalState.destination === 'new';
+  const unregisteredStrategy =
+    dom.selectImportUnregisteredStrategy?.value || 'pending_member';
+
+  let requestPayload;
+  let targetGroupId = '';
+  let actionKind = 'created';
+
+  if (isNew) {
+    const newName = dom.inputImportNewName?.value.trim() || '';
+    if (!newName) {
+      importModalState.newNameErrorKey = 'transfer.new_name_required';
+      setImportFieldError(
+        dom.inputImportNewName,
+        dom.inputImportNewNameError,
+        t('transfer.new_name_required')
+      );
+      dom.inputImportNewName?.focus();
+      return;
+    }
+    importModalState.newNameErrorKey = null;
+    setImportFieldError(dom.inputImportNewName, dom.inputImportNewNameError, '');
+
+    requestPayload = {
+      group_name: newName,
+      group_description: dom.inputImportNewDesc?.value.trim() ?? '',
+      group_currency: dom.selectImportNewCurrency?.value || 'EUR',
+      unregistered_member_strategy: unregisteredStrategy,
+      dry_run: false,
+      data: importModalState.parsedDoc,
+    };
+  } else {
+    const target = findImportTargetGroup(importModalState.targetGroupId);
+    if (!target) {
+      setImportSubmitErrorState({ key: 'transfer.import_error' });
+      dom.importSubmitError?.focus();
+      return;
+    }
+    targetGroupId = String(target.id);
+
+    if (importModalState.nameStrategy === 'custom') {
+      const customName = dom.inputImportExistingCustomName?.value.trim() || '';
+      if (!customName) {
+        importModalState.customNameErrorKey = 'transfer.custom_name_required';
+        setImportFieldError(
+          dom.inputImportExistingCustomName,
+          dom.inputImportExistingCustomNameError,
+          t('transfer.custom_name_required')
+        );
+        dom.inputImportExistingCustomName?.focus();
+        return;
+      }
+      importModalState.customNameErrorKey = null;
+      setImportFieldError(
+        dom.inputImportExistingCustomName,
+        dom.inputImportExistingCustomNameError,
+        ''
+      );
+    }
+
+    const isWipe = importModalState.mode === 'wipe' && Boolean(target.is_creator);
+    if (isWipe) {
+      const typed = dom.inputImportWipeConfirm?.value.trim() || '';
+      const ack = Boolean(dom.inputImportWipeAck?.checked);
+      if (typed !== target.name.trim() || !ack) {
+        dom.inputImportWipeConfirm?.focus();
+        return;
+      }
+    }
+
+    actionKind = isWipe ? 'wipe' : 'merge';
+
+    // CRITICAL: In Merge mode, ALWAYS send `metadata_mode: 'keep_existing'` so renaming to the
+    // exported name never clobbers the target circle's currency or description!
+    let metadataMode = isWipe ? 'use_exported' : 'keep_existing';
+    let groupNameOverride = null;
+    if (isWipe) {
+      if (importModalState.nameStrategy === 'keep_target') {
+        groupNameOverride = target.name;
+      } else if (importModalState.nameStrategy === 'custom') {
+        groupNameOverride = dom.inputImportExistingCustomName.value.trim();
+      }
+    } else if (importModalState.nameStrategy === 'use_exported') {
+      groupNameOverride = importModalState.previewStats?.groupName || null;
+    } else if (importModalState.nameStrategy === 'custom') {
+      groupNameOverride = dom.inputImportExistingCustomName.value.trim();
+    }
+
+    requestPayload = {
+      strategy: isWipe ? 'wipe' : 'merge',
+      metadata_mode: metadataMode,
+      group_name: groupNameOverride,
+      unregistered_member_strategy: unregisteredStrategy,
+      confirm_group_name: isWipe ? dom.inputImportWipeConfirm?.value.trim() || '' : null,
+      dry_run: false,
+      data: importModalState.parsedDoc,
+    };
+  }
+
+  // Guard total serialized request envelope size against the 4 MiB server body cap
+  const encodedBytes = new TextEncoder().encode(JSON.stringify(requestPayload)).length;
+  if (encodedBytes > MAX_IMPORT_FILE_BYTES) {
+    setImportSubmitErrorState({
+      key: 'transfer.error_file_too_large',
+      params: { maxMb: MAX_IMPORT_FILE_MB },
+    });
+    dom.importSubmitError?.focus();
+    return;
+  }
+
+  importModalState.submitting = true;
+  renderImportModalDynamicContent();
+
+  try {
+    const response = isNew
+      ? await api.importNewGroup(requestPayload)
+      : await api.importIntoExistingGroup(targetGroupId, requestPayload);
+
+    if (!state.user || !dom.modalImportGroup?.open) return;
+
+    const importedGroup = response?.group;
+    const summary = response?.summary || {};
+    const warnings = Array.isArray(response?.warnings) ? response.warnings : [];
+    const finalName = importedGroup?.name || summary.group_name || t('group_bar.default_name');
+
+    // Immediately refresh groups & switch workspace to the created/imported circle.
+    // Isolated in its own try/catch so a transient refresh error never falsely tells the user
+    // "Your data was not changed" after the import already committed on the server!
+    try {
+      workspaceLoadSeq += 1;
+      groupStatusLoadSeq += 1;
+      resetPresentComposer();
+      const listRes = await api.listGroups();
+      if (!state.user) return;
+      const groups = Array.isArray(listRes?.groups) ? listRes.groups : [];
+      setGroups(groups);
+      if (importedGroup?.id) {
+        setActiveGroupId(importedGroup.id);
+      }
+      renderGroupSwitcher();
+      renderWorkspace();
+      if (state.activeGroupId) {
+        await loadActiveGroupWorkspace();
+      }
+    } catch {
+      // Import itself succeeded; workspace will resync on next navigation or reload.
+    }
+
+    if (!state.user || !dom.modalImportGroup?.open) return;
+
+    importModalState.submitting = false;
+    importModalState.result = {
+      actionKind,
+      groupName: finalName,
+      summary,
+      warnings,
+    };
+
+    if (dom.activeGroupName) {
+      if (!dom.activeGroupName.hasAttribute('tabindex')) {
+        dom.activeGroupName.setAttribute('tabindex', '-1');
+      }
+      setModalReturnFocus(dom.modalImportGroup, dom.activeGroupName);
+    }
+
+    renderImportResultPanel();
+    const toastMsg = t('transfer.import_success_toast', { name: finalName });
+    notify(toastMsg, 'success');
+    announce(toastMsg);
+    if (dom.btnImportDone) {
+      dom.btnImportDone.focus();
+    }
+  } catch (err) {
+    importModalState.submitting = false;
+    if (!state.user || !dom.modalImportGroup?.open) return;
+    if (!isNew && targetGroupId && (await handlePossibleDeletedGroupError(err, targetGroupId))) {
+      closeModal(dom.modalImportGroup);
+      return;
+    }
+    renderImportModalDynamicContent();
+    setImportSubmitErrorState({ err });
+    dom.importSubmitError?.focus();
+  }
+}
+
+/* ==========================================================================
    Event Wiring
    ========================================================================== */
 
@@ -5443,6 +6602,190 @@ function bindEvents() {
   dom.btnEmptyCreateGroup.addEventListener('click', openCreateGroup);
   dom.btnJoinGroup.addEventListener('click', openJoinGroup);
   dom.btnEmptyJoinGroup.addEventListener('click', openJoinGroup);
+  if (dom.btnEmptyImportGroup) {
+    dom.btnEmptyImportGroup.addEventListener('click', () =>
+      openImportGroupModal({ preferCreateNew: true })
+    );
+  }
+  if (dom.btnGroupBarExport) {
+    dom.btnGroupBarExport.addEventListener('click', () => handleExportGroup(dom.btnGroupBarExport));
+  }
+  if (dom.btnExportGroup) {
+    dom.btnExportGroup.addEventListener('click', () => handleExportGroup(dom.btnExportGroup));
+  }
+  if (dom.btnGroupBarImport) {
+    dom.btnGroupBarImport.addEventListener('click', () => openImportGroupModal());
+  }
+  if (dom.btnImportGroup) {
+    dom.btnImportGroup.addEventListener('click', () => openImportGroupModal());
+  }
+
+  // Import Group Modal events
+  if (dom.btnImportChooseFile && dom.inputImportFile) {
+    dom.btnImportChooseFile.addEventListener('click', () => {
+      if (importModalState.submitting || importModalState.result) return;
+      dom.inputImportFile.value = '';
+      dom.inputImportFile.click();
+    });
+    dom.inputImportFile.addEventListener('change', () => {
+      const file = dom.inputImportFile.files?.[0];
+      if (file) handleImportFileSelected(file);
+    });
+  }
+  if (dom.importDropzone) {
+    dom.importDropzone.addEventListener('dragover', (e) => {
+      e.preventDefault();
+      if (!importModalState.submitting && !importModalState.result) {
+        dom.importDropzone.classList.add('import-dropzone--dragover');
+      }
+    });
+    dom.importDropzone.addEventListener('dragleave', (e) => {
+      if (!dom.importDropzone.contains(e.relatedTarget)) {
+        dom.importDropzone.classList.remove('import-dropzone--dragover');
+      }
+    });
+    dom.importDropzone.addEventListener('drop', (e) => {
+      e.preventDefault();
+      dom.importDropzone.classList.remove('import-dropzone--dragover');
+      if (importModalState.submitting || importModalState.result) return;
+      const file = e.dataTransfer?.files?.[0];
+      if (file) handleImportFileSelected(file);
+    });
+  }
+  if (dom.btnImportClearFile) {
+    dom.btnImportClearFile.addEventListener('click', () => {
+      if (importModalState.submitting) return;
+      importModalState.fileName = '';
+      importModalState.fileSize = 0;
+      importModalState.parsedDoc = null;
+      importModalState.previewStats = null;
+      if (dom.inputImportFile) dom.inputImportFile.value = '';
+      if (dom.inputImportExistingCustomName) {
+        dom.inputImportExistingCustomName.value = '';
+        dom.inputImportExistingCustomName.placeholder = t('transfer.custom_name_placeholder');
+      }
+      clearImportWipeConfirmInputs();
+      clearImportFieldErrors();
+      setImportFileError('');
+      setImportSubmitErrorState(null);
+      renderImportModalDynamicContent();
+      dom.btnImportChooseFile?.focus();
+    });
+  }
+  if (dom.radioImportDestNew) {
+    dom.radioImportDestNew.addEventListener('change', () => {
+      if (!dom.radioImportDestNew.checked) return;
+      importModalState.destination = 'new';
+      clearImportFieldErrors();
+      setImportSubmitErrorState(null);
+      renderImportModalDynamicContent();
+    });
+  }
+  if (dom.radioImportDestExisting) {
+    dom.radioImportDestExisting.addEventListener('change', () => {
+      if (!dom.radioImportDestExisting.checked) return;
+      importModalState.destination = 'existing';
+      clearImportFieldErrors();
+      setImportSubmitErrorState(null);
+      renderImportModalDynamicContent();
+    });
+  }
+  if (dom.inputImportNewName) {
+    dom.inputImportNewName.addEventListener('input', () => {
+      importModalState.newNameErrorKey = null;
+      setImportFieldError(dom.inputImportNewName, dom.inputImportNewNameError, '');
+      renderImportModalDynamicContent();
+    });
+  }
+  if (dom.btnImportResetNewName) {
+    dom.btnImportResetNewName.addEventListener('click', () => {
+      if (dom.inputImportNewName && importModalState.previewStats) {
+        dom.inputImportNewName.value = importModalState.previewStats.groupName;
+        importModalState.newNameErrorKey = null;
+        setImportFieldError(dom.inputImportNewName, dom.inputImportNewNameError, '');
+        dom.inputImportNewName.focus();
+      }
+      renderImportModalDynamicContent();
+    });
+  }
+  if (dom.selectImportTargetGroup) {
+    dom.selectImportTargetGroup.addEventListener('change', () => {
+      importModalState.targetGroupId = dom.selectImportTargetGroup.value;
+      clearImportWipeConfirmInputs();
+      setImportSubmitErrorState(null);
+      renderImportModalDynamicContent();
+    });
+  }
+  if (dom.selectImportNameStrategy) {
+    dom.selectImportNameStrategy.addEventListener('change', () => {
+      importModalState.nameStrategy = dom.selectImportNameStrategy.value;
+      importModalState.customNameErrorKey = null;
+      setImportFieldError(
+        dom.inputImportExistingCustomName,
+        dom.inputImportExistingCustomNameError,
+        ''
+      );
+      renderImportModalDynamicContent();
+      if (importModalState.nameStrategy === 'custom') {
+        dom.inputImportExistingCustomName?.focus();
+      }
+    });
+  }
+  if (dom.inputImportExistingCustomName) {
+    dom.inputImportExistingCustomName.addEventListener('input', () => {
+      importModalState.customNameErrorKey = null;
+      setImportFieldError(
+        dom.inputImportExistingCustomName,
+        dom.inputImportExistingCustomNameError,
+        ''
+      );
+      renderImportModalDynamicContent();
+    });
+  }
+  if (dom.selectImportUnregisteredStrategy) {
+    dom.selectImportUnregisteredStrategy.addEventListener('change', () => {
+      importModalState.unregisteredStrategy = dom.selectImportUnregisteredStrategy.value;
+    });
+  }
+  if (dom.radioImportModeMerge) {
+    dom.radioImportModeMerge.addEventListener('change', () => {
+      if (!dom.radioImportModeMerge.checked) return;
+      importModalState.mode = 'merge';
+      clearImportWipeConfirmInputs();
+      setImportSubmitErrorState(null);
+      renderImportModalDynamicContent();
+    });
+  }
+  if (dom.radioImportModeReplace) {
+    dom.radioImportModeReplace.addEventListener('change', () => {
+      if (!dom.radioImportModeReplace.checked) return;
+      importModalState.mode = 'wipe';
+      clearImportWipeConfirmInputs();
+      setImportSubmitErrorState(null);
+      renderImportModalDynamicContent();
+    });
+  }
+  if (dom.inputImportWipeConfirm) {
+    dom.inputImportWipeConfirm.addEventListener('input', () => {
+      renderImportModalDynamicContent();
+    });
+  }
+  if (dom.inputImportWipeAck) {
+    dom.inputImportWipeAck.addEventListener('change', () => {
+      renderImportModalDynamicContent();
+    });
+  }
+  if (dom.formImportGroup) {
+    dom.formImportGroup.addEventListener('submit', handleImportGroupSubmit);
+  }
+  if (dom.btnImportDone) {
+    dom.btnImportDone.addEventListener('click', () => {
+      if (dom.activeGroupName && !dom.activeGroupName.hasAttribute('tabindex')) {
+        dom.activeGroupName.setAttribute('tabindex', '-1');
+      }
+      closeModal(dom.modalImportGroup, { returnFocusTo: dom.activeGroupName || null });
+    });
+  }
 
   dom.formCreateGroup.addEventListener('submit', handleCreateGroupSubmit);
   dom.formJoinGroup.addEventListener('submit', handleJoinGroupSubmit);
@@ -6019,6 +7362,9 @@ function bindEvents() {
     }
     if (dom.modalAvatar?.open) {
       renderAvatarModal();
+    }
+    if (dom.modalImportGroup?.open) {
+      renderImportModalDynamicContent();
     }
     if (dom.modalEmailReminder?.open) {
       syncReminderTargetField();

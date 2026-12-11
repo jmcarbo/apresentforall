@@ -1302,4 +1302,165 @@ export default {
     'تم إرسال دعوة للتو إلى {name}. يرجى الانتظار {seconds} من الثواني قبل إعادة الإرسال.',
   'admin.pending_resend_cooldown_generic':
     'تم إرسال دعوة مؤخرًا إلى {name}. يرجى الانتظار قليلًا قبل إعادة الإرسال.',
+
+  // تصدير واستيراد المجموعات (النسخ الاحتياطي والنقل)
+  'onboarding.import.title': 'الاستيراد من نسخة احتياطية',
+  'onboarding.import.text':
+    'هل لديك نسخة احتياطية لدائرة (.json) من خادم آخر أو عام سابق؟ استعد العائلات والأشخاص وقوائم الأمنيات في دائرة جديدة.',
+  'onboarding.import.cta': 'استيراد نسخة احتياطية (JSON)',
+
+  'transfer.bar_export_btn': 'تصدير',
+  'transfer.bar_export_aria': 'تصدير دائرة الهدايا النشطة كنسخة احتياطية JSON',
+  'transfer.bar_import_btn': 'استيراد',
+  'transfer.bar_import_aria': 'استيراد دائرة هدايا من نسخة احتياطية JSON',
+  'transfer.section_title': 'النسخ الاحتياطي والنقل',
+  'transfer.shield_pill': 'آمن لدرع المفاجأة',
+  'transfer.section_desc':
+    'قم بتنزيل نسخة احتياطية محمولة بصيغة JSON لعائلات هذه الدائرة وأشخاصها والدعوات المعلّقة وقوائم الأمنيات — أو استورد نسخة للدمج أو الاستبدال أو إنشاء دائرة جديدة.',
+  'transfer.export_shield_note':
+    'يتم استبعاد حجوزات الهدايا الخاصة والمشتريات وقوائم التسوق والميزانيات الشخصية تمامًا من ملفات التصدير.',
+  'transfer.non_admin_export_note':
+    'يمكن لمشرفي الدائرة فقط تصدير النسخة الاحتياطية الكاملة. ما يزال بإمكانك استيراد أي ملف نسخة احتياطية إلى دائرة جديدة.',
+  'transfer.export_btn': 'تصدير الدائرة (JSON)',
+  'transfer.exporting': 'جارٍ التصدير…',
+  'transfer.export_success': 'تم تصدير «{name}» إلى {file}.',
+  'transfer.export_error': 'تعذّر تصدير دائرة الهدايا هذه. يرجى المحاولة مرة أخرى.',
+  'transfer.import_btn': 'استيراد دائرة (JSON)',
+
+  'transfer.import_modal_title': 'استيراد دائرة هدايا',
+  'transfer.import_modal_subtitle':
+    'ارفع نسخة احتياطية للدائرة (.json) لإنشاء دائرة جديدة أو الدمج في دائرة حالية أو استبدال بياناتها.',
+  'transfer.step1_title': '1. اختر ملف النسخة الاحتياطية (.json)',
+  'transfer.dropzone_prompt':
+    'اسحب وأفلت ملف النسخة الاحتياطية للدائرة (.json) هنا، أو اختره من جهازك',
+  'transfer.choose_file': 'اختر ملف JSON',
+  'transfer.choose_other_file': 'اختر ملفًا آخر',
+  'transfer.dropzone_specs':
+    'نسخة احتياطية JSON مُصدَّرة من A Present For All · الحد الأقصى {maxMb} ميغابايت',
+  'transfer.remove_file': 'إزالة الملف',
+  'transfer.file_size_kb': '{size} كيلوبايت',
+  'transfer.file_size_mb': '{size} ميغابايت',
+  'transfer.schema_badge': 'المخطط v{version}',
+  'transfer.exported_at_meta': 'تاريخ التصدير {date}',
+  'transfer.stat_families': 'العائلات',
+  'transfer.stat_members': 'الأعضاء',
+  'transfer.stat_nologin': 'أشخاص بدون حساب',
+  'transfer.stat_pending': 'دعوات معلّقة',
+  'transfer.stat_wishes': 'الأمنيات',
+  'transfer.preview_minors_note_one': 'يتضمن ملفًا شخصيًا لقاصر ({count})',
+  'transfer.preview_minors_note_other': 'يتضمن {count} ملفات شخصية لقاصرين',
+  'transfer.preview_shield_note':
+    'تحتوي ملفات النسخ الاحتياطي على بنية الدائرة وقوائم الأمنيات فقط. لا يتم تضمين الحجوزات الخاصة أو المشتريات أو الميزانيات أبدًا.',
+  'transfer.error_not_json': 'يرجى اختيار ملف نسخة احتياطية بصيغة .json صالح.',
+  'transfer.error_file_too_large':
+    'هذا الملف كبير جدًا. الحد الأقصى لحجم النسخة الاحتياطية هو {maxMb} ميغابايت.',
+  'transfer.error_invalid_json':
+    'تعذّرت قراءة هذا الملف كبيانات JSON صالحة. يرجى التحقق من الملف والمحاولة مرة أخرى.',
+  'transfer.error_invalid_schema':
+    'ملف JSON هذا ليس نسخة احتياطية معترفًا بها لدائرة في A Present For All.',
+  'transfer.error_rate_limited':
+    'عمليات استيراد كثيرة جدًا في وقت قصير. يرجى الانتظار لبضع دقائق والمحاولة مرة أخرى.',
+  'transfer.error_forbidden':
+    'ليس لديك إذن لتنفيذ هذا الاستيراد على الدائرة المحددة.',
+
+  'transfer.step2_title': '2. اختر الوجهة',
+  'transfer.dest_new_title': 'إنشاء دائرة هدايا جديدة',
+  'transfer.dest_new_desc':
+    'ينشئ دائرة جديدة تمامًا برمز دعوة جديد مع تعيينك منظِّمًا لها. احتفظ بالاسم المُصدَّر أو أعد تسميتها.',
+  'transfer.dest_new_badge': 'دائرة جديدة',
+  'transfer.dest_existing_title': 'الاستيراد إلى دائرة حالية',
+  'transfer.dest_existing_desc':
+    'ادمج في دائرة تديرها أو استبدل بياناتها — سواء كانت بنفس الاسم أو باسم مختلف.',
+  'transfer.dest_existing_badge': 'دائرة حالية',
+  'transfer.dest_existing_no_admin_hint':
+    'يجب أن تكون مشرفًا في دائرة حالية واحدة على الأقل للاستيراد إليها.',
+  'transfer.new_name_label': 'اسم الدائرة الجديدة',
+  'transfer.new_name_hint':
+    'مُعبَّأ مسبقًا باسم الدائرة المُصدَّرة. اتركه كما هو أو عدّله لإعادة التسمية.',
+  'transfer.restore_exported_name': 'استخدام الاسم المُصدَّر',
+  'transfer.new_name_required': 'يرجى إدخال اسم للدائرة الجديدة.',
+  'transfer.target_group_label': 'الدائرة المستهدفة',
+  'transfer.target_current_option': '{name} · {currency} (الحالية)',
+  'transfer.target_other_option': '{name} · {currency}',
+  'transfer.name_strategy_label': 'اسم الدائرة بعد الاستيراد',
+  'transfer.name_strategy_keep': 'الاحتفاظ بالاسم الحالي للدائرة («{targetName}»)',
+  'transfer.name_strategy_exported': 'إعادة التسمية إلى الاسم المُصدَّر («{exportedName}»)',
+  'transfer.name_strategy_custom': 'إعادة التسمية إلى اسم مخصص…',
+  'transfer.custom_name_label': 'اسم مخصص للدائرة',
+  'transfer.custom_name_placeholder': 'أدخل اسم الدائرة الجديد',
+  'transfer.custom_name_required': 'يرجى إدخال اسم مخصص للدائرة المستهدفة.',
+  'transfer.unregistered_label': 'الأعضاء الذين لم يسجلوا الدخول بعد على هذا الخادم',
+  'transfer.unregistered_pending':
+    'إضافتهم كدعوات معلّقة (ينضمون تلقائيًا عند تسجيل الدخول)',
+  'transfer.unregistered_managed':
+    'استيرادهم كأشخاص بدون حساب (الاحتفاظ بجميع أمنياتهم فورًا)',
+  'transfer.unregistered_hint':
+    'الأعضاء الذين يشاركونك دائرة بالفعل يتم ربطهم مباشرةً مع جميع أمنياتهم.',
+
+  'transfer.step3_title': '3. اختر وضع الاستيراد',
+  'transfer.mode_merge_title': 'الدمج مع البيانات الحالية',
+  'transfer.mode_merge_badge': 'موصى به · آمن',
+  'transfer.mode_merge_desc':
+    'يطابق العائلات والأعضاء الحاليين، ويضيف الأشخاص والأمنيات الناقصة، ويحافظ على جميع الأمنيات وحجوزات الهدايا والمشتريات والميزانيات الخاصة الحالية.',
+  'transfer.mode_replace_title': 'مسح واستبدال البيانات الحالية',
+  'transfer.mode_replace_badge': 'إجراء مدمّر',
+  'transfer.mode_replace_desc':
+    'يحذف نهائيًا العائلات الحالية والأشخاص بدون حساب والدعوات المعلّقة والأمنيات والحجوزات في الدائرة المستهدفة ثم يستبدلها (مع العملة والوصف) بالنسخة الاحتياطية. تبقى صلاحيتك كمنظِّم محفوظة.',
+  'transfer.wipe_creator_only_hint':
+    'يمكن لمنشئ الدائرة فقط مسح البيانات الحالية واستبدالها. بصفتك مشرفًا مشاركًا، يمكنك الدمج بأمان أو إنشاء دائرة جديدة.',
+  'transfer.wipe_warning_title': 'مسح دائم للبيانات في «{targetName}»',
+  'transfer.wipe_impact_wishes':
+    'جميع الأمنيات الحالية وحجوزات الهدايا النشطة وعلامات الشراء في هذه الدائرة',
+  'transfer.wipe_impact_families':
+    'جميع العائلات / المجموعات الفرعية الحالية والميزانيات العائلية المرتبطة بها',
+  'transfer.wipe_impact_people':
+    'جميع الأشخاص بدون حساب ودعوات الأعضاء المعلّقة الحالية',
+  'transfer.wipe_impact_safe':
+    'تبقى عضويتك كمنظِّم محفوظة؛ لا تُحذف حسابات المستخدمين للأعضاء أبدًا.',
+  'transfer.wipe_confirm_label': 'اكتب اسم الدائرة المستهدفة لتأكيد المسح:',
+  'transfer.wipe_confirm_placeholder': 'أدخل الاسم الدقيق للدائرة المستهدفة',
+  'transfer.wipe_ack_label':
+    'أفهم أن هذا الإجراء سيمسح نهائيًا الأمنيات والعائلات والأشخاص بدون حساب والحجوزات الحالية في الدائرة المستهدفة قبل الاستيراد ولا يمكن التراجع عنه.',
+
+  'transfer.submit_create': 'إنشاء واستيراد الدائرة',
+  'transfer.submit_merge': 'دمج النسخة في الدائرة',
+  'transfer.submit_replace': 'مسح واستبدال الدائرة',
+  'transfer.importing': 'جارٍ الاستيراد…',
+  'transfer.import_error': 'تعذّر إكمال الاستيراد. لم يتم تغيير بياناتك.',
+  'transfer.result_title_created': 'تم إنشاء «{name}» من النسخة الاحتياطية',
+  'transfer.result_title_merged': 'تم دمج النسخة الاحتياطية في «{name}»',
+  'transfer.result_title_replaced': 'تم استبدال بيانات «{name}» من النسخة الاحتياطية',
+  'transfer.result_subtitle': 'تم تحديث مساحة عملك والانتقال إلى هذه الدائرة.',
+  'transfer.result_families_added': 'العائلات المضافة',
+  'transfer.result_families_matched': 'العائلات المطابقة',
+  'transfer.result_members_linked': 'الأعضاء المرتبطون',
+  'transfer.result_pending_added': 'الدعوات المعلّقة',
+  'transfer.result_nologin_added': 'أشخاص بدون حساب',
+  'transfer.result_nologin_matched': 'أشخاص بدون حساب مطابقون',
+  'transfer.result_wishes_imported': 'الأمنيات المستوردة',
+  'transfer.result_wishes_skipped': 'الأمنيات المكررة المتجاوزة',
+  'transfer.result_wishes_unregistered': 'أمنيات بانتظار تسجيل الدخول',
+  'transfer.result_warnings_title': 'ملاحظات الاستيراد',
+  'transfer.result_open_btn': 'فتح «{name}»',
+  'transfer.import_success_toast': 'تم استيراد النسخة الاحتياطية إلى «{name}».',
+  'sr.import_preview_ready': 'تم تحميل النسخة الاحتياطية لدائرة {name} مع {wishes} أمنيات.',
+
+  'transfer.warning.unregistered_wishes_one':
+    'تم تخطي أمنية واحدة ({count}) لـ {email} لأنه لم يسجل الدخول بعد. أعد الاستيراد بوضع الدمج بعد انضمامه لاستعادتها دون تكرار.',
+  'transfer.warning.unregistered_wishes_other':
+    'تم تخطي {count} أمنيات لـ {email} لأنه لم يسجل الدخول بعد. أعد الاستيراد بوضع الدمج بعد انضمامه لاستعادتها دون تكرار.',
+  'transfer.warning.member_as_nologin':
+    'تم استيراد {email} كشخص بدون حساب للاحتفاظ بجميع أمنياته فورًا.',
+  'transfer.warning.subgroup_shield':
+    'تم تخطي تعيين {email} إلى عائلتك/مجموعتك الفرعية للحفاظ على خصوصية درع المفاجأة.',
+  'transfer.warning.subgroup_claim_conflict':
+    'تم تخطي تعيين {email} إلى عائلة/مجموعة فرعية لأن لديه حجز هدية نشطًا لهذه العائلة.',
+  'transfer.warning.pending_active':
+    'تم تخطي الدعوة المعلّقة لـ {email} لأنه عضو نشط بالفعل.',
+  'transfer.warning.group_limit':
+    'تعذّر ضم {email} تلقائيًا بسبب الحد الأقصى لعدد الدوائر لكل حساب.',
+  'transfer.warning.group_limit_with_wishes_one':
+    'تعذّر ضم {email} تلقائيًا بسبب الحد الأقصى لعدد الدوائر لكل حساب (تم تخطي {count} أمنية).',
+  'transfer.warning.group_limit_with_wishes_other':
+    'تعذّر ضم {email} تلقائيًا بسبب الحد الأقصى لعدد الدوائر لكل حساب (تم تخطي {count} أمنيات).',
 };

@@ -1304,4 +1304,165 @@ export default {
     'Eine Einladung wurde gerade an {name} gesendet. Bitte warte {seconds} Sekunden vor dem erneuten Senden.',
   'admin.pending_resend_cooldown_generic':
     'Eine Einladung wurde kürzlich an {name} gesendet. Bitte warte kurz vor dem erneuten Senden.',
+
+  // Gruppenexport & -import (Sicherung & Übertragung)
+  'onboarding.import.title': 'Aus Sicherung importieren',
+  'onboarding.import.text':
+    'Du hast eine Kreissicherung (.json) von einem anderen Server oder aus dem Vorjahr? Stelle Familien, Personen und Wunschlisten in einem neuen Geschenkkreis wieder her.',
+  'onboarding.import.cta': 'Sicherung importieren (JSON)',
+
+  'transfer.bar_export_btn': 'Exportieren',
+  'transfer.bar_export_aria': 'Aktiven Geschenkkreis als JSON-Sicherung exportieren',
+  'transfer.bar_import_btn': 'Importieren',
+  'transfer.bar_import_aria': 'Einen Geschenkkreis aus einer JSON-Sicherung importieren',
+  'transfer.section_title': 'Sicherung & Übertragung',
+  'transfer.shield_pill': 'Überraschungsschutz sicher',
+  'transfer.section_desc':
+    'Lade eine portable JSON-Sicherung mit Familien, Personen, offenen Einladungen und Wunschlisten dieses Kreises herunter — oder importiere eine Sicherung zum Zusammenführen, Ersetzen oder Neuerstellen.',
+  'transfer.export_shield_note':
+    'Private Geschenkreservierungen, Käufe, Einkaufslisten und persönliche Budgets sind strikt von Exportdateien ausgeschlossen.',
+  'transfer.non_admin_export_note':
+    'Nur Kreis-Admins können die vollständige Sicherung dieses Kreises exportieren. Du kannst aber jede Sicherung in einen neuen Kreis importieren.',
+  'transfer.export_btn': 'Kreis exportieren (JSON)',
+  'transfer.exporting': 'Exportiere…',
+  'transfer.export_success': '„{name}“ wurde nach {file} exportiert.',
+  'transfer.export_error': 'Dieser Geschenkkreis konnte nicht exportiert werden. Bitte versuche es erneut.',
+  'transfer.import_btn': 'Kreis importieren (JSON)',
+
+  'transfer.import_modal_title': 'Geschenkkreis importieren',
+  'transfer.import_modal_subtitle':
+    'Lade eine Kreissicherung (.json) hoch, um einen neuen Kreis anzulegen, Daten zusammenzuführen oder einen bestehenden Kreis zu ersetzen.',
+  'transfer.step1_title': '1. Sicherungsdatei wählen (.json)',
+  'transfer.dropzone_prompt':
+    'Kreissicherung (.json) hierher ziehen oder vom Gerät auswählen',
+  'transfer.choose_file': 'JSON-Datei wählen',
+  'transfer.choose_other_file': 'Andere Datei wählen',
+  'transfer.dropzone_specs':
+    'JSON-Sicherung aus A Present For All · Max. {maxMb} MB',
+  'transfer.remove_file': 'Datei entfernen',
+  'transfer.file_size_kb': '{size} KB',
+  'transfer.file_size_mb': '{size} MB',
+  'transfer.schema_badge': 'Schema v{version}',
+  'transfer.exported_at_meta': 'Exportiert am {date}',
+  'transfer.stat_families': 'Familien',
+  'transfer.stat_members': 'Mitglieder',
+  'transfer.stat_nologin': 'Ohne Login',
+  'transfer.stat_pending': 'Offene Einladungen',
+  'transfer.stat_wishes': 'Wünsche',
+  'transfer.preview_minors_note_one': 'Enthält {count} Minderjährigen-Profil',
+  'transfer.preview_minors_note_other': 'Enthält {count} Minderjährigen-Profile',
+  'transfer.preview_shield_note':
+    'Sicherungsdateien enthalten nur die Kreisstruktur und Wunschlisten. Private Reservierungen, Käufe und Budgets sind niemals enthalten.',
+  'transfer.error_not_json': 'Bitte wähle eine gültige .json-Sicherungsdatei.',
+  'transfer.error_file_too_large':
+    'Diese Datei ist zu groß. Die maximale Sicherungsgröße beträgt {maxMb} MB.',
+  'transfer.error_invalid_json':
+    'Diese Datei konnte nicht als gültiges JSON gelesen werden. Bitte prüfe die Datei und versuche es erneut.',
+  'transfer.error_invalid_schema':
+    'Diese JSON-Datei ist keine erkannte A-Present-For-All-Kreissicherung.',
+  'transfer.error_rate_limited':
+    'Zu viele Importe in kurzer Zeit. Bitte warte einige Minuten und versuche es erneut.',
+  'transfer.error_forbidden':
+    'Du hast keine Berechtigung, diesen Import für den ausgewählten Kreis durchzuführen.',
+
+  'transfer.step2_title': '2. Ziel wählen',
+  'transfer.dest_new_title': 'Neuen Geschenkkreis erstellen',
+  'transfer.dest_new_desc':
+    'Erstellt einen brandneuen Kreis mit eigenem Einladungscode und dir als Organisator. Behalte den exportierten Namen oder benenne ihn um.',
+  'transfer.dest_new_badge': 'Neuer Kreis',
+  'transfer.dest_existing_title': 'In bestehenden Kreis importieren',
+  'transfer.dest_existing_desc':
+    'Führe Daten in einem Kreis zusammen, den du verwaltest, oder ersetze ihn — egal ob mit gleichem oder anderem Namen.',
+  'transfer.dest_existing_badge': 'Bestehender Kreis',
+  'transfer.dest_existing_no_admin_hint':
+    'Du musst mindestens einen bestehenden Kreis als Admin verwalten, um in ihn zu importieren.',
+  'transfer.new_name_label': 'Name des neuen Kreises',
+  'transfer.new_name_hint':
+    'Mit dem exportierten Kreisnamen vorausgefüllt. Behalte ihn bei oder ändere ihn zum Umbenennen.',
+  'transfer.restore_exported_name': 'Exportierten Namen nutzen',
+  'transfer.new_name_required': 'Bitte gib einen Namen für den neuen Kreis ein.',
+  'transfer.target_group_label': 'Zielkreis',
+  'transfer.target_current_option': '{name} · {currency} (Aktuell)',
+  'transfer.target_other_option': '{name} · {currency}',
+  'transfer.name_strategy_label': 'Kreisname nach dem Import',
+  'transfer.name_strategy_keep': 'Aktuellen Namen beibehalten („{targetName}“)',
+  'transfer.name_strategy_exported': 'In exportierten Namen umbenennen („{exportedName}“)',
+  'transfer.name_strategy_custom': 'In benutzerdefinierten Namen umbenennen…',
+  'transfer.custom_name_label': 'Benutzerdefinierter Kreisname',
+  'transfer.custom_name_placeholder': 'Neuen Kreisnamen eingeben',
+  'transfer.custom_name_required': 'Bitte gib einen benutzerdefinierten Namen für den Zielkreis ein.',
+  'transfer.unregistered_label': 'Mitglieder, die auf diesem Server noch nicht angemeldet sind',
+  'transfer.unregistered_pending':
+    'Als offene Einladungen hinzufügen (treten beim Anmelden automatisch bei)',
+  'transfer.unregistered_managed':
+    'Als Personen ohne Login importieren (alle Wünsche sofort erhalten)',
+  'transfer.unregistered_hint':
+    'Mitglieder, die bereits einen Kreis mit dir teilen, werden direkt mit allen Wünschen verknüpft.',
+
+  'transfer.step3_title': '3. Importmodus wählen',
+  'transfer.mode_merge_title': 'Mit bestehenden Daten zusammenführen',
+  'transfer.mode_merge_badge': 'Empfohlen · Sicher',
+  'transfer.mode_merge_desc':
+    'Ordnet bestehende Familien und Mitglieder zu, ergänzt fehlende Personen und Wünsche und erhält alle vorhandenen Wünsche, Reservierungen, Käufe und privaten Budgets.',
+  'transfer.mode_replace_title': 'Bestehende Daten löschen und ersetzen',
+  'transfer.mode_replace_badge': 'Destruktiv',
+  'transfer.mode_replace_desc':
+    'Löscht dauerhaft aktuelle Familien, Personen ohne Login, offene Einladungen, Wünsche und Reservierungen im Zielkreis und ersetzt sie (einschließlich Währung und Beschreibung) durch die Sicherung. Dein Organisator-Zugang bleibt erhalten.',
+  'transfer.wipe_creator_only_hint':
+    'Nur der Ersteller des Kreises kann bestehende Kreisdaten löschen und ersetzen. Als Co-Admin kannst du sicher zusammenführen oder einen neuen Kreis erstellen.',
+  'transfer.wipe_warning_title': 'Dauerhafte Datenlöschung in „{targetName}“',
+  'transfer.wipe_impact_wishes':
+    'Alle bestehenden Wünsche, aktiven Geschenkreservierungen und Kaufhäkchen in diesem Kreis',
+  'transfer.wipe_impact_families':
+    'Alle bestehenden Familien / Untergruppen und damit verknüpften Familienbudgets',
+  'transfer.wipe_impact_people':
+    'Alle bestehenden Personen ohne Login und offenen Mitgliedereinladungen',
+  'transfer.wipe_impact_safe':
+    'Deine Organisator-Mitgliedschaft bleibt erhalten; Benutzerkonten von Mitgliedern werden niemals gelöscht.',
+  'transfer.wipe_confirm_label': 'Gib den Namen des Zielkreises ein, um das Löschen zu bestätigen:',
+  'transfer.wipe_confirm_placeholder': 'Exakten Namen des Zielkreises eingeben',
+  'transfer.wipe_ack_label':
+    'Mir ist bewusst, dass hierbei bestehende Wünsche, Familien, Personen ohne Login und Reservierungen im Zielkreis vor dem Import dauerhaft gelöscht werden und dies nicht rückgängig gemacht werden kann.',
+
+  'transfer.submit_create': 'Kreis erstellen & importieren',
+  'transfer.submit_merge': 'Sicherung im Kreis zusammenführen',
+  'transfer.submit_replace': 'Kreis löschen & ersetzen',
+  'transfer.importing': 'Importiere…',
+  'transfer.import_error': 'Der Import konnte nicht abgeschlossen werden. Deine Daten wurden nicht verändert.',
+  'transfer.result_title_created': 'Kreis „{name}“ aus Sicherung erstellt',
+  'transfer.result_title_merged': 'Sicherung in „{name}“ zusammengeführt',
+  'transfer.result_title_replaced': 'Daten von „{name}“ aus Sicherung ersetzt',
+  'transfer.result_subtitle': 'Dein Arbeitsbereich wurde aktualisiert und auf diesen Kreis umgeschaltet.',
+  'transfer.result_families_added': 'Familien hinzugefügt',
+  'transfer.result_families_matched': 'Familien zugeordnet',
+  'transfer.result_members_linked': 'Mitglieder verknüpft',
+  'transfer.result_pending_added': 'Offene Einladungen',
+  'transfer.result_nologin_added': 'Personen ohne Login',
+  'transfer.result_nologin_matched': 'Ohne Login zugeordnet',
+  'transfer.result_wishes_imported': 'Wünsche importiert',
+  'transfer.result_wishes_skipped': 'Duplikate übersprungen',
+  'transfer.result_wishes_unregistered': 'Wünsche bis zur Anmeldung zurückgestellt',
+  'transfer.result_warnings_title': 'Importhinweise',
+  'transfer.result_open_btn': '„{name}“ öffnen',
+  'transfer.import_success_toast': 'Sicherung in „{name}“ importiert.',
+  'sr.import_preview_ready': 'Sicherung für {name} mit {wishes} Wünschen geladen.',
+
+  'transfer.warning.unregistered_wishes_one':
+    '{count} Wunsch für {email} wurde übersprungen, da die Person sich noch nicht angemeldet hat. Importiere nach dem Beitritt erneut im Modus „Zusammenführen“, um ihn ohne Duplikate wiederherzustellen.',
+  'transfer.warning.unregistered_wishes_other':
+    '{count} Wünsche für {email} wurden übersprungen, da die Person sich noch nicht angemeldet hat. Importiere nach dem Beitritt erneut im Modus „Zusammenführen“, um sie ohne Duplikate wiederherzustellen.',
+  'transfer.warning.member_as_nologin':
+    '{email} wurde als Person ohne Login importiert, damit alle Wünsche sofort erhalten bleiben.',
+  'transfer.warning.subgroup_shield':
+    'Zuweisung von {email} zu deiner Familie/Untergruppe wurde zum Schutz des Überraschungsschutzes übersprungen.',
+  'transfer.warning.subgroup_claim_conflict':
+    'Zuweisung von {email} zu einer Familie/Untergruppe wurde übersprungen, da eine aktive Geschenkreservierung für diese Familie besteht.',
+  'transfer.warning.pending_active':
+    'Offene Einladung für {email} wurde übersprungen, da die Person bereits aktives Mitglied ist.',
+  'transfer.warning.group_limit':
+    '{email} konnte wegen des Gruppenlimits nicht automatisch hinzugefügt werden.',
+  'transfer.warning.group_limit_with_wishes_one':
+    '{email} konnte wegen des Gruppenlimits nicht automatisch hinzugefügt werden ({count} Wunsch übersprungen).',
+  'transfer.warning.group_limit_with_wishes_other':
+    '{email} konnte wegen des Gruppenlimits nicht automatisch hinzugefügt werden ({count} Wünsche übersprungen).',
 };

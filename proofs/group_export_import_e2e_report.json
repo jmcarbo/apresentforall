@@ -1,0 +1,48 @@
+{
+  "suite": "group_export_import_e2e",
+  "flows": {
+    "onboarding_import_card_visible": true,
+    "non_admin_ui_visibility": true,
+    "export_download_and_surprise_shield": true,
+    "import_create_new_renamed": true,
+    "merge_different_group_custom_rename_preserves_currency": true,
+    "coadmin_wipe_disabled_with_hint": true,
+    "creator_wipe_and_replace": true,
+    "hard_restart_persistence": true
+  },
+  "locales_checked": [
+    "en",
+    "es",
+    "ca",
+    "fr",
+    "de",
+    "ar"
+  ],
+  "mobile_touch_targets": [
+    {
+      "id": "btn-group-bar-export",
+      "w": 154,
+      "h": 44
+    },
+    {
+      "id": "btn-group-bar-import",
+      "w": 332,
+      "h": 44
+    },
+    {
+      "id": "btn-export-group",
+      "w": 329,
+      "h": 44
+    },
+    {
+      "id": "btn-import-group",
+      "w": 329,
+      "h": 44
+    }
+  ],
+  "visual_proofs": [
+    "group_export_import_proof_1_flows.png",
+    "group_export_import_proof_2_wipe_locales_a11y_mobile.png"
+  ],
+  "console_and_page_errors": 0
+}
