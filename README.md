@@ -180,7 +180,7 @@ Both `./scripts/deploy_fly.sh` (via stdin `flyctl secrets import --stage` / `fly
 
 ## Verification & Proofs
 
-[CI](.github/workflows/ci.yml) runs on pull requests and every push to `main`, including merges. It runs two independent jobs with read-only repository access. One runs Clippy, Rust tests, workflow checks, mocked Fly deployment tests and the Origins, full application and encrypted export Playwright suites. The other verifies the Verus proofs. Deployment remains manual.
+[CI](.github/workflows/ci.yml) runs on pull requests and every push to `main`, including merges. It runs two independent jobs with read-only repository access. One runs Clippy, Rust tests, workflow checks, mocked Fly deployment tests and the Origins, full application, encrypted export and mobile WebKit dialog suites. The other verifies the Verus proofs. Deployment remains manual.
 
 ### 1. Verus Formal Verification
 
@@ -225,4 +225,14 @@ python3 tests/e2e/test_shared_purchase.py --proofs  # Regenerate the group buy s
 python3 tests/e2e/test_family_photos.py --proofs  # Regenerate the desktop, editor and mobile screenshots
 python3 tests/e2e/record_demo_videos.py  # Records proofs/demo_full_workflow.mp4, proofs/demo_mobile_responsive.mp4 & storyboard
 python3 tests/e2e/generate_ux_proofs.py  # Runs live WCAG/8pt/Fitts's Law/typography audit & builds proofs/ux_proof_1..4.png
+```
+
+The [mobile dialog test](tests/e2e/test_webkit_dialogs.py) uses a separate environment because WebKit 26.4 reproduces the two-pixel dialog collapse and 26.5 does not. Run it from the repository root after building the server.
+
+```bash
+dialogs=$(mktemp -d)
+python3 -m venv "$dialogs"
+"$dialogs/bin/python" -m pip install playwright==1.59.0
+"$dialogs/bin/python" -m playwright install --with-deps webkit
+"$dialogs/bin/python" tests/e2e/test_webkit_dialogs.py --proofs
 ```
