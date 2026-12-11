@@ -24,6 +24,7 @@ use crate::adapters::inbound::http::handlers::{
 use crate::application::auth_service::AuthService;
 use crate::application::budget_service::BudgetService;
 use crate::application::group_service::GroupService;
+use crate::application::group_status_service::GroupStatusService;
 use crate::application::mail_service::MailService;
 use crate::application::metadata_service::MetadataService;
 use crate::application::present_service::PresentService;
@@ -34,6 +35,7 @@ const CONTENT_SECURITY_POLICY: &str = "default-src 'self'; script-src 'self'; st
 pub struct AppState {
     pub auth_service: Arc<AuthService>,
     pub group_service: Arc<GroupService>,
+    pub group_status_service: Arc<GroupStatusService>,
     pub present_service: Arc<PresentService>,
     pub budget_service: Arc<BudgetService>,
     pub metadata_service: Arc<MetadataService>,
@@ -55,6 +57,10 @@ pub fn build_router(state: AppState, static_dir: PathBuf) -> Router {
             get(groups::get_group)
                 .patch(groups::update_group)
                 .delete(groups::delete_group),
+        )
+        .route(
+            "/groups/{group_id}/status",
+            get(groups::get_group_status),
         )
         .route(
             "/groups/{group_id}/delete-preview",

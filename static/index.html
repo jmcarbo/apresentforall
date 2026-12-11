@@ -308,7 +308,7 @@
             </div>
           </section>
 
-          <!-- Primary Navigation Tabs (4 Self-Explanatory Views) -->
+          <!-- Primary Navigation Tabs (5 Self-Explanatory Views) -->
           <nav class="workspace-tabs" role="tablist" aria-label="Wishlist workspace views">
             <button
               type="button"
@@ -372,6 +372,22 @@
                 <span id="badge-people-families" class="tab-badge" aria-label="People in this circle">0</span>
               </span>
               <span class="workspace-tab__sub">Members, children, emails &amp; subgroups</span>
+            </button>
+
+            <button
+              type="button"
+              id="tab-group-status"
+              class="workspace-tab"
+              role="tab"
+              aria-selected="false"
+              aria-controls="panel-group-status"
+              data-tab="group-status"
+            >
+              <span class="workspace-tab__top">
+                <span class="workspace-tab__label">Group Status</span>
+                <span id="badge-group-status" class="tab-badge" aria-label="Missing actions count">0</span>
+              </span>
+              <span class="workspace-tab__sub">Visual overview &amp; missing actions</span>
             </button>
           </nav>
 
@@ -718,6 +734,103 @@
                 </div>
                 <div id="danger-zone-action" class="danger-zone-card__action"></div>
               </div>
+            </section>
+          </section>
+
+          <!-- ================================================================
+               View 5: Group Status (#panel-group-status) — Aggregated Overview
+               ================================================================ -->
+          <section
+            id="panel-group-status"
+            class="tab-panel status-panel"
+            role="tabpanel"
+            aria-labelledby="tab-group-status"
+            hidden
+          >
+            <!-- Band 1: Privacy & Surprise Shield Guarantee Banner -->
+            <div id="status-privacy-banner" class="shield-banner status-privacy-banner" role="note">
+              <span class="shield-banner__icon" aria-hidden="true">
+                <svg width="20" height="20" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round">
+                  <path d="M12 22s8-4 8-10V5l-8-3-8 3v7c0 6 8 10 8 10z"/>
+                  <path d="m9 12 2 2 4-4"/>
+                </svg>
+              </span>
+              <div class="shield-banner__body">
+                <p class="shield-banner__title">Aggregated Circle Overview · Surprise Shield Active</p>
+                <p class="shield-banner__text">
+                  Individual bought gifts and private budgets are never disclosed on this page. Coverage metrics strictly exclude your own and your family’s Surprise-Shielded wishes.
+                </p>
+              </div>
+              <div class="shield-banner__actions">
+                <button
+                  type="button"
+                  id="btn-refresh-group-status"
+                  class="btn btn--secondary status-refresh-btn"
+                  data-action="refresh-group-status"
+                >
+                  <svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
+                    <polyline points="23 4 23 10 17 10"/>
+                    <polyline points="1 20 1 14 7 14"/>
+                    <path d="M3.51 9a9 9 0 0 1 14.85-3.36L23 10M1 14l4.64 4.36A9 9 0 0 0 20.49 15"/>
+                  </svg>
+                  <span>Refresh</span>
+                </button>
+              </div>
+            </div>
+
+            <!-- Band 2: Missing Actions Priority Spotlight -->
+            <section id="status-missing-actions-section" class="status-spotlight" aria-labelledby="status-missing-actions-title">
+              <div class="status-spotlight__header">
+                <div class="section-head__title-group">
+                  <h2 id="status-missing-actions-title">Missing Actions</h2>
+                  <span id="status-missing-actions-badge" class="status-badge status-badge--neutral">0 actions</span>
+                </div>
+                <div id="status-missing-severity-strip" class="status-severity-strip" aria-live="polite"></div>
+              </div>
+              <div id="status-missing-actions-list" class="status-actions-grid" aria-live="polite"></div>
+            </section>
+
+            <!-- Band 3: Circle Readiness & Graphical Breakdown -->
+            <section id="status-charts-section" class="management-section" aria-labelledby="status-charts-title">
+              <div class="section-head">
+                <div class="section-head__title-group">
+                  <h2 id="status-charts-title">Circle Readiness &amp; Visual Breakdown</h2>
+                </div>
+                <span id="status-charts-subtitle" class="section-head__count">Aggregated live snapshot</span>
+              </div>
+              <div id="status-gauges-grid" class="status-gauges-grid" aria-live="polite"></div>
+              <article id="status-subgroup-chart-card" class="status-chart-card" aria-labelledby="status-subgroup-chart-title">
+                <div class="status-chart-card__header">
+                  <div>
+                    <h3 id="status-subgroup-chart-title">Subgroups &amp; Unassigned Comparison</h3>
+                    <p class="status-chart-card__sub">Member composition and wishlist volume side by side (no bought-gift or budget data)</p>
+                  </div>
+                  <div id="status-subgroup-chart-legend" class="status-chart-legend" aria-label="Chart legend"></div>
+                </div>
+                <div id="status-subgroup-chart-body" class="status-chart-body" aria-live="polite"></div>
+              </article>
+            </section>
+
+            <!-- Band 4: Subgroups & Members Visual Map -->
+            <section id="status-subgroups-section" class="management-section" aria-labelledby="status-subgroups-title">
+              <div class="section-head">
+                <div class="section-head__title-group">
+                  <h2 id="status-subgroups-title">Families, Subgroups &amp; Members</h2>
+                  <span id="status-subgroups-count" class="section-head__count">0 families</span>
+                </div>
+              </div>
+              <div id="status-subgroups-grid" class="status-subgroups-grid" aria-live="polite"></div>
+            </section>
+
+            <!-- Band 5: Circle Snapshot Aggregated KPI Strip -->
+            <section id="status-kpi-section" class="management-section" aria-labelledby="status-kpi-title">
+              <div class="section-head">
+                <div class="section-head__title-group">
+                  <h2 id="status-kpi-title">Circle Snapshot</h2>
+                  <span class="recipient-badge">Aggregated data · Private budgets excluded</span>
+                </div>
+              </div>
+              <div id="status-kpi-grid" class="status-kpi-grid" aria-live="polite"></div>
             </section>
           </section>
         </div>

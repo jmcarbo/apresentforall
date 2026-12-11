@@ -12,6 +12,7 @@ const VALID_TABS = new Set([
   'others-wishlists',
   'my-buying',
   'people-families',
+  'group-status',
 ]);
 
 function readStorage(key) {
@@ -41,6 +42,7 @@ function createInitialState() {
     groups: [],
     activeGroupId: readStorage(STORAGE_KEYS.ACTIVE_GROUP_ID) || null,
     activeGroupDetail: null,
+    groupStatus: null,
     activeTab: VALID_TABS.has(savedTab) ? savedTab : 'my-wishlist',
     selectedMemberId: 'all',
     myWishlist: [],
@@ -88,8 +90,13 @@ export function setMailActivity(activity) {
   state.mailActivity = Array.isArray(activity) ? activity : [];
 }
 
+export function setGroupStatus(status) {
+  state.groupStatus = status || null;
+}
+
 export function clearActiveGroupWorkspace() {
   state.activeGroupDetail = null;
+  state.groupStatus = null;
   state.selectedMemberId = 'all';
   state.myWishlist = [];
   state.myWishlistRevealOwnClaims = false;
@@ -185,6 +192,7 @@ function syncGroupSummaryFromDetail(group) {
 
 export function setGroupWorkspaceData({
   group,
+  groupStatus,
   myWishlist,
   myWishlistRevealOwnClaims,
   mySubgroupWishlist,
@@ -201,6 +209,9 @@ export function setGroupWorkspaceData({
       state.myWishlistRevealOwnClaims = group.reveal_own_claims;
     }
     syncGroupSummaryFromDetail(group);
+  }
+  if (groupStatus !== undefined) {
+    state.groupStatus = groupStatus || null;
   }
   if (myWishlist !== undefined) {
     state.myWishlist = Array.isArray(myWishlist) ? myWishlist : [];
@@ -246,6 +257,15 @@ export function setGroupWorkspaceData({
   if (myBudget !== undefined) {
     state.myBudget = myBudget || null;
   }
+}
+
+export function getMissingActionsCount() {
+  if (typeof state.groupStatus?.missing_action_count === 'number') {
+    return state.groupStatus.missing_action_count;
+  }
+  return Array.isArray(state.groupStatus?.missing_actions)
+    ? state.groupStatus.missing_actions.length
+    : 0;
 }
 
 /* ==========================================================================

@@ -1,0 +1,182 @@
+{
+  "suite": "group_status_e2e",
+  "total": 10,
+  "passed": 10,
+  "failed": 0,
+  "scenarios": [
+    {
+      "name": "1. Solo circle shows high-priority Missing Actions & NoEligibleWishes",
+      "passed": true,
+      "details": "group_needs_members + viewer_missing_wishes visible"
+    },
+    {
+      "name": "2. Graphical SVG charts, subgroup cards & all structural Missing Actions render",
+      "passed": true,
+      "details": "3 donut gauges, dual-channel SVG bar chart, 4 family/unassigned cards, 7 missing actions"
+    },
+    {
+      "name": "3. One-click Missing Action CTA resolves viewer_missing_wishes live",
+      "passed": true,
+      "details": "navigated to My Wishlist composer and cleared viewer_missing_wishes"
+    },
+    {
+      "name": "4. Small-N Suppression (< 3 wishes) hides claim coverage & blocks inference",
+      "passed": true,
+      "details": "suppressed_small_sample, 0 claim keys on wire, identical before/after buy"
+    },
+    {
+      "name": "5. Aggregated coverage (>= 3) & Purchased-State Non-Interference",
+      "passed": true,
+      "details": "2/3 covered (66%), byte-identical before & after Carol marked Leo's gift purchased"
+    },
+    {
+      "name": "6. Unconditional Surprise Shield (personal + family + unhidden admin)",
+      "passed": true,
+      "details": "byte-identical wire JSON after Alice's personal & Rivera family wishes were bought + reveal=true"
+    },
+    {
+      "name": "7. Zero Individual Budget Disclosure & Strict Wire Negative Scan",
+      "passed": true,
+      "details": "3 members set private budgets -> byte-identical GET /status, 0 forbidden keys/strings"
+    },
+    {
+      "name": "8. Responsive (1440/768/390), 5-Tab Bar <=140px, Fitts >=44px & WCAG AA/AAA",
+      "passed": true,
+      "details": "mobile tabs=130.0px, 7 WCAG & 4 Fitts checks passed"
+    },
+    {
+      "name": "9. All Caught Up state renders calm Forest Sage celebration & Ready tab badge",
+      "passed": true,
+      "details": "0 missing actions, #status-all-clear-card visible"
+    },
+    {
+      "name": "10. Hard Rust Server Restart Persistence & Zero Browser Errors",
+      "passed": true,
+      "details": "100% state parity across restart, 0 console/page/network errors"
+    }
+  ],
+  "audit": {
+    "wcag_checks": [
+      {
+        "label": "Privacy Banner Title",
+        "selector": "#status-privacy-banner .shield-banner__title",
+        "sample_text": "Aggregated Circle Overview \u00b7 Surprise Shield Active",
+        "fg_hex": "#2C436E",
+        "bg_hex": "#EEF2F8",
+        "contrast_ratio": 8.75,
+        "wcag_grade": "AAA",
+        "wcag_pass": true,
+        "font_size_px": 14
+      },
+      {
+        "label": "Missing Actions Heading",
+        "selector": "#status-missing-actions-title",
+        "sample_text": "Missing Actions",
+        "fg_hex": "#1E1B18",
+        "bg_hex": "#FFFFFF",
+        "contrast_ratio": 17.14,
+        "wcag_grade": "AAA",
+        "wcag_pass": true,
+        "font_size_px": 24
+      },
+      {
+        "label": "Action Card Title",
+        "selector": "#status-missing-actions-list .status-action-card__title",
+        "sample_text": "1 non-login person still needs wishlist ideas",
+        "fg_hex": "#1E1B18",
+        "bg_hex": "#FFFFFF",
+        "contrast_ratio": 17.14,
+        "wcag_grade": "AAA",
+        "wcag_pass": true,
+        "font_size_px": 18
+      },
+      {
+        "label": "Action Priority Badge",
+        "selector": "#status-missing-actions-list .status-badge",
+        "sample_text": "Needs attention",
+        "fg_hex": "#8A4B08",
+        "bg_hex": "#FDF3E3",
+        "contrast_ratio": 6.18,
+        "wcag_grade": "AA",
+        "wcag_pass": true,
+        "font_size_px": 12
+      },
+      {
+        "label": "Subgroup Card Title",
+        "selector": "#status-subgroups-grid .status-subgroup-card__title",
+        "sample_text": "Rivera Family",
+        "fg_hex": "#1E1B18",
+        "bg_hex": "#FFFFFF",
+        "contrast_ratio": 17.14,
+        "wcag_grade": "AAA",
+        "wcag_pass": true,
+        "font_size_px": 18
+      },
+      {
+        "label": "KPI Snapshot Value",
+        "selector": "#status-kpi-grid .status-kpi-card__value",
+        "sample_text": "5",
+        "fg_hex": "#1E1B18",
+        "bg_hex": "#FFFFFF",
+        "contrast_ratio": 17.14,
+        "wcag_grade": "AAA",
+        "wcag_pass": true,
+        "font_size_px": 28
+      },
+      {
+        "label": "Group Status Tab Badge",
+        "selector": "#badge-group-status",
+        "sample_text": "5 to do",
+        "fg_hex": "#B8421B",
+        "bg_hex": "#FCEEE9",
+        "contrast_ratio": 4.84,
+        "wcag_grade": "AA",
+        "wcag_pass": true,
+        "font_size_px": 12
+      }
+    ],
+    "fitts_checks": [
+      {
+        "label": "Group Status Tab",
+        "selector": "#tab-group-status",
+        "height_px": 83.2
+      },
+      {
+        "label": "Refresh Status Button",
+        "selector": "#btn-refresh-group-status",
+        "height_px": 44.0
+      },
+      {
+        "label": "Missing Action CTA",
+        "selector": "#status-missing-actions-list button[data-action=\"status-resolve\"]",
+        "height_px": 44.0
+      },
+      {
+        "label": "Subgroup View CTA",
+        "selector": "#status-subgroups-grid button[data-action=\"status-view-subgroup\"]",
+        "height_px": 44.0
+      }
+    ],
+    "responsive_checks": [
+      {
+        "viewport": "1440x900",
+        "overflow_px": 0
+      },
+      {
+        "viewport": "768x1024",
+        "overflow_px": 0
+      },
+      {
+        "viewport": "390x844",
+        "overflow_px": 0,
+        "tabs_bar_height_px": 130
+      }
+    ],
+    "privacy_checks": [
+      {
+        "name": "wire_zero_bought_zero_budget",
+        "passed": true
+      }
+    ]
+  }
+}

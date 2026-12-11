@@ -197,6 +197,36 @@ export function el(tag, attrs = {}, ...children) {
 }
 
 /**
+ * Safe SVG element helper built strictly on createElementNS (zero innerHTML).
+ * @param {string} tag
+ * @param {Record<string, unknown>} [attrs]
+ * @param {...(Node | string | null | undefined | false)} children
+ * @returns {SVGElement}
+ */
+export function svgEl(tag, attrs = {}, ...children) {
+  const node = document.createElementNS(SVG_NS, tag);
+  for (const [key, value] of Object.entries(attrs)) {
+    if (value === undefined || value === null || value === false) continue;
+    if (key === 'text') {
+      node.textContent = String(value);
+    } else if (key === 'className') {
+      node.setAttribute('class', String(value));
+    } else {
+      node.setAttribute(key, String(value));
+    }
+  }
+  for (const child of children) {
+    if (child === null || child === undefined || child === false) continue;
+    if (typeof child === 'string') {
+      node.appendChild(document.createTextNode(child));
+    } else {
+      node.appendChild(child);
+    }
+  }
+  return node;
+}
+
+/**
  * Create a crisp inline SVG icon safely using createElementNS.
  * @param {string} name
  * @param {number} [size]
@@ -318,6 +348,24 @@ export function svgIcon(name, size = 16) {
     case 'clock':
       add('circle', { cx: 12, cy: 12, r: 9 });
       add('polyline', { points: '12 7 12 12 15 14' });
+      break;
+    case 'bar-chart':
+      add('line', { x1: 18, y1: 20, x2: 18, y2: 10 });
+      add('line', { x1: 12, y1: 20, x2: 12, y2: 4 });
+      add('line', { x1: 6, y1: 20, x2: 6, y2: 14 });
+      break;
+    case 'refresh-cw':
+      add('polyline', { points: '23 4 23 10 17 10' });
+      add('polyline', { points: '1 20 1 14 7 14' });
+      add('path', { d: 'M3.51 9a9 9 0 0 1 14.85-3.36L23 10M1 14l4.64 4.36A9 9 0 0 0 20.49 15' });
+      break;
+    case 'arrow-right':
+      add('line', { x1: 5, y1: 12, x2: 19, y2: 12 });
+      add('polyline', { points: '12 5 19 12 12 19' });
+      break;
+    case 'sparkles':
+      add('path', { d: 'M12 3l1.8 5.2L19 10l-5.2 1.8L12 17l-1.8-5.2L5 10l5.2-1.8L12 3z' });
+      add('path', { d: 'M19 3v3M20.5 4.5h-3' });
       break;
     default:
       add('circle', { cx: 12, cy: 12, r: 8 });
@@ -2582,3 +2630,1427 @@ export function buildInviteQuickPicks(managedPersons = []) {
   }
   return frag;
 }
+
+/* ==========================================================================
+   Group Status Page Components (Aggregated, Surprise-Shielded, Zero Budgets)
+   ========================================================================== */
+
+function truncateSvgLabel(text, maxChars = 22) {
+  const s = String(text || '').trim();
+  if (s.length <= maxChars) return s;
+  return `${s.slice(0, maxChars - 1)}…`;
+}
+
+function resolveMissingActionCtaLabel(action, { isAdmin, mailConfigured }) {
+  const firstTarget = Array.isArray(action.affected_targets) ? action.affected_targets[0] : null;
+  switch (action.kind) {
+    case 'group_needs_members':
+      return mailConfigured ? 'Invite family & friends' : 'Copy invite code';
+    case 'viewer_missing_wishes':
+      return 'Add your first wish';
+    case 'members_missing_wishes':
+      if (isAdmin && mailConfigured) return 'Send wishlist reminder';
+      if (isAdmin && firstTarget) return `Add wish for ${firstTarget.name}`;
+      return 'View in Group Wishlists';
+    case 'managed_persons_missing_wishes':
+      return firstTarget ? `Add wish for ${firstTarget.name}` : 'Add a wish';
+    case 'pending_members_waiting':
+      return 'Review pending members';
+    case 'empty_subgroups':
+      return 'Assign members';
+    case 'subgroups_missing_wishes':
+      return firstTarget ? `Add shared wish for ${firstTarget.name}` : 'View Group Wishlists';
+    case 'unclaimed_others_wishes':
+      return 'Browse open wishes';
+    case 'unassigned_people':
+      return 'Assign to a family';
+    case 'viewer_wishes_missing_price':
+      return 'Add prices to your wishes';
+    case 'others_wishes_missing_price':
+      return 'View Group Wishlists';
+    default:
+      return 'Take action';
+  }
+}
+
+/**
+ * Build the Missing Actions Priority Spotlight cards (or calm All Caught Up celebration).
+ * @param {object} status
+ * @param {{ isAdmin: boolean, mailConfigured: boolean }} opts
+ * @returns {DocumentFragment}
+ */
+export function buildStatusMissingActions(status, { isAdmin = false, mailConfigured = false } = {}) {
+  const frag = document.createDocumentFragment();
+  const actions = Array.isArray(status?.missing_actions) ? status.missing_actions : [];
+
+  if (actions.length === 0) {
+    frag.appendChild(
+      el(
+        'div',
+        { className: 'status-all-clear', id: 'status-all-clear-card' },
+        el('span', { className: 'status-all-clear__icon', 'aria-hidden': 'true' }, svgIcon('check-circle', 24)),
+        el(
+          'div',
+          {},
+          el('h3', {
+            className: 'status-all-clear__title',
+            text: 'All caught up — your circle is ready!',
+          }),
+          el('p', {
+            className: 'status-all-clear__desc',
+            text: 'Every person has wishlist ideas, subgroups are organized, and there are no pending gaps right now.',
+          })
+        )
+      )
+    );
+    return frag;
+  }
+
+  for (const action of actions) {
+    const severity = String(action.severity || 'medium');
+    const severityLabel =
+      severity === 'high' ? 'Action needed' : severity === 'low' ? 'Optional polish' : 'Needs attention';
+    const severityIcon =
+      severity === 'high' ? 'alert-triangle' : severity === 'low' ? 'sparkles' : 'alert-circle';
+    const badgeClass = `status-badge status-badge--priority-${severity}`;
+
+    const targets = Array.isArray(action.affected_targets) ? action.affected_targets : [];
+    const visibleTargets = targets.slice(0, 4);
+    const overflowCount = Math.max(0, targets.length - visibleTargets.length);
+
+    let targetsNode = null;
+    if (visibleTargets.length > 0) {
+      const chips = visibleTargets.map((t) =>
+        el(
+          'span',
+          { className: 'status-target-chip' },
+          el('span', { text: t.name }),
+          t.subgroup_name
+            ? el('span', { className: 'status-target-chip__meta', text: `· ${t.subgroup_name}` })
+            : null
+        )
+      );
+      if (overflowCount > 0) {
+        chips.push(el('span', { className: 'status-target-chip', text: `+${overflowCount} more` }));
+      }
+      targetsNode = el('div', { className: 'status-action-card__targets' }, ...chips);
+    }
+
+    const firstTarget = targets[0] || null;
+    const ctaLabel = resolveMissingActionCtaLabel(action, { isAdmin, mailConfigured });
+    const ctaVariant = severity === 'high' ? 'btn btn--primary' : 'btn btn--secondary';
+
+    const card = el(
+      'article',
+      {
+        className: `status-action-card status-action-card--${severity}`,
+        dataset: { actionKind: action.kind },
+      },
+      el(
+        'div',
+        { className: 'status-action-card__head' },
+        el('span', { className: badgeClass }, svgIcon(severityIcon, 14), el('span', { text: severityLabel })),
+        el('span', {
+          className: 'status-action-card__count',
+          text: `${action.count} ${action.count === 1 ? 'item' : 'items'}`,
+        })
+      ),
+      el('h3', { className: 'status-action-card__title', text: action.title }),
+      el('p', { className: 'status-action-card__desc', text: action.description }),
+      targetsNode,
+      el(
+        'div',
+        { className: 'status-action-card__footer' },
+        el(
+          'button',
+          {
+            type: 'button',
+            className: `${ctaVariant} status-action-card__cta`,
+            dataset: {
+              action: 'status-resolve',
+              missingKind: action.kind,
+              suggestedTab: action.suggested_tab || '',
+              targetKind: firstTarget?.kind || '',
+              targetId: firstTarget?.id || '',
+              targetName: firstTarget?.name || '',
+            },
+          },
+          el('span', { text: ctaLabel }),
+          svgIcon('arrow-right', 15)
+        )
+      )
+    );
+    frag.appendChild(card);
+  }
+
+  return frag;
+}
+
+/**
+ * Build a single editorial radial SVG donut gauge card.
+ * @param {object} opts
+ * @returns {HTMLElement}
+ */
+function buildDonutGaugeCard({
+  id,
+  title,
+  percent,
+  centerValue,
+  centerSub,
+  accentColor,
+  caption,
+  subText,
+  shieldNote = null,
+  actionButton = null,
+  ariaSummary,
+}) {
+  const radius = 52;
+  const circumference = 2 * Math.PI * radius;
+  const clampedPct =
+    typeof percent === 'number' && Number.isFinite(percent)
+      ? Math.max(0, Math.min(100, percent))
+      : 0;
+  const dashOffset = circumference * (1 - clampedPct / 100);
+
+  const svg = svgEl(
+    'svg',
+    {
+      className: 'status-donut',
+      viewBox: '0 0 140 140',
+      width: '140',
+      height: '140',
+      role: 'img',
+      'aria-labelledby': `${id}-svg-title ${id}-svg-desc`,
+    },
+    svgEl('title', { id: `${id}-svg-title`, text: title }),
+    svgEl('desc', { id: `${id}-svg-desc`, text: ariaSummary }),
+    // Outer & inner editorial paper guide rings
+    svgEl('circle', {
+      cx: '70',
+      cy: '70',
+      r: '59',
+      fill: 'none',
+      stroke: '#E6DFD3',
+      'stroke-width': '1',
+    }),
+    svgEl('circle', {
+      cx: '70',
+      cy: '70',
+      r: '45',
+      fill: 'none',
+      stroke: '#E6DFD3',
+      'stroke-width': '1',
+    }),
+    // Background track
+    svgEl('circle', {
+      cx: '70',
+      cy: '70',
+      r: String(radius),
+      fill: 'none',
+      stroke: '#F3EDE3',
+      'stroke-width': '14',
+    }),
+    // Progress arc (omitted when 0 to avoid a stray dot with round linecap)
+    clampedPct > 0
+      ? svgEl('circle', {
+          className: 'status-donut__arc',
+          cx: '70',
+          cy: '70',
+          r: String(radius),
+          fill: 'none',
+          stroke: accentColor,
+          'stroke-width': '14',
+          'stroke-linecap': 'round',
+          'stroke-dasharray': circumference.toFixed(2),
+          'stroke-dashoffset': dashOffset.toFixed(2),
+          transform: 'rotate(-90 70 70)',
+        })
+      : null,
+    // Center primary metric
+    svgEl('text', {
+      x: '70',
+      y: '68',
+      'text-anchor': 'middle',
+      'font-family': "Fraunces, Georgia, 'Times New Roman', serif",
+      'font-size': centerValue.length > 5 ? '18' : '24',
+      'font-weight': '700',
+      fill: '#1E1B18',
+      text: centerValue,
+    }),
+    // Center secondary sublabel
+    svgEl('text', {
+      x: '70',
+      y: '88',
+      'text-anchor': 'middle',
+      'font-family': "Plus Jakarta Sans, -apple-system, BlinkMacSystemFont, sans-serif",
+      'font-size': '12',
+      'font-weight': '600',
+      fill: '#59524B',
+      text: centerSub,
+    })
+  );
+
+  return el(
+    'article',
+    { className: 'status-gauge-card', id },
+    el('h3', { className: 'status-gauge-card__title', text: title }),
+    el('div', { className: 'status-gauge-card__svg-wrap' }, svg),
+    el('p', { className: 'status-gauge-card__caption', text: caption }),
+    subText ? el('p', { className: 'status-gauge-card__sub', text: subText }) : null,
+    shieldNote
+      ? el(
+          'span',
+          { className: 'status-gauge-card__shield-note' },
+          svgIcon('shield', 13),
+          el('span', { text: shieldNote })
+        )
+      : null,
+    actionButton
+  );
+}
+
+/**
+ * Build the 3 radial SVG donut gauge cards for Band 3.
+ * @param {object} status
+ * @returns {DocumentFragment}
+ */
+export function buildStatusGauges(status) {
+  const frag = document.createDocumentFragment();
+  const totals = status?.totals || {};
+  const coord = status?.coordination || {};
+
+  // Gauge 1: Wishlist Participation
+  const activePeople = totals.active_people_count || 0;
+  const withWishes = totals.active_people_with_wishes_count || 0;
+  const withoutWishes = totals.active_people_without_wishes_count || 0;
+  const partPct = totals.wishlist_readiness_percent;
+  const partColor =
+    partPct == null ? '#6E665E' : partPct >= 80 ? '#246342' : partPct >= 40 ? '#8A4B08' : '#B8421B';
+
+  frag.appendChild(
+    buildDonutGaugeCard({
+      id: 'gauge-wishlist-participation',
+      title: 'Wishlist Participation',
+      percent: partPct ?? 0,
+      centerValue: partPct != null ? `${partPct}%` : '—',
+      centerSub: `${withWishes} of ${activePeople}`,
+      accentColor: partColor,
+      caption:
+        withoutWishes === 0 && activePeople > 0
+          ? 'Everyone has added wishes'
+          : `${withWishes} ready · ${withoutWishes} missing wishes`,
+      subText:
+        totals.pending_member_count > 0
+          ? `${totals.pending_member_count} invited ${totals.pending_member_count === 1 ? 'member' : 'members'} still waiting to sign in`
+          : 'Signed-in members and non-login people combined',
+      ariaSummary: `Wishlist participation: ${withWishes} of ${activePeople} active people have wishes (${partPct ?? 0}%).`,
+    })
+  );
+
+  // Gauge 2: Others' Wishes Coverage (Strictly Aggregated & Surprise-Shielded)
+  const visibility = coord.visibility || 'no_eligible_wishes';
+  const eligible = coord.eligible_wish_count || 0;
+  const shieldedOwn = coord.shielded_own_wish_count || 0;
+  const minThreshold = coord.min_aggregate_threshold || 3;
+
+  if (visibility === 'aggregated') {
+    const covPct = coord.coverage_percent ?? 0;
+    const claimed = coord.claimed_wish_count ?? 0;
+    const unclaimed = coord.unclaimed_wish_count ?? 0;
+    const covColor = covPct >= 75 ? '#246342' : covPct >= 35 ? '#8A4B08' : '#B8421B';
+    frag.appendChild(
+      buildDonutGaugeCard({
+        id: 'gauge-others-coverage',
+        title: 'Others’ Wishes Covered',
+        percent: covPct,
+        centerValue: `${covPct}%`,
+        centerSub: `${claimed} of ${eligible}`,
+        accentColor: covColor,
+        caption: `${claimed} covered · ${unclaimed} still open`,
+        subText: 'Circle-wide aggregate only — never shows who bought or which individual gift was purchased',
+        shieldNote:
+          shieldedOwn > 0
+            ? `Excludes your ${shieldedOwn} Surprise-Shielded ${shieldedOwn === 1 ? 'wish' : 'wishes'}`
+            : 'Excludes your Surprise-Shielded wishes',
+        ariaSummary: `Others' wishes covered: ${claimed} of ${eligible} non-recipient wishes are covered (${covPct}%), ${unclaimed} open. Excludes ${shieldedOwn} Surprise-Shielded wishes.`,
+      })
+    );
+  } else if (visibility === 'suppressed_small_sample') {
+    frag.appendChild(
+      buildDonutGaugeCard({
+        id: 'gauge-others-coverage',
+        title: 'Others’ Wishes Covered',
+        percent: 0,
+        centerValue: 'Hidden',
+        centerSub: `${eligible} < ${minThreshold} min`,
+        accentColor: '#2C436E',
+        caption: `Protected while fewer than ${minThreshold} wishes exist from others`,
+        subText: 'Prevents singling out individual gifts until more wishes are added',
+        shieldNote:
+          shieldedOwn > 0
+            ? `Your ${shieldedOwn} ${shieldedOwn === 1 ? 'wish stays' : 'wishes stay'} Surprise-Shielded`
+            : 'Small-sample privacy guard active',
+        ariaSummary: `Others' wishes coverage is hidden for privacy because fewer than ${minThreshold} non-recipient wishes exist (${eligible} currently).`,
+      })
+    );
+  } else {
+    frag.appendChild(
+      buildDonutGaugeCard({
+        id: 'gauge-others-coverage',
+        title: 'Others’ Wishes Covered',
+        percent: 0,
+        centerValue: '—',
+        centerSub: '0 eligible',
+        accentColor: '#2C436E',
+        caption: 'No wishes from other people yet',
+        subText: 'Aggregate coverage appears automatically once others add wishes',
+        shieldNote:
+          shieldedOwn > 0
+            ? `Your ${shieldedOwn} ${shieldedOwn === 1 ? 'wish stays' : 'wishes stay'} Surprise-Shielded`
+            : 'Surprise Shield Active',
+        ariaSummary: 'No wishes from other circle members exist yet.',
+      })
+    );
+  }
+
+  // Gauge 3: Family & Subgroup Organization
+  const subgroupCount = totals.subgroup_count || 0;
+  const assignedPeople = totals.assigned_active_people_count || 0;
+  const unassignedPeople = totals.unassigned_active_people_count || 0;
+  const assignPct = totals.subgroup_assignment_percent;
+
+  if (subgroupCount === 0) {
+    frag.appendChild(
+      buildDonutGaugeCard({
+        id: 'gauge-family-organization',
+        title: 'Family Organization',
+        percent: 0,
+        centerValue: '0',
+        centerSub: 'families',
+        accentColor: '#2C436E',
+        caption: 'No subgroups created yet',
+        subText: 'Group couples or households into families for shared gifts & clearer readiness',
+        actionButton: el(
+          'button',
+          {
+            type: 'button',
+            className: 'btn btn--secondary status-gauge-card__action',
+            dataset: { action: 'open-new-subgroup' },
+          },
+          svgIcon('plus', 15),
+          el('span', { text: 'Create a Family' })
+        ),
+        ariaSummary: 'No family subgroups have been created in this circle yet.',
+      })
+    );
+  } else {
+    frag.appendChild(
+      buildDonutGaugeCard({
+        id: 'gauge-family-organization',
+        title: 'Family Organization',
+        percent: assignPct ?? 0,
+        centerValue: assignPct != null ? `${assignPct}%` : '0%',
+        centerSub: `${assignedPeople} of ${activePeople}`,
+        accentColor: '#2C436E',
+        caption:
+          unassignedPeople === 0
+            ? `All ${activePeople} people grouped across ${subgroupCount} ${subgroupCount === 1 ? 'family' : 'families'}`
+            : `${assignedPeople} grouped · ${unassignedPeople} unassigned`,
+        subText:
+          totals.empty_subgroup_count > 0
+            ? `${totals.empty_subgroup_count} empty ${totals.empty_subgroup_count === 1 ? 'subgroup needs' : 'subgroups need'} members`
+            : `${totals.shared_wish_count || 0} shared family ${totals.shared_wish_count === 1 ? 'wish' : 'wishes'} across subgroups`,
+        ariaSummary: `Family organization: ${assignedPeople} of ${activePeople} active people assigned across ${subgroupCount} subgroups (${assignPct ?? 0}%).`,
+      })
+    );
+  }
+
+  return frag;
+}
+
+/**
+ * Build the Subgroup & Unassigned Comparison dual-channel SVG chart + legend + mobile fallback + SR table.
+ * @param {object} status
+ * @returns {{ legend: DocumentFragment, body: DocumentFragment }}
+ */
+export function buildStatusSubgroupChart(status) {
+  const legend = document.createDocumentFragment();
+  const legendEntries = [
+    ['status-legend-swatch--active', 'Signed-in members'],
+    ['status-legend-swatch--nologin', 'No-login people'],
+    ['status-legend-swatch--pending', 'Pending sign-in'],
+    ['status-legend-swatch--wishes', 'Personal wishes'],
+    ['status-legend-swatch--shared', 'Shared family wishes'],
+  ];
+  for (const [swatchClass, label] of legendEntries) {
+    legend.appendChild(
+      el(
+        'span',
+        { className: 'status-legend-item' },
+        el('span', { className: `status-legend-swatch ${swatchClass}`, 'aria-hidden': 'true' }),
+        el('span', { text: label })
+      )
+    );
+  }
+
+  const body = document.createDocumentFragment();
+  const subgroups = Array.isArray(status?.subgroups) ? status.subgroups : [];
+  const unassigned = status?.unassigned || null;
+
+  const rows = subgroups.map((sg) => ({
+    key: sg.id,
+    name: sg.name,
+    isViewerSubgroup: Boolean(sg.is_viewer_subgroup),
+    isUnassigned: false,
+    memberCount: sg.member_count || 0,
+    managedCount: sg.managed_person_count || 0,
+    pendingCount: sg.pending_member_count || 0,
+    activeCount: sg.active_people_count || 0,
+    readyCount: sg.active_people_with_wishes_count || 0,
+    personalWishes: (sg.member_wish_count || 0) + (sg.managed_person_wish_count || 0),
+    sharedWishes: sg.shared_wish_count || 0,
+    totalWishes: sg.total_wish_count || 0,
+  }));
+
+  if (
+    unassigned &&
+    ((unassigned.active_people_count || 0) > 0 ||
+      (unassigned.pending_member_count || 0) > 0 ||
+      (unassigned.total_wish_count || 0) > 0)
+  ) {
+    rows.push({
+      key: 'unassigned',
+      name: subgroups.length > 0 ? 'Unassigned / Independent' : 'Circle Members (No Subgroups)',
+      isViewerSubgroup: false,
+      isUnassigned: true,
+      memberCount: unassigned.member_count || 0,
+      managedCount: unassigned.managed_person_count || 0,
+      pendingCount: unassigned.pending_member_count || 0,
+      activeCount: unassigned.active_people_count || 0,
+      readyCount: unassigned.active_people_with_wishes_count || 0,
+      personalWishes: (unassigned.member_wish_count || 0) + (unassigned.managed_person_wish_count || 0),
+      sharedWishes: unassigned.shared_wish_count || 0,
+      totalWishes: unassigned.total_wish_count || 0,
+    });
+  }
+
+  if (rows.length === 0) {
+    body.appendChild(
+      el('p', {
+        className: 'status-chart-card__sub',
+        text: 'Add members or family subgroups to see the comparison chart.',
+      })
+    );
+    return { legend, body };
+  }
+
+  const maxPeople = Math.max(
+    1,
+    ...rows.map((r) => r.memberCount + r.managedCount + r.pendingCount)
+  );
+  const maxWishes = Math.max(1, ...rows.map((r) => r.totalWishes));
+
+  // --- Desktop / Tablet Inline SVG Chart (expanded 880px viewBox for unclipped 3-part readouts) ---
+  const rowH = 66;
+  const topPad = 18;
+  const bottomPad = 12;
+  const svgW = 880;
+  const svgH = topPad + rows.length * rowH + bottomPad;
+  const barX = 232;
+  const barW = 388;
+  const readoutX = 636;
+
+  const defs = svgEl(
+    'defs',
+    {},
+    svgEl(
+      'pattern',
+      {
+        id: 'status-pat-pending',
+        width: '8',
+        height: '8',
+        patternUnits: 'userSpaceOnUse',
+        patternTransform: 'rotate(45)',
+      },
+      svgEl('rect', { width: '8', height: '8', fill: '#FDF3E3' }),
+      svgEl('rect', { width: '4', height: '8', fill: '#8A4B08' })
+    ),
+    svgEl(
+      'pattern',
+      {
+        id: 'status-pat-shared',
+        width: '8',
+        height: '8',
+        patternUnits: 'userSpaceOnUse',
+      },
+      svgEl('rect', { width: '8', height: '8', fill: '#FDF3E3' }),
+      svgEl('rect', { width: '4', height: '8', fill: '#8A4B08' })
+    )
+  );
+
+  const svgChildren = [
+    svgEl('title', { text: 'Subgroups and unassigned member composition and wishlist volume chart' }),
+    svgEl('desc', {
+      text: `Compares ${rows.length} groups by signed-in members, non-login people, pending invites, personal wishes, and shared family wishes.`,
+    }),
+    defs,
+  ];
+
+  // Subtle vertical grid guide lines inside bar area
+  for (let i = 0; i <= 4; i += 1) {
+    const gx = barX + (barW * i) / 4;
+    svgChildren.push(
+      svgEl('line', {
+        x1: gx.toFixed(1),
+        y1: String(topPad - 4),
+        x2: gx.toFixed(1),
+        y2: String(svgH - bottomPad),
+        stroke: '#EFE7DA',
+        'stroke-width': '1',
+      })
+    );
+  }
+
+  rows.forEach((row, idx) => {
+    const y = topPad + idx * rowH;
+    const totalPeopleRow = row.memberCount + row.managedCount + row.pendingCount;
+
+    if (idx > 0) {
+      svgChildren.push(
+        svgEl('line', {
+          x1: '0',
+          y1: String(y - 6),
+          x2: String(svgW),
+          y2: String(y - 6),
+          stroke: '#F3EDE3',
+          'stroke-width': '1',
+        })
+      );
+    }
+
+    // Left label column
+    const labelGroup = svgEl(
+      'g',
+      {},
+      svgEl('title', { text: row.name }),
+      svgEl('text', {
+        x: '4',
+        y: String(y + 18),
+        'font-family': "Plus Jakarta Sans, -apple-system, BlinkMacSystemFont, sans-serif",
+        'font-size': '13.5',
+        'font-weight': '700',
+        fill: '#1E1B18',
+        text: truncateSvgLabel(row.name, 26),
+      }),
+      svgEl('text', {
+        x: '4',
+        y: String(y + 38),
+        'font-family': "Plus Jakarta Sans, -apple-system, BlinkMacSystemFont, sans-serif",
+        'font-size': '11.5',
+        'font-weight': '500',
+        fill: '#59524B',
+        text:
+          row.activeCount === 0 && row.pendingCount === 0
+            ? 'Empty subgroup · Missing members'
+            : `${row.readyCount}/${row.activeCount} active ready${row.isViewerSubgroup ? ' · Your family' : ''}`,
+      })
+    );
+    svgChildren.push(labelGroup);
+
+    // Track 1 (People Composition)
+    svgChildren.push(
+      svgEl('rect', {
+        x: String(barX),
+        y: String(y + 8),
+        width: String(barW),
+        height: '12',
+        rx: '6',
+        fill: '#F3EDE3',
+      })
+    );
+    if (totalPeopleRow === 0) {
+      svgChildren.push(
+        svgEl('rect', {
+          x: String(barX),
+          y: String(y + 8),
+          width: '72',
+          height: '12',
+          rx: '6',
+          fill: '#FDF3E3',
+          stroke: '#8A4B08',
+          'stroke-width': '1.2',
+          'stroke-dasharray': '4 3',
+        })
+      );
+    } else {
+      let curX = barX;
+      const peopleSegs = [
+        [row.memberCount, '#246342', null],
+        [row.managedCount, '#2C436E', null],
+        [row.pendingCount, 'url(#status-pat-pending)', '#8A4B08'],
+      ];
+      for (const [val, fill, stroke] of peopleSegs) {
+        if (val <= 0) continue;
+        const segW = Math.max(8, (val / maxPeople) * barW);
+        const clampedW = Math.min(segW, barX + barW - curX);
+        if (clampedW > 0) {
+          svgChildren.push(
+            svgEl('rect', {
+              x: curX.toFixed(1),
+              y: String(y + 8),
+              width: clampedW.toFixed(1),
+              height: '12',
+              rx: '4',
+              fill,
+              stroke: stroke || '#FFFFFF',
+              'stroke-width': stroke ? '1' : '1.2',
+            })
+          );
+          curX += clampedW;
+        }
+      }
+    }
+
+    // Track 2 (Wish Volume)
+    svgChildren.push(
+      svgEl('rect', {
+        x: String(barX),
+        y: String(y + 27),
+        width: String(barW),
+        height: '14',
+        rx: '7',
+        fill: '#F3EDE3',
+      })
+    );
+    if (row.totalWishes === 0) {
+      svgChildren.push(
+        svgEl('rect', {
+          x: String(barX),
+          y: String(y + 27),
+          width: '78',
+          height: '14',
+          rx: '7',
+          fill: '#FCEEE9',
+          stroke: '#B8421B',
+          'stroke-width': '1.3',
+          'stroke-dasharray': '4 3',
+        })
+      );
+    } else {
+      let curX = barX;
+      const wishSegs = [
+        [row.personalWishes, '#B8421B', null],
+        [row.sharedWishes, 'url(#status-pat-shared)', '#8A4B08'],
+      ];
+      for (const [val, fill, stroke] of wishSegs) {
+        if (val <= 0) continue;
+        const segW = Math.max(10, (val / maxWishes) * barW);
+        const clampedW = Math.min(segW, barX + barW - curX);
+        if (clampedW > 0) {
+          svgChildren.push(
+            svgEl('rect', {
+              x: curX.toFixed(1),
+              y: String(y + 27),
+              width: clampedW.toFixed(1),
+              height: '14',
+              rx: '5',
+              fill,
+              stroke: stroke || '#FFFFFF',
+              'stroke-width': stroke ? '1' : '1.2',
+            })
+          );
+          curX += clampedW;
+        }
+      }
+    }
+
+    // Right tabular readout
+    const peopleParts = [];
+    if (row.memberCount > 0) peopleParts.push(`${row.memberCount} signed-in`);
+    if (row.managedCount > 0) peopleParts.push(`${row.managedCount} no-login`);
+    if (row.pendingCount > 0) peopleParts.push(`${row.pendingCount} pending`);
+    const peopleSummary = truncateSvgLabel(
+      peopleParts.length > 0 ? peopleParts.join(' · ') : '0 people',
+      38
+    );
+
+    const wishesSummary = truncateSvgLabel(
+      row.totalWishes === 0
+        ? '0 wishes — Missing'
+        : row.sharedWishes > 0
+          ? `${row.totalWishes} ${row.totalWishes === 1 ? 'wish' : 'wishes'} (${row.sharedWishes} shared)`
+          : `${row.totalWishes} ${row.totalWishes === 1 ? 'wish' : 'wishes'}`,
+      38
+    );
+
+    svgChildren.push(
+      svgEl('text', {
+        x: String(readoutX),
+        y: String(y + 18),
+        'font-family': "Plus Jakarta Sans, -apple-system, BlinkMacSystemFont, sans-serif",
+        'font-size': '12',
+        'font-weight': '600',
+        fill: '#59524B',
+        text: peopleSummary,
+      }),
+      svgEl('text', {
+        x: String(readoutX),
+        y: String(y + 39),
+        'font-family': "Plus Jakarta Sans, -apple-system, BlinkMacSystemFont, sans-serif",
+        'font-size': '12.5',
+        'font-weight': '700',
+        fill: row.totalWishes === 0 ? '#B8421B' : '#1E1B18',
+        text: wishesSummary,
+      })
+    );
+  });
+
+  const desktopSvg = svgEl(
+    'svg',
+    {
+      className: 'status-chart-svg status-chart-svg--desktop',
+      viewBox: `0 0 ${svgW} ${svgH}`,
+      role: 'img',
+      'aria-label': 'Subgroups and unassigned comparison bar chart',
+    },
+    ...svgChildren
+  );
+  body.appendChild(desktopSvg);
+
+  // --- Mobile Responsive CSS-Patterned Bars Fallback (<= 640px, matches legend hatches & 100% CSP-safe) ---
+  const buildMobileSegment = (variant, pct) => {
+    const seg = el('span', { className: `status-mobile-seg status-mobile-seg--${variant}` });
+    const safePct = Math.max(0, Math.min(100, Number(pct) || 0));
+    seg.style.width = `${safePct.toFixed(1)}%`;
+    return seg;
+  };
+
+  const mobileWrap = el('div', { className: 'status-chart-mobile' });
+  for (const row of rows) {
+    const totalPeopleRow = row.memberCount + row.managedCount + row.pendingCount;
+    const peopleTrack = el('div', { className: 'status-mobile-track', 'aria-hidden': 'true' });
+    if (totalPeopleRow === 0) {
+      peopleTrack.appendChild(el('span', { className: 'status-mobile-seg status-mobile-seg--empty-people' }));
+    } else {
+      for (const [val, variant] of [
+        [row.memberCount, 'active'],
+        [row.managedCount, 'nologin'],
+        [row.pendingCount, 'pending'],
+      ]) {
+        if (val > 0) {
+          peopleTrack.appendChild(buildMobileSegment(variant, (val / maxPeople) * 100));
+        }
+      }
+    }
+
+    const wishesTrack = el('div', { className: 'status-mobile-track', 'aria-hidden': 'true' });
+    if (row.totalWishes === 0) {
+      wishesTrack.appendChild(el('span', { className: 'status-mobile-seg status-mobile-seg--empty-wishes' }));
+    } else {
+      for (const [val, variant] of [
+        [row.personalWishes, 'wishes'],
+        [row.sharedWishes, 'shared'],
+      ]) {
+        if (val > 0) {
+          wishesTrack.appendChild(buildMobileSegment(variant, (val / maxWishes) * 100));
+        }
+      }
+    }
+
+    mobileWrap.appendChild(
+      el(
+        'div',
+        { className: 'status-bar-mobile-row' },
+        el(
+          'div',
+          { className: 'status-bar-mobile-row__head' },
+          el('span', { className: 'status-bar-mobile-row__name', text: row.name }),
+          el('span', {
+            className: 'status-bar-mobile-row__sub',
+            text:
+              row.activeCount === 0 && row.pendingCount === 0
+                ? 'Empty family'
+                : `${row.readyCount}/${row.activeCount} ready`,
+          })
+        ),
+        el(
+          'div',
+          { className: 'status-bar-mobile-row__track' },
+          el(
+            'div',
+            { className: 'status-bar-mobile-row__meta' },
+            el('span', { text: 'People' }),
+            el('span', {
+              text:
+                totalPeopleRow === 0
+                  ? '0 people — Missing'
+                  : `${totalPeopleRow} (${row.memberCount} signed-in, ${row.managedCount} no-login, ${row.pendingCount} pending)`,
+            })
+          ),
+          peopleTrack
+        ),
+        el(
+          'div',
+          { className: 'status-bar-mobile-row__track' },
+          el(
+            'div',
+            { className: 'status-bar-mobile-row__meta' },
+            el('span', { text: 'Wishes' }),
+            el('span', {
+              className: row.totalWishes === 0 ? 'status-bar-mobile-row__missing' : '',
+              text:
+                row.totalWishes === 0
+                  ? '0 wishes — Missing'
+                  : `${row.totalWishes} (${row.personalWishes} personal, ${row.sharedWishes} shared)`,
+            })
+          ),
+          wishesTrack
+        )
+      )
+    );
+  }
+  body.appendChild(mobileWrap);
+
+  // --- Screen-Reader Accessible Data Table (wrapped in div.sr-only so display:table never widens scrollWidth) ---
+  const srTable = el(
+    'div',
+    { className: 'sr-only' },
+    el(
+      'table',
+      {},
+      el('caption', { text: 'Subgroups and unassigned member and wishlist breakdown' }),
+      el(
+        'thead',
+        {},
+        el(
+          'tr',
+          {},
+          el('th', { scope: 'col', text: 'Group' }),
+          el('th', { scope: 'col', text: 'Signed-in' }),
+          el('th', { scope: 'col', text: 'No-login' }),
+          el('th', { scope: 'col', text: 'Pending' }),
+          el('th', { scope: 'col', text: 'Personal wishes' }),
+          el('th', { scope: 'col', text: 'Shared wishes' })
+        )
+      ),
+      el(
+        'tbody',
+        {},
+        ...rows.map((r) =>
+          el(
+            'tr',
+            {},
+            el('th', { scope: 'row', text: r.name }),
+            el('td', { text: String(r.memberCount) }),
+            el('td', { text: String(r.managedCount) }),
+            el('td', { text: String(r.pendingCount) }),
+            el('td', { text: String(r.personalWishes) }),
+            el('td', { text: String(r.sharedWishes) })
+          )
+        )
+      )
+    )
+  );
+  body.appendChild(srTable);
+
+  return { legend, body };
+}
+
+function buildWishPips(wishCount) {
+  const pips = [];
+  for (let i = 0; i < 5; i += 1) {
+    let cls = 'status-wish-pip';
+    if (wishCount === 0) {
+      cls += ' status-wish-pip--missing';
+    } else if (i < Math.min(wishCount, 5)) {
+      cls += ' status-wish-pip--filled';
+    }
+    pips.push(el('span', { className: cls }));
+  }
+  return el('span', { className: 'status-wish-pips', 'aria-hidden': 'true' }, ...pips);
+}
+
+function buildStatusMemberRow(member) {
+  const tags = [];
+  if (member.is_viewer) tags.push(el('span', { className: 'status-mini-tag status-mini-tag--you', text: 'You' }));
+  if (member.is_creator) {
+    tags.push(el('span', { className: 'status-mini-tag status-mini-tag--admin', text: 'Creator' }));
+  } else if (member.is_admin) {
+    tags.push(el('span', { className: 'status-mini-tag status-mini-tag--admin', text: 'Admin' }));
+  }
+
+  const wishBadge = member.has_wishes
+    ? el(
+        'span',
+        { className: 'status-badge status-badge--available' },
+        svgIcon('check-circle', 13),
+        el('span', { text: `${member.wish_count} ${member.wish_count === 1 ? 'wish' : 'wishes'}` })
+      )
+    : el(
+        'span',
+        { className: 'status-badge status-badge--priority-high' },
+        svgIcon('alert-circle', 13),
+        el('span', { text: '0 wishes · Missing' })
+      );
+
+  return el(
+    'div',
+    { className: `status-member-row${member.has_wishes ? '' : ' status-member-row--missing'}` },
+    el(
+      'div',
+      { className: 'status-member-row__person' },
+      buildAvatar(member, 'sm'),
+      el(
+        'div',
+        { className: 'status-member-row__info' },
+        el('span', { className: 'status-member-row__name', text: member.name }),
+        tags.length > 0 ? el('div', { className: 'status-member-row__tags' }, ...tags) : null
+      )
+    ),
+    el('div', { className: 'status-member-row__wishes' }, buildWishPips(member.wish_count), wishBadge)
+  );
+}
+
+function buildStatusManagedPersonRow(person) {
+  const wishBadge = person.has_wishes
+    ? el(
+        'span',
+        { className: 'status-badge status-badge--available' },
+        svgIcon('check-circle', 13),
+        el('span', { text: `${person.wish_count} ${person.wish_count === 1 ? 'wish' : 'wishes'}` })
+      )
+    : el(
+        'span',
+        { className: 'status-badge status-badge--priority-high' },
+        svgIcon('alert-circle', 13),
+        el('span', { text: '0 wishes · Missing' })
+      );
+
+  return el(
+    'div',
+    { className: `status-member-row${person.has_wishes ? '' : ' status-member-row--missing'}` },
+    el(
+      'div',
+      { className: 'status-member-row__person' },
+      buildAvatar(person, 'sm', 'nologin'),
+      el(
+        'div',
+        { className: 'status-member-row__info' },
+        el('span', { className: 'status-member-row__name', text: person.name }),
+        el(
+          'div',
+          { className: 'status-member-row__tags' },
+          el('span', { className: 'status-mini-tag', text: 'No login' })
+        )
+      )
+    ),
+    el('div', { className: 'status-member-row__wishes' }, buildWishPips(person.wish_count), wishBadge)
+  );
+}
+
+function buildStatusPendingRow(pending) {
+  return el(
+    'div',
+    { className: 'status-member-row status-member-row--pending' },
+    el(
+      'div',
+      { className: 'status-member-row__person' },
+      buildAvatar(pending, 'sm', 'nologin'),
+      el(
+        'div',
+        { className: 'status-member-row__info' },
+        el('span', { className: 'status-member-row__name', text: pending.name }),
+        el(
+          'div',
+          { className: 'status-member-row__tags' },
+          el('span', { className: 'status-mini-tag', text: 'Invited' }),
+          pending.make_admin
+            ? el('span', { className: 'status-mini-tag status-mini-tag--admin', text: 'Will join as Admin' })
+            : null
+        )
+      )
+    ),
+    el(
+      'div',
+      { className: 'status-member-row__wishes' },
+      el(
+        'span',
+        { className: 'status-badge status-badge--priority-medium' },
+        svgIcon('clock', 13),
+        el('span', { text: 'Waiting sign-in' })
+      )
+    )
+  );
+}
+
+function buildSubgroupBucketCard(bucket, { isSubgroup, currency, hasOtherSubgroups }) {
+  const missingCount =
+    (bucket.active_people_without_wishes_count || 0) + (bucket.pending_member_count || 0);
+  const isEmpty = Boolean(bucket.is_empty);
+
+  let healthBadge;
+  if (isEmpty) {
+    healthBadge = el(
+      'span',
+      { className: 'status-badge status-badge--priority-medium' },
+      svgIcon('alert-circle', 13),
+      el('span', { text: 'Empty family' })
+    );
+  } else if (missingCount === 0 && (bucket.active_people_count || 0) > 0) {
+    healthBadge = el(
+      'span',
+      { className: 'status-badge status-badge--available' },
+      svgIcon('check-circle', 13),
+      el('span', { text: 'All ready' })
+    );
+  } else {
+    healthBadge = el(
+      'span',
+      { className: 'status-badge status-badge--priority-high' },
+      svgIcon('alert-triangle', 13),
+      el('span', { text: `${missingCount} missing` })
+    );
+  }
+
+  const cardClasses = ['status-subgroup-card'];
+  if (isSubgroup && bucket.is_viewer_subgroup) cardClasses.push('status-subgroup-card--mine');
+  if (!isSubgroup) cardClasses.push('status-subgroup-card--unassigned');
+
+  const titleText = isSubgroup
+    ? bucket.name
+    : hasOtherSubgroups
+      ? 'Unassigned / Independent Members'
+      : 'Circle Members';
+
+  const readinessPct = Math.max(
+    0,
+    Math.min(100, Number(bucket.wishlist_readiness_percent) || 0)
+  );
+  const fillMod =
+    readinessPct >= 80
+      ? ''
+      : readinessPct > 0
+        ? ' status-progress-fill--partial'
+        : ' status-progress-fill--empty';
+  const progressFill = el('div', { className: `status-progress-fill${fillMod}` });
+  progressFill.style.width = `${readinessPct}%`;
+
+  const pricedStr =
+    bucket.total_wish_count > 0
+      ? `${bucket.priced_wish_count}/${bucket.total_wish_count} priced`
+      : 'No wishes yet';
+
+  const avgFormatted =
+    bucket.wishlist_average_value_cents != null
+      ? formatCents(bucket.wishlist_average_value_cents, currency)
+      : null;
+
+  const memberRows = [];
+  for (const m of bucket.members || []) memberRows.push(buildStatusMemberRow(m));
+  for (const mp of bucket.managed_persons || []) memberRows.push(buildStatusManagedPersonRow(mp));
+  for (const pm of bucket.pending_members || []) memberRows.push(buildStatusPendingRow(pm));
+
+  const footerBtns = [];
+  if (isSubgroup) {
+    if (isEmpty) {
+      footerBtns.push(
+        el(
+          'button',
+          {
+            type: 'button',
+            className: 'btn btn--secondary',
+            dataset: { action: 'status-resolve', missingKind: 'empty_subgroups' },
+          },
+          svgIcon('users', 15),
+          el('span', { text: 'Assign people' })
+        )
+      );
+    } else {
+      footerBtns.push(
+        el(
+          'button',
+          {
+            type: 'button',
+            className: 'btn btn--secondary',
+            dataset: {
+              action: 'status-view-subgroup',
+              subgroupId: bucket.id,
+              isMine: bucket.is_viewer_subgroup ? 'true' : 'false',
+            },
+          },
+          svgIcon('gift', 15),
+          el('span', { text: bucket.is_viewer_subgroup ? 'Open My Wishlist' : 'View Wishlists' })
+        )
+      );
+      footerBtns.push(
+        el(
+          'button',
+          {
+            type: 'button',
+            className: 'btn btn--ghost',
+            dataset: {
+              action: 'add-for-target',
+              targetKind: 'subgroup',
+              targetId: bucket.id,
+              targetName: bucket.name,
+            },
+          },
+          svgIcon('plus', 15),
+          el('span', { text: 'Add Shared Wish' })
+        )
+      );
+    }
+  } else if (hasOtherSubgroups) {
+    footerBtns.push(
+      el(
+        'button',
+        {
+          type: 'button',
+          className: 'btn btn--secondary',
+          dataset: { action: 'status-resolve', missingKind: 'unassigned_people' },
+        },
+        svgIcon('home', 15),
+        el('span', { text: 'Assign to a Family' })
+      )
+    );
+  }
+
+  return el(
+    'article',
+    {
+      className: cardClasses.join(' '),
+      dataset: { statusSubgroupId: isSubgroup ? bucket.id : 'unassigned' },
+    },
+    el(
+      'div',
+      { className: 'status-subgroup-card__head' },
+      el(
+        'div',
+        { className: 'status-subgroup-card__identity' },
+        isSubgroup ? buildFamilyAvatar('sm') : el('span', { className: 'avatar avatar--sm', 'aria-hidden': 'true' }, svgIcon('users', 15)),
+        el(
+          'div',
+          { className: 'status-subgroup-card__title-wrap' },
+          el(
+            'div',
+            { className: 'status-subgroup-card__title-row' },
+            el('h3', { className: 'status-subgroup-card__title', text: titleText }),
+            isSubgroup && bucket.is_viewer_subgroup
+              ? el(
+                  'span',
+                  { className: 'shield-pill' },
+                  svgIcon('shield', 12),
+                  el('span', { text: 'Your Family' })
+                )
+              : null
+          ),
+          isSubgroup && bucket.description
+            ? el('p', { className: 'status-subgroup-card__desc', text: bucket.description })
+            : null
+        )
+      ),
+      healthBadge
+    ),
+    el(
+      'div',
+      { className: 'status-subgroup-card__metrics' },
+      el(
+        'div',
+        { className: 'status-subgroup-metric' },
+        el('span', { className: 'status-subgroup-metric__label', text: 'People' }),
+        el('span', {
+          className: 'status-subgroup-metric__value',
+          text:
+            bucket.pending_member_count > 0
+              ? `${bucket.active_people_count} + ${bucket.pending_member_count} pending`
+              : String(bucket.active_people_count || 0),
+        })
+      ),
+      el(
+        'div',
+        { className: 'status-subgroup-metric' },
+        el('span', { className: 'status-subgroup-metric__label', text: 'Wishes' }),
+        el('span', {
+          className: 'status-subgroup-metric__value',
+          text:
+            bucket.shared_wish_count > 0
+              ? `${bucket.total_wish_count} (${bucket.shared_wish_count} shared)`
+              : String(bucket.total_wish_count || 0),
+        })
+      ),
+      el(
+        'div',
+        { className: 'status-subgroup-metric' },
+        el('span', { className: 'status-subgroup-metric__label', text: 'Catalog Prices' }),
+        el('span', {
+          className: 'status-subgroup-metric__value',
+          text: avgFormatted ? `${pricedStr} · avg ${avgFormatted}` : pricedStr,
+        })
+      )
+    ),
+    bucket.active_people_count > 0
+      ? el(
+          'div',
+          { className: 'status-progress-block' },
+          el(
+            'div',
+            { className: 'status-progress-block__head' },
+            el('span', {
+              text: `${bucket.active_people_with_wishes_count} of ${bucket.active_people_count} active people have wishes`,
+            }),
+            el('span', { className: 'status-progress-block__pct', text: `${readinessPct}%` })
+          ),
+          el(
+            'div',
+            {
+              className: 'status-progress-track',
+              role: 'progressbar',
+              'aria-valuemin': '0',
+              'aria-valuemax': '100',
+              'aria-valuenow': String(readinessPct),
+              'aria-valuetext': `${bucket.active_people_with_wishes_count} of ${bucket.active_people_count} active people have wishes (${readinessPct}%)`,
+            },
+            progressFill
+          )
+        )
+      : null,
+    memberRows.length > 0
+      ? el('div', { className: 'status-member-list' }, ...memberRows)
+      : el(
+          'div',
+          { className: 'status-subgroup-card__empty-note' },
+          svgIcon('alert-circle', 16),
+          el('span', { text: 'No members or non-login people assigned to this family yet.' })
+        ),
+    footerBtns.length > 0 ? el('div', { className: 'status-subgroup-card__footer' }, ...footerBtns) : null
+  );
+}
+
+/**
+ * Build the Families, Subgroups & Members Visual Map cards grid (Band 4).
+ * @param {object} status
+ * @returns {DocumentFragment}
+ */
+export function buildStatusSubgroupsGrid(status) {
+  const frag = document.createDocumentFragment();
+  const currency = status?.currency || 'EUR';
+  const subgroups = Array.isArray(status?.subgroups) ? status.subgroups : [];
+  const unassigned = status?.unassigned || null;
+
+  // Show viewer's own family first, preserving alphabetical order for the rest
+  const orderedSubgroups = [...subgroups].sort((a, b) => {
+    if (a.is_viewer_subgroup !== b.is_viewer_subgroup) {
+      return a.is_viewer_subgroup ? -1 : 1;
+    }
+    return 0;
+  });
+
+  for (const sg of orderedSubgroups) {
+    frag.appendChild(
+      buildSubgroupBucketCard(sg, {
+        isSubgroup: true,
+        currency,
+        hasOtherSubgroups: subgroups.length > 0,
+      })
+    );
+  }
+
+  const hasUnassigned =
+    unassigned &&
+    ((unassigned.active_people_count || 0) > 0 ||
+      (unassigned.pending_member_count || 0) > 0 ||
+      (unassigned.total_wish_count || 0) > 0);
+
+  if (hasUnassigned) {
+    frag.appendChild(
+      buildSubgroupBucketCard(unassigned, {
+        isSubgroup: false,
+        currency,
+        hasOtherSubgroups: subgroups.length > 0,
+      })
+    );
+  }
+
+  return frag;
+}
+
+/**
+ * Build the Circle Snapshot 4-tile aggregated KPI strip (Band 5).
+ * Explicitly shows catalog wish prices only — NEVER individual budgets.
+ * @param {object} status
+ * @returns {DocumentFragment}
+ */
+export function buildStatusKpiGrid(status) {
+  const frag = document.createDocumentFragment();
+  const t = status?.totals || {};
+  const currency = status?.currency || 'EUR';
+
+  const avgPrice =
+    t.wishlist_average_value_cents != null
+      ? formatCents(t.wishlist_average_value_cents, currency)
+      : '—';
+  const minPrice =
+    t.wishlist_min_price_cents != null ? formatCents(t.wishlist_min_price_cents, currency) : null;
+  const maxPrice =
+    t.wishlist_max_price_cents != null ? formatCents(t.wishlist_max_price_cents, currency) : null;
+  const rangeText =
+    minPrice && maxPrice
+      ? minPrice === maxPrice
+        ? ` · ${minPrice}`
+        : ` · ${minPrice}–${maxPrice}`
+      : '';
+
+  const tiles = [
+    {
+      id: 'kpi-people',
+      label: 'People',
+      icon: 'users',
+      value: String(t.active_people_count || 0),
+      meta: `${t.member_count || 0} signed-in · ${t.managed_person_count || 0} no-login · ${t.pending_member_count || 0} pending`,
+    },
+    {
+      id: 'kpi-subgroups',
+      label: 'Families & Subgroups',
+      icon: 'home',
+      value: String(t.subgroup_count || 0),
+      meta:
+        (t.subgroup_count || 0) === 0
+          ? 'No subgroups created yet'
+          : `${(t.subgroup_count || 0) - (t.empty_subgroup_count || 0)} active · ${t.empty_subgroup_count || 0} empty · ${t.unassigned_active_people_count || 0} unassigned`,
+    },
+    {
+      id: 'kpi-wishes',
+      label: 'Total Wishes',
+      icon: 'gift',
+      value: String(t.total_wish_count || 0),
+      meta: `${(t.member_wish_count || 0) + (t.managed_person_wish_count || 0)} personal · ${t.shared_wish_count || 0} shared family`,
+    },
+    {
+      id: 'kpi-catalog-prices',
+      label: 'Avg Catalog Wish Price',
+      icon: 'sparkles',
+      value: avgPrice,
+      meta: `${t.priced_wish_count || 0} of ${t.total_wish_count || 0} priced${rangeText} · Budgets stay private`,
+    },
+  ];
+
+  for (const tile of tiles) {
+    frag.appendChild(
+      el(
+        'article',
+        { className: 'status-kpi-card', id: tile.id },
+        el(
+          'div',
+          { className: 'status-kpi-card__head' },
+          el('span', { className: 'status-kpi-card__label', text: tile.label }),
+          el('span', { className: 'status-kpi-card__icon', 'aria-hidden': 'true' }, svgIcon(tile.icon, 16))
+        ),
+        el('p', { className: 'status-kpi-card__value', text: tile.value }),
+        el('p', { className: 'status-kpi-card__meta', text: tile.meta })
+      )
+    );
+  }
+
+  return frag;
+}
+

@@ -1,4 +1,4 @@
-use std::collections::{BTreeMap, HashMap};
+use std::collections::{BTreeMap, BTreeSet, HashMap};
 
 use chrono::{DateTime, Utc};
 use url::Url;
@@ -8,11 +8,14 @@ use crate::domain::entities::{
     Present, RecipientTarget, Subgroup, User, ValidatedPresentInput,
 };
 use crate::domain::errors::DomainError;
-use crate::domain::ids::{SubgroupId, UserId};
+use crate::domain::ids::{ManagedPersonId, SubgroupId, UserId};
 use crate::domain::views::{
-    BudgetBucketView, BudgetSummaryView, BuyingPresentView, GroupDeletePreviewView,
-    GroupPresentView, ManagedPersonView, PendingMemberView, RecipientPresentView, SubgroupView,
-    UnassignedSpendView,
+    BudgetBucketView, BudgetSummaryView, BuyingPresentView, CoordinationOverviewView,
+    CoordinationVisibility, GroupDeletePreviewView, GroupPresentView, GroupStatusTotalsView,
+    GroupStatusView, ManagedPersonStatusView, ManagedPersonView, MemberStatusView,
+    MissingActionKind, MissingActionSeverity, MissingActionTargetKind, MissingActionTargetView,
+    MissingActionView, PendingMemberStatusView, PendingMemberView, RecipientPresentView,
+    StatusActionTab, SubgroupStatusView, SubgroupView, UnassignedSpendView, UnassignedStatusView,
 };
 
 const MAX_NAME_LEN: usize = 200;
@@ -1401,6 +1404,876 @@ pub fn format_price_cents_display(cents: u64, currency: &str) -> String {
     }
 }
 
+/// Minimum number of non-recipient wishes required before showing circle-wide aggregate
+/// claim coverage (prevents singling out individual gifts in tiny circles).
+pub const MIN_COORDINATION_AGGREGATE_WISHES: usize = 3;
+
+#[derive(Debug, Default, Clone, Copy)]
+struct WishAccumulator {
+    total: usize,
+    priced: usize,
+    unpriced: usize,
+}
+
+impl WishAccumulator {
+    fn record(&mut self, price_cents: Option<u64>) {
+        self.total += 1;
+        if price_cents.is_some() {
+            self.priced += 1;
+        } else {
+            self.unpriced += 1;
+        }
+    }
+}
+
+#[derive(Debug, Default, Clone, Copy)]
+struct BucketWishStats {
+    member_wish_count: usize,
+    managed_person_wish_count: usize,
+    shared_wish_count: usize,
+    priced_wish_count: usize,
+    unpriced_wish_count: usize,
+    wishlist_total_value_cents: u64,
+}
+
+impl BucketWishStats {
+    fn record(&mut self, target: &RecipientTarget, price_cents: Option<u64>) {
+        match target {
+            RecipientTarget::AccountUser(_) => self.member_wish_count += 1,
+            RecipientTarget::ManagedPerson(_) => self.managed_person_wish_count += 1,
+            RecipientTarget::Subgroup(_) => self.shared_wish_count += 1,
+        }
+        match price_cents {
+            Some(price) => {
+                self.priced_wish_count += 1;
+                self.wishlist_total_value_cents =
+                    self.wishlist_total_value_cents.saturating_add(price);
+            }
+            None => {
+                self.unpriced_wish_count += 1;
+            }
+        }
+    }
+
+    fn total_wish_count(&self) -> usize {
+        self.member_wish_count + self.managed_person_wish_count + self.shared_wish_count
+    }
+}
+
+fn exact_percent(part: usize, total: usize) -> Option<u8> {
+    if total == 0 {
+        None
+    } else {
+        let pct = (u128::try_from(part).unwrap_or(0) * 100) / u128::try_from(total).unwrap_or(1);
+        Some(pct.min(100) as u8)
+    }
+}
+
+fn exact_average_cents(total_cents: u64, priced_count: usize) -> Option<u64> {
+    if priced_count == 0 {
+        None
+    } else {
+        Some(total_cents / (priced_count as u64))
+    }
+}
+
+/// Computes the privacy-preserving, Surprise-Shielded status overview for `group`.
+///
+/// PRIVACY & ARITHMETIC INVARIANTS:
+/// 1. Requires `group.is_member(viewer)` -> else `Err(DomainError::NotGroupMember)`.
+/// 2. NEVER reads `present.purchased` (zero bought-gift disclosure).
+/// 3. NEVER inspects `group.can_reveal_own_claims(viewer)` (unconditional Surprise Shield).
+/// 4. NEVER takes or reads `BudgetPlan` (zero individual budget disclosure).
+/// 5. Per-member, per-managed-person, per-subgroup, and unassigned sections depend ONLY on
+///    structural membership and public wish metadata (zero claim/buyer/purchase fields).
+/// 6. Circle-wide coordination coverage strictly excludes `is_present_recipient(p, viewer, group)`,
+///    never inspects buyer identity, and suppresses aggregate counts when
+///    `eligible_wish_count < MIN_COORDINATION_AGGREGATE_WISHES` (3).
+pub fn compute_group_status(
+    group: &Group,
+    viewer: &UserId,
+    users_map: &HashMap<UserId, User>,
+    presents: &[Present],
+) -> Result<GroupStatusView, DomainError> {
+    if !group.is_member(viewer) {
+        return Err(DomainError::NotGroupMember);
+    }
+
+    let mut user_wishes: HashMap<UserId, WishAccumulator> = HashMap::new();
+    let mut managed_wishes: HashMap<ManagedPersonId, WishAccumulator> = HashMap::new();
+    let mut subgroup_wish_stats: HashMap<SubgroupId, BucketWishStats> = HashMap::new();
+    let mut unassigned_wish_stats = BucketWishStats::default();
+
+    let mut eligible_wish_count = 0usize;
+    let mut shielded_own_wish_count = 0usize;
+    let mut raw_eligible_claimed_count = 0usize;
+    let mut viewer_unpriced_wish_count = 0usize;
+    let mut others_unpriced_wish_count = 0usize;
+    let mut min_price_cents: Option<u64> = None;
+    let mut max_price_cents: Option<u64> = None;
+
+    for present in presents {
+        if present.group_id != group.id {
+            continue;
+        }
+
+        let target = present.effective_target();
+        match &target {
+            RecipientTarget::AccountUser(uid) => {
+                user_wishes
+                    .entry(uid.clone())
+                    .or_default()
+                    .record(present.price_cents);
+            }
+            RecipientTarget::ManagedPerson(mp_id) => {
+                managed_wishes
+                    .entry(mp_id.clone())
+                    .or_default()
+                    .record(present.price_cents);
+            }
+            RecipientTarget::Subgroup(_) => {}
+        }
+
+        match present_subgroup_bucket(present, group) {
+            Some(sg_id) if group.find_subgroup(&sg_id).is_some() => {
+                subgroup_wish_stats
+                    .entry(sg_id)
+                    .or_default()
+                    .record(&target, present.price_cents);
+            }
+            _ => {
+                unassigned_wish_stats.record(&target, present.price_cents);
+            }
+        }
+
+        if let Some(price) = present.price_cents {
+            min_price_cents = Some(min_price_cents.map_or(price, |cur| cur.min(price)));
+            max_price_cents = Some(max_price_cents.map_or(price, |cur| cur.max(price)));
+        }
+
+        // CRITICAL SURPRISE SHIELD & ZERO BOUGHT-GIFT DISCLOSURE:
+        // - Never read `present.purchased` anywhere in this function.
+        // - Never read `present.claimed_by` when `is_present_recipient(present, viewer, group)`.
+        // - Never inspect which `UserId` is inside `present.claimed_by` (boolean presence only).
+        if is_present_recipient(present, viewer, group) {
+            shielded_own_wish_count += 1;
+            if present.price_cents.is_none() {
+                viewer_unpriced_wish_count += 1;
+            }
+        } else {
+            eligible_wish_count += 1;
+            if present.price_cents.is_none() {
+                others_unpriced_wish_count += 1;
+            }
+            if present.claimed_by.is_some() {
+                raw_eligible_claimed_count += 1;
+            }
+        }
+    }
+
+    let mut subgroup_members: HashMap<SubgroupId, Vec<MemberStatusView>> = HashMap::new();
+    let mut unassigned_members: Vec<MemberStatusView> = Vec::new();
+    let mut seen_members: BTreeSet<&UserId> = BTreeSet::new();
+
+    for uid in &group.member_ids {
+        if !seen_members.insert(uid) {
+            continue;
+        }
+        let (name, avatar_url) = users_map
+            .get(uid)
+            .map(|u| (u.name.clone(), u.avatar_url.clone()))
+            .unwrap_or_else(|| ("Group Member".to_owned(), None));
+        let effective_sg = group
+            .member_subgroups
+            .get(uid)
+            .filter(|sg_id| group.find_subgroup(sg_id).is_some())
+            .cloned();
+        let acc = user_wishes.get(uid).copied().unwrap_or_default();
+        let row = MemberStatusView {
+            id: uid.clone(),
+            name,
+            avatar_url,
+            subgroup_id: effective_sg.clone(),
+            is_admin: group.is_admin(uid),
+            is_creator: group.is_creator(uid),
+            is_viewer: uid == viewer,
+            wish_count: acc.total,
+            priced_wish_count: acc.priced,
+            unpriced_wish_count: acc.unpriced,
+            has_wishes: acc.total > 0,
+        };
+        if let Some(sg_id) = effective_sg {
+            subgroup_members.entry(sg_id).or_default().push(row);
+        } else {
+            unassigned_members.push(row);
+        }
+    }
+
+    let mut subgroup_managed: HashMap<SubgroupId, Vec<ManagedPersonStatusView>> = HashMap::new();
+    let mut unassigned_managed: Vec<ManagedPersonStatusView> = Vec::new();
+    for mp in &group.managed_persons {
+        let effective_sg = mp
+            .subgroup_id
+            .as_ref()
+            .filter(|sg_id| group.find_subgroup(sg_id).is_some())
+            .cloned();
+        let acc = managed_wishes.get(&mp.id).copied().unwrap_or_default();
+        let row = ManagedPersonStatusView {
+            id: mp.id.clone(),
+            name: mp.name.clone(),
+            subgroup_id: effective_sg.clone(),
+            wish_count: acc.total,
+            priced_wish_count: acc.priced,
+            unpriced_wish_count: acc.unpriced,
+            has_wishes: acc.total > 0,
+        };
+        if let Some(sg_id) = effective_sg {
+            subgroup_managed.entry(sg_id).or_default().push(row);
+        } else {
+            unassigned_managed.push(row);
+        }
+    }
+
+    let mut subgroup_pending: HashMap<SubgroupId, Vec<PendingMemberStatusView>> = HashMap::new();
+    let mut unassigned_pending: Vec<PendingMemberStatusView> = Vec::new();
+    for pm in &group.pending_members {
+        let effective_sg = pm
+            .subgroup_id
+            .as_ref()
+            .filter(|sg_id| group.find_subgroup(sg_id).is_some())
+            .cloned();
+        let row = PendingMemberStatusView {
+            id: pm.id.clone(),
+            name: pm.name.clone(),
+            subgroup_id: effective_sg.clone(),
+            make_admin: pm.make_admin,
+        };
+        if let Some(sg_id) = effective_sg {
+            subgroup_pending.entry(sg_id).or_default().push(row);
+        } else {
+            unassigned_pending.push(row);
+        }
+    }
+
+    let mut sorted_subgroups: Vec<&Subgroup> = group.subgroups.iter().collect();
+    sorted_subgroups.sort_by(|a, b| {
+        a.name
+            .to_lowercase()
+            .cmp(&b.name.to_lowercase())
+            .then_with(|| a.id.as_str().cmp(b.id.as_str()))
+    });
+
+    let viewer_subgroup_id = group.user_subgroup_id(viewer).cloned();
+    let mut subgroup_views = Vec::with_capacity(sorted_subgroups.len());
+
+    let mut empty_subgroup_count = 0usize;
+    let mut subgroups_without_wishes_count = 0usize;
+    let mut assigned_active_people_count = 0usize;
+    let mut total_member_count = 0usize;
+    let mut total_managed_count = 0usize;
+    let mut total_pending_count = 0usize;
+    let mut total_people_with_wishes = 0usize;
+    let mut total_member_wishes = 0usize;
+    let mut total_managed_wishes = 0usize;
+    let mut total_shared_wishes = 0usize;
+    let mut total_priced_wishes = 0usize;
+    let mut total_unpriced_wishes = 0usize;
+    let mut total_wishlist_value_cents = 0u64;
+
+    for sg in sorted_subgroups {
+        let mut members = subgroup_members.remove(&sg.id).unwrap_or_default();
+        members.sort_by(|a, b| {
+            a.name
+                .to_lowercase()
+                .cmp(&b.name.to_lowercase())
+                .then_with(|| a.id.as_str().cmp(b.id.as_str()))
+        });
+        let mut managed_persons = subgroup_managed.remove(&sg.id).unwrap_or_default();
+        managed_persons.sort_by(|a, b| {
+            a.name
+                .to_lowercase()
+                .cmp(&b.name.to_lowercase())
+                .then_with(|| a.id.as_str().cmp(b.id.as_str()))
+        });
+        let mut pending_members = subgroup_pending.remove(&sg.id).unwrap_or_default();
+        pending_members.sort_by(|a, b| {
+            a.name
+                .to_lowercase()
+                .cmp(&b.name.to_lowercase())
+                .then_with(|| a.id.as_str().cmp(b.id.as_str()))
+        });
+
+        let stats = subgroup_wish_stats.remove(&sg.id).unwrap_or_default();
+        let member_count = members.len();
+        let managed_person_count = managed_persons.len();
+        let active_people_count = member_count + managed_person_count;
+        let pending_member_count = pending_members.len();
+        let active_people_with_wishes_count = members.iter().filter(|m| m.has_wishes).count()
+            + managed_persons.iter().filter(|mp| mp.has_wishes).count();
+        let active_people_without_wishes_count =
+            active_people_count.saturating_sub(active_people_with_wishes_count);
+        let total_wish_count = stats.total_wish_count();
+        let is_empty = active_people_count == 0 && pending_member_count == 0;
+        let has_wishes = total_wish_count > 0;
+
+        if is_empty {
+            empty_subgroup_count += 1;
+        } else if active_people_count > 0 && !has_wishes {
+            subgroups_without_wishes_count += 1;
+        }
+
+        assigned_active_people_count += active_people_count;
+        total_member_count += member_count;
+        total_managed_count += managed_person_count;
+        total_pending_count += pending_member_count;
+        total_people_with_wishes += active_people_with_wishes_count;
+        total_member_wishes += stats.member_wish_count;
+        total_managed_wishes += stats.managed_person_wish_count;
+        total_shared_wishes += stats.shared_wish_count;
+        total_priced_wishes += stats.priced_wish_count;
+        total_unpriced_wishes += stats.unpriced_wish_count;
+        total_wishlist_value_cents =
+            total_wishlist_value_cents.saturating_add(stats.wishlist_total_value_cents);
+
+        subgroup_views.push(SubgroupStatusView {
+            id: sg.id.clone(),
+            name: sg.name.clone(),
+            description: sg.description.clone(),
+            is_viewer_subgroup: viewer_subgroup_id.as_ref() == Some(&sg.id),
+            member_count,
+            managed_person_count,
+            active_people_count,
+            pending_member_count,
+            active_people_with_wishes_count,
+            active_people_without_wishes_count,
+            wishlist_readiness_percent: exact_percent(
+                active_people_with_wishes_count,
+                active_people_count,
+            ),
+            member_wish_count: stats.member_wish_count,
+            managed_person_wish_count: stats.managed_person_wish_count,
+            shared_wish_count: stats.shared_wish_count,
+            total_wish_count,
+            priced_wish_count: stats.priced_wish_count,
+            unpriced_wish_count: stats.unpriced_wish_count,
+            price_coverage_percent: exact_percent(stats.priced_wish_count, total_wish_count),
+            wishlist_total_value_cents: stats.wishlist_total_value_cents,
+            wishlist_average_value_cents: exact_average_cents(
+                stats.wishlist_total_value_cents,
+                stats.priced_wish_count,
+            ),
+            is_empty,
+            has_wishes,
+            members,
+            managed_persons,
+            pending_members,
+        });
+    }
+
+    unassigned_members.sort_by(|a, b| {
+        a.name
+            .to_lowercase()
+            .cmp(&b.name.to_lowercase())
+            .then_with(|| a.id.as_str().cmp(b.id.as_str()))
+    });
+    unassigned_managed.sort_by(|a, b| {
+        a.name
+            .to_lowercase()
+            .cmp(&b.name.to_lowercase())
+            .then_with(|| a.id.as_str().cmp(b.id.as_str()))
+    });
+    unassigned_pending.sort_by(|a, b| {
+        a.name
+            .to_lowercase()
+            .cmp(&b.name.to_lowercase())
+            .then_with(|| a.id.as_str().cmp(b.id.as_str()))
+    });
+
+    let unassigned_member_count = unassigned_members.len();
+    let unassigned_managed_count = unassigned_managed.len();
+    let unassigned_active_people_count = unassigned_member_count + unassigned_managed_count;
+    let unassigned_pending_count = unassigned_pending.len();
+    let unassigned_with_wishes = unassigned_members.iter().filter(|m| m.has_wishes).count()
+        + unassigned_managed.iter().filter(|mp| mp.has_wishes).count();
+    let unassigned_without_wishes =
+        unassigned_active_people_count.saturating_sub(unassigned_with_wishes);
+    let unassigned_total_wishes = unassigned_wish_stats.total_wish_count();
+
+    total_member_count += unassigned_member_count;
+    total_managed_count += unassigned_managed_count;
+    total_pending_count += unassigned_pending_count;
+    total_people_with_wishes += unassigned_with_wishes;
+    total_member_wishes += unassigned_wish_stats.member_wish_count;
+    total_managed_wishes += unassigned_wish_stats.managed_person_wish_count;
+    total_shared_wishes += unassigned_wish_stats.shared_wish_count;
+    total_priced_wishes += unassigned_wish_stats.priced_wish_count;
+    total_unpriced_wishes += unassigned_wish_stats.unpriced_wish_count;
+    total_wishlist_value_cents = total_wishlist_value_cents
+        .saturating_add(unassigned_wish_stats.wishlist_total_value_cents);
+
+    let unassigned_view = UnassignedStatusView {
+        member_count: unassigned_member_count,
+        managed_person_count: unassigned_managed_count,
+        active_people_count: unassigned_active_people_count,
+        pending_member_count: unassigned_pending_count,
+        active_people_with_wishes_count: unassigned_with_wishes,
+        active_people_without_wishes_count: unassigned_without_wishes,
+        wishlist_readiness_percent: exact_percent(
+            unassigned_with_wishes,
+            unassigned_active_people_count,
+        ),
+        member_wish_count: unassigned_wish_stats.member_wish_count,
+        managed_person_wish_count: unassigned_wish_stats.managed_person_wish_count,
+        shared_wish_count: unassigned_wish_stats.shared_wish_count,
+        total_wish_count: unassigned_total_wishes,
+        priced_wish_count: unassigned_wish_stats.priced_wish_count,
+        unpriced_wish_count: unassigned_wish_stats.unpriced_wish_count,
+        price_coverage_percent: exact_percent(
+            unassigned_wish_stats.priced_wish_count,
+            unassigned_total_wishes,
+        ),
+        wishlist_total_value_cents: unassigned_wish_stats.wishlist_total_value_cents,
+        wishlist_average_value_cents: exact_average_cents(
+            unassigned_wish_stats.wishlist_total_value_cents,
+            unassigned_wish_stats.priced_wish_count,
+        ),
+        members: unassigned_members,
+        managed_persons: unassigned_managed,
+        pending_members: unassigned_pending,
+    };
+
+    let active_people_count = total_member_count + total_managed_count;
+    let active_people_without_wishes_count =
+        active_people_count.saturating_sub(total_people_with_wishes);
+    let total_wish_count = total_member_wishes + total_managed_wishes + total_shared_wishes;
+    let subgroup_count = subgroup_views.len();
+
+    let totals = GroupStatusTotalsView {
+        member_count: total_member_count,
+        managed_person_count: total_managed_count,
+        active_people_count,
+        pending_member_count: total_pending_count,
+        subgroup_count,
+        empty_subgroup_count,
+        subgroups_without_wishes_count,
+        assigned_active_people_count,
+        unassigned_active_people_count,
+        active_people_with_wishes_count: total_people_with_wishes,
+        active_people_without_wishes_count,
+        wishlist_readiness_percent: exact_percent(total_people_with_wishes, active_people_count),
+        invite_acceptance_percent: exact_percent(
+            total_member_count,
+            total_member_count + total_pending_count,
+        ),
+        subgroup_assignment_percent: if subgroup_count == 0 {
+            None
+        } else {
+            exact_percent(assigned_active_people_count, active_people_count)
+        },
+        member_wish_count: total_member_wishes,
+        managed_person_wish_count: total_managed_wishes,
+        shared_wish_count: total_shared_wishes,
+        total_wish_count,
+        priced_wish_count: total_priced_wishes,
+        unpriced_wish_count: total_unpriced_wishes,
+        price_coverage_percent: exact_percent(total_priced_wishes, total_wish_count),
+        wishlist_total_value_cents: total_wishlist_value_cents,
+        wishlist_average_value_cents: exact_average_cents(
+            total_wishlist_value_cents,
+            total_priced_wishes,
+        ),
+        wishlist_min_price_cents: min_price_cents,
+        wishlist_max_price_cents: max_price_cents,
+    };
+
+    let coordination = if eligible_wish_count == 0 {
+        CoordinationOverviewView {
+            visibility: CoordinationVisibility::NoEligibleWishes,
+            min_aggregate_threshold: MIN_COORDINATION_AGGREGATE_WISHES,
+            eligible_wish_count,
+            shielded_own_wish_count,
+            claimed_wish_count: None,
+            unclaimed_wish_count: None,
+            coverage_percent: None,
+        }
+    } else if eligible_wish_count < MIN_COORDINATION_AGGREGATE_WISHES {
+        CoordinationOverviewView {
+            visibility: CoordinationVisibility::SuppressedSmallSample,
+            min_aggregate_threshold: MIN_COORDINATION_AGGREGATE_WISHES,
+            eligible_wish_count,
+            shielded_own_wish_count,
+            claimed_wish_count: None,
+            unclaimed_wish_count: None,
+            coverage_percent: None,
+        }
+    } else {
+        let claimed = raw_eligible_claimed_count.min(eligible_wish_count);
+        let unclaimed = eligible_wish_count.saturating_sub(claimed);
+        CoordinationOverviewView {
+            visibility: CoordinationVisibility::Aggregated,
+            min_aggregate_threshold: MIN_COORDINATION_AGGREGATE_WISHES,
+            eligible_wish_count,
+            shielded_own_wish_count,
+            claimed_wish_count: Some(claimed),
+            unclaimed_wish_count: Some(unclaimed),
+            coverage_percent: exact_percent(claimed, eligible_wish_count),
+        }
+    };
+
+    let subgroup_names: HashMap<&SubgroupId, &str> = group
+        .subgroups
+        .iter()
+        .map(|sg| (&sg.id, sg.name.as_str()))
+        .collect();
+
+    let mut missing_actions: Vec<MissingActionView> = Vec::new();
+
+    // 1. GroupNeedsMembers (High)
+    if totals.member_count <= 1 && totals.pending_member_count == 0 {
+        missing_actions.push(MissingActionView {
+            kind: MissingActionKind::GroupNeedsMembers,
+            severity: MissingActionSeverity::High,
+            suggested_tab: StatusActionTab::PeopleFamilies,
+            count: 1,
+            title: "Invite others to join this circle".to_owned(),
+            description: "You are currently the only signed-in member. Share the invite code or add family and friends so everyone can coordinate gifts.".to_owned(),
+            affected_targets: Vec::new(),
+        });
+    }
+
+    // 2. ViewerMissingWishes (High)
+    let viewer_wish_count = user_wishes.get(viewer).map_or(0, |a| a.total);
+    if viewer_wish_count == 0 {
+        let viewer_name = users_map
+            .get(viewer)
+            .map(|u| u.name.clone())
+            .unwrap_or_else(|| "You".to_owned());
+        let viewer_sg_name = group
+            .user_subgroup_id(viewer)
+            .and_then(|sg_id| subgroup_names.get(sg_id).copied())
+            .map(str::to_owned);
+        missing_actions.push(MissingActionView {
+            kind: MissingActionKind::ViewerMissingWishes,
+            severity: MissingActionSeverity::High,
+            suggested_tab: StatusActionTab::MyWishlist,
+            count: 1,
+            title: "Your personal wishlist is still empty".to_owned(),
+            description: "Add at least one desired present so friends and family have thoughtful ideas to pick from.".to_owned(),
+            affected_targets: vec![MissingActionTargetView {
+                kind: MissingActionTargetKind::AccountUser,
+                id: viewer.as_str().to_owned(),
+                name: viewer_name,
+                subgroup_name: viewer_sg_name,
+            }],
+        });
+    }
+
+    // 3. MembersMissingWishes (Medium)
+    let mut other_members_without_wishes: Vec<MissingActionTargetView> = subgroup_views
+        .iter()
+        .flat_map(|sg| sg.members.iter())
+        .chain(unassigned_view.members.iter())
+        .filter(|m| !m.is_viewer && !m.has_wishes)
+        .map(|m| MissingActionTargetView {
+            kind: MissingActionTargetKind::AccountUser,
+            id: m.id.as_str().to_owned(),
+            name: m.name.clone(),
+            subgroup_name: m
+                .subgroup_id
+                .as_ref()
+                .and_then(|sg_id| subgroup_names.get(sg_id).copied())
+                .map(str::to_owned),
+        })
+        .collect();
+    other_members_without_wishes.sort_by(|a, b| {
+        a.name
+            .to_lowercase()
+            .cmp(&b.name.to_lowercase())
+            .then_with(|| a.id.cmp(&b.id))
+    });
+    if !other_members_without_wishes.is_empty() {
+        let count = other_members_without_wishes.len();
+        let title = if count == 1 {
+            "1 circle member hasn't added any wishes yet".to_owned()
+        } else {
+            format!("{count} circle members haven't added any wishes yet")
+        };
+        missing_actions.push(MissingActionView {
+            kind: MissingActionKind::MembersMissingWishes,
+            severity: MissingActionSeverity::Medium,
+            suggested_tab: StatusActionTab::OthersWishlists,
+            count,
+            title,
+            description: "Send a friendly wishlist reminder or help add ideas so nobody is left guessing.".to_owned(),
+            affected_targets: other_members_without_wishes,
+        });
+    }
+
+    // 4. ManagedPersonsMissingWishes (Medium)
+    let mut managed_without_wishes: Vec<MissingActionTargetView> = subgroup_views
+        .iter()
+        .flat_map(|sg| sg.managed_persons.iter())
+        .chain(unassigned_view.managed_persons.iter())
+        .filter(|mp| !mp.has_wishes)
+        .map(|mp| MissingActionTargetView {
+            kind: MissingActionTargetKind::ManagedPerson,
+            id: mp.id.as_str().to_owned(),
+            name: mp.name.clone(),
+            subgroup_name: mp
+                .subgroup_id
+                .as_ref()
+                .and_then(|sg_id| subgroup_names.get(sg_id).copied())
+                .map(str::to_owned),
+        })
+        .collect();
+    managed_without_wishes.sort_by(|a, b| {
+        a.name
+            .to_lowercase()
+            .cmp(&b.name.to_lowercase())
+            .then_with(|| a.id.cmp(&b.id))
+    });
+    if !managed_without_wishes.is_empty() {
+        let count = managed_without_wishes.len();
+        let title = if count == 1 {
+            "1 non-login person still needs wishlist ideas".to_owned()
+        } else {
+            format!("{count} non-login people still need wishlist ideas")
+        };
+        missing_actions.push(MissingActionView {
+            kind: MissingActionKind::ManagedPersonsMissingWishes,
+            severity: MissingActionSeverity::Medium,
+            suggested_tab: StatusActionTab::OthersWishlists,
+            count,
+            title,
+            description: "Any member of this circle can add wishes for children or relatives who don't sign in.".to_owned(),
+            affected_targets: managed_without_wishes,
+        });
+    }
+
+    // 5. PendingMembersWaiting (Medium)
+    let mut pending_targets: Vec<MissingActionTargetView> = subgroup_views
+        .iter()
+        .flat_map(|sg| sg.pending_members.iter())
+        .chain(unassigned_view.pending_members.iter())
+        .map(|pm| MissingActionTargetView {
+            kind: MissingActionTargetKind::PendingMember,
+            id: pm.id.as_str().to_owned(),
+            name: pm.name.clone(),
+            subgroup_name: pm
+                .subgroup_id
+                .as_ref()
+                .and_then(|sg_id| subgroup_names.get(sg_id).copied())
+                .map(str::to_owned),
+        })
+        .collect();
+    pending_targets.sort_by(|a, b| {
+        a.name
+            .to_lowercase()
+            .cmp(&b.name.to_lowercase())
+            .then_with(|| a.id.cmp(&b.id))
+    });
+    if !pending_targets.is_empty() {
+        let count = pending_targets.len();
+        let title = if count == 1 {
+            "1 invited member is waiting to sign in".to_owned()
+        } else {
+            format!("{count} invited members are waiting to sign in")
+        };
+        missing_actions.push(MissingActionView {
+            kind: MissingActionKind::PendingMembersWaiting,
+            severity: MissingActionSeverity::Medium,
+            suggested_tab: StatusActionTab::PeopleFamilies,
+            count,
+            title,
+            description: "They will join automatically as soon as they sign in with Google using their invited email.".to_owned(),
+            affected_targets: pending_targets,
+        });
+    }
+
+    // 6. EmptySubgroups (Medium)
+    let empty_subgroup_targets: Vec<MissingActionTargetView> = subgroup_views
+        .iter()
+        .filter(|sg| sg.is_empty)
+        .map(|sg| MissingActionTargetView {
+            kind: MissingActionTargetKind::Subgroup,
+            id: sg.id.as_str().to_owned(),
+            name: sg.name.clone(),
+            subgroup_name: None,
+        })
+        .collect();
+    if !empty_subgroup_targets.is_empty() {
+        let count = empty_subgroup_targets.len();
+        let title = if count == 1 {
+            "1 family subgroup has no members assigned".to_owned()
+        } else {
+            format!("{count} family subgroups have no members assigned")
+        };
+        missing_actions.push(MissingActionView {
+            kind: MissingActionKind::EmptySubgroups,
+            severity: MissingActionSeverity::Medium,
+            suggested_tab: StatusActionTab::PeopleFamilies,
+            count,
+            title,
+            description: "Assign members or non-login people to empty families so shared gifts and readiness stay organized.".to_owned(),
+            affected_targets: empty_subgroup_targets,
+        });
+    }
+
+    // 7. SubgroupsMissingWishes (Medium — strictly disjoint from EmptySubgroups)
+    let subgroups_without_wishes_targets: Vec<MissingActionTargetView> = subgroup_views
+        .iter()
+        .filter(|sg| !sg.is_empty && sg.active_people_count > 0 && !sg.has_wishes)
+        .map(|sg| MissingActionTargetView {
+            kind: MissingActionTargetKind::Subgroup,
+            id: sg.id.as_str().to_owned(),
+            name: sg.name.clone(),
+            subgroup_name: None,
+        })
+        .collect();
+    if !subgroups_without_wishes_targets.is_empty() {
+        let count = subgroups_without_wishes_targets.len();
+        let title = if count == 1 {
+            "1 family subgroup has zero wishes yet".to_owned()
+        } else {
+            format!("{count} family subgroups have zero wishes yet")
+        };
+        missing_actions.push(MissingActionView {
+            kind: MissingActionKind::SubgroupsMissingWishes,
+            severity: MissingActionSeverity::Medium,
+            suggested_tab: StatusActionTab::OthersWishlists,
+            count,
+            title,
+            description: "Neither personal nor shared family wishes have been added for these households yet.".to_owned(),
+            affected_targets: subgroups_without_wishes_targets,
+        });
+    }
+
+    // 8. UnclaimedOthersWishes (Medium — strictly gated on Aggregated & zero affected_targets)
+    if coordination.visibility == CoordinationVisibility::Aggregated
+        && let Some(unclaimed) = coordination.unclaimed_wish_count
+        && unclaimed > 0
+    {
+        let title = if unclaimed == 1 {
+            "1 wish across others is still open".to_owned()
+        } else {
+            format!("{unclaimed} wishes across others are still open")
+        };
+        missing_actions.push(MissingActionView {
+            kind: MissingActionKind::UnclaimedOthersWishes,
+            severity: MissingActionSeverity::Medium,
+            suggested_tab: StatusActionTab::OthersWishlists,
+            count: unclaimed,
+            title,
+            description: "Aggregated count across other people's wishlists (excluding your own Surprise-Shielded wishes and never disclosing individual bought gifts).".to_owned(),
+            affected_targets: Vec::new(),
+        });
+    }
+
+    // 9. UnassignedPeople (Low)
+    if totals.subgroup_count > 0 && totals.unassigned_active_people_count > 0 {
+        let mut unassigned_targets: Vec<MissingActionTargetView> = unassigned_view
+            .members
+            .iter()
+            .map(|m| MissingActionTargetView {
+                kind: MissingActionTargetKind::AccountUser,
+                id: m.id.as_str().to_owned(),
+                name: m.name.clone(),
+                subgroup_name: None,
+            })
+            .chain(
+                unassigned_view
+                    .managed_persons
+                    .iter()
+                    .map(|mp| MissingActionTargetView {
+                        kind: MissingActionTargetKind::ManagedPerson,
+                        id: mp.id.as_str().to_owned(),
+                        name: mp.name.clone(),
+                        subgroup_name: None,
+                    }),
+            )
+            .collect();
+        unassigned_targets.sort_by(|a, b| {
+            a.name
+                .to_lowercase()
+                .cmp(&b.name.to_lowercase())
+                .then_with(|| a.id.cmp(&b.id))
+        });
+        let count = unassigned_targets.len();
+        let title = if count == 1 {
+            "1 person is not assigned to a family".to_owned()
+        } else {
+            format!("{count} people are not assigned to a family")
+        };
+        missing_actions.push(MissingActionView {
+            kind: MissingActionKind::UnassignedPeople,
+            severity: MissingActionSeverity::Low,
+            suggested_tab: StatusActionTab::PeopleFamilies,
+            count,
+            title,
+            description: "Assign everyone into a family subgroup if you want household grouping across the whole circle.".to_owned(),
+            affected_targets: unassigned_targets,
+        });
+    }
+
+    // 10. ViewerWishesMissingPrice (Low)
+    if viewer_unpriced_wish_count > 0 {
+        let title = if viewer_unpriced_wish_count == 1 {
+            "1 of your wishes is missing a price".to_owned()
+        } else {
+            format!("{viewer_unpriced_wish_count} of your wishes are missing a price")
+        };
+        missing_actions.push(MissingActionView {
+            kind: MissingActionKind::ViewerWishesMissingPrice,
+            severity: MissingActionSeverity::Low,
+            suggested_tab: StatusActionTab::MyWishlist,
+            count: viewer_unpriced_wish_count,
+            title,
+            description: "Adding optional prices helps others plan their own private shopping budgets.".to_owned(),
+            affected_targets: Vec::new(),
+        });
+    }
+
+    // 11. OthersWishesMissingPrice (Low)
+    if others_unpriced_wish_count > 0 {
+        let title = if others_unpriced_wish_count == 1 {
+            "1 wish from others has no price listed".to_owned()
+        } else {
+            format!("{others_unpriced_wish_count} wishes from others have no price listed")
+        };
+        missing_actions.push(MissingActionView {
+            kind: MissingActionKind::OthersWishesMissingPrice,
+            severity: MissingActionSeverity::Low,
+            suggested_tab: StatusActionTab::OthersWishlists,
+            count: others_unpriced_wish_count,
+            title,
+            description: "Optional catalog prices make it easier to compare gift ideas at a glance.".to_owned(),
+            affected_targets: Vec::new(),
+        });
+    }
+
+    let missing_action_count = missing_actions.len();
+    let high_priority_action_count = missing_actions
+        .iter()
+        .filter(|a| a.severity == MissingActionSeverity::High)
+        .count();
+
+    Ok(GroupStatusView {
+        group_id: group.id.clone(),
+        group_name: group.name.clone(),
+        group_description: group.description.clone(),
+        currency: group.currency.clone(),
+        viewer_is_admin: group.is_admin(viewer),
+        viewer_is_creator: group.is_creator(viewer),
+        totals,
+        coordination,
+        subgroups: subgroup_views,
+        unassigned: unassigned_view,
+        missing_actions,
+        missing_action_count,
+        high_priority_action_count,
+    })
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -2496,6 +3369,525 @@ mod tests {
         assert_eq!(
             derive_display_name_from_email("jane_doe-2@example.com"),
             "Jane Doe 2"
+        );
+    }
+
+    fn make_test_user(id: &str, name: &str) -> User {
+        let now = Utc::now();
+        User {
+            id: UserId::new(id),
+            google_sub: format!("sub-{id}"),
+            email: format!("{id}@example.com"),
+            name: name.to_owned(),
+            avatar_url: None,
+            created_at: now,
+            updated_at: now,
+        }
+    }
+
+    fn make_present_for(
+        id: &str,
+        group_id: &str,
+        target: RecipientTarget,
+        price_cents: Option<u64>,
+        claimed_by: Option<&str>,
+        purchased: bool,
+    ) -> Present {
+        let now = Utc::now();
+        let recipient_id = match &target {
+            RecipientTarget::AccountUser(uid) => uid.clone(),
+            _ => UserId::new("alice"),
+        };
+        Present {
+            id: PresentId::new(id),
+            group_id: GroupId::new(group_id),
+            recipient_id,
+            recipient_target: Some(target),
+            created_by: Some(UserId::new("alice")),
+            name: format!("Wish {id}"),
+            description: "Gift note".to_owned(),
+            url: format!("https://shop.example.com/{id}"),
+            image_url: None,
+            price_cents,
+            claimed_by: claimed_by.map(UserId::new),
+            claimed_at: claimed_by.map(|_| now),
+            purchased,
+            created_at: now,
+            updated_at: now,
+        }
+    }
+
+    #[test]
+    fn group_status_rejects_non_members_and_handles_solo_circle() {
+        let group = sample_group(&["alice"]);
+        let mut users = HashMap::new();
+        users.insert(UserId::new("alice"), make_test_user("alice", "Alice"));
+
+        assert_eq!(
+            compute_group_status(&group, &UserId::new("outsider"), &users, &[]),
+            Err(DomainError::NotGroupMember)
+        );
+
+        let status = compute_group_status(&group, &UserId::new("alice"), &users, &[]).unwrap();
+        assert_eq!(status.totals.member_count, 1);
+        assert_eq!(status.totals.active_people_count, 1);
+        assert_eq!(status.totals.total_wish_count, 0);
+        assert_eq!(status.totals.subgroup_assignment_percent, None);
+        assert_eq!(
+            status.coordination.visibility,
+            CoordinationVisibility::NoEligibleWishes
+        );
+        assert_eq!(status.coordination.claimed_wish_count, None);
+        assert_eq!(status.coordination.unclaimed_wish_count, None);
+        assert_eq!(status.coordination.coverage_percent, None);
+
+        let kinds: Vec<MissingActionKind> =
+            status.missing_actions.iter().map(|a| a.kind).collect();
+        assert_eq!(
+            kinds,
+            vec![
+                MissingActionKind::GroupNeedsMembers,
+                MissingActionKind::ViewerMissingWishes,
+            ]
+        );
+        assert_eq!(status.high_priority_action_count, 2);
+    }
+
+    #[test]
+    fn group_status_unconditional_surprise_shield_and_zero_bought_gift_disclosure() {
+        let now = Utc::now();
+        let mut group = sample_group(&["alice", "bob", "carol", "dave"]);
+        let sg_a = SubgroupId::new("sg-a");
+        let sg_b = SubgroupId::new("sg-b");
+        group.subgroups.push(Subgroup {
+            id: sg_a.clone(),
+            name: "Rivera Family".to_owned(),
+            description: String::new(),
+            created_by: UserId::new("alice"),
+            created_at: now,
+        });
+        group.subgroups.push(Subgroup {
+            id: sg_b.clone(),
+            name: "Chen Family".to_owned(),
+            description: String::new(),
+            created_by: UserId::new("alice"),
+            created_at: now,
+        });
+        group
+            .member_subgroups
+            .insert(UserId::new("alice"), sg_a.clone());
+        group
+            .member_subgroups
+            .insert(UserId::new("bob"), sg_b.clone());
+        group
+            .member_subgroups
+            .insert(UserId::new("carol"), sg_b.clone());
+        // Even if Alice (creator/admin) opted into reveal_own_claims on My Wishlist,
+        // Group Status MUST remain unconditionally Surprise-Shielded!
+        group.admin_reveal_own_claims.insert(UserId::new("alice"));
+
+        let mut users = HashMap::new();
+        for (id, name) in [
+            ("alice", "Alice Rivera"),
+            ("bob", "Bob Chen"),
+            ("carol", "Carol Chen"),
+            ("dave", "Dave Ortiz"),
+        ] {
+            users.insert(UserId::new(id), make_test_user(id, name));
+        }
+
+        // Base presents: Alice personal + Alice subgroup shared + 3 wishes from others
+        let base_presents = vec![
+            make_present_for(
+                "p-alice-1",
+                "grp-1",
+                RecipientTarget::AccountUser(UserId::new("alice")),
+                Some(5000),
+                None,
+                false,
+            ),
+            make_present_for(
+                "p-sga-1",
+                "grp-1",
+                RecipientTarget::Subgroup(sg_a.clone()),
+                Some(12000),
+                None,
+                false,
+            ),
+            make_present_for(
+                "p-bob-1",
+                "grp-1",
+                RecipientTarget::AccountUser(UserId::new("bob")),
+                Some(3000),
+                Some("carol"),
+                false,
+            ),
+            make_present_for(
+                "p-carol-1",
+                "grp-1",
+                RecipientTarget::AccountUser(UserId::new("carol")),
+                Some(4500),
+                None,
+                false,
+            ),
+            make_present_for(
+                "p-dave-1",
+                "grp-1",
+                RecipientTarget::AccountUser(UserId::new("dave")),
+                Some(6000),
+                Some("bob"),
+                false,
+            ),
+        ];
+
+        // 1. Surprise Shield Non-Interference: claim & purchase Alice's personal AND shared subgroup wish
+        let mut shielded_mutated = base_presents.clone();
+        shielded_mutated[0].claimed_by = Some(UserId::new("bob"));
+        shielded_mutated[0].purchased = true;
+        shielded_mutated[1].claimed_by = Some(UserId::new("carol"));
+        shielded_mutated[1].purchased = true;
+
+        let alice_base =
+            compute_group_status(&group, &UserId::new("alice"), &users, &base_presents).unwrap();
+        let alice_after_shielded_buys =
+            compute_group_status(&group, &UserId::new("alice"), &users, &shielded_mutated).unwrap();
+        assert_eq!(
+            alice_base, alice_after_shielded_buys,
+            "Claiming/purchasing viewer's own personal or subgroup wishes MUST produce byte-for-byte identical GroupStatusView even when admin reveal_own_claims is enabled"
+        );
+        assert_eq!(alice_base.coordination.shielded_own_wish_count, 2);
+        assert_eq!(alice_base.coordination.eligible_wish_count, 3);
+        assert_eq!(
+            alice_base.coordination.visibility,
+            CoordinationVisibility::Aggregated
+        );
+        assert_eq!(alice_base.coordination.claimed_wish_count, Some(2));
+        assert_eq!(alice_base.coordination.unclaimed_wish_count, Some(1));
+        assert_eq!(alice_base.coordination.coverage_percent, Some(66));
+
+        // 2. Purchased-State Non-Interference: mark non-recipient claimed wishes as purchased
+        let mut purchased_mutated = base_presents.clone();
+        purchased_mutated[2].purchased = true;
+        purchased_mutated[4].purchased = true;
+        let alice_after_other_purchases =
+            compute_group_status(&group, &UserId::new("alice"), &users, &purchased_mutated)
+                .unwrap();
+        assert_eq!(
+            alice_base, alice_after_other_purchases,
+            "Toggling purchased on ANY present MUST produce byte-for-byte identical GroupStatusView"
+        );
+
+        // 3. Buyer-Identity Anonymity: swap buyer on Bob's wish from Carol to Dave
+        let mut buyer_swapped = base_presents.clone();
+        buyer_swapped[2].claimed_by = Some(UserId::new("dave"));
+        let alice_after_buyer_swap =
+            compute_group_status(&group, &UserId::new("alice"), &users, &buyer_swapped).unwrap();
+        assert_eq!(
+            alice_base, alice_after_buyer_swap,
+            "Swapping buyer identity on a claimed wish MUST produce byte-for-byte identical GroupStatusView"
+        );
+    }
+
+    #[test]
+    fn group_status_small_n_suppression_prevents_individual_gift_inference() {
+        let group = sample_group(&["alice", "bob"]);
+        let mut users = HashMap::new();
+        users.insert(UserId::new("alice"), make_test_user("alice", "Alice"));
+        users.insert(UserId::new("bob"), make_test_user("bob", "Bob"));
+
+        // Only 2 eligible wishes (< MIN_COORDINATION_AGGREGATE_WISHES = 3)
+        let unclaimed = vec![
+            make_present_for(
+                "p-b1",
+                "grp-1",
+                RecipientTarget::AccountUser(UserId::new("bob")),
+                Some(2500),
+                None,
+                false,
+            ),
+            make_present_for(
+                "p-b2",
+                "grp-1",
+                RecipientTarget::AccountUser(UserId::new("bob")),
+                Some(3500),
+                None,
+                false,
+            ),
+        ];
+        let mut claimed = unclaimed.clone();
+        claimed[0].claimed_by = Some(UserId::new("alice"));
+        claimed[0].purchased = true;
+
+        let s_unclaimed =
+            compute_group_status(&group, &UserId::new("alice"), &users, &unclaimed).unwrap();
+        let s_claimed =
+            compute_group_status(&group, &UserId::new("alice"), &users, &claimed).unwrap();
+
+        assert_eq!(
+            s_unclaimed.coordination.visibility,
+            CoordinationVisibility::SuppressedSmallSample
+        );
+        assert_eq!(s_unclaimed.coordination.claimed_wish_count, None);
+        assert_eq!(s_unclaimed.coordination.unclaimed_wish_count, None);
+        assert_eq!(s_unclaimed.coordination.coverage_percent, None);
+        assert!(
+            !s_unclaimed
+                .missing_actions
+                .iter()
+                .any(|a| a.kind == MissingActionKind::UnclaimedOthersWishes),
+            "UnclaimedOthersWishes MUST NOT bypass small-N suppression"
+        );
+        assert_eq!(
+            s_unclaimed, s_claimed,
+            "When eligible_wish_count < 3, claimed vs unclaimed MUST produce identical GroupStatusView"
+        );
+    }
+
+    #[test]
+    fn group_status_exact_partitions_and_all_missing_actions() {
+        let now = Utc::now();
+        let mut group = sample_group(&["alice", "bob", "carol"]);
+        let sg_ready = SubgroupId::new("sg-ready");
+        let sg_empty = SubgroupId::new("sg-empty");
+        let sg_no_wishes = SubgroupId::new("sg-nowishes");
+
+        for (id, name) in [
+            (&sg_ready, "Alpha Family"),
+            (&sg_empty, "Beta Family"),
+            (&sg_no_wishes, "Gamma Family"),
+        ] {
+            group.subgroups.push(Subgroup {
+                id: id.clone(),
+                name: name.to_owned(),
+                description: String::new(),
+                created_by: UserId::new("alice"),
+                created_at: now,
+            });
+        }
+        group
+            .member_subgroups
+            .insert(UserId::new("alice"), sg_ready.clone());
+        group
+            .member_subgroups
+            .insert(UserId::new("bob"), sg_no_wishes.clone());
+        // carol is intentionally unassigned
+
+        let child_with_wish = ManagedPersonId::new("mp-1");
+        let child_without_wish = ManagedPersonId::new("mp-2");
+        group.managed_persons.push(ManagedPerson {
+            id: child_with_wish.clone(),
+            name: "Leo".to_owned(),
+            email: None,
+            notes: String::new(),
+            subgroup_id: Some(sg_ready.clone()),
+            created_by: UserId::new("alice"),
+            created_at: now,
+        });
+        group.managed_persons.push(ManagedPerson {
+            id: child_without_wish.clone(),
+            name: "Maya".to_owned(),
+            email: None,
+            notes: String::new(),
+            subgroup_id: None,
+            created_by: UserId::new("alice"),
+            created_at: now,
+        });
+        group.pending_members.push(PendingMember {
+            id: crate::domain::ids::PendingMemberId::new("pm-1"),
+            email: "dave@example.com".to_owned(),
+            name: "Dave".to_owned(),
+            subgroup_id: Some(sg_ready.clone()),
+            make_admin: false,
+            added_by: UserId::new("alice"),
+            created_at: now,
+        });
+
+        let mut users = HashMap::new();
+        for (id, name) in [("alice", "Alice"), ("bob", "Bob"), ("carol", "Carol")] {
+            users.insert(UserId::new(id), make_test_user(id, name));
+        }
+
+        // Legacy present without recipient_target + cross-group present (must be ignored)
+        let mut legacy_carol = make_present_for(
+            "p-carol-legacy",
+            "grp-1",
+            RecipientTarget::AccountUser(UserId::new("carol")),
+            None,
+            None,
+            false,
+        );
+        legacy_carol.recipient_target = None;
+
+        let presents = vec![
+            // Alice has a shared subgroup wish (no price) — NOTE: Alice has 0 personal wishes!
+            make_present_for(
+                "p-sg-ready-shared",
+                "grp-1",
+                RecipientTarget::Subgroup(sg_ready.clone()),
+                None,
+                None,
+                false,
+            ),
+            // Leo (managed person) has 2 wishes
+            make_present_for(
+                "p-leo-1",
+                "grp-1",
+                RecipientTarget::ManagedPerson(child_with_wish.clone()),
+                Some(2000),
+                Some("carol"),
+                false,
+            ),
+            make_present_for(
+                "p-leo-2",
+                "grp-1",
+                RecipientTarget::ManagedPerson(child_with_wish.clone()),
+                Some(4000),
+                None,
+                false,
+            ),
+            // Carol (unassigned) has 1 unpriced legacy wish
+            legacy_carol,
+            // Foreign group present MUST be ignored
+            make_present_for(
+                "p-foreign",
+                "grp-other",
+                RecipientTarget::AccountUser(UserId::new("bob")),
+                Some(99999),
+                Some("alice"),
+                true,
+            ),
+        ];
+
+        let status = compute_group_status(&group, &UserId::new("alice"), &users, &presents).unwrap();
+
+        // Partition conservation assertions
+        let sg_members: usize = status.subgroups.iter().map(|s| s.member_count).sum();
+        let sg_managed: usize = status.subgroups.iter().map(|s| s.managed_person_count).sum();
+        let sg_pending: usize = status.subgroups.iter().map(|s| s.pending_member_count).sum();
+        let sg_wishes: usize = status.subgroups.iter().map(|s| s.total_wish_count).sum();
+        let sg_value: u64 = status
+            .subgroups
+            .iter()
+            .map(|s| s.wishlist_total_value_cents)
+            .sum();
+
+        assert_eq!(sg_members + status.unassigned.member_count, status.totals.member_count);
+        assert_eq!(
+            sg_managed + status.unassigned.managed_person_count,
+            status.totals.managed_person_count
+        );
+        assert_eq!(
+            sg_pending + status.unassigned.pending_member_count,
+            status.totals.pending_member_count
+        );
+        assert_eq!(
+            sg_wishes + status.unassigned.total_wish_count,
+            status.totals.total_wish_count
+        );
+        assert_eq!(
+            sg_value + status.unassigned.wishlist_total_value_cents,
+            status.totals.wishlist_total_value_cents
+        );
+        assert_eq!(
+            status.coordination.eligible_wish_count + status.coordination.shielded_own_wish_count,
+            status.totals.total_wish_count
+        );
+        assert_eq!(status.totals.total_wish_count, 4);
+        assert_eq!(status.totals.wishlist_min_price_cents, Some(2000));
+        assert_eq!(status.totals.wishlist_max_price_cents, Some(4000));
+        assert_eq!(status.totals.wishlist_average_value_cents, Some(3000));
+
+        // Verify exact non-overlapping missing actions triggered
+        let kinds: Vec<MissingActionKind> =
+            status.missing_actions.iter().map(|a| a.kind).collect();
+        assert!(kinds.contains(&MissingActionKind::ViewerMissingWishes));
+        assert!(kinds.contains(&MissingActionKind::MembersMissingWishes));
+        assert!(kinds.contains(&MissingActionKind::ManagedPersonsMissingWishes));
+        assert!(kinds.contains(&MissingActionKind::PendingMembersWaiting));
+        assert!(kinds.contains(&MissingActionKind::EmptySubgroups));
+        assert!(kinds.contains(&MissingActionKind::SubgroupsMissingWishes));
+        assert!(kinds.contains(&MissingActionKind::UnclaimedOthersWishes));
+        assert!(kinds.contains(&MissingActionKind::UnassignedPeople));
+        assert!(kinds.contains(&MissingActionKind::ViewerWishesMissingPrice));
+        assert!(kinds.contains(&MissingActionKind::OthersWishesMissingPrice));
+
+        // EmptySubgroups (Beta) and SubgroupsMissingWishes (Gamma) must be disjoint
+        let empty_action = status
+            .missing_actions
+            .iter()
+            .find(|a| a.kind == MissingActionKind::EmptySubgroups)
+            .unwrap();
+        let no_wish_sg_action = status
+            .missing_actions
+            .iter()
+            .find(|a| a.kind == MissingActionKind::SubgroupsMissingWishes)
+            .unwrap();
+        assert_eq!(empty_action.affected_targets.len(), 1);
+        assert_eq!(empty_action.affected_targets[0].name, "Beta Family");
+        assert_eq!(no_wish_sg_action.affected_targets.len(), 1);
+        assert_eq!(no_wish_sg_action.affected_targets[0].name, "Gamma Family");
+
+        // UnclaimedOthersWishes must NEVER populate affected_targets
+        let unclaimed_action = status
+            .missing_actions
+            .iter()
+            .find(|a| a.kind == MissingActionKind::UnclaimedOthersWishes)
+            .unwrap();
+        assert_eq!(unclaimed_action.count, 2);
+        assert!(unclaimed_action.affected_targets.is_empty());
+    }
+
+    #[test]
+    fn group_status_handles_dangling_deleted_subgroup_safely() {
+        let now = Utc::now();
+        let mut group = sample_group(&["alice", "bob"]);
+        let deleted_sg = SubgroupId::new("sg-deleted");
+
+        // Dangling references to a deleted subgroup across member, managed person, and present
+        group
+            .member_subgroups
+            .insert(UserId::new("alice"), deleted_sg.clone());
+        group.managed_persons.push(ManagedPerson {
+            id: ManagedPersonId::new("mp-dangling"),
+            name: "Leo".to_owned(),
+            email: None,
+            notes: String::new(),
+            subgroup_id: Some(deleted_sg.clone()),
+            created_by: UserId::new("alice"),
+            created_at: now,
+        });
+
+        let mut users = HashMap::new();
+        users.insert(UserId::new("alice"), make_test_user("alice", "Alice"));
+        users.insert(UserId::new("bob"), make_test_user("bob", "Bob"));
+
+        let presents_unclaimed = vec![make_present_for(
+            "p-dangling-sg",
+            "grp-1",
+            RecipientTarget::Subgroup(deleted_sg.clone()),
+            Some(5000),
+            None,
+            false,
+        )];
+        let mut presents_bought = presents_unclaimed.clone();
+        presents_bought[0].claimed_by = Some(UserId::new("bob"));
+        presents_bought[0].purchased = true;
+
+        let s1 =
+            compute_group_status(&group, &UserId::new("alice"), &users, &presents_unclaimed)
+                .unwrap();
+        let s2 = compute_group_status(&group, &UserId::new("alice"), &users, &presents_bought)
+            .unwrap();
+
+        assert_eq!(s1, s2, "Dangling deleted subgroup wish must remain Surprise-Shielded");
+        assert_eq!(s1.subgroups.len(), 0);
+        assert_eq!(s1.unassigned.member_count, 2);
+        assert_eq!(s1.unassigned.managed_person_count, 1);
+        assert_eq!(s1.unassigned.shared_wish_count, 1);
+        assert_eq!(s1.unassigned.total_wish_count, s1.totals.total_wish_count);
+        assert_eq!(
+            s1.unassigned.wishlist_total_value_cents,
+            s1.totals.wishlist_total_value_cents
         );
     }
 }

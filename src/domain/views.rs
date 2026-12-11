@@ -345,3 +345,255 @@ pub struct MailBatchDeliveryResultView {
     pub failed: usize,
     pub results: Vec<MailDeliveryResultView>,
 }
+
+/// Visibility state of circle-wide non-recipient gift coordination coverage.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum CoordinationVisibility {
+    /// Zero wishes exist from other people in this circle yet.
+    NoEligibleWishes,
+    /// Fewer than `MIN_COORDINATION_AGGREGATE_WISHES` (3) non-recipient wishes exist;
+    /// aggregate claim coverage is suppressed to avoid singling out individual gifts.
+    SuppressedSmallSample,
+    /// Sufficient non-recipient wishes (`>= 3`) exist to show circle-wide aggregate coverage.
+    Aggregated,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum MissingActionSeverity {
+    High,
+    Medium,
+    Low,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum MissingActionKind {
+    GroupNeedsMembers,
+    ViewerMissingWishes,
+    MembersMissingWishes,
+    ManagedPersonsMissingWishes,
+    PendingMembersWaiting,
+    EmptySubgroups,
+    SubgroupsMissingWishes,
+    UnassignedPeople,
+    ViewerWishesMissingPrice,
+    OthersWishesMissingPrice,
+    UnclaimedOthersWishes,
+}
+
+/// Frontend tab hint for one-click navigation from a missing action card.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum StatusActionTab {
+    MyWishlist,
+    OthersWishlists,
+    PeopleFamilies,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum MissingActionTargetKind {
+    AccountUser,
+    ManagedPerson,
+    PendingMember,
+    Subgroup,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct MissingActionTargetView {
+    pub kind: MissingActionTargetKind,
+    pub id: String,
+    pub name: String,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub subgroup_name: Option<String>,
+}
+
+/// Privacy-safe missing action highlight.
+///
+/// PRIVACY INVARIANT:
+/// - All kinds except `UnclaimedOthersWishes` are 100% independent of `claimed_by` and `purchased`.
+/// - `UnclaimedOthersWishes` is emitted ONLY when `coordination.visibility == Aggregated`
+///   (`eligible_wish_count >= 3`) AND `unclaimed_wish_count > 0`, counts strictly non-recipient
+///   wishes (`!is_present_recipient(p, viewer, group)`), NEVER reads `purchased`, and ALWAYS has
+///   `affected_targets.is_empty()`.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct MissingActionView {
+    pub kind: MissingActionKind,
+    pub severity: MissingActionSeverity,
+    pub suggested_tab: StatusActionTab,
+    pub count: usize,
+    pub title: String,
+    pub description: String,
+    pub affected_targets: Vec<MissingActionTargetView>,
+}
+
+/// Signed-in member wishlist readiness row.
+/// PRIVACY INVARIANT: Structurally contains ZERO claim, buyer, purchase, email, or budget fields.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct MemberStatusView {
+    pub id: UserId,
+    pub name: String,
+    pub avatar_url: Option<String>,
+    pub subgroup_id: Option<SubgroupId>,
+    pub is_admin: bool,
+    pub is_creator: bool,
+    pub is_viewer: bool,
+    pub wish_count: usize,
+    pub priced_wish_count: usize,
+    pub unpriced_wish_count: usize,
+    pub has_wishes: bool,
+}
+
+/// Non-login managed person (e.g., child) wishlist readiness row.
+/// PRIVACY INVARIANT: Structurally contains ZERO claim, buyer, purchase, email, or budget fields.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct ManagedPersonStatusView {
+    pub id: ManagedPersonId,
+    pub name: String,
+    pub subgroup_id: Option<SubgroupId>,
+    pub wish_count: usize,
+    pub priced_wish_count: usize,
+    pub unpriced_wish_count: usize,
+    pub has_wishes: bool,
+}
+
+/// Pending invited member status row (waiting to sign in with Google).
+/// PRIVACY INVARIANT: Omits email address and all claim/purchase/budget fields.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct PendingMemberStatusView {
+    pub id: PendingMemberId,
+    pub name: String,
+    pub subgroup_id: Option<SubgroupId>,
+    pub make_admin: bool,
+}
+
+/// Per-subgroup (family) structural and wishlist readiness breakdown.
+/// PRIVACY INVARIANT: Structurally contains ZERO claim, buyer, purchase, or budget fields.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct SubgroupStatusView {
+    pub id: SubgroupId,
+    pub name: String,
+    pub description: String,
+    pub is_viewer_subgroup: bool,
+    pub member_count: usize,
+    pub managed_person_count: usize,
+    pub active_people_count: usize,
+    pub pending_member_count: usize,
+    pub active_people_with_wishes_count: usize,
+    pub active_people_without_wishes_count: usize,
+    pub wishlist_readiness_percent: Option<u8>,
+    pub member_wish_count: usize,
+    pub managed_person_wish_count: usize,
+    pub shared_wish_count: usize,
+    pub total_wish_count: usize,
+    pub priced_wish_count: usize,
+    pub unpriced_wish_count: usize,
+    pub price_coverage_percent: Option<u8>,
+    pub wishlist_total_value_cents: u64,
+    pub wishlist_average_value_cents: Option<u64>,
+    pub is_empty: bool,
+    pub has_wishes: bool,
+    pub members: Vec<MemberStatusView>,
+    pub managed_persons: Vec<ManagedPersonStatusView>,
+    pub pending_members: Vec<PendingMemberStatusView>,
+}
+
+/// Structural and wishlist readiness breakdown for people not assigned to any subgroup.
+/// PRIVACY INVARIANT: Structurally contains ZERO claim, buyer, purchase, or budget fields.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct UnassignedStatusView {
+    pub member_count: usize,
+    pub managed_person_count: usize,
+    pub active_people_count: usize,
+    pub pending_member_count: usize,
+    pub active_people_with_wishes_count: usize,
+    pub active_people_without_wishes_count: usize,
+    pub wishlist_readiness_percent: Option<u8>,
+    pub member_wish_count: usize,
+    pub managed_person_wish_count: usize,
+    pub shared_wish_count: usize,
+    pub total_wish_count: usize,
+    pub priced_wish_count: usize,
+    pub unpriced_wish_count: usize,
+    pub price_coverage_percent: Option<u8>,
+    pub wishlist_total_value_cents: u64,
+    pub wishlist_average_value_cents: Option<u64>,
+    pub members: Vec<MemberStatusView>,
+    pub managed_persons: Vec<ManagedPersonStatusView>,
+    pub pending_members: Vec<PendingMemberStatusView>,
+}
+
+/// Group-wide structural, wishlist readiness, and public wishlist price coverage totals.
+/// PRIVACY INVARIANT: 100% independent of `claimed_by`, `purchased`, and `BudgetPlan`.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct GroupStatusTotalsView {
+    pub member_count: usize,
+    pub managed_person_count: usize,
+    pub active_people_count: usize,
+    pub pending_member_count: usize,
+    pub subgroup_count: usize,
+    pub empty_subgroup_count: usize,
+    pub subgroups_without_wishes_count: usize,
+    pub assigned_active_people_count: usize,
+    pub unassigned_active_people_count: usize,
+    pub active_people_with_wishes_count: usize,
+    pub active_people_without_wishes_count: usize,
+    pub wishlist_readiness_percent: Option<u8>,
+    pub invite_acceptance_percent: Option<u8>,
+    pub subgroup_assignment_percent: Option<u8>,
+    pub member_wish_count: usize,
+    pub managed_person_wish_count: usize,
+    pub shared_wish_count: usize,
+    pub total_wish_count: usize,
+    pub priced_wish_count: usize,
+    pub unpriced_wish_count: usize,
+    pub price_coverage_percent: Option<u8>,
+    pub wishlist_total_value_cents: u64,
+    pub wishlist_average_value_cents: Option<u64>,
+    pub wishlist_min_price_cents: Option<u64>,
+    pub wishlist_max_price_cents: Option<u64>,
+}
+
+/// Strictly aggregated circle-wide gift coordination progress for non-recipient wishes.
+///
+/// PRIVACY INVARIANTS:
+/// - Excludes ALL presents where `is_present_recipient(p, viewer, group)` (personal AND subgroup,
+///   even if `viewer` is an admin with `reveal_own_claims == true`).
+/// - NEVER reads `Present::purchased` (zero bought-gift disclosure).
+/// - NEVER reads buyer identity (`UserId` inside `claimed_by`).
+/// - Suppresses `claimed_wish_count`, `unclaimed_wish_count`, and `coverage_percent` to `None`
+///   (and omits those JSON keys) whenever `eligible_wish_count < MIN_COORDINATION_AGGREGATE_WISHES` (3).
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct CoordinationOverviewView {
+    pub visibility: CoordinationVisibility,
+    pub min_aggregate_threshold: usize,
+    pub eligible_wish_count: usize,
+    pub shielded_own_wish_count: usize,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub claimed_wish_count: Option<usize>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub unclaimed_wish_count: Option<usize>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub coverage_percent: Option<u8>,
+}
+
+/// Complete privacy-preserving Group Status projection for `GET /api/groups/{group_id}/status`.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct GroupStatusView {
+    pub group_id: GroupId,
+    pub group_name: String,
+    pub group_description: String,
+    pub currency: String,
+    pub viewer_is_admin: bool,
+    pub viewer_is_creator: bool,
+    pub totals: GroupStatusTotalsView,
+    pub coordination: CoordinationOverviewView,
+    pub subgroups: Vec<SubgroupStatusView>,
+    pub unassigned: UnassignedStatusView,
+    pub missing_actions: Vec<MissingActionView>,
+    pub missing_action_count: usize,
+    pub high_priority_action_count: usize,
+}
+

@@ -1,0 +1,141 @@
+{
+  "pr": "PR #8 Group Status Page",
+  "wcag_checks": [
+    {
+      "label": "Privacy Banner Title",
+      "selector": "#status-privacy-banner .shield-banner__title",
+      "sample_text": "Aggregated Circle Overview \u00b7 Surprise Shield Active",
+      "fg_hex": "#2C436E",
+      "bg_hex": "#EEF2F8",
+      "contrast_ratio": 8.75,
+      "wcag_grade": "AAA",
+      "wcag_pass": true,
+      "font_size_px": 14
+    },
+    {
+      "label": "Missing Actions Heading",
+      "selector": "#status-missing-actions-title",
+      "sample_text": "Missing Actions",
+      "fg_hex": "#1E1B18",
+      "bg_hex": "#FFFFFF",
+      "contrast_ratio": 17.14,
+      "wcag_grade": "AAA",
+      "wcag_pass": true,
+      "font_size_px": 24
+    },
+    {
+      "label": "Action Card Title",
+      "selector": "#status-missing-actions-list .status-action-card__title",
+      "sample_text": "1 non-login person still needs wishlist ideas",
+      "fg_hex": "#1E1B18",
+      "bg_hex": "#FFFFFF",
+      "contrast_ratio": 17.14,
+      "wcag_grade": "AAA",
+      "wcag_pass": true,
+      "font_size_px": 18
+    },
+    {
+      "label": "Action Priority Badge",
+      "selector": "#status-missing-actions-list .status-badge",
+      "sample_text": "Needs attention",
+      "fg_hex": "#8A4B08",
+      "bg_hex": "#FDF3E3",
+      "contrast_ratio": 6.18,
+      "wcag_grade": "AA",
+      "wcag_pass": true,
+      "font_size_px": 12
+    },
+    {
+      "label": "Subgroup Card Title",
+      "selector": "#status-subgroups-grid .status-subgroup-card__title",
+      "sample_text": "Rivera Family",
+      "fg_hex": "#1E1B18",
+      "bg_hex": "#FFFFFF",
+      "contrast_ratio": 17.14,
+      "wcag_grade": "AAA",
+      "wcag_pass": true,
+      "font_size_px": 18
+    },
+    {
+      "label": "KPI Snapshot Value",
+      "selector": "#status-kpi-grid .status-kpi-card__value",
+      "sample_text": "5",
+      "fg_hex": "#1E1B18",
+      "bg_hex": "#FFFFFF",
+      "contrast_ratio": 17.14,
+      "wcag_grade": "AAA",
+      "wcag_pass": true,
+      "font_size_px": 28
+    },
+    {
+      "label": "Group Status Tab Badge",
+      "selector": "#badge-group-status",
+      "sample_text": "5 to do",
+      "fg_hex": "#B8421B",
+      "bg_hex": "#FCEEE9",
+      "contrast_ratio": 4.84,
+      "wcag_grade": "AA",
+      "wcag_pass": true,
+      "font_size_px": 12
+    }
+  ],
+  "fitts_checks": [
+    {
+      "label": "Group Status Tab",
+      "selector": "#tab-group-status",
+      "display_selector": "#tab-group-status",
+      "height_px": 83.2
+    },
+    {
+      "label": "Refresh Status Button",
+      "selector": "#btn-refresh-group-status",
+      "display_selector": "#btn-refresh-group-status",
+      "height_px": 44.0
+    },
+    {
+      "label": "Missing Action CTA",
+      "selector": "#status-missing-actions-list button[data-action=\"status-resolve\"]",
+      "display_selector": "[data-action=\"status-resolve\"]",
+      "height_px": 44.0
+    },
+    {
+      "label": "Subgroup View CTA",
+      "selector": "#status-subgroups-grid button[data-action=\"status-view-subgroup\"]",
+      "display_selector": "[data-action=\"status-view-subgroup\"]",
+      "height_px": 44.0
+    },
+    {
+      "label": "Add Shared Wish CTA",
+      "selector": "#status-subgroups-grid .status-subgroup-card__footer .btn--ghost",
+      "display_selector": ".status-subgroup-card__footer .btn--ghost",
+      "height_px": 44.0
+    }
+  ],
+  "mobile_390_tabs_height_px": 130.0,
+  "horizontal_overflow_px": 0,
+  "wire_forbidden_keys_checked": [
+    "purchased",
+    "purchased_count",
+    "bought_count",
+    "claimed_by",
+    "claimed_by_id",
+    "claimed_by_name",
+    "claimed_by_me",
+    "budget",
+    "total_budget_cents",
+    "subgroup_budgets",
+    "remaining_cents",
+    "committed_cents",
+    "purchased_cents",
+    "invite_code",
+    "reveal_own_claims",
+    "email",
+    "contact_email"
+  ],
+  "wire_forbidden_hits": 0,
+  "artifacts": [
+    "/home/antigravity/jmcarbo/apresentforall/proofs/pr8_proof_1_group_status_overview_and_missing_actions.png",
+    "/home/antigravity/jmcarbo/apresentforall/proofs/pr8_proof_2_privacy_no_bought_no_budgets_and_all_caught_up.png",
+    "/home/antigravity/jmcarbo/apresentforall/proofs/pr8_group_status_storyboard.png"
+  ]
+}
