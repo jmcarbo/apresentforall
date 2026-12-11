@@ -992,7 +992,7 @@ function renderActiveGroupBar() {
   if (dom.activeGroupPqcBadge) {
     const fp = detail?.pqc_key_fingerprint ? String(detail.pqc_key_fingerprint) : '';
     const kid = detail?.pqc_key_id ? String(detail.pqc_key_id) : '';
-    if (fp) {
+    if (fp && state.legalNotice?.pqc?.migration_complete) {
       const hexPart = fp.startsWith('sha256:') ? fp.slice(7) : fp;
       const shortFp = hexPart.length > 12 ? `${hexPart.slice(0, 12)}…` : hexPart;
       if (dom.activeGroupPqcFp) {

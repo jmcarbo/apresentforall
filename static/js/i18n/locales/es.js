@@ -1323,27 +1323,31 @@ export default {
     'Este círculo está cifrado con su propio par de claves poscuánticas X-Wing aislado ({kid} · {fp}) y se destruye criptográficamente al eliminarlo.',
   'legal.privacy.pqc_title': 'Cifrado poscuántico (NIST FIPS 203)',
   'legal.privacy.pqc_disabled':
-    'El cifrado en reposo está actualmente en modo de archivos planos. Las conexiones salientes de OAuth y correo usan TLS 1.3 híbrido poscuántico (X25519MLKEM768) y puedes descargar copias cifradas en «Mis Datos y Privacidad».',
+    'Este servidor almacena los datos en texto plano.',
   'legal.privacy.pqc_enabled_hybrid':
-    'Los datos en reposo están protegidos con cifrado híbrido poscuántico ({suite}), claves aisladas por círculo con borrado criptográfico al eliminar y TLS 1.3 poscuántico saliente (X25519MLKEM768).',
+    'El servidor cifra los datos almacenados con {suite}. Cada círculo tiene su propia clave, que el servidor destruye al eliminar el círculo.',
   'legal.privacy.pqc_enabled_strict':
-    'El cifrado poscuántico estricto está activo ({suite}): se rechazan archivos sin cifrar, cada círculo usa su propia clave aislada con borrado criptográfico y las conexiones salientes usan TLS 1.3 poscuántico (X25519MLKEM768).',
+    'El modo estricto exige el cifrado con {suite} y rechaza los archivos sin cifrar. Cada círculo tiene su propia clave, que el servidor destruye al eliminar el círculo.',
+  'legal.privacy.pqc_tls':
+    'Las conexiones con Google OAuth y Resend dan prioridad a X25519MLKEM768 con TLS 1.3 y pueden usar el intercambio de claves clásico.',
   'legal.privacy.pqc_fp_label': 'Huella de la clave activa:',
   'privacy_center.pqc_heading': 'Cifrado poscuántico',
   'privacy_center.pqc_mode_disabled': 'Almacenamiento: Modo texto plano',
   'privacy_center.pqc_mode_hybrid': 'Almacenamiento: Híbrido poscuántico (ML-KEM-768 + X25519)',
   'privacy_center.pqc_mode_strict': 'Almacenamiento: Híbrido poscuántico estricto',
   'privacy_center.pqc_group_isolation_on': 'Aislamiento por círculo y borrado criptográfico',
-  'privacy_center.pqc_tls_on': 'TLS 1.3 poscuántico saliente (X25519MLKEM768)',
+  'privacy_center.pqc_tls_on': 'TLS 1.3 saliente da prioridad a X25519MLKEM768',
   'privacy_center.pqc_desc_disabled':
-    'El cifrado de almacenamiento en reposo está desactivado en esta instancia. Los enlaces salientes de OAuth y correo negocian TLS 1.3 híbrido poscuántico y puedes descargar una copia cifrada abajo.',
+    'El cifrado en reposo está desactivado. Puedes descargar una copia cifrada abajo.',
+  'privacy_center.pqc_migration_incomplete':
+    'El servidor cifra los registros nuevos. Algunos registros antiguos podrían seguir en texto plano.',
   'privacy_center.pqc_desc_enabled':
     'Tus círculos, deseos, presupuestos privados, sesiones y avatares están cifrados en disco con {suite}. Cada círculo usa su propia clave aislada que se destruye criptográficamente al eliminarlo.',
   'privacy_center.pqc_fp_label': 'Huella de clave X-Wing activa:',
   'privacy_center.pqc_export_title': 'Descargar copia cifrada poscuántica (.pqc.json)',
   'privacy_center.pqc_export_desc':
-    'Sella tu exportación RGPD con NIST FIPS 203 ML-KEM-768 + X25519 (IETF X-Wing), Argon2id y XChaCha20-Poly1305 para recuperación sin conexión. Se mantiene el Escudo Sorpresa.',
-  'privacy_center.pqc_passphrase_label': 'Frase de paso de la copia (12+ caracteres)',
+    'El servidor recibe tu frase de paso o clave pública para cifrar la copia. Guarda tu frase de paso o clave privada en un lugar seguro. La necesitarás para descifrar el archivo con apfa_pqc_tool.',
+  'privacy_center.pqc_passphrase_label': 'Frase de paso de la copia (12–256 caracteres)',
   'privacy_center.pqc_passphrase_placeholder': 'Introduce al menos 12 caracteres…',
   'privacy_center.pqc_pubkey_toggle': 'Avanzado: sellar con tu propia clave pública X-Wing',
   'privacy_center.pqc_pubkey_label': 'Clave pública X-Wing del destinatario (base64, 1.216 bytes)',
@@ -1355,8 +1359,8 @@ export default {
   'privacy_center.pqc_export_error': 'No se pudo crear tu copia cifrada en este momento.',
   'privacy_center.pqc_export_both_error':
     'Indica una frase de paso o una clave pública X-Wing, no ambas.',
-  'privacy_center.pqc_passphrase_short_error':
-    'Introduce una frase de paso de al menos 12 caracteres.',
+  'privacy_center.pqc_passphrase_length_error':
+    'Introduce una frase de paso de 12 a 256 caracteres que no contenga solo espacios.',
 
   // Global Search & Universal List Controls
   'search.header_btn': "Buscar",

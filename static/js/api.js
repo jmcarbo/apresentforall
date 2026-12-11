@@ -765,7 +765,7 @@ export function exportMyData() {
   return request('/api/compliance/export', { method: 'GET' });
 }
 
-export function exportMyDataEncrypted({ mode, passphrase = null, recipient_public_key_b64 = null }) {
+export function exportMyDataEncrypted({ mode, passphrase = null, recipient_public_key_b64 = null }, signal) {
   const body = { mode };
   if (mode === 'passphrase') {
     body.passphrase = String(passphrase || '');
@@ -774,6 +774,8 @@ export function exportMyDataEncrypted({ mode, passphrase = null, recipient_publi
   }
   return request('/api/compliance/export-encrypted', {
     method: 'POST',
+    redirect: 'error',
+    signal,
     json: body,
   });
 }

@@ -41,6 +41,7 @@ jobs:
       - run: python3 tests/e2e/test_fly_deploy_script.py
       - run: python3 tests/e2e/test_origins_extractor.py
       - run: python3 tests/e2e/test_e2e_full.py
+      - run: python3 tests/e2e/test_pqc_encryption.py
 
   formal:
     name: Verus proofs

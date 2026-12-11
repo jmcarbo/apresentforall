@@ -1323,27 +1323,31 @@ export default {
     'Dieser Kreis ist mit einem eigenen isolierten Post-Quanten-X-Wing-Schlüsselpaar ({kid} · {fp}) verschlüsselt und wird beim Löschen kryptografisch vernichtet.',
   'legal.privacy.pqc_title': 'Post-Quanten-Verschlüsselung (NIST FIPS 203)',
   'legal.privacy.pqc_disabled':
-    'Die Speicherverschlüsselung im Ruhezustand befindet sich derzeit im Klartext-Dateimodus. Ausgehende OAuth- und E-Mail-Verbindungen nutzen hybrides Post-Quanten-TLS 1.3 (X25519MLKEM768) und verschlüsselte Offline-Exporte stehen unter Meine Daten & Datenschutz bereit.',
+    'Dieser Server speichert Daten im Klartext.',
   'legal.privacy.pqc_enabled_hybrid':
-    'Gespeicherte Daten sind mit hybrider Post-Quanten-Verschlüsselung ({suite}), kreisisolierten Schlüsseln mit kryptografischem Löschen sowie ausgehendem Post-Quanten-TLS 1.3 (X25519MLKEM768) geschützt.',
+    'Der Server verschlüsselt gespeicherte Daten mit {suite}. Jeder Kreis hat einen eigenen Schlüssel, den der Server beim Löschen des Kreises vernichtet.',
   'legal.privacy.pqc_enabled_strict':
-    'Strikte Post-Quanten-Verschlüsselung ist aktiv ({suite}): unverschlüsselte Dateien werden abgelehnt, jeder Kreis nutzt ein isoliertes kryptografisch löschbares Schlüsselpaar und ausgehende Verbindungen nutzen Post-Quanten-TLS 1.3 (X25519MLKEM768).',
+    'Der strikte Modus verlangt die Verschlüsselung mit {suite} und lehnt Klartextdateien ab. Jeder Kreis hat einen eigenen Schlüssel, den der Server beim Löschen des Kreises vernichtet.',
+  'legal.privacy.pqc_tls':
+    'Verbindungen zu Google OAuth und Resend bevorzugen X25519MLKEM768 mit TLS 1.3 und können auf klassischen Schlüsselaustausch zurückgreifen.',
   'legal.privacy.pqc_fp_label': 'Aktiver Schlüssel-Fingerabdruck:',
   'privacy_center.pqc_heading': 'Post-Quanten-Verschlüsselung',
   'privacy_center.pqc_mode_disabled': 'Speicher: Klartext-Dateimodus',
   'privacy_center.pqc_mode_hybrid': 'Speicher: Post-Quanten-Hybrid (ML-KEM-768 + X25519)',
   'privacy_center.pqc_mode_strict': 'Speicher: Strikter Post-Quanten-Hybridmodus',
   'privacy_center.pqc_group_isolation_on': 'Kreis-Schlüsselisolation & Krypto-Schreddern',
-  'privacy_center.pqc_tls_on': 'Ausgehendes PQ-TLS 1.3 (X25519MLKEM768)',
+  'privacy_center.pqc_tls_on': 'Ausgehendes TLS 1.3 bevorzugt X25519MLKEM768',
   'privacy_center.pqc_desc_disabled':
-    'Die Speicherverschlüsselung im Ruhezustand ist auf dieser Instanz deaktiviert. Ausgehende OAuth- und E-Mail-Verbindungen verhandeln hybrides Post-Quanten-TLS 1.3, und unten kannst du ein verschlüsseltes Backup herunterladen.',
+    'Die Speicherverschlüsselung ist deaktiviert. Du kannst unten ein verschlüsseltes Backup herunterladen.',
+  'privacy_center.pqc_migration_incomplete':
+    'Der Server verschlüsselt neue Einträge. Ältere Einträge können noch im Klartext vorliegen.',
   'privacy_center.pqc_desc_enabled':
     'Deine Kreise, Wünsche, privaten Budgets, Sitzungen und Avatare sind auf dem Datenträger mit {suite} verschlüsselt. Jeder Geschenkkreis hat ein eigenes isoliertes Schlüsselpaar, das beim Löschen kryptografisch geschreddert wird.',
   'privacy_center.pqc_fp_label': 'Aktiver X-Wing-Schlüssel-Fingerabdruck:',
   'privacy_center.pqc_export_title': 'Post-Quanten-verschlüsseltes Backup herunterladen (.pqc.json)',
   'privacy_center.pqc_export_desc':
-    'Versiegelt deinen DSGVO-Export mit NIST FIPS 203 ML-KEM-768 + X25519 (IETF X-Wing), Argon2id und XChaCha20-Poly1305 zur Offline-Wiederherstellung. Der Überraschungsschutz bleibt erhalten.',
-  'privacy_center.pqc_passphrase_label': 'Backup-Passphrase (mind. 12 Zeichen)',
+    'Der Server erhält deine Passphrase oder deinen öffentlichen Schlüssel, um das Backup zu verschlüsseln. Bewahre deine Passphrase oder deinen privaten Schlüssel sicher auf. Du brauchst sie oder ihn zum Entschlüsseln der Datei mit apfa_pqc_tool.',
+  'privacy_center.pqc_passphrase_label': 'Backup-Passphrase (12–256 Zeichen)',
   'privacy_center.pqc_passphrase_placeholder': 'Mindestens 12 Zeichen eingeben…',
   'privacy_center.pqc_pubkey_toggle': 'Erweitert: stattdessen mit eigenem öffentlichem X-Wing-Schlüssel versiegeln',
   'privacy_center.pqc_pubkey_label': 'Öffentlicher X-Wing-Empfängerschlüssel (Base64, 1.216 Bytes)',
@@ -1355,8 +1359,8 @@ export default {
   'privacy_center.pqc_export_error': 'Dein verschlüsseltes Backup konnte gerade nicht erstellt werden.',
   'privacy_center.pqc_export_both_error':
     'Bitte gib entweder eine Passphrase oder einen öffentlichen X-Wing-Schlüssel an, nicht beides.',
-  'privacy_center.pqc_passphrase_short_error':
-    'Bitte gib eine Backup-Passphrase mit mindestens 12 Zeichen ein.',
+  'privacy_center.pqc_passphrase_length_error':
+    'Gib eine Passphrase mit 12 bis 256 Zeichen ein, die nicht nur aus Leerzeichen besteht.',
 
   // Global Search & Universal List Controls
   'search.header_btn': "Suche",
