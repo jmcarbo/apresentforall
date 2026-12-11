@@ -65,7 +65,7 @@
     transform var(--duration-fast) var(--ease-out);
 }
 
-.btn:active:not(:disabled) {
+.btn:active:not(:disabled):not([aria-disabled="true"]) {
   transform: translateY(1px);
 }
 
@@ -83,7 +83,7 @@
   box-shadow: var(--shadow-xs);
 }
 
-.btn--primary:hover:not(:disabled) {
+.btn--primary:hover:not(:disabled):not([aria-disabled="true"]) {
   background-color: var(--color-accent-hover);
   border-color: var(--color-accent-hover);
   color: var(--color-on-accent);
@@ -96,7 +96,7 @@
   box-shadow: var(--shadow-xs);
 }
 
-.btn--sage:hover:not(:disabled) {
+.btn--sage:hover:not(:disabled):not([aria-disabled="true"]) {
   background-color: var(--color-sage-hover);
   border-color: var(--color-sage-hover);
   color: #FFFFFF;
@@ -109,7 +109,7 @@
   box-shadow: var(--shadow-xs);
 }
 
-.btn--secondary:hover:not(:disabled) {
+.btn--secondary:hover:not(:disabled):not([aria-disabled="true"]) {
   background-color: var(--color-surface-subtle);
   border-color: var(--color-ink-muted);
   color: var(--color-ink);
@@ -121,7 +121,7 @@
   border-color: transparent;
 }
 
-.btn--ghost:hover:not(:disabled) {
+.btn--ghost:hover:not(:disabled):not([aria-disabled="true"]) {
   background-color: var(--color-surface-subtle);
   color: var(--color-ink);
 }
@@ -132,7 +132,7 @@
   border-color: var(--color-danger);
 }
 
-.btn--danger:hover:not(:disabled) {
+.btn--danger:hover:not(:disabled):not([aria-disabled="true"]) {
   background-color: var(--color-danger-hover);
   border-color: var(--color-danger-hover);
 }
@@ -3493,7 +3493,7 @@ html[data-contrast="high"] .select {
     font-size: var(--text-caption);
   }
 
-  .app-header__right .btn:not(.btn--a11y):not(.btn-mail-trigger):not(#btn-logout) {
+  .app-header__right .btn:not(.btn--a11y):not(.btn-mail-trigger):not(.btn-search-trigger):not(#btn-logout) {
     padding-inline: var(--space-2);
     font-size: var(--text-caption);
   }
@@ -5273,8 +5273,18 @@ html[data-reading="enhanced"] .status-member-row__name {
 .status-member-row__wishes {
   display: flex;
   align-items: center;
+  justify-content: flex-end;
   gap: var(--space-2);
+  flex-wrap: wrap;
   flex-shrink: 0;
+  max-width: 100%;
+}
+
+.status-pending-resend-btn {
+  min-height: var(--touch-target);
+  min-width: var(--touch-target);
+  padding-inline: var(--space-3);
+  font-size: var(--text-caption);
 }
 
 .status-wish-pips {
@@ -5421,7 +5431,8 @@ html[data-reading="enhanced"] .status-member-row__name {
   }
 
   .status-action-card__cta,
-  .status-subgroup-card__footer .btn {
+  .status-subgroup-card__footer .btn,
+  .status-pending-resend-btn {
     width: 100%;
     justify-content: center;
   }
@@ -5709,4 +5720,108 @@ html[data-reading="enhanced"] .person-row__actions .btn {
   }
 }
 
+/* ==========================================================================
+   Pending Members — Resend Invitation, Email BiDi & Unconfigured Mail Hint
+   ========================================================================== */
 
+.person-row__email {
+  display: inline-block;
+  direction: ltr;
+  unicode-bidi: isolate;
+  max-width: 100%;
+  overflow-wrap: anywhere;
+}
+
+.person-row__meta {
+  display: inline-flex;
+  align-items: flex-start;
+  gap: 6px;
+  margin-block-end: 0;
+  font-size: var(--text-caption);
+  color: var(--color-ink-muted);
+  line-height: 1.45;
+  overflow-wrap: anywhere;
+}
+
+html[data-reading-spacing="true"] .person-row__info .person-row__meta,
+html[data-reading="enhanced"] .person-row__info .person-row__meta {
+  margin-block-end: 0;
+}
+
+.person-row__meta svg {
+  flex-shrink: 0;
+  margin-block-start: 2px;
+}
+
+.pending-mail-hint {
+  display: flex;
+  align-items: flex-start;
+  gap: var(--space-2);
+  padding: var(--space-3) var(--space-5);
+  background: var(--color-amber-soft);
+  border-bottom: 1px solid var(--color-amber-border);
+  border-inline-start: 3px solid var(--color-amber);
+  color: var(--color-amber);
+  font-size: var(--text-caption);
+  font-weight: 600;
+  line-height: 1.45;
+  overflow-wrap: anywhere;
+}
+
+.pending-mail-hint[hidden] {
+  display: none;
+}
+
+.pending-mail-hint__icon {
+  display: inline-flex;
+  align-items: center;
+  flex-shrink: 0;
+  margin-block-start: 1px;
+}
+
+.btn--resend-invite {
+  min-width: var(--touch-target);
+}
+
+.btn--resend-invite[aria-disabled="true"] {
+  opacity: 0.72;
+  cursor: progress;
+}
+
+html[data-text-scale="130"] .status-member-row__wishes,
+html[data-font-scale="130"] .status-member-row__wishes,
+html[data-reading-spacing="true"] .status-member-row__wishes,
+html[data-reading="enhanced"] .status-member-row__wishes {
+  flex: 1 1 auto;
+  justify-content: flex-start;
+}
+
+html[data-text-scale="115"] .status-pending-resend-btn,
+html[data-font-scale="115"] .status-pending-resend-btn,
+html[data-text-scale="130"] .status-pending-resend-btn,
+html[data-font-scale="130"] .status-pending-resend-btn,
+html[data-reading-spacing="true"] .status-pending-resend-btn,
+html[data-reading="enhanced"] .status-pending-resend-btn {
+  white-space: normal;
+  text-align: center;
+  padding-block: var(--space-2);
+}
+
+@media (max-width: 768px) {
+  .pending-mail-hint {
+    padding-inline: var(--space-4);
+  }
+}
+
+@media (max-width: 480px) {
+  .person-row__actions .btn {
+    min-width: var(--touch-target);
+    max-width: 100%;
+  }
+
+  .status-pending-resend-btn {
+    white-space: normal;
+    text-align: center;
+    padding-block: var(--space-2);
+  }
+}

@@ -140,6 +140,10 @@ pub struct PendingMember {
     pub avatar_id: Option<AvatarId>,
     pub added_by: UserId,
     pub created_at: DateTime<Utc>,
+    #[serde(default)]
+    pub last_invited_at: Option<DateTime<Utc>>,
+    #[serde(default)]
+    pub invite_sent_count: u32,
 }
 
 impl PendingMember {

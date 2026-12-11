@@ -1280,9 +1280,35 @@ export default {
   'sr.avatar_saved_group': 'Photo du cercle mise à jour pour {name}.',
   'sr.avatar_removed_group': 'Photo du cercle retirée pour {name}.',
 
+  // Admin resend invitation to waiting-for-sign-in pending members
+  'admin.pending_resend_btn': 'Renvoyer l’invitation',
+  'admin.pending_resend_aria': 'Renvoyer l’invitation — {name}',
+  'admin.pending_resending_aria': 'Envoi… — {name}',
+  'admin.pending_remove_aria': 'Retirer — {name}',
+  'admin.pending_resend_title_ready':
+    'Envoyer un nouvel e-mail d’invitation avec le lien du cercle',
+  'admin.pending_resend_title_disabled':
+    'Configurez Resend dans les paramètres E-mail pour renvoyer des invitations',
+  'admin.pending_resend_disabled_hint':
+    'L’envoi d’e-mails n’est pas configuré sur ce serveur. Configurez Resend dans les paramètres E-mail pour renvoyer des invitations.',
+  'admin.pending_last_invited': 'Dernière invitation : {time}',
+  'admin.pending_not_invited_yet': 'Aucun e-mail d’invitation envoyé pour l’instant',
+  'admin.pending_resend_sent_toast': 'Invitation renvoyée à {name}.',
+  'admin.pending_resend_failed_toast': 'Impossible de délivrer l’e-mail d’invitation.',
+  'admin.pending_resend_error': 'Impossible de renvoyer l’e-mail d’invitation.',
+  'admin.pending_resend_in_flight':
+    'Une invitation est déjà en cours d’envoi à {name}. Veuillez patienter un instant.',
+  'admin.pending_resend_cooldown_seconds_one':
+    'Une invitation vient d’être envoyée à {name}. Veuillez patienter {seconds} seconde avant de renvoyer.',
+  'admin.pending_resend_cooldown_seconds_other':
+    'Une invitation vient d’être envoyée à {name}. Veuillez patienter {seconds} secondes avant de renvoyer.',
+  'admin.pending_resend_cooldown_generic':
+    'Une invitation a été envoyée récemment à {name}. Veuillez patienter un instant avant de renvoyer.',
+
   // Global Search & Universal List Controls
   'search.header_btn': "Rechercher",
-  'search.header_aria': "Tout rechercher (Ctrl+K ou /)",
+  'search.header_aria': "Tout rechercher (Ctrl+K)",
+  'search.header_aria_mac': "Tout rechercher (⌘K)",
   'search.kbd_ctrl_k': "Ctrl K",
   'search.modal_title': "Recherche globale",
   'search.input_label': "Rechercher dans tous les cercles",
@@ -1342,6 +1368,8 @@ export default {
   'list_tools.chip_pair': "{label} : {value}",
   'list_tools.remove_filter_aria': "Retirer le filtre {label}",
   'list_tools.search_wishes_label': "Rechercher des souhaits",
+  'list_tools.search_my_wishes_label': "Rechercher dans mes souhaits",
+  'list_tools.search_shared_wishes_label': "Rechercher dans les souhaits partagés de la famille",
   'list_tools.search_wishes_placeholder': "Rechercher des souhaits…",
   'list_tools.search_others_label': "Rechercher dans les listes du cercle",
   'list_tools.search_others_placeholder': "Rechercher des souhaits, destinataires ou familles…",

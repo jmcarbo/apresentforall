@@ -1280,9 +1280,35 @@ export default {
   'sr.avatar_saved_group': 'Foto del cercle actualitzada per a {name}.',
   'sr.avatar_removed_group': 'Foto del cercle eliminada per a {name}.',
 
+  // Admin resend invitation to waiting-for-sign-in pending members
+  'admin.pending_resend_btn': 'Reenvia la invitació',
+  'admin.pending_resend_aria': 'Reenvia la invitació — {name}',
+  'admin.pending_resending_aria': 'Enviant… — {name}',
+  'admin.pending_remove_aria': 'Elimina — {name}',
+  'admin.pending_resend_title_ready':
+    'Envia un altre correu d’invitació amb l’enllaç per unir-se al cercle',
+  'admin.pending_resend_title_disabled':
+    'Configura Resend a la configuració de Correu per reenviar invitacions',
+  'admin.pending_resend_disabled_hint':
+    'L’enviament de correu no està configurat en aquest servidor. Configura Resend a la configuració de Correu per reenviar invitacions.',
+  'admin.pending_last_invited': 'Última invitació: {time}',
+  'admin.pending_not_invited_yet': 'Encara no s’ha enviat cap correu d’invitació',
+  'admin.pending_resend_sent_toast': 'Invitació reenviada a {name}.',
+  'admin.pending_resend_failed_toast': 'No s’ha pogut lliurar el correu d’invitació.',
+  'admin.pending_resend_error': 'No s’ha pogut reenviar el correu d’invitació.',
+  'admin.pending_resend_in_flight':
+    'Ja s’està enviant una invitació a {name}. Espera un moment.',
+  'admin.pending_resend_cooldown_seconds_one':
+    'S’acaba d’enviar una invitació a {name}. Espera {seconds} segon abans de reenviar-la.',
+  'admin.pending_resend_cooldown_seconds_other':
+    'S’acaba d’enviar una invitació a {name}. Espera {seconds} segons abans de reenviar-la.',
+  'admin.pending_resend_cooldown_generic':
+    'S’ha enviat una invitació fa poc a {name}. Espera un moment abans de reenviar-la.',
+
   // Global Search & Universal List Controls
   'search.header_btn': "Cerca",
-  'search.header_aria': "Cerca-ho tot (Ctrl+K o /)",
+  'search.header_aria': "Cerca-ho tot (Ctrl+K)",
+  'search.header_aria_mac': "Cerca-ho tot (⌘K)",
   'search.kbd_ctrl_k': "Ctrl K",
   'search.modal_title': "Cerca global",
   'search.input_label': "Cerca a tots els cercles",
@@ -1342,6 +1368,8 @@ export default {
   'list_tools.chip_pair': "{label}: {value}",
   'list_tools.remove_filter_aria': "Elimina el filtre {label}",
   'list_tools.search_wishes_label': "Cerca desitjos",
+  'list_tools.search_my_wishes_label': "Cerca als meus desitjos",
+  'list_tools.search_shared_wishes_label': "Cerca als desitjos compartits de la família",
   'list_tools.search_wishes_placeholder': "Cerca desitjos…",
   'list_tools.search_others_label': "Cerca llistes del cercle",
   'list_tools.search_others_placeholder': "Cerca desitjos, destinataris o famílies…",
@@ -1402,7 +1430,7 @@ export default {
   'list_tools.opt_has_wishes': "Amb desitjos",
   'list_tools.opt_missing_wishes': "Sense desitjos",
   'list_tools.opt_ready': "Llestes",
-  'list_tools.opt_delivered': "Enviat",
+  'list_tools.opt_delivered': "Lliurat",
   'list_tools.opt_failed': "Fallat",
   'list_tools.opt_dry_run': "Simulació / Omès",
   'list_tools.sev_high': "Prioritat alta",

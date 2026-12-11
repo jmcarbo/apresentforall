@@ -113,9 +113,13 @@ export function updateGlobalSearchTriggerVisibility() {
   if (!headerBtn) return;
   const shouldShow = Boolean(state.user) && Array.isArray(state.groups) && state.groups.length > 0;
   headerBtn.hidden = !shouldShow;
+  const isApple = isApplePlatform();
   if (headerKbd) {
-    headerKbd.textContent = isApplePlatform() ? '⌘K' : t('search.kbd_ctrl_k');
+    headerKbd.textContent = isApple ? '⌘K' : t('search.kbd_ctrl_k');
   }
+  const ariaLabel = isApple ? t('search.header_aria_mac') : t('search.header_aria');
+  headerBtn.setAttribute('aria-label', ariaLabel);
+  headerBtn.title = ariaLabel;
 }
 
 /**
@@ -167,6 +171,8 @@ export function resetGlobalSearchState() {
   if (els.resultsEl) {
     els.resultsEl.replaceChildren();
     els.resultsEl.hidden = false;
+    els.resultsEl.classList.remove('is-loading');
+    els.resultsEl.setAttribute('aria-busy', 'false');
   }
 }
 
@@ -187,12 +193,23 @@ export function initGlobalSearch({ onNavigate }) {
     });
   }
 
-  // Global keyboard shortcuts: Cmd/Ctrl+K and '/'
+  // Global keyboard shortcut: Cmd+K (macOS) / Ctrl+K (Windows/Linux).
+  // No bare single-key shortcut (WCAG 2.1.4 Level A compliance & zero browser Quick Find hijack).
   document.addEventListener('keydown', (event) => {
+    if (event.isComposing || event.keyCode === 229 || event.defaultPrevented) return;
     const canOpen = Boolean(state.user) && Array.isArray(state.groups) && state.groups.length > 0;
     if (!canOpen) return;
 
-    if ((event.metaKey || event.ctrlKey) && !event.altKey && event.key.toLowerCase() === 'k') {
+    if (
+      (event.metaKey || event.ctrlKey) &&
+      !event.altKey &&
+      !event.shiftKey &&
+      event.key.toLowerCase() === 'k'
+    ) {
+      // On macOS, preserve native Cocoa Ctrl+K (kill-to-end-of-line) inside editable controls.
+      if (isApplePlatform() && event.ctrlKey && !event.metaKey && isEditableElement(document.activeElement)) {
+        return;
+      }
       const openDialog = document.querySelector('dialog[open]');
       // Never stack over another open modal (Delete Circle, Account Erasure, Edit Present, etc.)
       if (openDialog && openDialog !== els.dialog) {
@@ -205,20 +222,6 @@ export function initGlobalSearch({ onNavigate }) {
       } else {
         openGlobalSearch({ returnFocusTo: document.activeElement });
       }
-      return;
-    }
-
-    if (
-      event.key === '/' &&
-      !event.ctrlKey &&
-      !event.metaKey &&
-      !event.altKey &&
-      !event.shiftKey &&
-      !isEditableElement(document.activeElement) &&
-      !document.querySelector('dialog[open]')
-    ) {
-      event.preventDefault();
-      openGlobalSearch({ returnFocusTo: document.activeElement });
     }
   });
 
@@ -231,6 +234,7 @@ export function initGlobalSearch({ onNavigate }) {
     });
 
     els.input.addEventListener('keydown', (event) => {
+      if (event.isComposing || event.keyCode === 229) return;
       if (event.key === 'ArrowDown') {
         event.preventDefault();
         moveActiveResult(1);
@@ -238,8 +242,20 @@ export function initGlobalSearch({ onNavigate }) {
         event.preventDefault();
         moveActiveResult(-1);
       } else if (event.key === 'Enter') {
+        event.preventDefault();
+        const currentQuery = String(searchState.query || '').trim();
+        const isStale =
+          Boolean(searchState.debounceTimer) ||
+          searchState.loading ||
+          !searchState.lastResponse ||
+          String(searchState.lastResponse.query || '') !== currentQuery;
+        if (isStale) {
+          if (searchState.debounceTimer) {
+            scheduleSearchFetch(0);
+          }
+          return;
+        }
         if (searchState.flatItems.length > 0) {
-          event.preventDefault();
           const idx = searchState.activeIndex >= 0 ? searchState.activeIndex : 0;
           activateResultAt(idx);
         }
@@ -297,6 +313,7 @@ export function initGlobalSearch({ onNavigate }) {
 
   if (els.dialog) {
     els.dialog.addEventListener('keydown', (event) => {
+      if (event.isComposing || event.keyCode === 229) return;
       // Allow ArrowUp/ArrowDown from inside the results container too (not only combobox input)
       if (
         (event.key === 'ArrowDown' || event.key === 'ArrowUp') &&
@@ -306,6 +323,21 @@ export function initGlobalSearch({ onNavigate }) {
         event.preventDefault();
         moveActiveResult(event.key === 'ArrowDown' ? 1 : -1);
         els.input?.focus();
+        return;
+      }
+      if (
+        (event.key === 'Enter' || event.key === ' ') &&
+        event.target instanceof Element &&
+        els.resultsEl?.contains(event.target)
+      ) {
+        const row = event.target.closest('.search-result-item');
+        if (row) {
+          event.preventDefault();
+          const idx = Number(row.dataset.flatIdx);
+          if (Number.isInteger(idx) && idx >= 0) {
+            activateResultAt(idx);
+          }
+        }
       }
     });
 
@@ -318,6 +350,8 @@ export function initGlobalSearch({ onNavigate }) {
         searchState.abortController.abort();
         searchState.abortController = null;
       }
+      searchState.loading = false;
+      updateLoadingIndicator();
     });
   }
 }
@@ -544,17 +578,23 @@ async function runGlobalSearchFetch() {
       },
       { signal: controller.signal }
     );
-    if (controller.signal.aborted) return;
+    if (controller.signal.aborted || searchState.abortController !== controller) return;
 
+    searchState.abortController = null;
     searchState.lastResponse = resp;
     searchState.loading = false;
     searchState.error = null;
     syncSearchControlsDom();
     renderGlobalSearchResults();
   } catch (err) {
-    if (err?.name === 'AbortError') return;
+    if (err?.name === 'AbortError' || controller.signal.aborted || searchState.abortController !== controller) {
+      return;
+    }
+    searchState.abortController = null;
+    searchState.lastResponse = null;
     searchState.loading = false;
     searchState.error = api.localizeApiError(err, 'search.error_generic');
+    syncSearchControlsDom();
     updateLoadingIndicator();
     renderGlobalSearchResults();
   }
@@ -563,7 +603,10 @@ async function runGlobalSearchFetch() {
 function updateLoadingIndicator() {
   const { spinnerEl, resultsEl } = getElements();
   if (spinnerEl) spinnerEl.hidden = !searchState.loading;
-  if (resultsEl) resultsEl.classList.toggle('is-loading', searchState.loading);
+  if (resultsEl) {
+    resultsEl.classList.toggle('is-loading', searchState.loading);
+    resultsEl.setAttribute('aria-busy', searchState.loading ? 'true' : 'false');
+  }
 }
 
 function renderGlobalSearchResults() {
@@ -576,6 +619,7 @@ function renderGlobalSearchResults() {
     searchState.flatItems = [];
     searchState.activeIndex = -1;
     if (els.countEl) els.countEl.textContent = '';
+    if (els.liveEl) els.liveEl.textContent = '';
     if (els.input) {
       els.input.setAttribute('aria-expanded', 'false');
       els.input.removeAttribute('aria-activedescendant');
@@ -615,7 +659,14 @@ function renderGlobalSearchResults() {
     : tp('search.count_total', totalMatches, { count: totalMatches });
 
   if (els.countEl) els.countEl.textContent = countText;
-  if (els.liveEl) els.liveEl.textContent = countText;
+  if (els.liveEl) {
+    els.liveEl.textContent = '';
+    requestAnimationFrame(() => {
+      if (els.liveEl && els.dialog?.open && !searchState.error && searchState.lastResponse === resp) {
+        els.liveEl.textContent = countText;
+      }
+    });
+  }
 
   if (results.length === 0) {
     searchState.flatItems = [];
@@ -691,7 +742,7 @@ function renderGlobalSearchResults() {
           },
           el(
             'div',
-            { className: 'search-result-group__header', role: 'presentation' },
+            { className: 'search-result-group__header', role: 'presentation', 'aria-hidden': 'true' },
             el('span', { id: hdrId, className: 'search-result-group__title', text: label }),
             el('span', {
               className: 'search-result-group__count',
@@ -729,10 +780,16 @@ function buildSearchResultRow(item, flatIdx, query) {
   // Start visual (36x36): avatar / family / circle / wish thumbnail (consent-gated!)
   let leadingNode;
   if (item.entity_kind === 'person') {
+    const personAvatarVariant =
+      item.target_kind === 'managed_person'
+        ? 'nologin'
+        : item.target_kind === 'pending_member' || item.is_pending
+          ? 'pending'
+          : '';
     leadingNode = buildAvatar(
       { name: item.title, avatar_url: item.avatar_url || null },
       'sm',
-      item.target_kind === 'managed_person' ? 'managed' : ''
+      personAvatarVariant
     );
   } else if (item.entity_kind === 'subgroup') {
     leadingNode = buildFamilyAvatar('sm');
@@ -958,9 +1015,9 @@ function syncActiveResultHighlight({ scroll = false } = {}) {
 function activateResultAt(idx) {
   const item = searchState.flatItems[idx];
   if (!item) return;
-  // Skip returning focus to #btn-global-search so deep-link navigation cleanly owns focus & scroll
+  // Skip returning focus to #btn-global-search so deep-link navigation cleanly owns focus & scroll.
+  // Screen-reader announcement fires inside onNavigate after any cross-circle async render settles.
   closeGlobalSearch({ skipReturnFocus: true });
-  announce(t('search.navigated_sr', { title: item.title }));
   if (typeof searchState.onNavigate === 'function') {
     searchState.onNavigate(item);
   }

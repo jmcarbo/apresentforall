@@ -1280,9 +1280,35 @@ export default {
   'sr.avatar_saved_group': 'Kreisfoto für {name} wurde aktualisiert.',
   'sr.avatar_removed_group': 'Kreisfoto für {name} wurde entfernt.',
 
+  // Admin resend invitation to waiting-for-sign-in pending members
+  'admin.pending_resend_btn': 'Einladung erneut senden',
+  'admin.pending_resend_aria': 'Einladung erneut senden — {name}',
+  'admin.pending_resending_aria': 'Wird gesendet… — {name}',
+  'admin.pending_remove_aria': 'Entfernen — {name}',
+  'admin.pending_resend_title_ready':
+    'Eine weitere Einladungs-E-Mail mit dem Kreislink senden',
+  'admin.pending_resend_title_disabled':
+    'Konfiguriere Resend in den E-Mail-Einstellungen, um Einladungen erneut zu senden',
+  'admin.pending_resend_disabled_hint':
+    'Der E-Mail-Versand ist auf diesem Server nicht eingerichtet. Konfiguriere Resend in den E-Mail-Einstellungen, um Einladungen erneut zu senden.',
+  'admin.pending_last_invited': 'Zuletzt eingeladen: {time}',
+  'admin.pending_not_invited_yet': 'Noch keine Einladungs-E-Mail gesendet',
+  'admin.pending_resend_sent_toast': 'Einladung erneut an {name} gesendet.',
+  'admin.pending_resend_failed_toast': 'Einladungs-E-Mail konnte nicht zugestellt werden.',
+  'admin.pending_resend_error': 'Einladungs-E-Mail konnte nicht erneut gesendet werden.',
+  'admin.pending_resend_in_flight':
+    'Eine Einladung an {name} wird bereits gesendet. Bitte warte kurz.',
+  'admin.pending_resend_cooldown_seconds_one':
+    'Eine Einladung wurde gerade an {name} gesendet. Bitte warte {seconds} Sekunde vor dem erneuten Senden.',
+  'admin.pending_resend_cooldown_seconds_other':
+    'Eine Einladung wurde gerade an {name} gesendet. Bitte warte {seconds} Sekunden vor dem erneuten Senden.',
+  'admin.pending_resend_cooldown_generic':
+    'Eine Einladung wurde kürzlich an {name} gesendet. Bitte warte kurz vor dem erneuten Senden.',
+
   // Global Search & Universal List Controls
   'search.header_btn': "Suche",
-  'search.header_aria': "Alles durchsuchen (Strg+K oder /)",
+  'search.header_aria': "Alles durchsuchen (Strg+K)",
+  'search.header_aria_mac': "Alles durchsuchen (⌘K)",
   'search.kbd_ctrl_k': "Strg K",
   'search.modal_title': "Globale Suche",
   'search.input_label': "In allen Kreisen suchen",
@@ -1342,6 +1368,8 @@ export default {
   'list_tools.chip_pair': "{label}: {value}",
   'list_tools.remove_filter_aria': "Filter {label} entfernen",
   'list_tools.search_wishes_label': "Wünsche durchsuchen",
+  'list_tools.search_my_wishes_label': "Meine Wünsche durchsuchen",
+  'list_tools.search_shared_wishes_label': "Gemeinsame Familienwünsche durchsuchen",
   'list_tools.search_wishes_placeholder': "Wünsche durchsuchen…",
   'list_tools.search_others_label': "Wunschlisten im Kreis durchsuchen",
   'list_tools.search_others_placeholder': "Wünsche, Empfänger oder Familien suchen…",
@@ -1397,7 +1425,7 @@ export default {
   'list_tools.opt_has_members': "Mit Mitgliedern",
   'list_tools.opt_empty': "Leer",
   'list_tools.opt_people_signed_in': "Angemeldete Mitglieder",
-  'list_tools.opt_people_nologin': "Personen (Ohne Login)",
+  'list_tools.opt_people_nologin': "Personen (Ohne Konto)",
   'list_tools.opt_admins': "Admins",
   'list_tools.opt_has_wishes': "Mit Wünschen",
   'list_tools.opt_missing_wishes': "Ohne Wünsche",

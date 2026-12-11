@@ -1280,9 +1280,33 @@ export default {
   'sr.avatar_saved_group': 'Circle photo updated for {name}.',
   'sr.avatar_removed_group': 'Circle photo removed for {name}.',
 
+  // Admin resend invitation to waiting-for-sign-in pending members
+  'admin.pending_resend_btn': 'Resend Invite',
+  'admin.pending_resend_aria': 'Resend Invite — {name}',
+  'admin.pending_resending_aria': 'Sending… — {name}',
+  'admin.pending_remove_aria': 'Remove — {name}',
+  'admin.pending_resend_title_ready': 'Send another invitation email with the circle join link',
+  'admin.pending_resend_title_disabled': 'Configure Resend in Mail settings to resend invitations',
+  'admin.pending_resend_disabled_hint':
+    'Email delivery is not configured on this server. Configure Resend in Mail settings to resend invitations.',
+  'admin.pending_last_invited': 'Last invited {time}',
+  'admin.pending_not_invited_yet': 'No invitation email sent yet',
+  'admin.pending_resend_sent_toast': 'Invitation resent to {name}.',
+  'admin.pending_resend_failed_toast': 'Could not deliver invitation email.',
+  'admin.pending_resend_error': 'Could not resend invitation email.',
+  'admin.pending_resend_in_flight':
+    'An invitation is already being sent to {name}. Please wait a moment.',
+  'admin.pending_resend_cooldown_seconds_one':
+    'An invitation was just sent to {name}. Please wait {seconds} second before resending.',
+  'admin.pending_resend_cooldown_seconds_other':
+    'An invitation was just sent to {name}. Please wait {seconds} seconds before resending.',
+  'admin.pending_resend_cooldown_generic':
+    'An invitation was recently sent to {name}. Please wait a moment before resending.',
+
   // Global Search & Universal List Controls
   'search.header_btn': "Search",
-  'search.header_aria': "Search everything (Ctrl+K or /)",
+  'search.header_aria': "Search everything (Ctrl+K)",
+  'search.header_aria_mac': "Search everything (⌘K)",
   'search.kbd_ctrl_k': "Ctrl K",
   'search.modal_title': "Global Search",
   'search.input_label': "Search across all circles",
@@ -1342,6 +1366,8 @@ export default {
   'list_tools.chip_pair': "{label}: {value}",
   'list_tools.remove_filter_aria': "Remove filter {label}",
   'list_tools.search_wishes_label': "Search wishes",
+  'list_tools.search_my_wishes_label': "Search my wishes",
+  'list_tools.search_shared_wishes_label': "Search shared family wishes",
   'list_tools.search_wishes_placeholder': "Search wishes…",
   'list_tools.search_others_label': "Search circle wishlists",
   'list_tools.search_others_placeholder': "Search wishes, recipients, or families…",

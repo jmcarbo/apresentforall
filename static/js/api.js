@@ -71,14 +71,16 @@ async function request(path, options = {}) {
   if (contentType.includes('application/json')) {
     try {
       data = await response.json();
-    } catch {
+    } catch (err) {
+      if (err?.name === 'AbortError') throw err;
       data = null;
     }
   } else {
     try {
       const text = await response.text();
       data = text ? { message: text } : null;
-    } catch {
+    } catch (err) {
+      if (err?.name === 'AbortError') throw err;
       data = null;
     }
   }
@@ -234,6 +236,18 @@ export function removePendingMember(groupId, pendingId) {
     `/api/groups/${encodeURIComponent(groupId)}/pending-members/${encodeURIComponent(pendingId)}`,
     {
       method: 'DELETE',
+    }
+  );
+}
+
+export function resendPendingMemberInvite(groupId, pendingId, note = null) {
+  const trimmedNote = note != null ? String(note).trim() : '';
+  const body = trimmedNote ? { note: trimmedNote } : {};
+  return request(
+    `/api/groups/${encodeURIComponent(groupId)}/pending-members/${encodeURIComponent(pendingId)}/resend-invite`,
+    {
+      method: 'POST',
+      json: body,
     }
   );
 }

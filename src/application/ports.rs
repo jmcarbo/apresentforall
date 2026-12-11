@@ -95,6 +95,7 @@ pub trait AvatarRepository: Send + Sync {
 #[async_trait]
 pub trait GroupRepository: Send + Sync {
     async fn find_by_id(&self, id: &GroupId) -> Result<Option<Group>, DomainError>;
+    async fn find_many_by_ids(&self, ids: &[GroupId]) -> Result<Vec<Group>, DomainError>;
     async fn find_by_invite_code(&self, code: &InviteCode) -> Result<Option<Group>, DomainError>;
     async fn list_for_user(&self, user_id: &UserId) -> Result<Vec<Group>, DomainError>;
     async fn list_all(&self) -> Result<Vec<Group>, DomainError>;
@@ -192,11 +193,15 @@ impl GroupLockGuard {
     }
 }
 
-/// Per-group exclusive coordination lock serializing cross-aggregate `(Group, Present, BudgetPlan)`
-/// transactions within the same group without leaking concurrency primitives into the domain layer.
+/// Per-group reader/writer coordination lock serializing cross-aggregate `(Group, Present, BudgetPlan)`
+/// mutations within the same group while allowing concurrent read-only snapshots.
 #[async_trait]
 pub trait GroupLock: Send + Sync {
     async fn lock(&self, group_id: &GroupId) -> GroupLockGuard;
+
+    async fn read_lock(&self, group_id: &GroupId) -> GroupLockGuard {
+        self.lock(group_id).await
+    }
 }
 
 #[async_trait]

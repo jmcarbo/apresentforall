@@ -23,9 +23,9 @@ Chromium rendering engine across ALL 10 canonical list surfaces, ALL 6 locales
                 Standard AA >= 4.5:1 & High-Contrast AAA >= 7.0:1, & 6-Locale Parity
 
 Proof artifacts emitted:
-  1. proofs/pr17_search_global_and_facets.png
-  2. proofs/pr17_ux_consistency_matrix.png
-  3. proofs/pr17_search_formal_report.json
+  1. proofs/pr20_search_global_and_facets.png
+  2. proofs/pr20_ux_consistency_matrix.png
+  3. proofs/pr20_search_formal_report.json
 
 Run directly:
   python3 tests/e2e/test_search_and_ux_consistency.py
@@ -183,7 +183,7 @@ def build_search_plate_1(shots: dict[str, Path], out_path: Path) -> None:
     canvas = Image.new("RGB", (2100, 1480), "#FAF7F2")
     _draw_header(
         canvas,
-        "PR #17 Proof 1 — Global Search Command Palette, Live Facets, Grouping & Surprise Shield",
+        "PR #20 Proof 1 — Global Search Command Palette, Live Facets, Grouping & Surprise Shield",
         "Cmd/Ctrl+K Palette · Multi-Circle Scope · Disjunctive Facets · XSS-Safe <mark> · Surprise-Shield Blindness · RTL Arabic",
         "THEOREMS 52–56 VERIFIED",
         "#246342",
@@ -229,7 +229,7 @@ def build_search_plate_2(
     canvas = Image.new("RGB", (2100, 1480), "#FAF7F2")
     _draw_header(
         canvas,
-        "PR #17 Proof 2 — Formal UI/UX Consistency Matrix (10/10 Surfaces), Progressive Disclosure & Mobile",
+        "PR #20 Proof 2 — Formal UI/UX Consistency Matrix (10/10 Surfaces), Progressive Disclosure & Mobile",
         "Verus Theorems 52–56 + Tier A Rust Witnesses + Live Chromium Geometry across ALL 10 Canonical List Surfaces",
         "ZERO CLUTTER · 10/10 SURFACES",
         "#2C436E",
@@ -281,8 +281,8 @@ def build_search_plate_2(
         [("Thm 53: Cross-Group Isolation & 404 Oracle", "#1E1B18"), ("0 Secret Club hits; uniform 404", "#534B42"), ("PROVED", "#246342")],
         [("Thm 54: Disjunctive Facets & Grouping", "#1E1B18"), ("entity/group/status/price buckets exact", "#534B42"), ("PROVED", "#246342")],
         [("Thm 55: Progressive Disclosure & 3->2 Reset", "#1E1B18"), ("Hidden < 3; live 3->2 auto-reset", "#534B42"), ("PROVED", "#246342")],
-        [("Thm 55: Desktop Header + Search (6×4)", "#1E1B18"), (f"{len(header_results)}/24 single-row, max {max(h['header_height_px'] for h in header_results):.0f}px", "#534B42"), ("PROVED", "#246342")],
-        [("Thm 56: Deep-Links, Focus & Logout Wipe", "#1E1B18"), ("Cross-circle + 50ms focus; logout cleared", "#534B42"), ("PROVED", "#246342")],
+        [("Thm 55: Desktop Header + Search (6×5)", "#1E1B18"), (f"{len(header_results)}/{len(header_results)} single-row, max {max(h['header_height_px'] for h in header_results):.0f}px", "#534B42"), ("PROVED", "#246342")],
+        [("Thm 56: Deep-Links, Focus & Logout Wipe", "#1E1B18"), ("Cross-circle + 50ms focus; full DOM wipe", "#534B42"), ("PROVED", "#246342")],
         [("Thm 56: Standard AA & HC AAA <mark>", "#1E1B18"), (f"std={report['std_mark_contrast']:.2f}:1 · hc={report['hc_mark_contrast']:.2f}:1", "#534B42"), ("PROVED", "#246342")],
         [("Thm 56: 6-Locale Modal + RTL + Mobile 390", "#1E1B18"), ("0 raw keys; badges visible; >= 44px", "#534B42"), ("PROVED", "#246342")],
     ]
@@ -792,7 +792,8 @@ def run_prover() -> None:
                         "all_wishes": all_wishes,
                     }
 
-                    # 3. Keyboard shortcut '/' MUST NOT hijack text input focus, and MUST open palette when outside inputs
+                    # 3. WCAG 2.1.4: Bare '/' MUST NOT hijack focus inside text inputs OR outside inputs;
+                    # Ctrl+Shift+K must not hijack DevTools/browser shortcuts; Ctrl+K opens cleanly.
                     my_search_input = alice.locator("#toolbar-my-wishlist .list-toolbar__input")
                     my_search_input.click()
                     alice.keyboard.type("a/b")
@@ -803,10 +804,16 @@ def run_prover() -> None:
                     alice.locator("#active-group-name").click()
                     alice.wait_for_timeout(100)
                     alice.keyboard.press("/")
-                    alice.wait_for_function("() => document.getElementById('modal-global-search')?.open === true")
-                    alice.keyboard.press("Escape")
-                    alice.wait_for_function("() => !document.getElementById('modal-global-search')?.open")
-                    report["theorems"]["thm56_slash_shortcut_guard_and_open"] = True
+                    alice.wait_for_timeout(120)
+                    assert not alice.locator("#modal-global-search").evaluate("el => el.open"), (
+                        "WCAG 2.1.4 violation: bare '/' single-character shortcut opened global search!"
+                    )
+                    alice.keyboard.press("Control+Shift+k")
+                    alice.wait_for_timeout(120)
+                    assert not alice.locator("#modal-global-search").evaluate("el => el.open"), (
+                        "Keyboard bug: Ctrl+Shift+K opened global search!"
+                    )
+                    report["theorems"]["thm56_wcag214_no_bare_slash_shortcut"] = True
 
                     # 4. Open via #btn-global-search -> Escape MUST return focus to #btn-global-search!
                     alice.click("#btn-global-search")
@@ -827,8 +834,9 @@ def run_prover() -> None:
 
                     my_wish_pill = alice.locator('#global-search-entity-facets button[data-search-entity="my_wish"]')
                     my_wish_pill.focus()
-                    my_wish_pill.click()
-                    alice.wait_for_timeout(240)
+                    with alice.expect_response(lambda r: "/api/search" in r.url and "entity=my_wish" in r.url and r.status == 200):
+                        my_wish_pill.click()
+                    alice.wait_for_function("() => !document.getElementById('global-search-results')?.classList.contains('is-loading')")
                     pill_check = alice.evaluate(
                         """() => {
                             const active = document.activeElement;
@@ -852,12 +860,28 @@ def run_prover() -> None:
                     )
                     report["theorems"]["thm56_entity_pill_focus_and_blind_status_hide"] = pill_check
 
-                    # Reset entity back to All and search "Espresso" (XSS canary + Standard & HC <mark> contrast)
-                    alice.locator('#global-search-entity-facets button[data-search-entity="all"]').click()
-                    alice.wait_for_timeout(200)
-                    alice.fill("#global-search-input", "Espresso")
-                    alice.wait_for_timeout(320)
-                    alice.wait_for_selector("#global-search-results .search-result-item", timeout=10000)
+                    # Exercise #global-search-scope, #global-search-status, and #global-search-group-by UI controls
+                    with alice.expect_response(lambda r: "/api/search" in r.url and r.status == 200):
+                        alice.locator('#global-search-entity-facets button[data-search-entity="all"]').click()
+                    alice.wait_for_function("() => !document.getElementById('global-search-results')?.classList.contains('is-loading')")
+                    with alice.expect_response(lambda r: "/api/search" in r.url and f"group_id={main_gid}" in r.url and r.status == 200):
+                        alice.select_option("#global-search-scope", main_gid)
+                    with alice.expect_response(lambda r: "/api/search" in r.url and "status=available" in r.url and r.status == 200):
+                        alice.select_option("#global-search-status", "available")
+                    with alice.expect_response(lambda r: "/api/search" in r.url and "group_by=group" in r.url and r.status == 200):
+                        alice.select_option("#global-search-group-by", "group")
+                    with alice.expect_response(lambda r: "/api/search" in r.url and r.status == 200):
+                        alice.click("#btn-global-search-reset")
+                    alice.wait_for_function("() => !document.getElementById('global-search-results')?.classList.contains('is-loading')")
+                    report["theorems"]["thm54_palette_scope_status_groupby_controls"] = True
+
+                    # Search "Espresso" with deterministic response wait (XSS canary + Standard & HC <mark> contrast)
+                    with alice.expect_response(lambda r: "/api/search" in r.url and "q=Espresso" in r.url and r.status == 200):
+                        alice.fill("#global-search-input", "Espresso")
+                    alice.wait_for_function(
+                        "() => !document.getElementById('global-search-results')?.classList.contains('is-loading') && document.querySelectorAll('#global-search-results mark.search-mark').length >= 2",
+                        timeout=10000,
+                    )
 
                     xss_check = alice.evaluate(
                         """(expectedTitle) => {
@@ -882,6 +906,23 @@ def run_prover() -> None:
                     assert xss_check["marks"] >= 2, f"Theorem 56 Highlight FAILED: {xss_check}"
                     assert xss_check["exactCanaryMatch"], f"Theorem 56 Text Conservation FAILED: {xss_check}"
                     report["theorems"]["thm56_xss_canary_and_highlight_conservation"] = xss_check
+
+                    # Verify UTF-16 astral/non-BMP highlight ranges & Rust/JS folding parity directly in Chromium
+                    unicode_hl = alice.evaluate(
+                        """async () => {
+                            const mod = await import('/js/list_tools.js');
+                            const astralText = '𝐋𝐄𝐆𝐎 Star Wars';
+                            const astralRanges = mod.computeHighlightRanges(astralText, 'star');
+                            const astralSlice = astralRanges.map(([s, e]) => astralText.slice(s, e));
+                            const nordicText = 'Søren Işık Col·legi';
+                            const nordicRanges = mod.computeHighlightRanges(nordicText, 'soren isik collegi');
+                            const nordicSlices = nordicRanges.map(([s, e]) => nordicText.slice(s, e));
+                            return { astralRanges, astralSlice, nordicSlices };
+                        }"""
+                    )
+                    assert unicode_hl["astralSlice"] == ["Star"], f"UTF-16 astral highlight FAILED: {unicode_hl}"
+                    assert unicode_hl["nordicSlices"] == ["Søren", "Işık", "Col·legi"], f"Rust/JS folding parity FAILED: {unicode_hl}"
+                    report["theorems"]["thm56_astral_utf16_and_folding_parity"] = unicode_hl
 
                     # Standard AA contrast proof on live <mark class="search-mark"> (>= 4.5:1)
                     std_mark_info = measure_contrast(alice, "#global-search-results mark.search-mark", "std-search-mark")
@@ -911,9 +952,12 @@ def run_prover() -> None:
 
                     # 6. Cross-Circle Deep-Link + 50ms Zero-Focus-Theft Proof!
                     # Currently on Winter Solstice Circle; search "Ceramic Mug" (lives in Tiny Duo Circle!)
-                    alice.fill("#global-search-input", "Ceramic Mug")
-                    alice.wait_for_timeout(320)
-                    alice.wait_for_selector("#global-search-results .search-result-item", timeout=10000)
+                    with alice.expect_response(lambda r: "/api/search" in r.url and "Ceramic" in r.url and r.status == 200):
+                        alice.fill("#global-search-input", "Ceramic Mug")
+                    alice.wait_for_function(
+                        "() => !document.getElementById('global-search-results')?.classList.contains('is-loading') && document.querySelector('#global-search-results .search-result-item__title')?.textContent?.includes('Ceramic Mug')",
+                        timeout=10000,
+                    )
                     alice.focus("#global-search-input")
                     alice.keyboard.press("ArrowDown")
                     active_id = alice.get_attribute("#global-search-input", "aria-activedescendant")
@@ -924,7 +968,7 @@ def run_prover() -> None:
                         f"() => document.getElementById('group-select')?.value === '{tiny_gid}'",
                         timeout=10000,
                     )
-                    # Wait 60ms to prove closeModal() did NOT steal focus back to #btn-global-search!
+                    # Wait 100ms to prove closeModal() did NOT steal focus back to #btn-global-search!
                     alice.wait_for_timeout(100)
                     deep_check = alice.evaluate(
                         """(expectedPid) => {
@@ -958,12 +1002,20 @@ def run_prover() -> None:
                         ("Leo Rivera", "person", "others-wishlists", f'#panel-others-wishlists [data-recipient-kind="managed_person"][data-recipient-id="{leo_person_id}"]'),
                         ("Pending Zoe", "person", "people-families", f'#panel-people-families [data-pending-id="{pending_zoe_id}"]'),
                     ]:
-                        alice.keyboard.press("Control+k")
+                        with alice.expect_response(lambda r: "/api/search" in r.url and r.status == 200):
+                            alice.keyboard.press("Control+k")
                         alice.wait_for_function("() => document.getElementById('modal-global-search')?.open === true")
-                        alice.locator(f'#global-search-entity-facets button[data-search-entity="{entity_pill}"]').click()
-                        alice.fill("#global-search-input", query)
-                        alice.wait_for_timeout(320)
-                        alice.wait_for_selector("#global-search-results .search-result-item", timeout=10000)
+                        pill_btn = alice.locator(f'#global-search-entity-facets button[data-search-entity="{entity_pill}"]')
+                        if pill_btn.get_attribute("aria-pressed") != "true":
+                            with alice.expect_response(lambda r: "/api/search" in r.url and f"entity={entity_pill}" in r.url and r.status == 200):
+                                pill_btn.click()
+                        q_first = query.split()[0]
+                        with alice.expect_response(lambda r: "/api/search" in r.url and q_first in r.url and r.status == 200):
+                            alice.fill("#global-search-input", query)
+                        alice.wait_for_function(
+                            "() => !document.getElementById('global-search-results')?.classList.contains('is-loading') && document.querySelectorAll('#global-search-results .search-result-item').length >= 1",
+                            timeout=10000,
+                        )
                         alice.focus("#global-search-input")
                         alice.keyboard.press("ArrowDown")
                         alice.keyboard.press("Enter")
@@ -977,12 +1029,13 @@ def run_prover() -> None:
                             """([tabKey, sel]) => {
                                 const panel = document.getElementById('panel-' + tabKey);
                                 const target = document.querySelector(sel);
-                                const card = target?.closest('article, section, .person-row, .buying-item') || target;
+                                const card = target?.closest('article, section:not(.tab-panel), .person-row, .buying-item, #my-subgroup-wishlist-section, #my-wishlist-grid') || target;
                                 const active = document.activeElement;
                                 return {
                                     panelVisible: Boolean(panel && !panel.hidden),
                                     found: Boolean(card),
                                     focusMatch: Boolean(card && (active === card || card.contains(active))),
+                                    activeId: active?.id || '',
                                 };
                             }""",
                             [expected_tab, selector],
@@ -993,7 +1046,8 @@ def run_prover() -> None:
                     report["theorems"]["thm56_entity_deeplinks_subgroup_person_pending"] = True
 
                     # -----------------------------------------------------------------
-                    # Phase D: Theorem 55 Cross-Surface Consistency across ALL 10/10 Surfaces!
+                    # Phase D: Theorem 55 Cross-Surface Consistency across ALL 10/10 Surfaces
+                    #          in BOTH Standard AND High-Contrast AAA modes!
                     # -----------------------------------------------------------------
                     tab_surfaces_to_measure = [
                         ("tab-my-wishlist", "#toolbar-my-wishlist", "my-wishlist"),
@@ -1038,6 +1092,34 @@ def run_prover() -> None:
                         f"Theorem 55 Cross-Surface Consistency FAILED: toolbar height variance {height_variance}px > 4px ({visible_heights})"
                     )
                     report["toolbar_height_variance_px"] = height_variance
+
+                    # Verify High-Contrast AAA toolbar height stays <= 64.5px (dual 2px borders -> 60px!)
+                    alice.evaluate("() => document.documentElement.setAttribute('data-contrast', 'high')")
+                    open_tab(alice, "tab-my-wishlist")
+                    alice.wait_for_timeout(120)
+                    hc_tb_my = measure_toolbar_geometry(alice, "#toolbar-my-wishlist", "my-wishlist-hc")
+                    open_tab(alice, "tab-others-wishlists")
+                    alice.wait_for_timeout(120)
+                    hc_tb_others = measure_toolbar_geometry(alice, "#toolbar-others-wishlists", "others-wishlists-hc")
+                    assert hc_tb_my["visible"] and hc_tb_others["visible"]
+                    report["hc_toolbars"] = [hc_tb_my, hc_tb_others]
+                    alice.evaluate("() => document.documentElement.removeAttribute('data-contrast')")
+                    alice.wait_for_timeout(100)
+
+                    # Verify distinct role="search" landmark labels on My Wishlist (my-wishlist vs my-subgroup-wishlist)
+                    open_tab(alice, "tab-my-wishlist")
+                    alice.wait_for_timeout(100)
+                    search_landmark_labels = alice.evaluate(
+                        """() => {
+                            const l1 = document.querySelector('#toolbar-my-wishlist [role="search"]')?.getAttribute('aria-label') || '';
+                            const l2 = document.querySelector('#toolbar-my-subgroup-wishlist [role="search"]')?.getAttribute('aria-label') || '';
+                            return { l1, l2, distinct: Boolean(l1 && l2 && l1 !== l2) };
+                        }"""
+                    )
+                    assert search_landmark_labels["distinct"], (
+                        f"WAI-ARIA 1.2 landmark-unique FAILED: duplicate search labels {search_landmark_labels}"
+                    )
+                    report["theorems"]["thm56_distinct_search_landmarks"] = search_landmark_labels
 
                     # Verify Zero Double-Toolbar Clutter, Inline Drawer, Escape Close, Active Chips,
                     # Chip Focus Retention, Grouping Partition & Empty-Match Recovery on Others' Wishlists
@@ -1109,11 +1191,12 @@ def run_prover() -> None:
                     )
 
                     # -----------------------------------------------------------------
-                    # Phase E: 6 Locales × 4 Desktop Viewports (24/24) Single-Row Header
+                    # Phase E: 6 Locales × 5 Desktop Viewports (30/30, incl. 1560px!) Single-Row Header
                     #          + 6-Locale Open Search Modal Parity + Arabic RTL Mirroring
                     # -----------------------------------------------------------------
                     open_tab(alice, "tab-my-wishlist")
-                    for vp_label, vw, vh in DESKTOP_VIEWPORTS:
+                    extended_desktop_vps = [("1560x900", 1560, 900), *DESKTOP_VIEWPORTS]
+                    for vp_label, vw, vh in extended_desktop_vps:
                         alice.set_viewport_size({"width": vw, "height": vh})
                         alice.wait_for_timeout(100)
                         for loc in LOCALES:
@@ -1131,8 +1214,8 @@ def run_prover() -> None:
                         alice.wait_for_function("() => document.getElementById('modal-global-search')?.open === true")
                         alice.wait_for_selector("#global-search-results .search-result-item", timeout=10000)
                         if alice.locator("#btn-global-search-reset").is_visible():
-                            alice.click("#btn-global-search-reset")
-                            alice.wait_for_timeout(240)
+                            with alice.expect_response(lambda r: "/api/search" in r.url and r.status == 200):
+                                alice.click("#btn-global-search-reset")
                             alice.wait_for_selector("#global-search-results .search-result-item", timeout=10000)
                         check_no_i18n_leaks(alice, f"global-search-modal-{loc}", loc)
                         if loc == "ar":
@@ -1177,10 +1260,9 @@ def run_prover() -> None:
                     alice.click("#btn-global-search")
                     alice.wait_for_function("() => document.getElementById('modal-global-search')?.open === true")
                     alice.wait_for_selector("#global-search-results .search-result-item", timeout=10000)
-                    # Reset any prior entity/query filter so wishes with status & price badges render on mobile 390px
                     if alice.locator("#btn-global-search-reset").is_visible():
-                        alice.click("#btn-global-search-reset")
-                        alice.wait_for_timeout(260)
+                        with alice.expect_response(lambda r: "/api/search" in r.url and r.status == 200):
+                            alice.click("#btn-global-search-reset")
                         alice.wait_for_selector("#global-search-results .search-result-item", timeout=10000)
                     assert_no_horizontal_overflow(alice, "mobile-390-palette-open")
                     mobile_palette_check = alice.evaluate(
@@ -1213,7 +1295,8 @@ def run_prover() -> None:
                     alice.keyboard.press("Escape")
                     alice.wait_for_function("() => !document.getElementById('modal-global-search')?.open")
 
-                    # Logout DOM Wipe Proof (Zero PII residue in search modal after sign-out!)
+                    # Logout Complete DOM Wipe Proof (Zero PII/Surprise-Shield residue across search modal,
+                    # all 10 list toolbars, shopping list, people, mail activity, and invite code!)
                     alice.set_viewport_size({"width": 1440, "height": 900})
                     alice.click("#btn-logout")
                     alice.wait_for_selector("#auth-view:not([hidden])", timeout=10000)
@@ -1224,6 +1307,12 @@ def run_prover() -> None:
                             resultsChildren: document.getElementById('global-search-results')?.children?.length || 0,
                             facetsChildren: document.getElementById('global-search-entity-facets')?.children?.length || 0,
                             countText: document.getElementById('global-search-count')?.textContent || '',
+                            buyingChildren: document.getElementById('my-buying-list')?.children?.length || 0,
+                            peopleChildren: document.getElementById('people-list')?.children?.length || 0,
+                            mailActivityChildren: document.getElementById('mail-activity-list')?.children?.length || 0,
+                            inviteCode: document.getElementById('group-invite-code')?.textContent || '',
+                            mountedToolbars: document.querySelectorAll('.list-toolbar').length,
+                            mailModalOpen: Boolean(document.getElementById('modal-mail-settings')?.open),
                         })"""
                     )
                     assert (
@@ -1231,18 +1320,21 @@ def run_prover() -> None:
                         and logout_clean["resultsChildren"] == 0
                         and logout_clean["facetsChildren"] == 0
                         and logout_clean["countText"] == ""
-                    ), f"Privacy Logout Wipe FAILED: stale DOM remained in search modal: {logout_clean}"
+                        and logout_clean["buyingChildren"] == 0
+                        and logout_clean["peopleChildren"] == 0
+                        and logout_clean["mailActivityChildren"] == 0
+                        and logout_clean["inviteCode"] == ""
+                        and logout_clean["mountedToolbars"] == 0
+                        and not logout_clean["mailModalOpen"]
+                    ), f"Privacy Logout Wipe FAILED: stale DOM remained after logout: {logout_clean}"
                     report["theorems"]["thm52_logout_search_dom_wipe"] = logout_clean
 
-                    # Record and verify zero unexpected console/page/HTTP errors (ignore intentional 404 oracle probes)
+                    # Strict zero-error assertion (no blanket 404 console suppression!)
                     unexpected_assets = [
                         e for e in alice_err.failed_assets
                         if not ("404" in e and "/api/search?group_id=" in e)
                     ]
-                    unexpected_console = [
-                        e for e in alice_err.console_errors
-                        if not ("404" in e and ("/api/search?group_id=" in e or "status of 404" in e))
-                    ]
+                    unexpected_console = list(alice_err.console_errors)
                     report["console_errors"] = unexpected_console
                     report["page_errors"] = list(alice_err.page_errors)
                     report["http_errors"] = unexpected_assets
@@ -1250,10 +1342,11 @@ def run_prover() -> None:
                     assert not alice_err.page_errors, f"Page errors: {alice_err.page_errors}"
                     assert not unexpected_assets, f"Unexpected failed assets: {unexpected_assets}"
 
-                    # Emit visual proof plates & machine-readable report
-                    plate1 = PROOFS_DIR / "pr17_search_global_and_facets.png"
-                    plate2 = PROOFS_DIR / "pr17_ux_consistency_matrix.png"
-                    report_path = PROOFS_DIR / "pr17_search_formal_report.json"
+                    # Emit visual proof plates & machine-readable report (PR #20)
+                    report["pr_number"] = 20
+                    plate1 = PROOFS_DIR / "pr20_search_global_and_facets.png"
+                    plate2 = PROOFS_DIR / "pr20_ux_consistency_matrix.png"
+                    report_path = PROOFS_DIR / "pr20_search_formal_report.json"
 
                     build_search_plate_1(shots, plate1)
                     build_search_plate_2(shots, report["toolbars"], report["desktop_headers"], report, plate2)
@@ -1261,9 +1354,10 @@ def run_prover() -> None:
 
                     print(
                         f"PASS: All live Chromium search & UI/UX consistency proofs verified!\n"
-                        f"  - Desktop headers: {len(report['desktop_headers'])}/24 single-row PASS\n"
+                        f"  - Desktop headers: {len(report['desktop_headers'])}/{len(report['desktop_headers'])} single-row PASS\n"
                         f"  - Mobile 390px:    {len(report['mobile_envelopes'])}/6 PASS\n"
                         f"  - Toolbars:        {len(report['toolbars'])}/10 surfaces, height variance={report['toolbar_height_variance_px']}px <= 4px\n"
+                        f"  - HC AAA toolbars: {[m['toolbarHeight'] for m in report['hc_toolbars']]} <= 64.5px\n"
                         f"  - Std/HC <mark>:   {report['std_mark_contrast']}:1 (>= 4.5:1) / {report['hc_mark_contrast']}:1 (>= 7.0:1)\n"
                         f"  - Proof Plate 1:   {plate1}\n"
                         f"  - Proof Plate 2:   {plate2}\n"

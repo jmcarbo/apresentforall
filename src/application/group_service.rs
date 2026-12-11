@@ -2,7 +2,11 @@ use std::collections::{BTreeMap, BTreeSet};
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, Mutex};
 
-use crate::application::mail_service::MailService;
+use chrono::{DateTime, Utc};
+
+use crate::application::mail_service::{
+    InFlightInviteGuard, MAIL_NOT_CONFIGURED_MESSAGE, MailService,
+};
 use crate::application::ports::{
     AvatarRepository, BudgetRepository, Clock, GroupLock, GroupRepository, IdGenerator,
     PresentRepository, UserRepository,
@@ -20,14 +24,15 @@ use crate::domain::rules::{
     can_assign_member_to_subgroup, compute_delete_group_preview, derive_display_name_from_email,
     ensure_assign_subgroup_oracle_safe, ensure_can_delete_group, ensure_group_admin,
     ensure_group_managed_person_limit, ensure_group_member_limit,
-    ensure_group_pending_member_limit, ensure_group_subgroup_limit, ensure_user_group_limit,
-    validate_currency, validate_delete_group_confirmation, validate_group_description,
-    validate_group_name, validate_managed_person_coppa, validate_notes, validate_optional_email,
+    ensure_group_pending_member_limit, ensure_group_subgroup_limit,
+    ensure_pending_invite_resend_cooldown, ensure_user_group_limit, validate_currency,
+    validate_delete_group_confirmation, validate_group_description, validate_group_name,
+    validate_managed_person_coppa, validate_notes, validate_optional_email, validate_optional_note,
     validate_person_name, validate_required_email, validate_subgroup_name,
 };
 use crate::domain::views::{
     AdminAddMemberResultView, GroupDeletePreviewView, GroupDeleteResultView, GroupDetailView,
-    GroupSummaryView,
+    GroupSummaryView, ResendPendingInviteResultView,
 };
 
 const MAX_INVITE_CODE_ATTEMPTS: usize = 10;
@@ -342,19 +347,38 @@ impl GroupService {
                 }
             }
 
+            // Acquire in-flight invite guard BEFORE releasing `group_lock` so concurrent
+            // resends or re-adds cannot race past the cooldown window.
+            let best_effort_guard = self.try_reserve_best_effort_invite(
+                send_invite_email,
+                group_id,
+                &valid_email,
+                Some(&target_user.name),
+            );
+
             // Release the per-group lock BEFORE performing external network I/O (Resend email)
             // and detail hydration so slow mail delivery never blocks concurrent circle operations.
             drop(group_guard);
 
-            let invite_email_sent = self
-                .try_send_best_effort_invite(
-                    send_invite_email,
-                    actor,
-                    group_id,
-                    &valid_email,
-                    Some(&target_user.name),
-                )
-                .await;
+            let invite_email_sent = if let Some(guard) = best_effort_guard {
+                let sent_at_opt = self
+                    .send_best_effort_invite_with_guard(
+                        actor,
+                        group_id,
+                        &valid_email,
+                        Some(&target_user.name),
+                        &guard,
+                    )
+                    .await;
+                if let Some(sent_at) = sent_at_opt {
+                    guard.record_sent(sent_at);
+                    true
+                } else {
+                    false
+                }
+            } else {
+                false
+            };
 
             let detail = self.hydrate_group_detail(&updated, actor).await?;
             return Ok(AdminAddMemberResultView {
@@ -416,33 +440,184 @@ impl GroupService {
                         avatar_id: None,
                         added_by: actor_id,
                         created_at: now,
+                        last_invited_at: None,
+                        invite_sent_count: 0,
                     });
                     Ok(())
                 }),
             )
             .await?;
 
+        // Reserve in-flight invite slot BEFORE dropping `group_lock` so no concurrent
+        // `resend_pending_member_invite` can slip between member creation and initial send.
+        let best_effort_guard = self.try_reserve_best_effort_invite(
+            send_invite_email,
+            group_id,
+            &valid_email,
+            Some(&valid_name),
+        );
+
         // Release the per-group lock BEFORE performing external network I/O (Resend email)
         // and detail hydration so slow mail delivery never blocks concurrent circle operations.
         drop(group_guard);
 
-        let invite_email_sent = self
-            .try_send_best_effort_invite(
-                send_invite_email,
-                actor,
-                group_id,
-                &valid_email,
-                Some(&valid_name),
-            )
-            .await;
+        let (invite_email_sent, final_group) = if let Some(guard) = best_effort_guard {
+            let sent_at_opt = self
+                .send_best_effort_invite_with_guard(
+                    actor,
+                    group_id,
+                    &valid_email,
+                    Some(&valid_name),
+                    &guard,
+                )
+                .await;
+            if let Some(sent_at) = sent_at_opt {
+                guard.record_sent(sent_at);
+                let persisted = match self
+                    .record_pending_invite_sent(group_id, &pending_id, sent_at)
+                    .await
+                {
+                    Ok(g) => g,
+                    Err(err) => {
+                        tracing::warn!(
+                            group_id = %group_id,
+                            pending_id = %pending_id,
+                            error = %err,
+                            "failed to persist initial pending invite metadata after best-effort send"
+                        );
+                        updated
+                    }
+                };
+                drop(guard);
+                (true, persisted)
+            } else {
+                drop(guard);
+                (false, updated)
+            }
+        } else {
+            (false, updated)
+        };
 
-        let detail = self.hydrate_group_detail(&updated, actor).await?;
+        let detail = self.hydrate_group_detail(&final_group, actor).await?;
         Ok(AdminAddMemberResultView {
             outcome: "pending_created".to_owned(),
             group: detail,
             added_user_id: None,
             pending_member_id: Some(pending_id),
             invite_email_sent,
+        })
+    }
+
+    /// Verifies that `actor` is an admin of `group_id` without exposing sub-resource existence.
+    /// Used by HTTP handlers before validating optional request bodies so unauthorized callers
+    /// always receive `403` rather than `400` / `415`.
+    pub async fn ensure_admin(
+        &self,
+        actor: &UserId,
+        group_id: &GroupId,
+    ) -> Result<(), DomainError> {
+        let group = self
+            .groups
+            .find_by_id(group_id)
+            .await?
+            .ok_or(DomainError::NotFound)?;
+        ensure_group_admin(&group, actor)
+    }
+
+    /// Resends an invitation email to a waiting-for-sign-in pending member (group admins only).
+    ///
+    /// Uses a 3-phase protocol so `group_lock` is NEVER held across external Resend HTTP I/O,
+    /// while `MailService`'s single-mutex atomic `InviteSendLimiter` and persisted `last_invited_at`
+    /// prevent duplicate sends, co-admin spam, cross-endpoint bypasses, and delete-and-recreate bypasses.
+    pub async fn resend_pending_member_invite(
+        &self,
+        actor: &UserId,
+        group_id: &GroupId,
+        pending_id: &PendingMemberId,
+        note: Option<&str>,
+    ) -> Result<ResendPendingInviteResultView, DomainError> {
+        // Phase 1: Validate, authorize (oracle-safe), check cooldown, and atomically reserve in-flight slot.
+        let group_guard = self.group_lock.lock(group_id).await;
+
+        let group = self
+            .groups
+            .find_by_id(group_id)
+            .await?
+            .ok_or(DomainError::NotFound)?;
+        ensure_group_admin(&group, actor)?;
+
+        let clean_note = validate_optional_note(note)?;
+
+        if !pending_id.is_valid() {
+            return Err(DomainError::NotFound);
+        }
+        let pending = group
+            .find_pending_member(pending_id)
+            .ok_or(DomainError::NotFound)?;
+
+        let pending_email = validate_required_email(&pending.email)?;
+        let pending_name = pending.name.clone();
+
+        // Defensive stale-entry check: refuse if the invited email already belongs to an active member.
+        if let Some(existing_user) = self.users.find_by_email(&pending_email).await?
+            && group.is_member(&existing_user.id)
+        {
+            return Err(DomainError::Conflict(
+                "This person has already joined this circle.".to_owned(),
+            ));
+        }
+
+        let mail = self.mail.as_ref().ok_or_else(|| {
+            DomainError::ValidationError(MAIL_NOT_CONFIGURED_MESSAGE.to_owned())
+        })?;
+        mail.ensure_configured()?;
+
+        let now = self.clock.now();
+        ensure_pending_invite_resend_cooldown(pending, now)?;
+        let in_flight_guard =
+            mail.try_begin_group_invite(group_id, &pending_email, &pending_name, now)?;
+
+        // Release per-group lock BEFORE performing external Resend HTTP I/O.
+        drop(group_guard);
+
+        // Phase 2: Send email via MailService (per-actor rate limit, template escaping, activity log).
+        // Any error exits early, dropping `in_flight_guard` without updating cooldown/timestamps
+        // so admins can immediately retry after transient upstream failures.
+        let (delivery, sent_at) = mail
+            .send_group_invite_with_guard(
+                actor,
+                group_id,
+                &pending_email,
+                Some(&pending_name),
+                clean_note.as_deref(),
+                &in_flight_guard,
+            )
+            .await?;
+
+        // Phase 3: Persist invite metadata and handle TOCTOU races (concurrent claim/removal).
+        // Keep `in_flight_guard` alive until AFTER both limiter cooldown and persisted metadata
+        // commit with the exact same `sent_at` timestamp, closing any release-to-cooldown gap.
+        let final_group = if delivery.status == MailDeliveryStatus::Sent {
+            in_flight_guard.record_sent(sent_at);
+            self.record_pending_invite_sent(group_id, pending_id, sent_at)
+                .await?
+        } else {
+            self.groups
+                .find_by_id(group_id)
+                .await?
+                .ok_or(DomainError::NotFound)?
+        };
+
+        drop(in_flight_guard);
+
+        if !final_group.is_member(actor) {
+            return Err(DomainError::NotGroupMember);
+        }
+
+        let group_detail = self.hydrate_group_detail(&final_group, actor).await?;
+        Ok(ResendPendingInviteResultView {
+            delivery,
+            group: group_detail,
         })
     }
 
@@ -654,37 +829,96 @@ impl GroupService {
         Ok(claimed_count)
     }
 
-    async fn try_send_best_effort_invite(
+    fn try_reserve_best_effort_invite(
         &self,
         send_invite_email: bool,
+        group_id: &GroupId,
+        recipient_email: &str,
+        recipient_name: Option<&str>,
+    ) -> Option<InFlightInviteGuard> {
+        if !send_invite_email {
+            return None;
+        }
+        let mail = self.mail.as_ref()?;
+        if !mail.status().configured {
+            return None;
+        }
+        let label = recipient_name.unwrap_or("this person");
+        match mail.try_begin_group_invite(group_id, recipient_email, label, self.clock.now()) {
+            Ok(guard) => Some(guard),
+            Err(_) => {
+                tracing::info!(
+                    group_id = %group_id,
+                    "best-effort invite email skipped due to invite cooldown or in-flight send"
+                );
+                None
+            }
+        }
+    }
+
+    async fn send_best_effort_invite_with_guard(
+        &self,
         actor: &UserId,
         group_id: &GroupId,
         recipient_email: &str,
         recipient_name: Option<&str>,
-    ) -> bool {
-        if !send_invite_email {
-            return false;
-        }
-        let Some(ref mail) = self.mail else {
-            return false;
-        };
-        if !mail.status().configured {
-            return false;
-        }
+        guard: &InFlightInviteGuard,
+    ) -> Option<DateTime<Utc>> {
+        let mail = self.mail.as_ref()?;
         match mail
-            .send_group_invite(actor, group_id, recipient_email, recipient_name, None)
+            .send_group_invite_with_guard(
+                actor,
+                group_id,
+                recipient_email,
+                recipient_name,
+                None,
+                guard,
+            )
             .await
         {
-            Ok(delivery) => delivery.status == MailDeliveryStatus::Sent,
+            Ok((delivery, sent_at)) if delivery.status == MailDeliveryStatus::Sent => Some(sent_at),
+            Ok(_) => None,
             Err(err) => {
                 tracing::warn!(
                     group_id = %group_id,
                     error = %err,
                     "best-effort invite email failed after admin member addition"
                 );
-                false
+                None
             }
         }
+    }
+
+    async fn record_pending_invite_sent(
+        &self,
+        group_id: &GroupId,
+        pending_id: &PendingMemberId,
+        sent_at: DateTime<Utc>,
+    ) -> Result<Group, DomainError> {
+        let _group_guard = self.group_lock.lock(group_id).await;
+        let existing = self
+            .groups
+            .find_by_id(group_id)
+            .await?
+            .ok_or(DomainError::NotFound)?;
+        if existing.find_pending_member(pending_id).is_none() {
+            // Pending member was concurrently removed or auto-claimed on sign-in during email I/O;
+            // skip disk mutation and return the fresh group without re-inserting a ghost entry.
+            return Ok(existing);
+        }
+        let pid = pending_id.clone();
+        self.groups
+            .mutate_group(
+                group_id,
+                Box::new(move |group| {
+                    if let Some(pm) = group.pending_members.iter_mut().find(|pm| pm.id == pid) {
+                        pm.last_invited_at = Some(sent_at);
+                        pm.invite_sent_count = pm.invite_sent_count.saturating_add(1);
+                    }
+                    Ok(())
+                }),
+            )
+            .await
     }
 
     pub async fn join_group(

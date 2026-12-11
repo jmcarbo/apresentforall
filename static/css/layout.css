@@ -291,8 +291,9 @@ html[data-reading="enhanced"] .app-header__inner {
   flex-wrap: wrap;
 }
 
-/* Compact 44x44 Fitts icon triggers for secondary header utilities across desktop widths */
-@media (min-width: 1024px) and (max-width: 1519px) {
+/* Compact 44x44 Fitts icon triggers for secondary header utilities across ALL desktop widths
+   so .app-header .container (max-width: 1380px) never overflows horizontally at >= 1520px. */
+@media (min-width: 1024px) {
   .app-header .btn-search-trigger,
   .app-header .btn--a11y,
   .app-header .btn-mail-trigger {
@@ -324,7 +325,7 @@ html[data-reading="enhanced"] .app-header__inner {
   }
 }
 
-@media (min-width: 1024px) and (max-width: 1279px) {
+@media (min-width: 1024px) and (max-width: 1359px) {
   .app-header #btn-logout {
     width: var(--touch-target);
     min-width: var(--touch-target);
@@ -362,7 +363,7 @@ html[data-reading="enhanced"] .app-header__inner {
 
   .app-header__group-controls {
     padding-inline-start: var(--space-2);
-    gap: 6px;
+    gap: var(--space-1);
   }
 
   .app-header .select--group {
@@ -372,23 +373,25 @@ html[data-reading="enhanced"] .app-header__inner {
   }
 
   .app-header .app-header__group-controls .btn {
-    padding-inline: 10px;
+    padding-inline: var(--space-2);
   }
 
   .app-header .select--locale {
     min-width: 96px;
-    padding-inline: 10px 1.75rem;
+    padding-inline: var(--space-2) 1.75rem;
   }
 
   .app-header__right,
   .app-header .header-utils {
-    gap: 6px;
+    gap: var(--space-1);
   }
 }
 
 @media (min-width: 1024px) and (max-width: 1139px) {
   .app-header .user-pill {
-    padding-inline: 5px;
+    min-width: var(--touch-target);
+    justify-content: center;
+    padding-inline: var(--space-1);
   }
 
   .app-header .user-pill__name {

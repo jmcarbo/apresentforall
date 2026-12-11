@@ -22,9 +22,9 @@ use crate::domain::views::{
     ManagedPersonWishlistView, MemberStatusView, MemberSummaryView, MemberWishlistView,
     MissingActionKind, MissingActionSeverity, MissingActionTargetKind, MissingActionTargetView,
     MissingActionView, MyBuyingView, MyWishlistView, OthersWishlistsView,
-    PendingMemberStatusView, PendingMemberView, RecipientPresentView, StatusActionTab,
-    SubgroupStatusView, SubgroupView, SubgroupWishlistView, UnassignedSpendView,
-    UnassignedStatusView,
+    PendingMemberStatusView, PendingMemberView, RecipientPresentView,
+    ResendPendingInviteResultView, StatusActionTab, SubgroupStatusView, SubgroupView,
+    SubgroupWishlistView, UnassignedSpendView, UnassignedStatusView,
 };
 use crate::domain::search::{
     GlobalSearchView, RawSearchQuery, SearchAppliedFiltersView, SearchClaimStatus,
@@ -211,6 +211,8 @@ pub struct PendingMemberDto {
     pub has_custom_avatar: bool,
     pub added_by: String,
     pub created_at: DateTime<Utc>,
+    pub last_invited_at: Option<DateTime<Utc>>,
+    pub invite_sent_count: u32,
 }
 
 impl From<PendingMemberView> for PendingMemberDto {
@@ -226,6 +228,8 @@ impl From<PendingMemberView> for PendingMemberDto {
             has_custom_avatar: pm.has_custom_avatar,
             added_by: pm.added_by.into_string(),
             created_at: pm.created_at,
+            last_invited_at: pm.last_invited_at,
+            invite_sent_count: pm.invite_sent_count,
         }
     }
 }
@@ -526,6 +530,28 @@ impl From<AdminAddMemberResultView> for AdminAddMemberResponse {
             added_user_id: r.added_user_id.map(IntoString::into_string),
             pending_member_id: r.pending_member_id.map(IntoString::into_string),
             invite_email_sent: r.invite_email_sent,
+        }
+    }
+}
+
+#[derive(Debug, Default, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct ResendPendingInviteRequest {
+    #[serde(default)]
+    pub note: Option<String>,
+}
+
+#[derive(Debug, Serialize)]
+pub struct ResendPendingInviteResponse {
+    pub delivery: MailDeliveryResultDto,
+    pub group: GroupDetailDto,
+}
+
+impl From<ResendPendingInviteResultView> for ResendPendingInviteResponse {
+    fn from(r: ResendPendingInviteResultView) -> Self {
+        Self {
+            delivery: MailDeliveryResultDto::from(r.delivery),
+            group: GroupDetailDto::from(r.group),
         }
     }
 }
@@ -2146,11 +2172,63 @@ pub struct GlobalSearchQueryParams {
     pub limit: Option<String>,
 }
 
+fn hex_nibble(b: u8) -> Option<u8> {
+    match b {
+        b'0'..=b'9' => Some(b - b'0'),
+        b'a'..=b'f' => Some(b - b'a' + 10),
+        b'A'..=b'F' => Some(b - b'A' + 10),
+        _ => None,
+    }
+}
+
+/// Strictly decodes `application/x-www-form-urlencoded` bytes (`+` -> space, `%XX` -> byte),
+/// rejecting truncated/non-hex `%` escapes and invalid UTF-8 sequences with HTTP 400.
+fn strict_form_decode(raw: &str) -> Result<String, DomainError> {
+    let bytes = raw.as_bytes();
+    let mut out = Vec::with_capacity(bytes.len());
+    let mut i = 0;
+    while i < bytes.len() {
+        match bytes[i] {
+            b'+' => {
+                out.push(b' ');
+                i += 1;
+            }
+            b'%' => {
+                if i + 2 >= bytes.len() {
+                    return Err(DomainError::ValidationError(
+                        "malformed percent-encoding in search query".to_owned(),
+                    ));
+                }
+                let hi = hex_nibble(bytes[i + 1]).ok_or_else(|| {
+                    DomainError::ValidationError(
+                        "malformed percent-encoding in search query".to_owned(),
+                    )
+                })?;
+                let lo = hex_nibble(bytes[i + 2]).ok_or_else(|| {
+                    DomainError::ValidationError(
+                        "malformed percent-encoding in search query".to_owned(),
+                    )
+                })?;
+                out.push((hi << 4) | lo);
+                i += 3;
+            }
+            b => {
+                out.push(b);
+                i += 1;
+            }
+        }
+    }
+    String::from_utf8(out).map_err(|_| {
+        DomainError::ValidationError("invalid UTF-8 in search query parameter".to_owned())
+    })
+}
+
 impl GlobalSearchQueryParams {
     /// Parses a raw URL query string into `GlobalSearchQueryParams`, returning uniform
     /// JSON `DomainError::ValidationError` instead of Axum plain-text `QueryRejection`.
-    /// Repeated `entity` keys are merged as CSV (`?entity=my_wish&entity=buying`), while
-    /// duplicate single-valued keys are rejected cleanly.
+    /// - Rejects malformed percent-escapes (`%ZZ`, truncated `%2`) and invalid UTF-8 (`%FF`).
+    /// - Rejects unknown query parameters (preventing silent filter typos like `entities=`).
+    /// - Merges repeated `entity` keys cleanly while rejecting duplicate single-valued keys.
     pub fn from_raw_query_string(raw_qs: Option<&str>) -> Result<Self, DomainError> {
         let Some(qs) = raw_qs else {
             return Ok(Self::default());
@@ -2162,37 +2240,77 @@ impl GlobalSearchQueryParams {
         }
 
         let mut params = Self::default();
-        let set_unique = |slot: &mut Option<String>, val: String, name: &str| -> Result<(), DomainError> {
-            if slot.is_some() {
-                return Err(DomainError::ValidationError(format!(
-                    "duplicate query parameter '{name}'"
-                )));
-            }
-            *slot = Some(val);
-            Ok(())
-        };
+        let mut entity_parts: Vec<String> = Vec::new();
+        let mut saw_entity_param = false;
+        let mut saw_empty_entity = false;
+        let set_unique =
+            |slot: &mut Option<String>, val: String, name: &str| -> Result<(), DomainError> {
+                if slot.is_some() {
+                    return Err(DomainError::ValidationError(format!(
+                        "duplicate query parameter '{name}'"
+                    )));
+                }
+                *slot = Some(val);
+                Ok(())
+            };
 
-        for (key, value) in url::form_urlencoded::parse(qs.as_bytes()) {
-            let val = value.into_owned();
-            match key.as_ref() {
+        for segment in qs.split('&') {
+            if segment.is_empty() {
+                continue;
+            }
+            let (raw_key, raw_val) = match segment.split_once('=') {
+                Some((k, v)) => (k, v),
+                None => (segment, ""),
+            };
+            let key = strict_form_decode(raw_key)?;
+            let val = strict_form_decode(raw_val)?;
+            match key.as_str() {
                 "q" => set_unique(&mut params.q, val, "q")?,
-                "entity" => match params.entity {
-                    Some(ref mut existing) => {
-                        existing.push(',');
-                        existing.push_str(&val);
+                "entity" => {
+                    saw_entity_param = true;
+                    if val.trim().is_empty() {
+                        saw_empty_entity = true;
+                    } else {
+                        for item in val.split(',') {
+                            let trimmed = item.trim();
+                            if trimmed.is_empty() {
+                                return Err(DomainError::ValidationError(
+                                    "entity filter contains an empty item".to_owned(),
+                                ));
+                            }
+                            let lower = trimmed.to_ascii_lowercase();
+                            if !entity_parts.iter().any(|existing| existing == &lower) {
+                                entity_parts.push(lower);
+                            }
+                        }
                     }
-                    None => params.entity = Some(val),
-                },
+                }
                 "group_id" => set_unique(&mut params.group_id, val, "group_id")?,
                 "status" => set_unique(&mut params.status, val, "status")?,
                 "has_price" => set_unique(&mut params.has_price, val, "has_price")?,
-                "min_price_cents" => set_unique(&mut params.min_price_cents, val, "min_price_cents")?,
-                "max_price_cents" => set_unique(&mut params.max_price_cents, val, "max_price_cents")?,
+                "min_price_cents" => {
+                    set_unique(&mut params.min_price_cents, val, "min_price_cents")?
+                }
+                "max_price_cents" => {
+                    set_unique(&mut params.max_price_cents, val, "max_price_cents")?
+                }
                 "group_by" => set_unique(&mut params.group_by, val, "group_by")?,
                 "sort" => set_unique(&mut params.sort, val, "sort")?,
                 "limit" => set_unique(&mut params.limit, val, "limit")?,
-                _ => {}
+                _ => {
+                    return Err(DomainError::ValidationError(
+                        "unknown search query parameter".to_owned(),
+                    ));
+                }
             }
+        }
+        if saw_empty_entity && !entity_parts.is_empty() {
+            return Err(DomainError::ValidationError(
+                "entity filter contains an empty item".to_owned(),
+            ));
+        }
+        if saw_entity_param && !entity_parts.is_empty() {
+            params.entity = Some(entity_parts.join(","));
         }
         Ok(params)
     }

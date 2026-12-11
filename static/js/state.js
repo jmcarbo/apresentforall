@@ -145,6 +145,7 @@ function createInitialState() {
     pendingDeletePresent: null,
     pendingConfirmAction: null,
     busyPresentIds: new Set(),
+    busyPendingResendIds: new Map(),
     mailStatus: null,
     mailPreferences: null,
     mailActivity: [],
@@ -352,6 +353,7 @@ export function clearActiveGroupWorkspace() {
   if (prevMailToolbar) {
     state.listToolbars['mail-activity'] = prevMailToolbar;
   }
+  state.busyPendingResendIds.clear();
 }
 
 export function setGroups(groups) {

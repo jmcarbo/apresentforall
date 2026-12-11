@@ -13,13 +13,14 @@
       "price_bucket_sum": 14,
       "all_wishes": 14
     },
-    "thm56_slash_shortcut_guard_and_open": true,
+    "thm56_wcag214_no_bare_slash_shortcut": true,
     "thm56_escape_focus_restoration": true,
     "thm56_entity_pill_focus_and_blind_status_hide": {
       "focusedEntity": "my_wish",
       "statusWrapHidden": true,
       "otherWishDisjunctiveCount": "(2)"
     },
+    "thm54_palette_scope_status_groupby_controls": true,
     "thm56_xss_canary_and_highlight_conservation": {
       "xssFired": false,
       "injectedImgs": 0,
@@ -31,14 +32,35 @@
         "<img src=x onerror=window.__xss=1> Espresso Machine"
       ]
     },
+    "thm56_astral_utf16_and_folding_parity": {
+      "astralRanges": [
+        [
+          9,
+          13
+        ]
+      ],
+      "astralSlice": [
+        "Star"
+      ],
+      "nordicSlices": [
+        "S\u00f8ren",
+        "I\u015f\u0131k",
+        "Col\u00b7legi"
+      ]
+    },
     "thm56_cross_circle_deeplink_and_zero_focus_theft": {
       "activeTag": "ARTICLE",
       "activeId": "",
-      "activePresentId": "prs_b8672bb247a44962b2d55818d44da612",
+      "activePresentId": "prs_cf44403c229e45c1992e4ac9bb58a7ab",
       "focusOnCard": true,
       "highlighted": true
     },
     "thm56_entity_deeplinks_subgroup_person_pending": true,
+    "thm56_distinct_search_landmarks": {
+      "l1": "Search my wishes",
+      "l2": "Search shared family wishes",
+      "distinct": true
+    },
     "thm55_no_double_toolbar_on_others": true,
     "thm56_drawer_escape_and_chip_focus_retention": true,
     "thm56_six_locale_open_search_modal": true,
@@ -51,7 +73,13 @@
       "inputVal": "",
       "resultsChildren": 0,
       "facetsChildren": 0,
-      "countText": ""
+      "countText": "",
+      "buyingChildren": 0,
+      "peopleChildren": 0,
+      "mailActivityChildren": 0,
+      "inviteCode": "",
+      "mountedToolbars": 0,
+      "mailModalOpen": false
     }
   },
   "toolbars": [
@@ -59,8 +87,8 @@
       "surface": "my-wishlist",
       "found": true,
       "visible": true,
-      "toolbarHeight": 64,
-      "rowHeight": 62,
+      "toolbarHeight": 56,
+      "rowHeight": 54,
       "cySpread": 0,
       "primaryControlCount": 3,
       "interactiveCount": 3,
@@ -73,31 +101,31 @@
           "tag": "INPUT",
           "cls": "list-toolbar__input",
           "x": 182,
-          "y": 1185.5,
+          "y": 1459.5,
           "w": 789,
           "h": 44,
           "right": 971,
-          "bottom": 1229.5
+          "bottom": 1503.5
         },
         {
           "tag": "SELECT",
           "cls": "select list-toolbar__group-select",
           "x": 980,
-          "y": 1185.5,
+          "y": 1459.5,
           "w": 208,
           "h": 44,
           "right": 1188,
-          "bottom": 1229.5
+          "bottom": 1503.5
         },
         {
           "tag": "BUTTON",
           "cls": "btn btn--secondary list-toolbar__filters-btn",
           "x": 1196,
-          "y": 1185.5,
+          "y": 1459.5,
           "w": 91,
           "h": 44,
           "right": 1287,
-          "bottom": 1229.5
+          "bottom": 1503.5
         }
       ]
     },
@@ -105,8 +133,8 @@
       "surface": "my-subgroup-wishlist",
       "found": true,
       "visible": true,
-      "toolbarHeight": 64,
-      "rowHeight": 62,
+      "toolbarHeight": 56,
+      "rowHeight": 54,
       "cySpread": 0,
       "primaryControlCount": 3,
       "interactiveCount": 3,
@@ -119,31 +147,31 @@
           "tag": "INPUT",
           "cls": "list-toolbar__input",
           "x": 182,
-          "y": 2388.7,
+          "y": 2654.7,
           "w": 789,
           "h": 44,
           "right": 971,
-          "bottom": 2432.7
+          "bottom": 2698.7
         },
         {
           "tag": "SELECT",
           "cls": "select list-toolbar__group-select",
           "x": 980,
-          "y": 2388.7,
+          "y": 2654.7,
           "w": 208,
           "h": 44,
           "right": 1188,
-          "bottom": 2432.7
+          "bottom": 2698.7
         },
         {
           "tag": "BUTTON",
           "cls": "btn btn--secondary list-toolbar__filters-btn",
           "x": 1196,
-          "y": 2388.7,
+          "y": 2654.7,
           "w": 91,
           "h": 44,
           "right": 1287,
-          "bottom": 2432.7
+          "bottom": 2698.7
         }
       ]
     },
@@ -151,8 +179,8 @@
       "surface": "others-wishlists",
       "found": true,
       "visible": true,
-      "toolbarHeight": 64,
-      "rowHeight": 62,
+      "toolbarHeight": 56,
+      "rowHeight": 54,
       "cySpread": 0,
       "primaryControlCount": 3,
       "interactiveCount": 3,
@@ -165,31 +193,31 @@
           "tag": "INPUT",
           "cls": "list-toolbar__input",
           "x": 182,
-          "y": 263.2,
+          "y": 537.2,
           "w": 789,
           "h": 44,
           "right": 971,
-          "bottom": 307.2
+          "bottom": 581.2
         },
         {
           "tag": "SELECT",
           "cls": "select list-toolbar__group-select",
           "x": 980,
-          "y": 263.2,
+          "y": 537.2,
           "w": 208,
           "h": 44,
           "right": 1188,
-          "bottom": 307.2
+          "bottom": 581.2
         },
         {
           "tag": "BUTTON",
           "cls": "btn btn--secondary list-toolbar__filters-btn",
           "x": 1196,
-          "y": 263.2,
+          "y": 537.2,
           "w": 91,
           "h": 44,
           "right": 1287,
-          "bottom": 307.2
+          "bottom": 581.2
         }
       ]
     },
@@ -197,8 +225,8 @@
       "surface": "budget-subgroups",
       "found": true,
       "visible": true,
-      "toolbarHeight": 64,
-      "rowHeight": 62,
+      "toolbarHeight": 56,
+      "rowHeight": 54,
       "cySpread": 0,
       "primaryControlCount": 3,
       "interactiveCount": 3,
@@ -211,31 +239,31 @@
           "tag": "INPUT",
           "cls": "list-toolbar__input",
           "x": 207,
-          "y": 473.3,
+          "y": 747.3,
           "w": 739,
           "h": 44,
           "right": 946,
-          "bottom": 517.3
+          "bottom": 791.3
         },
         {
           "tag": "SELECT",
           "cls": "select list-toolbar__group-select",
           "x": 955,
-          "y": 473.3,
+          "y": 747.3,
           "w": 208,
           "h": 44,
           "right": 1163,
-          "bottom": 517.3
+          "bottom": 791.3
         },
         {
           "tag": "BUTTON",
           "cls": "btn btn--secondary list-toolbar__filters-btn",
           "x": 1171,
-          "y": 473.3,
+          "y": 747.3,
           "w": 91,
           "h": 44,
           "right": 1262,
-          "bottom": 517.3
+          "bottom": 791.3
         }
       ]
     },
@@ -243,8 +271,8 @@
       "surface": "my-buying",
       "found": true,
       "visible": true,
-      "toolbarHeight": 64,
-      "rowHeight": 62,
+      "toolbarHeight": 56,
+      "rowHeight": 54,
       "cySpread": 0,
       "primaryControlCount": 3,
       "interactiveCount": 3,
@@ -257,31 +285,31 @@
           "tag": "INPUT",
           "cls": "list-toolbar__input",
           "x": 182,
-          "y": 938.9,
+          "y": 1204.9,
           "w": 789,
           "h": 44,
           "right": 971,
-          "bottom": 982.9
+          "bottom": 1248.9
         },
         {
           "tag": "SELECT",
           "cls": "select list-toolbar__group-select",
           "x": 980,
-          "y": 938.9,
+          "y": 1204.9,
           "w": 208,
           "h": 44,
           "right": 1188,
-          "bottom": 982.9
+          "bottom": 1248.9
         },
         {
           "tag": "BUTTON",
           "cls": "btn btn--secondary list-toolbar__filters-btn",
           "x": 1196,
-          "y": 938.9,
+          "y": 1204.9,
           "w": 91,
           "h": 44,
           "right": 1287,
-          "bottom": 982.9
+          "bottom": 1248.9
         }
       ]
     },
@@ -289,8 +317,8 @@
       "surface": "subgroups",
       "found": true,
       "visible": true,
-      "toolbarHeight": 64,
-      "rowHeight": 62,
+      "toolbarHeight": 56,
+      "rowHeight": 54,
       "cySpread": 0,
       "primaryControlCount": 3,
       "interactiveCount": 3,
@@ -303,31 +331,31 @@
           "tag": "INPUT",
           "cls": "list-toolbar__input",
           "x": 182,
-          "y": 386.4,
+          "y": 660.4,
           "w": 789,
           "h": 44,
           "right": 971,
-          "bottom": 430.4
+          "bottom": 704.4
         },
         {
           "tag": "SELECT",
           "cls": "select list-toolbar__group-select",
           "x": 980,
-          "y": 386.4,
+          "y": 660.4,
           "w": 208,
           "h": 44,
           "right": 1188,
-          "bottom": 430.4
+          "bottom": 704.4
         },
         {
           "tag": "BUTTON",
           "cls": "btn btn--secondary list-toolbar__filters-btn",
           "x": 1196,
-          "y": 386.4,
+          "y": 660.4,
           "w": 91,
           "h": 44,
           "right": 1287,
-          "bottom": 430.4
+          "bottom": 704.4
         }
       ]
     },
@@ -335,8 +363,8 @@
       "surface": "people",
       "found": true,
       "visible": true,
-      "toolbarHeight": 64,
-      "rowHeight": 62,
+      "toolbarHeight": 56,
+      "rowHeight": 54,
       "cySpread": 0,
       "primaryControlCount": 3,
       "interactiveCount": 3,
@@ -349,31 +377,31 @@
           "tag": "INPUT",
           "cls": "list-toolbar__input",
           "x": 182,
-          "y": 837.5,
+          "y": 1103.5,
           "w": 789,
           "h": 44,
           "right": 971,
-          "bottom": 881.5
+          "bottom": 1147.5
         },
         {
           "tag": "SELECT",
           "cls": "select list-toolbar__group-select",
           "x": 980,
-          "y": 837.5,
+          "y": 1103.5,
           "w": 208,
           "h": 44,
           "right": 1188,
-          "bottom": 881.5
+          "bottom": 1147.5
         },
         {
           "tag": "BUTTON",
           "cls": "btn btn--secondary list-toolbar__filters-btn",
           "x": 1196,
-          "y": 837.5,
+          "y": 1103.5,
           "w": 91,
           "h": 44,
           "right": 1287,
-          "bottom": 881.5
+          "bottom": 1147.5
         }
       ]
     },
@@ -381,8 +409,8 @@
       "surface": "status-missing-actions",
       "found": true,
       "visible": true,
-      "toolbarHeight": 64,
-      "rowHeight": 62,
+      "toolbarHeight": 56,
+      "rowHeight": 54,
       "cySpread": 0,
       "primaryControlCount": 3,
       "interactiveCount": 3,
@@ -395,31 +423,31 @@
           "tag": "INPUT",
           "cls": "list-toolbar__input",
           "x": 210,
-          "y": 421.9,
+          "y": 695.9,
           "w": 736,
           "h": 44,
           "right": 946,
-          "bottom": 465.9
+          "bottom": 739.9
         },
         {
           "tag": "SELECT",
           "cls": "select list-toolbar__group-select",
           "x": 955,
-          "y": 421.9,
+          "y": 695.9,
           "w": 208,
           "h": 44,
           "right": 1163,
-          "bottom": 465.9
+          "bottom": 739.9
         },
         {
           "tag": "BUTTON",
           "cls": "btn btn--secondary list-toolbar__filters-btn",
           "x": 1171,
-          "y": 421.9,
+          "y": 695.9,
           "w": 91,
           "h": 44,
           "right": 1262,
-          "bottom": 465.9
+          "bottom": 739.9
         }
       ]
     },
@@ -427,8 +455,8 @@
       "surface": "status-subgroups",
       "found": true,
       "visible": true,
-      "toolbarHeight": 64,
-      "rowHeight": 62,
+      "toolbarHeight": 56,
+      "rowHeight": 54,
       "cySpread": 0,
       "primaryControlCount": 3,
       "interactiveCount": 3,
@@ -441,31 +469,31 @@
           "tag": "INPUT",
           "cls": "list-toolbar__input",
           "x": 182,
-          "y": 2125,
+          "y": 2391,
           "w": 789,
           "h": 44,
           "right": 971,
-          "bottom": 2169
+          "bottom": 2435
         },
         {
           "tag": "SELECT",
           "cls": "select list-toolbar__group-select",
           "x": 980,
-          "y": 2125,
+          "y": 2391,
           "w": 208,
           "h": 44,
           "right": 1188,
-          "bottom": 2169
+          "bottom": 2435
         },
         {
           "tag": "BUTTON",
           "cls": "btn btn--secondary list-toolbar__filters-btn",
           "x": 1196,
-          "y": 2125,
+          "y": 2391,
           "w": 91,
           "h": 44,
           "right": 1287,
-          "bottom": 2169
+          "bottom": 2435
         }
       ]
     },
@@ -473,8 +501,8 @@
       "surface": "mail-activity",
       "found": true,
       "visible": true,
-      "toolbarHeight": 64,
-      "rowHeight": 62,
+      "toolbarHeight": 56,
+      "rowHeight": 54,
       "cySpread": 0,
       "primaryControlCount": 3,
       "interactiveCount": 3,
@@ -487,36 +515,90 @@
           "tag": "INPUT",
           "cls": "list-toolbar__input",
           "x": 463,
-          "y": 1009.8,
+          "y": 1005.8,
           "w": 227,
           "h": 44,
           "right": 690,
-          "bottom": 1053.8
+          "bottom": 1049.8
         },
         {
           "tag": "SELECT",
           "cls": "select list-toolbar__group-select",
           "x": 699,
-          "y": 1009.8,
+          "y": 1005.8,
           "w": 208,
           "h": 44,
           "right": 907,
-          "bottom": 1053.8
+          "bottom": 1049.8
         },
         {
           "tag": "BUTTON",
           "cls": "btn btn--secondary list-toolbar__filters-btn",
           "x": 915,
-          "y": 1009.8,
+          "y": 1005.8,
           "w": 91,
           "h": 44,
           "right": 1006,
-          "bottom": 1053.8
+          "bottom": 1049.8
         }
       ]
     }
   ],
   "desktop_headers": [
+    {
+      "locale": "en",
+      "viewport": "1560x900",
+      "header_height_px": 73,
+      "cy_spread_px": 0,
+      "controls": 10,
+      "overlaps": 0,
+      "overflow_px": 0
+    },
+    {
+      "locale": "es",
+      "viewport": "1560x900",
+      "header_height_px": 73,
+      "cy_spread_px": 0,
+      "controls": 10,
+      "overlaps": 0,
+      "overflow_px": 0
+    },
+    {
+      "locale": "ca",
+      "viewport": "1560x900",
+      "header_height_px": 73,
+      "cy_spread_px": 0,
+      "controls": 10,
+      "overlaps": 0,
+      "overflow_px": 0
+    },
+    {
+      "locale": "fr",
+      "viewport": "1560x900",
+      "header_height_px": 73,
+      "cy_spread_px": 0,
+      "controls": 10,
+      "overlaps": 0,
+      "overflow_px": 0
+    },
+    {
+      "locale": "de",
+      "viewport": "1560x900",
+      "header_height_px": 73,
+      "cy_spread_px": 0,
+      "controls": 10,
+      "overlaps": 0,
+      "overflow_px": 0
+    },
+    {
+      "locale": "ar",
+      "viewport": "1560x900",
+      "header_height_px": 73,
+      "cy_spread_px": 0,
+      "controls": 10,
+      "overlaps": 0,
+      "overflow_px": 0
+    },
     {
       "locale": "en",
       "viewport": "1440x900",
@@ -777,5 +859,100 @@
   "http_errors": [],
   "std_mark_contrast": 6.72,
   "hc_mark_contrast": 19.88,
-  "toolbar_height_variance_px": 0
+  "toolbar_height_variance_px": 0,
+  "hc_toolbars": [
+    {
+      "surface": "my-wishlist-hc",
+      "found": true,
+      "visible": true,
+      "toolbarHeight": 60,
+      "rowHeight": 56,
+      "cySpread": 0,
+      "primaryControlCount": 3,
+      "interactiveCount": 3,
+      "fittsFail": [],
+      "overlaps": [],
+      "overflowPx": 0,
+      "minInteractiveH": 44,
+      "rects": [
+        {
+          "tag": "INPUT",
+          "cls": "list-toolbar__input",
+          "x": 184,
+          "y": 1471.5,
+          "w": 783,
+          "h": 44,
+          "right": 967,
+          "bottom": 1515.5
+        },
+        {
+          "tag": "SELECT",
+          "cls": "select list-toolbar__group-select",
+          "x": 977,
+          "y": 1471.5,
+          "w": 208,
+          "h": 44,
+          "right": 1185,
+          "bottom": 1515.5
+        },
+        {
+          "tag": "BUTTON",
+          "cls": "btn btn--secondary list-toolbar__filters-btn",
+          "x": 1193,
+          "y": 1471.5,
+          "w": 93,
+          "h": 44,
+          "right": 1286,
+          "bottom": 1515.5
+        }
+      ]
+    },
+    {
+      "surface": "others-wishlists-hc",
+      "found": true,
+      "visible": true,
+      "toolbarHeight": 60,
+      "rowHeight": 56,
+      "cySpread": 0,
+      "primaryControlCount": 3,
+      "interactiveCount": 3,
+      "fittsFail": [],
+      "overlaps": [],
+      "overflowPx": 0,
+      "minInteractiveH": 44,
+      "rects": [
+        {
+          "tag": "INPUT",
+          "cls": "list-toolbar__input",
+          "x": 184,
+          "y": 545.2,
+          "w": 783,
+          "h": 44,
+          "right": 967,
+          "bottom": 589.2
+        },
+        {
+          "tag": "SELECT",
+          "cls": "select list-toolbar__group-select",
+          "x": 977,
+          "y": 545.2,
+          "w": 208,
+          "h": 44,
+          "right": 1185,
+          "bottom": 589.2
+        },
+        {
+          "tag": "BUTTON",
+          "cls": "btn btn--secondary list-toolbar__filters-btn",
+          "x": 1193,
+          "y": 545.2,
+          "w": 93,
+          "h": 44,
+          "right": 1286,
+          "bottom": 589.2
+        }
+      ]
+    }
+  ],
+  "pr_number": 20
 }

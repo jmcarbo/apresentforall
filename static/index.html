@@ -251,9 +251,9 @@
             aria-haspopup="dialog"
             data-i18n-aria-label="search.header_aria"
             data-i18n-title="search.header_aria"
-            aria-label="Search everything (Ctrl+K or /)"
-            title="Search everything (Ctrl+K or /)"
-            aria-keyshortcuts="Control+K Meta+K /"
+            aria-label="Search everything (Ctrl+K)"
+            title="Search everything (Ctrl+K)"
+            aria-keyshortcuts="Control+K Meta+K"
             hidden
           >
             <svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
@@ -862,6 +862,12 @@
                 </div>
               </div>
               <div id="toolbar-people" class="list-toolbar-mount" hidden aria-hidden="true"></div>
+              <p id="pending-members-mail-hint" class="pending-mail-hint" role="note" hidden>
+                <span class="pending-mail-hint__icon" aria-hidden="true">
+                  <svg width="15" height="15" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><circle cx="12" cy="12" r="10"/><line x1="12" y1="8" x2="12" y2="12"/><line x1="12" y1="16" x2="12.01" y2="16"/></svg>
+                </span>
+                <span data-i18n="admin.pending_resend_disabled_hint">Email delivery is not configured on this server. Configure Resend in Mail settings to resend invitations.</span>
+              </p>
               <div id="people-list" class="people-groups"></div>
 
               <!-- Pending Members Subsection (Pre-added by Admin, waiting for Google sign-in) -->
@@ -2695,9 +2701,11 @@
           type="search"
           class="search-modal__input"
           role="combobox"
+          aria-haspopup="listbox"
           aria-autocomplete="list"
           aria-expanded="false"
           aria-controls="global-search-results"
+          maxlength="200"
           autocomplete="off"
           spellcheck="false"
           data-i18n-placeholder="search.input_placeholder"
@@ -2820,7 +2828,7 @@
         </svg>
         <span data-i18n="search.shield_footer">Surprise Shield: claims on your own wishes stay hidden</span>
       </span>
-      <span class="search-modal__kbd-hints" data-i18n="search.kbd_hints">↑↓ Navigate · ↵ Open · Esc Close</span>
+      <span class="search-modal__kbd-hints" aria-hidden="true" data-i18n="search.kbd_hints">↑↓ Navigate · ↵ Open · Esc Close</span>
     </div>
   </dialog>
 

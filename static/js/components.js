@@ -1808,7 +1808,7 @@ export const buildGroupPresentCard = buildOtherPresentCard;
  * @param {string} currency
  * @returns {HTMLElement}
  */
-export function buildSubgroupWishlistSection(entry, busyIds, currency = 'EUR') {
+export function buildSubgroupWishlistSection(entry, busyIds, currency = 'EUR', { isAdmin = false } = {}) {
   const sg = entry.subgroup || entry;
   const presents = Array.isArray(entry.presents) ? entry.presents : [];
   const availableCount = presents.filter((p) => !p.claimed_by_id && !p.claimed_by_me).length;
@@ -1891,7 +1891,11 @@ export function buildSubgroupWishlistSection(entry, busyIds, currency = 'EUR') {
   } else {
     const grid = el('div', { className: 'presents-grid' });
     for (const present of presents) {
-      grid.appendChild(buildOtherPresentCard(present, busyIds.has(String(present.id)), currency));
+      grid.appendChild(
+        buildOtherPresentCard(present, busyIds.has(String(present.id)), currency, {
+          canManage: isAdmin,
+        })
+      );
     }
     section.appendChild(grid);
   }
@@ -1905,9 +1909,15 @@ export function buildSubgroupWishlistSection(entry, busyIds, currency = 'EUR') {
  * @param {object} entry
  * @param {Set<string>} busyIds
  * @param {string} currency
+ * @param {{ isAdmin?: boolean }} [opts]
  * @returns {HTMLElement}
  */
-export function buildManagedPersonWishlistSection(entry, busyIds, currency = 'EUR') {
+export function buildManagedPersonWishlistSection(
+  entry,
+  busyIds,
+  currency = 'EUR',
+  { isAdmin = false } = {}
+) {
   const person = entry.person || entry;
   const presents = Array.isArray(entry.presents) ? entry.presents : [];
   const availableCount = presents.filter((p) => !p.claimed_by_id && !p.claimed_by_me).length;
@@ -2028,7 +2038,11 @@ export function buildManagedPersonWishlistSection(entry, busyIds, currency = 'EU
   } else {
     const grid = el('div', { className: 'presents-grid' });
     for (const present of presents) {
-      grid.appendChild(buildOtherPresentCard(present, busyIds.has(String(present.id)), currency));
+      grid.appendChild(
+        buildOtherPresentCard(present, busyIds.has(String(present.id)), currency, {
+          canManage: isAdmin,
+        })
+      );
     }
     section.appendChild(grid);
   }
@@ -3115,13 +3129,18 @@ export function buildPeopleList(
 /**
  * Build the Pending Members rows for #pending-members-list.
  * @param {Array<object>} pendingMembers
- * @param {{ isAdmin?: boolean }} [opts]
+ * @param {{ isAdmin?: boolean, mailConfigured?: boolean, busyPendingIds?: Set<string> | null }} [opts]
  * @returns {DocumentFragment}
  */
-export function buildPendingMembersList(pendingMembers = [], { isAdmin = false } = {}) {
+export function buildPendingMembersList(
+  pendingMembers = [],
+  { isAdmin = false, mailConfigured = false, busyPendingIds = null } = {}
+) {
   const frag = document.createDocumentFragment();
   for (const pm of pendingMembers) {
     const displayName = (pm.name && pm.name.trim()) || pm.email || t('admin.pending_fallback');
+    const pendingId = String(pm.id);
+    const isBusy = Boolean(busyPendingIds && busyPendingIds.has(pendingId));
     const pendingEntity = {
       name: displayName,
       avatar_url: pm.avatar_url || null,
@@ -3166,6 +3185,28 @@ export function buildPendingMembersList(pendingMembers = [], { isAdmin = false }
         })
       : buildAvatar(pendingEntity, 'md', 'pending');
 
+    let inviteMetaEl = null;
+    if (isAdmin) {
+      if (pm.last_invited_at) {
+        const formattedTime = formatDateTime(pm.last_invited_at);
+        if (formattedTime) {
+          inviteMetaEl = el(
+            'p',
+            { className: 'person-row__meta' },
+            svgIcon('clock', 12),
+            el('span', { text: t('admin.pending_last_invited', { time: formattedTime }) })
+          );
+        }
+      } else if (pm.last_invited_at === null) {
+        inviteMetaEl = el(
+          'p',
+          { className: 'person-row__meta' },
+          svgIcon('clock', 12),
+          el('span', { text: t('admin.pending_not_invited_yet') })
+        );
+      }
+    }
+
     const identity = el(
       'div',
       { className: 'person-row__identity' },
@@ -3174,8 +3215,42 @@ export function buildPendingMembersList(pendingMembers = [], { isAdmin = false }
         'div',
         { className: 'person-row__info' },
         nameRow,
-        el('p', { className: 'person-row__sub', text: pm.email || '' })
+        el(
+          'p',
+          { className: 'person-row__sub' },
+          el('span', { className: 'person-row__email', dir: 'ltr', text: pm.email || '' })
+        ),
+        inviteMetaEl
       )
+    );
+
+    const resendBtnAttrs = {
+      type: 'button',
+      className: 'btn btn--secondary btn--resend-invite',
+      disabled: !mailConfigured,
+      title: mailConfigured
+        ? t('admin.pending_resend_title_ready')
+        : t('admin.pending_resend_title_disabled'),
+      'aria-disabled': isBusy ? 'true' : undefined,
+      'aria-busy': isBusy ? 'true' : 'false',
+      'aria-label': isBusy
+        ? t('admin.pending_resending_aria', { name: displayName })
+        : t('admin.pending_resend_aria', { name: displayName }),
+      dataset: {
+        action: 'resend-pending-invite',
+        pendingId,
+        pendingLabel: displayName,
+      },
+    };
+    if (!mailConfigured) {
+      resendBtnAttrs['aria-describedby'] = 'pending-members-mail-hint';
+    }
+
+    const resendBtn = el(
+      'button',
+      resendBtnAttrs,
+      isBusy ? el('span', { className: 'spinner', 'aria-hidden': 'true' }) : svgIcon('mail', 15),
+      el('span', { text: isBusy ? t('mail.sending') : t('admin.pending_resend_btn') })
     );
 
     const controls = isAdmin
@@ -3185,6 +3260,7 @@ export function buildPendingMembersList(pendingMembers = [], { isAdmin = false }
           el(
             'div',
             { className: 'person-row__actions' },
+            resendBtn,
             el(
               'button',
               {
@@ -3194,7 +3270,7 @@ export function buildPendingMembersList(pendingMembers = [], { isAdmin = false }
                 dataset: {
                   action: 'open-avatar-modal',
                   avatarTarget: 'pending_member',
-                  avatarId: String(pm.id),
+                  avatarId: pendingId,
                 },
               },
               svgIcon('camera', 15),
@@ -3205,9 +3281,11 @@ export function buildPendingMembersList(pendingMembers = [], { isAdmin = false }
               {
                 type: 'button',
                 className: 'btn btn--danger-outline',
+                disabled: isBusy,
+                'aria-label': t('admin.pending_remove_aria', { name: displayName }),
                 dataset: {
                   action: 'remove-pending-member',
-                  pendingId: pm.id,
+                  pendingId,
                   pendingLabel: displayName,
                 },
               },
@@ -4756,7 +4834,40 @@ function buildStatusManagedPersonRow(person) {
   );
 }
 
-function buildStatusPendingRow(pending) {
+function buildStatusPendingRow(
+  pending,
+  { isAdmin = false, mailConfigured = false, busyPendingIds = null } = {}
+) {
+  const displayName = (pending.name && pending.name.trim()) || t('admin.pending_fallback');
+  const pendingId = String(pending.id);
+  const isBusy = Boolean(busyPendingIds && busyPendingIds.has(pendingId));
+
+  const resendBtn =
+    isAdmin && mailConfigured
+      ? el(
+          'button',
+          {
+            type: 'button',
+            className: 'btn btn--secondary btn--resend-invite status-pending-resend-btn',
+            title: t('admin.pending_resend_title_ready'),
+            'aria-disabled': isBusy ? 'true' : undefined,
+            'aria-busy': isBusy ? 'true' : 'false',
+            'aria-label': isBusy
+              ? t('admin.pending_resending_aria', { name: displayName })
+              : t('admin.pending_resend_aria', { name: displayName }),
+            dataset: {
+              action: 'resend-pending-invite',
+              pendingId,
+              pendingLabel: displayName,
+            },
+          },
+          isBusy
+            ? el('span', { className: 'spinner', 'aria-hidden': 'true' })
+            : svgIcon('mail', 15),
+          el('span', { text: isBusy ? t('mail.sending') : t('admin.pending_resend_btn') })
+        )
+      : null;
+
   return el(
     'div',
     { className: 'status-member-row status-member-row--pending' },
@@ -4767,7 +4878,7 @@ function buildStatusPendingRow(pending) {
       el(
         'div',
         { className: 'status-member-row__info' },
-        el('span', { className: 'status-member-row__name', text: pending.name }),
+        el('span', { className: 'status-member-row__name', text: displayName }),
         el(
           'div',
           { className: 'status-member-row__tags' },
@@ -4789,12 +4900,23 @@ function buildStatusPendingRow(pending) {
         { className: 'status-badge status-badge--priority-medium' },
         svgIcon('clock', 13),
         el('span', { text: t('status.waiting_signin') })
-      )
+      ),
+      resendBtn
     )
   );
 }
 
-function buildSubgroupBucketCard(bucket, { isSubgroup, currency, hasOtherSubgroups }) {
+function buildSubgroupBucketCard(
+  bucket,
+  {
+    isSubgroup,
+    currency,
+    hasOtherSubgroups,
+    isAdmin = false,
+    mailConfigured = false,
+    busyPendingIds = null,
+  }
+) {
   const missingCount =
     (bucket.active_people_without_wishes_count || 0) + (bucket.pending_member_count || 0);
   const isEmpty = Boolean(bucket.is_empty);
@@ -4865,7 +4987,9 @@ function buildSubgroupBucketCard(bucket, { isSubgroup, currency, hasOtherSubgrou
   const memberRows = [];
   for (const m of bucket.members || []) memberRows.push(buildStatusMemberRow(m));
   for (const mp of bucket.managed_persons || []) memberRows.push(buildStatusManagedPersonRow(mp));
-  for (const pm of bucket.pending_members || []) memberRows.push(buildStatusPendingRow(pm));
+  for (const pm of bucket.pending_members || []) {
+    memberRows.push(buildStatusPendingRow(pm, { isAdmin, mailConfigured, busyPendingIds }));
+  }
 
   const footerBtns = [];
   if (isSubgroup) {
@@ -5066,13 +5190,25 @@ function buildSubgroupBucketCard(bucket, { isSubgroup, currency, hasOtherSubgrou
 /**
  * Build the Families, Subgroups & Members Visual Map cards grid (Band 4).
  * @param {object} status
+ * @param {{ preserveOrder?: boolean, hasOtherSubgroups?: boolean | null, isAdmin?: boolean, mailConfigured?: boolean, busyPendingIds?: Map<string, unknown> | Set<string> | null }} [opts]
  * @returns {DocumentFragment}
  */
-export function buildStatusSubgroupsGrid(status, { preserveOrder = false } = {}) {
+export function buildStatusSubgroupsGrid(
+  status,
+  {
+    preserveOrder = false,
+    hasOtherSubgroups = null,
+    isAdmin = false,
+    mailConfigured = false,
+    busyPendingIds = null,
+  } = {}
+) {
   const frag = document.createDocumentFragment();
   const currency = status?.currency || 'EUR';
   const subgroups = Array.isArray(status?.subgroups) ? status.subgroups : [];
   const unassigned = status?.unassigned || null;
+  const effectiveHasOtherSubgroups =
+    hasOtherSubgroups !== null ? Boolean(hasOtherSubgroups) : subgroups.length > 0;
 
   // Show viewer's own family first in default order; respect explicit user sort otherwise
   const orderedSubgroups = preserveOrder
@@ -5089,7 +5225,10 @@ export function buildStatusSubgroupsGrid(status, { preserveOrder = false } = {})
       buildSubgroupBucketCard(sg, {
         isSubgroup: true,
         currency,
-        hasOtherSubgroups: subgroups.length > 0,
+        hasOtherSubgroups: effectiveHasOtherSubgroups,
+        isAdmin,
+        mailConfigured,
+        busyPendingIds,
       })
     );
   }
@@ -5105,7 +5244,10 @@ export function buildStatusSubgroupsGrid(status, { preserveOrder = false } = {})
       buildSubgroupBucketCard(unassigned, {
         isSubgroup: false,
         currency,
-        hasOtherSubgroups: subgroups.length > 0,
+        hasOtherSubgroups: effectiveHasOtherSubgroups,
+        isAdmin,
+        mailConfigured,
+        busyPendingIds,
       })
     );
   }

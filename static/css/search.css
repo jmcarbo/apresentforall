@@ -69,8 +69,9 @@
   display: flex;
   align-items: center;
   gap: var(--space-2);
-  padding: var(--space-2);
-  min-height: 60px;
+  padding-block: var(--space-1);
+  padding-inline: var(--space-2);
+  min-height: 52px;
 }
 
 .list-toolbar__search {
@@ -87,7 +88,7 @@
     box-shadow var(--duration-fast) var(--ease-out);
 }
 
-.list-toolbar__search:focus-within {
+.list-toolbar__search:has(> .list-toolbar__input:focus) {
   border-color: var(--color-accent);
   box-shadow: var(--focus-ring);
 }
@@ -167,7 +168,9 @@
   align-items: center;
   justify-content: center;
   min-width: 20px;
-  height: 20px;
+  min-height: 20px;
+  line-height: 1.1;
+  padding-block: 0;
   padding-inline: var(--space-2);
   border-radius: var(--radius-pill);
   background: var(--color-accent);
@@ -182,6 +185,9 @@
   border-block-start: 1px solid var(--color-border);
   background: var(--color-surface);
   padding: var(--space-3);
+}
+
+.list-toolbar__drawer:has(+ .list-toolbar__active-bar[hidden]) {
   border-end-start-radius: calc(var(--radius-lg) - 1px);
   border-end-end-radius: calc(var(--radius-lg) - 1px);
 }
@@ -239,13 +245,16 @@
   flex-wrap: wrap;
   gap: var(--space-2);
   flex: 1 1 auto;
+  min-width: 0;
 }
 
 .list-toolbar__chip {
   display: inline-flex;
   align-items: center;
   gap: var(--space-2);
+  max-width: 100%;
   min-height: var(--touch-target);
+  padding-block: var(--space-1);
   padding-inline: var(--space-3);
   border-radius: var(--radius-pill);
   border: 1px solid var(--color-accent-border);
@@ -254,12 +263,16 @@
   font-family: var(--font-sans);
   font-size: var(--text-caption);
   font-weight: 600;
+  text-align: start;
+  overflow-wrap: anywhere;
   cursor: pointer;
-  transition: background-color var(--duration-fast) var(--ease-out);
+  transition: background-color var(--duration-fast) var(--ease-out),
+    color var(--duration-fast) var(--ease-out);
 }
 
 .list-toolbar__chip:hover {
   background: var(--color-surface-hover);
+  color: var(--color-accent-hover);
 }
 
 .list-toolbar__chip-x {
@@ -399,6 +412,7 @@
 .search-modal__header {
   display: flex;
   align-items: center;
+  flex-shrink: 0;
   gap: var(--space-3);
   padding-block: var(--space-3);
   padding-inline: var(--space-4);
@@ -419,7 +433,7 @@
     box-shadow var(--duration-fast) var(--ease-out);
 }
 
-.search-modal__input-wrap:focus-within {
+.search-modal__input-wrap:has(> .search-modal__input:focus) {
   border-color: var(--color-accent);
   box-shadow: var(--focus-ring);
   background: var(--color-surface);
@@ -489,6 +503,7 @@ html[data-contrast="high"] .search-modal__input:focus-visible {
 .search-modal__facets {
   display: flex;
   flex-direction: column;
+  flex-shrink: 0;
   gap: var(--space-2);
   padding-block: var(--space-3);
   padding-inline: var(--space-4);
@@ -546,7 +561,7 @@ html[data-contrast="high"] .search-modal__input:focus-visible {
 /* Band 3: Status strip & Scrollable Results */
 .search-modal__body {
   flex: 1 1 auto;
-  min-height: 180px;
+  min-height: 0;
   overflow-y: auto;
   padding-block: var(--space-3) var(--space-4);
   padding-inline: var(--space-4);
@@ -740,6 +755,7 @@ html[data-contrast="high"] .search-modal__input:focus-visible {
   align-items: center;
   justify-content: space-between;
   flex-wrap: wrap;
+  flex-shrink: 0;
   gap: var(--space-2) var(--space-3);
   padding-block: var(--space-2);
   padding-inline: var(--space-4);
@@ -804,6 +820,20 @@ html[data-reading="enhanced"] .list-toolbar__primary,
   flex-wrap: wrap;
 }
 
+html[data-text-scale="130"] .search-result-item__title,
+html[data-text-scale="130"] .search-result-item__meta,
+html[data-font-scale="130"] .search-result-item__title,
+html[data-font-scale="130"] .search-result-item__meta,
+html[data-reading-spacing="true"] .search-result-item__title,
+html[data-reading-spacing="true"] .search-result-item__meta,
+html[data-reading="enhanced"] .search-result-item__title,
+html[data-reading="enhanced"] .search-result-item__meta {
+  white-space: normal;
+  overflow: visible;
+  text-overflow: clip;
+  overflow-wrap: anywhere;
+}
+
 /* ==========================================================================
    High-Contrast AAA & Forced Colors Support (Theorems 47 & 56)
    ========================================================================== */
@@ -818,13 +848,25 @@ html[data-reading="enhanced"] .list-toolbar__primary,
 :root[data-contrast="high"] .list-toolbar__search,
 :root[data-contrast="high"] .list-toolbar__filters-btn,
 :root[data-contrast="high"] .list-toolbar__drawer,
+:root[data-contrast="high"] .list-toolbar__active-bar,
 :root[data-contrast="high"] .list-toolbar__chip,
 :root[data-contrast="high"] .list-empty-match,
+:root[data-contrast="high"] .search-modal__header,
 :root[data-contrast="high"] .search-modal__input-wrap,
 :root[data-contrast="high"] .search-modal__facets,
+:root[data-contrast="high"] .search-modal__footer,
 :root[data-contrast="high"] .search-result-item,
-:root[data-contrast="high"] .btn-search-trigger {
+:root[data-contrast="high"] .btn-search-trigger,
+:root[data-contrast="high"] .btn-search-trigger__kbd,
+:root[data-contrast="high"] .present-card__recipient-pill {
   border-width: 2px;
+}
+
+:root[data-contrast="high"] .search-result-item--active {
+  border-inline-start-width: 4px;
+  border-color: var(--color-shield);
+  outline: 2px solid var(--color-shield);
+  outline-offset: -2px;
 }
 
 :root[data-contrast="high"] .list-toolbar__clear,
@@ -832,8 +874,8 @@ html[data-reading="enhanced"] .list-toolbar__primary,
   border: 0;
 }
 
-:root[data-contrast="high"] .list-toolbar__search:focus-within,
-:root[data-contrast="high"] .search-modal__input-wrap:focus-within {
+:root[data-contrast="high"] .list-toolbar__search:has(> .list-toolbar__input:focus),
+:root[data-contrast="high"] .search-modal__input-wrap:has(> .search-modal__input:focus) {
   outline: 3px solid var(--color-shield);
   outline-offset: 2px;
   border-color: var(--color-shield);
@@ -857,13 +899,25 @@ html[data-reading="enhanced"] .list-toolbar__primary,
   :root:not([data-contrast="standard"]) .list-toolbar__search,
   :root:not([data-contrast="standard"]) .list-toolbar__filters-btn,
   :root:not([data-contrast="standard"]) .list-toolbar__drawer,
+  :root:not([data-contrast="standard"]) .list-toolbar__active-bar,
   :root:not([data-contrast="standard"]) .list-toolbar__chip,
   :root:not([data-contrast="standard"]) .list-empty-match,
+  :root:not([data-contrast="standard"]) .search-modal__header,
   :root:not([data-contrast="standard"]) .search-modal__input-wrap,
   :root:not([data-contrast="standard"]) .search-modal__facets,
+  :root:not([data-contrast="standard"]) .search-modal__footer,
   :root:not([data-contrast="standard"]) .search-result-item,
-  :root:not([data-contrast="standard"]) .btn-search-trigger {
+  :root:not([data-contrast="standard"]) .btn-search-trigger,
+  :root:not([data-contrast="standard"]) .btn-search-trigger__kbd,
+  :root:not([data-contrast="standard"]) .present-card__recipient-pill {
     border-width: 2px;
+  }
+
+  :root:not([data-contrast="standard"]) .search-result-item--active {
+    border-inline-start-width: 4px;
+    border-color: var(--color-shield);
+    outline: 2px solid var(--color-shield);
+    outline-offset: -2px;
   }
 
   :root:not([data-contrast="standard"]) .list-toolbar__clear,
@@ -871,8 +925,8 @@ html[data-reading="enhanced"] .list-toolbar__primary,
     border: 0;
   }
 
-  :root:not([data-contrast="standard"]) .list-toolbar__search:focus-within,
-  :root:not([data-contrast="standard"]) .search-modal__input-wrap:focus-within {
+  :root:not([data-contrast="standard"]) .list-toolbar__search:has(> .list-toolbar__input:focus),
+  :root:not([data-contrast="standard"]) .search-modal__input-wrap:has(> .search-modal__input:focus) {
     outline: 3px solid var(--color-shield);
     outline-offset: 2px;
     border-color: var(--color-shield);
@@ -891,8 +945,8 @@ html[data-reading="enhanced"] .list-toolbar__primary,
     border: 1px solid ButtonText;
   }
 
-  .list-toolbar__search:focus-within,
-  .search-modal__input-wrap:focus-within,
+  .list-toolbar__search:has(> .list-toolbar__input:focus),
+  .search-modal__input-wrap:has(> .search-modal__input:focus),
   .search-result-item:focus-visible,
   .search-target-highlight {
     outline: 2px solid Highlight;
@@ -946,7 +1000,7 @@ html[data-reading="enhanced"] .list-toolbar__primary,
     flex-wrap: nowrap;
     overflow-x: auto;
     padding-block-end: var(--space-1);
-    scrollbar-width: none;
+    scrollbar-width: thin;
     scroll-snap-type: x proximity;
     -webkit-overflow-scrolling: touch;
   }
@@ -973,6 +1027,14 @@ html[data-reading="enhanced"] .list-toolbar__primary,
     order: 1;
     flex: 1 1 0;
     min-width: 0;
+  }
+
+  .search-result-item__title,
+  .search-result-item__meta {
+    white-space: normal;
+    overflow: visible;
+    text-overflow: clip;
+    overflow-wrap: anywhere;
   }
 
   .search-result-item__arrow {

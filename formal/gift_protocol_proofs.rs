@@ -19293,10 +19293,12 @@ pub mod visual_layout_proofs {
     pub const LUM_CANVAS: u64 = 9326;         // #FAF7F2
     pub const LUM_SURFACE: u64 = 10000;       // #FFFFFF
     pub const LUM_SURFACE_SUBTLE: u64 = 8517; // #F3EDE3
+    pub const LUM_SURFACE_HOVER: u64 = 8056;  // #EFE7DA
     pub const LUM_INK: u64 = 113;             // #1E1B18
     pub const LUM_INK_SECONDARY: u64 = 726;   // #534B42
     pub const LUM_INK_MUTED: u64 = 1184;      // #695F55
     pub const LUM_ACCENT: u64 = 1417;         // #B8421B
+    pub const LUM_ACCENT_HOVER: u64 = 966;    // #9C3513
     pub const LUM_ACCENT_SOFT: u64 = 8621;    // #FBECE6
     pub const LUM_SAGE: u64 = 969;            // #246342
     pub const LUM_SAGE_SOFT: u64 = 8837;      // #EAF4EE
@@ -19308,7 +19310,9 @@ pub mod visual_layout_proofs {
     pub const LUM_DANGER_SOFT: u64 = 8693;    // #FDECEC
 
     pub const LUM_HC_INK: u64 = 0;            // #000000
+    pub const LUM_HC_INK_SECONDARY: u64 = 103;// #1A1A1A
     pub const LUM_HC_SURFACE: u64 = 10000;    // #FFFFFF
+    pub const LUM_HC_SURFACE_SUBTLE: u64 = 8879; // #F2F2F2
     pub const LUM_HC_MUTED: u64 = 194;        // #262626
     pub const LUM_HC_ACCENT: u64 = 523;       // #7A2104
     pub const LUM_HC_ACCENT_SOFT: u64 = 8958; // #FFF0EB
@@ -20796,8 +20800,10 @@ pub mod search_and_ux_consistency_proofs {
     use super::i18n_proofs::*;
     use super::visual_layout_proofs::*;
 
-    // Canonical constants mechanically synced with src/domain/search.rs and static/js/list_tools.js
+    // Canonical constants mechanically synced with src/domain/search.rs, dto.rs, and static/js/list_tools.js
     pub const SEARCH_MAX_RAW_QUERY_BYTES: u64 = 1024;
+    pub const SEARCH_MAX_FILTER_PARAM_BYTES: u64 = 128;
+    pub const SEARCH_MAX_RAW_QUERY_STRING_BYTES: u64 = 4096;
     pub const SEARCH_MAX_QUERY_LEN: u64 = 200;
     pub const SEARCH_MAX_TOKENS: u64 = 10;
     pub const SEARCH_DEFAULT_LIMIT: u64 = 40;
@@ -21760,7 +21766,6 @@ pub mod search_and_ux_consistency_proofs {
         requires
             s.groups.contains_key(g_unauth) && !s.groups[g_unauth].members.contains(viewer),
             !s.groups.contains_key(g_missing),
-            s.presents.contains_key(p_dangling) && !present_target_valid_in_group(s, s.presents[p_dangling]),
         ensures
             !search_query_valid(q) ==> execute_search(s, viewer, q, candidates, scoring, rank_fn)
                 == Err(SearchError::InvalidQuery),
@@ -21782,14 +21787,15 @@ pub mod search_and_ux_consistency_proofs {
                     rank_fn,
                 ) == Err(SearchError::GroupNotFoundOrForbidden)
             ),
-            project_base_item(
-                s,
-                viewer,
-                q.query_len,
-                SearchItemId::PresentItem(p_dangling),
-                scoring,
-                rank_fn,
-            ).is_none(),
+            (s.presents.contains_key(p_dangling) && !present_target_valid_in_group(s, s.presents[p_dangling])) ==>
+                project_base_item(
+                    s,
+                    viewer,
+                    q.query_len,
+                    SearchItemId::PresentItem(p_dangling),
+                    scoring,
+                    rank_fn,
+                ).is_none(),
             match execute_search(s, viewer, q, candidates, scoring, rank_fn) {
                 Ok(resp) => {
                     q.raw_query_bytes <= SEARCH_MAX_RAW_QUERY_BYTES as nat
@@ -21807,7 +21813,8 @@ pub mod search_and_ux_consistency_proofs {
                             let r = #[trigger] resp.all_matches[i];
                             s.groups.contains_key(r.group_id)
                                 && s.groups[r.group_id].members.contains(viewer)
-                                && r.item_id != SearchItemId::PresentItem(p_dangling)
+                                && ((s.presents.contains_key(p_dangling) && !present_target_valid_in_group(s, s.presents[p_dangling]))
+                                    ==> r.item_id != SearchItemId::PresentItem(p_dangling))
                                 && (match r.item_id {
                                     SearchItemId::PresentItem(pid) =>
                                         s.presents.contains_key(pid)
@@ -22416,14 +22423,15 @@ pub mod search_and_ux_consistency_proofs {
         pub primary_controls: nat,
         pub control_height_px: nat,
         pub pad_block_px: nat,
-        pub border_block_px: nat,
+        pub inner_border_block_px: nat,
+        pub outer_border_block_px: nat,
         pub gap_px: nat,
         pub height_px: nat,
     }
 
-    /// Canonical toolbar geometry including exact CSS box-model border overhead:
-    /// Standard mode: 1px top + 1px bottom (`border_block_px = 2`, `44 + 16 + 2 = 62px <= 64px`).
-    /// High-Contrast AAA mode: 2px top + 2px bottom (`border_block_px = 4`, `44 + 16 + 4 = 64px <= 64px`).
+    /// Canonical toolbar geometry modeling BOTH nested CSS vertical borders + `--space-1` (4px) block padding:
+    /// - Standard mode: `44px` input + `2px` `.list-toolbar__search` border + `2*4px` primary pad + `2px` outer border = `56px <= 64px`.
+    /// - High-Contrast AAA mode: `44px` input + `4px` `.list-toolbar__search` border + `2*4px` primary pad + `4px` outer border = `60px <= 64px`.
     pub open spec fn normalize_list_toolbar(
         surface: ListSurfaceId,
         total_items: nat,
@@ -22431,10 +22439,11 @@ pub mod search_and_ux_consistency_proofs {
         raw_active_filter: bool,
         primary_controls: nat,
         control_height_px: nat,
-        border_block_px: nat,
+        inner_border_block_px: nat,
+        outer_border_block_px: nat,
     ) -> ListToolbarSpec {
-        let pad_block_px = 8nat; // --space-2
-        let gap_px = 8nat;       // --space-2
+        let pad_block_px = 4nat; // --space-1 (4pt grid)
+        let gap_px = 8nat;       // --space-2 (8pt grid)
         if total_items < LIST_TOOLBAR_MIN_ITEMS as nat {
             ListToolbarSpec {
                 surface,
@@ -22448,7 +22457,8 @@ pub mod search_and_ux_consistency_proofs {
                 primary_controls: 0,
                 control_height_px: 0,
                 pad_block_px,
-                border_block_px: 0,
+                inner_border_block_px: 0,
+                outer_border_block_px: 0,
                 gap_px,
                 height_px: 0,
             }
@@ -22466,9 +22476,10 @@ pub mod search_and_ux_consistency_proofs {
                 primary_controls,
                 control_height_px,
                 pad_block_px,
-                border_block_px,
+                inner_border_block_px,
+                outer_border_block_px,
                 gap_px,
-                height_px: control_height_px + 2 * pad_block_px + border_block_px,
+                height_px: control_height_px + 2 * pad_block_px + inner_border_block_px + outer_border_block_px,
             }
         }
     }
@@ -22477,10 +22488,10 @@ pub mod search_and_ux_consistency_proofs {
     /// 1. All 10 canonical list surfaces obey strict zero-clutter progressive disclosure:
     ///    `total_items < 3 ==> !visible && !active_filter && !show_reset && !show_empty_recovery`.
     /// 2. Any two surfaces with `total_items >= 3` share identical canonical anatomy
-    ///    (`1..=4` primary controls, Fitts `>= 44px`, 4pt/8pt aligned padding/gap, exact CSS
-    ///    border-box height `<= 64px` across both Standard 2px and HC AAA 4px borders,
+    ///    (`1..=4` primary controls, Fitts `>= 44px`, 4pt/8pt aligned padding/gap, exact dual-border
+    ///    CSS box-model height `<= 64px` across both Standard `56px` and HC AAA `60px`,
     ///    cross-surface variance `<= 4px`, active-reset & empty-match recovery).
-    /// 3. Adding the Global Search trigger (`>= 44px`) to `.app-header__inner` preserves
+    /// 3. Adding the compact 44px Global Search trigger to `.app-header__inner` preserves
     ///    Theorem 44 single-row containment, pairwise disjointness, and zero overflow down to `1024px`.
     pub proof fn theorem_55_ux_consistency_progressive_disclosure_and_header_budget(
         s1: ListSurfaceId,
@@ -22495,8 +22506,10 @@ pub mod search_and_ux_consistency_proofs {
         controls2: nat,
         ctrl_h1: nat,
         ctrl_h2: nat,
-        border_h1: nat,
-        border_h2: nat,
+        inner_b1: nat,
+        outer_b1: nat,
+        inner_b2: nat,
+        outer_b2: nat,
         viewport_w: nat,
         container_w: nat,
         container_h: nat,
@@ -22509,11 +22522,10 @@ pub mod search_and_ux_consistency_proofs {
         requires
             1 <= controls1 && controls1 <= MAX_TOOLBAR_PRIMARY_CONTROLS as nat,
             1 <= controls2 && controls2 <= MAX_TOOLBAR_PRIMARY_CONTROLS as nat,
-            44 <= ctrl_h1 && ctrl_h1 <= 46,
-            44 <= ctrl_h2 && ctrl_h2 <= 46,
-            2 <= border_h1 && border_h1 <= 4 && ctrl_h1 + border_h1 <= 48,
-            2 <= border_h2 && border_h2 <= 4 && ctrl_h2 + border_h2 <= 48,
-            // Theorem 44 single-row desktop header preconditions WITH Global Search trigger
+            ctrl_h1 == 44 && ctrl_h2 == 44,
+            (inner_b1 == 2 && outer_b1 == 2) || (inner_b1 == 4 && outer_b1 == 4),
+            (inner_b2 == 2 && outer_b2 == 2) || (inner_b2 == 4 && outer_b2 == 4),
+            // Theorem 44 single-row desktop header preconditions WITH compact 44px Global Search trigger
             viewport_w >= DESKTOP_SINGLE_ROW_MIN_W as nat,
             container_w <= viewport_w,
             container_h <= DESKTOP_HEADER_MAX_HEIGHT_PX as nat,
@@ -22528,14 +22540,14 @@ pub mod search_and_ux_consistency_proofs {
             all_list_surfaces().len() == UNIVERSAL_LIST_SURFACE_COUNT as nat,
             // 1. Progressive disclosure zero-clutter bound
             total1 < LIST_TOOLBAR_MIN_ITEMS as nat ==> {
-                let tb = normalize_list_toolbar(s1, total1, matched1, active1, controls1, ctrl_h1, border_h1);
+                let tb = normalize_list_toolbar(s1, total1, matched1, active1, controls1, ctrl_h1, inner_b1, outer_b1);
                 !tb.visible && !tb.active_filter && !tb.show_reset && !tb.show_empty_recovery
                     && tb.matched_items == total1
             },
             // 2. Canonical cross-surface visual & structural equivalence when visible
             (total1 >= LIST_TOOLBAR_MIN_ITEMS as nat && total2 >= LIST_TOOLBAR_MIN_ITEMS as nat) ==> {
-                let tb1 = normalize_list_toolbar(s1, total1, matched1, active1, controls1, ctrl_h1, border_h1);
-                let tb2 = normalize_list_toolbar(s2, total2, matched2, active2, controls2, ctrl_h2, border_h2);
+                let tb1 = normalize_list_toolbar(s1, total1, matched1, active1, controls1, ctrl_h1, inner_b1, outer_b1);
+                let tb2 = normalize_list_toolbar(s2, total2, matched2, active2, controls2, ctrl_h2, inner_b2, outer_b2);
                 tb1.visible && tb2.visible
                     && tb1.has_search_input && tb2.has_search_input
                     && tb1.primary_controls <= MAX_TOOLBAR_PRIMARY_CONTROLS as nat
@@ -22544,8 +22556,8 @@ pub mod search_and_ux_consistency_proofs {
                     && tb2.height_px <= TOOLBAR_MAX_HEIGHT_PX as nat
                     && (tb1.height_px <= tb2.height_px + TOOLBAR_HEIGHT_VARIANCE_MAX_PX as nat)
                     && (tb2.height_px <= tb1.height_px + TOOLBAR_HEIGHT_VARIANCE_MAX_PX as nat)
-                    && aligned_8pt(tb1.pad_block_px) && aligned_8pt(tb1.gap_px)
-                    && aligned_8pt(tb2.pad_block_px) && aligned_8pt(tb2.gap_px)
+                    && aligned_4pt(tb1.pad_block_px) && aligned_8pt(tb1.gap_px)
+                    && aligned_4pt(tb2.pad_block_px) && aligned_8pt(tb2.gap_px)
                     && tb1.control_height_px >= FITTS_MIN_TARGET_PX as nat
                     && tb2.control_height_px >= FITTS_MIN_TARGET_PX as nat
                     && (tb1.show_reset <==> tb1.active_filter)
@@ -22870,8 +22882,13 @@ pub mod search_and_ux_consistency_proofs {
             rect_right(mirror_rect_rtl(b, cx, cw)) <= mirror_rect_rtl(a, cx, cw).x,
             meets_fitts_target(mirror_rect_rtl(a, cx, cw)),
             // 3. WCAG AA (Standard) & AAA (High-Contrast) contrast soundness for all search tokens
+            //    Trust boundary: `sorted_raw_ranges` models validated UTF-16 code-unit intervals produced
+            //    by `computeHighlightRanges` (verified against astral/combining/BiDi inputs in Playwright).
             wcag_contrast_meets(LUM_AMBER as nat, LUM_AMBER_SOFT as nat, 450),
             wcag_contrast_meets(LUM_ACCENT as nat, LUM_ACCENT_SOFT as nat, 450),
+            wcag_contrast_meets(LUM_ACCENT as nat, LUM_CANVAS as nat, 450),
+            wcag_contrast_meets(LUM_SURFACE as nat, LUM_ACCENT as nat, 450),
+            wcag_contrast_meets(LUM_ACCENT_HOVER as nat, LUM_SURFACE_HOVER as nat, 450),
             wcag_contrast_meets(LUM_INK as nat, LUM_ACCENT_SOFT as nat, 700),
             wcag_contrast_meets(LUM_INK_SECONDARY as nat, LUM_ACCENT_SOFT as nat, 450),
             wcag_contrast_meets(LUM_SHIELD as nat, LUM_SHIELD_SOFT as nat, 700),
@@ -22879,7 +22896,11 @@ pub mod search_and_ux_consistency_proofs {
             wcag_contrast_meets(LUM_HC_INK as nat, LUM_HC_AMBER_SOFT as nat, 700),
             wcag_contrast_meets(LUM_HC_AMBER as nat, LUM_HC_AMBER_SOFT as nat, 700),
             wcag_contrast_meets(LUM_HC_ACCENT as nat, LUM_HC_ACCENT_SOFT as nat, 700),
+            wcag_contrast_meets(LUM_HC_SURFACE as nat, LUM_HC_ACCENT as nat, 700),
+            wcag_contrast_meets(LUM_HC_INK as nat, LUM_HC_ACCENT_SOFT as nat, 700),
+            wcag_contrast_meets(LUM_HC_INK_SECONDARY as nat, LUM_HC_ACCENT_SOFT as nat, 700),
             wcag_contrast_meets(LUM_HC_SHIELD as nat, LUM_HC_SHIELD_SOFT as nat, 700),
+            wcag_contrast_meets(LUM_HC_SHIELD as nat, LUM_HC_SURFACE_SUBTLE as nat, 700),
             // 4. 6-locale parity & RTL directionality
             c.dicts[l].contains_key(k),
             c.dicts[l][k].placeholders == c.dicts[Locale::En][k].placeholders,
@@ -22894,14 +22915,6 @@ pub mod search_and_ux_consistency_proofs {
             b,
             Rect { x: cx, y: cy, w: cw, h: ch },
             0,
-        );
-        lemma_wcag_contrast_algebra_and_token_soundness(
-            LUM_AMBER as nat,
-            LUM_AMBER_SOFT as nat,
-            LUM_AMBER_SOFT as nat,
-            LUM_AMBER as nat,
-            WCAG_AA_NORMAL_X100 as nat,
-            WCAG_AA_LARGE_X100 as nat,
         );
         lemma_i18n_total_coverage_and_parity(c, l, Locale::En, k);
     }
@@ -22971,30 +22984,47 @@ pub mod search_and_ux_consistency_proofs {
         total_items: u64,
         primary_controls: u64,
         control_height_px: u64,
-        border_block_px: u64,
+        inner_border_block_px: u64,
+        outer_border_block_px: u64,
     ) -> (res: bool)
         ensures
-            total_items < LIST_TOOLBAR_MIN_ITEMS ==> res,
-            total_items >= LIST_TOOLBAR_MIN_ITEMS ==> (res == (
-                primary_controls >= 1
-                    && primary_controls <= MAX_TOOLBAR_PRIMARY_CONTROLS
-                    && control_height_px >= 44
-                    && control_height_px <= 46
-                    && border_block_px >= 2
-                    && border_block_px <= 4
-                    && control_height_px + 16 + border_block_px <= TOOLBAR_MAX_HEIGHT_PX
-            )),
+            ({
+                let tb = normalize_list_toolbar(
+                    ListSurfaceId::MyWishlist,
+                    total_items as nat,
+                    total_items as nat,
+                    false,
+                    primary_controls as nat,
+                    control_height_px as nat,
+                    inner_border_block_px as nat,
+                    outer_border_block_px as nat,
+                );
+                if total_items < LIST_TOOLBAR_MIN_ITEMS {
+                    res && !tb.visible && tb.height_px == 0
+                } else {
+                    res == (
+                        tb.visible
+                            && tb.primary_controls >= 1
+                            && tb.primary_controls <= MAX_TOOLBAR_PRIMARY_CONTROLS as nat
+                            && tb.control_height_px == 44
+                            && ((tb.inner_border_block_px == 2 && tb.outer_border_block_px == 2)
+                                || (tb.inner_border_block_px == 4 && tb.outer_border_block_px == 4))
+                            && tb.height_px <= TOOLBAR_MAX_HEIGHT_PX as nat
+                    )
+                }
+            }),
     {
         if total_items < LIST_TOOLBAR_MIN_ITEMS {
             true
         } else {
+            let borders_ok = (inner_border_block_px == 2 && outer_border_block_px == 2)
+                || (inner_border_block_px == 4 && outer_border_block_px == 4);
             primary_controls >= 1
                 && primary_controls <= MAX_TOOLBAR_PRIMARY_CONTROLS
-                && control_height_px >= 44
-                && control_height_px <= 46
-                && border_block_px >= 2
-                && border_block_px <= 4
-                && control_height_px + 16 + border_block_px <= TOOLBAR_MAX_HEIGHT_PX
+                && control_height_px == 44
+                && borders_ok
+                && control_height_px + 8 + inner_border_block_px + outer_border_block_px
+                    <= TOOLBAR_MAX_HEIGHT_PX
         }
     }
 
@@ -23066,25 +23096,25 @@ pub mod search_and_ux_consistency_proofs {
         let g_missing = exec_authorize_group_filter(true, false, false);
         assert(g_ok.is_ok() && g_unauth == g_missing);
 
-        // Progressive disclosure & exact CSS border-box height (Standard 62px & HC AAA 64px)
+        // Progressive disclosure & exact dual-border CSS height (Standard 56px & HC AAA 60px <= 64px)
         let tb_0 = exec_toolbar_visible(0);
         let tb_2 = exec_toolbar_visible(2);
         let tb_3 = exec_toolbar_visible(3);
-        let tb_std_ok = exec_validate_toolbar_contract(10, 3, 44, 2);
-        let tb_hc_ok = exec_validate_toolbar_contract(10, 4, 44, 4);
-        let tb_cluttered = exec_validate_toolbar_contract(10, 5, 44, 2);
+        let tb_std_ok = exec_validate_toolbar_contract(10, 3, 44, 2, 2);
+        let tb_hc_ok = exec_validate_toolbar_contract(10, 4, 44, 4, 4);
+        let tb_cluttered = exec_validate_toolbar_contract(10, 5, 44, 2, 2);
         assert(!tb_0 && !tb_2 && tb_3 && tb_std_ok && tb_hc_ok && !tb_cluttered);
 
-        // Concrete 10-slot desktop header width budget at 1024px (Theorem 55)
-        // [brand(160), group-select(148), new-group(104), join-group(96), global-search(108),
-        //  lang-select(84), a11y(44), mail(44), avatar(84), logout(44)] + 9*8px gaps + 2*16px pad = 1020px <= 1024px!
+        // Concrete 10-slot desktop header width budget at 1024px aligned with static/css/layout.css:
+        // [brand(160), group-select(152), new-group(112), join-group(108), global-search(44),
+        //  lang-select(96), a11y(44), mail(44), avatar(46), logout(44)] + 9*4px gaps + 2*16px pad = 918px <= 1024px!
         proof {
-            let slot_ws: Seq<nat> = seq![160nat, 148, 104, 96, 108, 84, 44, 44, 84, 44];
+            let slot_ws: Seq<nat> = seq![160nat, 152, 112, 108, 44, 96, 44, 44, 46, 44];
             let slot_hs: Seq<nat> = seq![44nat, 44, 44, 44, 44, 44, 44, 44, 44, 44];
             reveal_with_fuel(sum_nats, 12);
-            assert(sum_nats(slot_ws) == 916nat);
-            assert(flex_row_required_width(slot_ws, 8nat, 16nat) == 1020nat);
-            assert(flex_row_required_width(slot_ws, 8nat, 16nat) <= DESKTOP_SINGLE_ROW_MIN_W as nat);
+            assert(sum_nats(slot_ws) == 850nat);
+            assert(flex_row_required_width(slot_ws, 4nat, 16nat) == 918nat);
+            assert(flex_row_required_width(slot_ws, 4nat, 16nat) <= DESKTOP_SINGLE_ROW_MIN_W as nat);
             theorem_55_ux_consistency_progressive_disclosure_and_header_budget(
                 ListSurfaceId::MyWishlist,
                 ListSurfaceId::OthersWishlists,
@@ -23099,13 +23129,15 @@ pub mod search_and_ux_consistency_proofs {
                 44,
                 44,
                 2,
+                2,
+                4,
                 4,
                 1024,
                 1024,
-                72,
+                73,
                 slot_ws,
                 slot_hs,
-                8,
+                4,
                 16,
                 4,
             );

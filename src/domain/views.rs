@@ -164,6 +164,10 @@ pub struct PendingMemberView {
     pub has_custom_avatar: bool,
     pub added_by: UserId,
     pub created_at: DateTime<Utc>,
+    #[serde(default)]
+    pub last_invited_at: Option<DateTime<Utc>>,
+    #[serde(default)]
+    pub invite_sent_count: u32,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
@@ -240,6 +244,12 @@ pub struct AdminAddMemberResultView {
     pub added_user_id: Option<UserId>,
     pub pending_member_id: Option<PendingMemberId>,
     pub invite_email_sent: bool,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct ResendPendingInviteResultView {
+    pub delivery: MailDeliveryResultView,
+    pub group: GroupDetailView,
 }
 
 /// Safe deletion impact preview for the circle organizer.

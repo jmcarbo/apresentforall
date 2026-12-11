@@ -445,6 +445,9 @@ pub fn parse_search_query(raw: RawSearchQuery) -> Result<SearchQuery, DomainErro
     let limit = match bounded_filter_param(raw.limit.as_deref(), "limit")? {
         None => SEARCH_DEFAULT_LIMIT,
         Some(s) => {
+            if !s.bytes().all(|b| b.is_ascii_digit()) {
+                return Err(DomainError::ValidationError("invalid limit value".to_owned()));
+            }
             let parsed: usize = s.parse().map_err(|_| {
                 DomainError::ValidationError("invalid limit value".to_owned())
             })?;
@@ -497,6 +500,9 @@ fn parse_optional_u64(raw: Option<&str>, field_name: &str) -> Result<Option<u64>
     let Some(s) = bounded_filter_param(raw, field_name)? else {
         return Ok(None);
     };
+    if !s.bytes().all(|b| b.is_ascii_digit()) {
+        return Err(DomainError::ValidationError(format!("invalid {field_name} value")));
+    }
     s.parse::<u64>()
         .map(Some)
         .map_err(|_| DomainError::ValidationError(format!("invalid {field_name} value")))
@@ -510,9 +516,24 @@ fn is_ignored_search_char(ch: char) -> bool {
             | '\u{0670}'
             | '\u{06D6}'..='\u{06ED}'
             | '\u{0640}'
-            | '\u{00B7}'
             | '\u{00AD}'
+            | '\u{200C}'..='\u{200F}'
+            | '\u{2066}'..='\u{2069}'
     )
+}
+
+fn strip_url_boilerplate(raw_url: &str) -> &str {
+    let trimmed = raw_url.trim();
+    let without_scheme = trimmed
+        .strip_prefix("https://")
+        .or_else(|| trimmed.strip_prefix("http://"))
+        .or_else(|| trimmed.strip_prefix("HTTPS://"))
+        .or_else(|| trimmed.strip_prefix("HTTP://"))
+        .unwrap_or(trimmed);
+    without_scheme
+        .strip_prefix("www.")
+        .or_else(|| without_scheme.strip_prefix("WWW."))
+        .unwrap_or(without_scheme)
 }
 
 /// Linear-time `O(n)` diacritic/case/punctuation normalizer covering en/es/ca/fr/de/ar.
@@ -520,8 +541,23 @@ fn is_ignored_search_char(ch: char) -> bool {
 pub fn normalize_search_text(input: &str) -> String {
     let mut out = String::with_capacity(input.len());
     let mut prev_space = true;
+    let mut prev_was_l = false;
+    let mut chars = input.chars().peekable();
 
-    for ch in input.chars() {
+    while let Some(ch) = chars.next() {
+        // Catalan geminated ela (`l·l` / `L·L`): strip middle dot only when flanked by `l`/`L`.
+        if ch == '\u{00B7}' {
+            if prev_was_l && matches!(chars.peek(), Some('l' | 'L')) {
+                continue;
+            }
+            if !prev_space {
+                out.push(' ');
+                prev_space = true;
+            }
+            prev_was_l = false;
+            continue;
+        }
+
         // Check combining marks both before and after `.to_lowercase()` so multi-char
         // lowercase expansions like `'İ'` (U+0130 -> `'i'` + `'\u{0307}'`) never inject spaces.
         if is_ignored_search_char(ch) {
@@ -535,12 +571,17 @@ pub fn normalize_search_text(input: &str) -> String {
             if let Some(folded) = fold_char(lc) {
                 out.push_str(folded);
                 prev_space = false;
+                prev_was_l = folded == "l";
             } else if lc.is_alphanumeric() {
                 out.push(lc);
                 prev_space = false;
+                prev_was_l = lc == 'l';
             } else if !prev_space {
                 out.push(' ');
                 prev_space = true;
+                prev_was_l = false;
+            } else {
+                prev_was_l = false;
             }
         }
     }
@@ -564,17 +605,18 @@ fn fold_char(ch: char) -> Option<&'static str> {
         'ß' => Some("ss"),
         'æ' => Some("ae"),
         'œ' => Some("oe"),
-        'ł' => Some("l"),
+        'ł' | 'ŀ' => Some("l"),
         'ś' | 'ŝ' | 'ş' | 'š' => Some("s"),
         'ź' | 'ż' | 'ž' => Some("z"),
         'đ' | 'ď' => Some("d"),
         'ğ' => Some("g"),
         'ř' => Some("r"),
         'ť' => Some("t"),
-        // Arabic Alef, Teh Marbuta, and Alef Maksura normalization
+        // Arabic Alef, Teh Marbuta, Alef Maksura, and Waw/Yeh with Hamza (NFC/NFD parity)
         'أ' | 'إ' | 'آ' | 'ٱ' => Some("ا"),
         'ة' => Some("ه"),
-        'ى' => Some("ي"),
+        'ى' | 'ئ' => Some("ي"),
+        'ؤ' => Some("و"),
         _ => None,
     }
 }
@@ -864,7 +906,8 @@ fn project_search_candidates(
             norm_description: normalize_search_text(&group.description),
             norm_target_name: String::new(),
             norm_subgroup_name: String::new(),
-            norm_group_name: norm_group_name.clone(),
+            // Avoid double-counting the circle's own name (already scored via `norm_title`).
+            norm_group_name: String::new(),
             norm_url: String::new(),
             norm_claimed_by_name: String::new(),
         });
@@ -909,10 +952,11 @@ fn project_search_candidates(
                     target_id: Some(sg.id.as_str().to_owned()),
                     present_id: None,
                 },
-                norm_title: norm_sg_name.clone(),
+                norm_title: norm_sg_name,
                 norm_description: normalize_search_text(&sg.description),
-                norm_target_name: norm_sg_name.clone(),
-                norm_subgroup_name: norm_sg_name,
+                // Avoid triple-counting the subgroup's own name (already scored via `norm_title`).
+                norm_target_name: String::new(),
+                norm_subgroup_name: String::new(),
                 norm_group_name: norm_group_name.clone(),
                 norm_url: String::new(),
                 norm_claimed_by_name: String::new(),
@@ -990,9 +1034,10 @@ fn project_search_candidates(
                     target_id: Some(uid.as_str().to_owned()),
                     present_id: None,
                 },
-                norm_title: norm_name.clone(),
+                norm_title: norm_name,
                 norm_description: String::new(),
-                norm_target_name: norm_name,
+                // Avoid double-counting the person's own name (already scored via `norm_title`).
+                norm_target_name: String::new(),
                 norm_subgroup_name: norm_sg,
                 norm_group_name: norm_group_name.clone(),
                 norm_url: String::new(),
@@ -1053,9 +1098,10 @@ fn project_search_candidates(
                     target_id: Some(mp.id.as_str().to_owned()),
                     present_id: None,
                 },
-                norm_title: norm_name.clone(),
+                norm_title: norm_name,
                 norm_description: normalize_search_text(&mp.notes),
-                norm_target_name: norm_name,
+                // Avoid double-counting the managed person's own name (already scored via `norm_title`).
+                norm_target_name: String::new(),
                 norm_subgroup_name: norm_sg,
                 norm_group_name: norm_group_name.clone(),
                 norm_url: String::new(),
@@ -1074,16 +1120,12 @@ fn project_search_candidates(
             {
                 continue;
             }
+            // Strict GDPR Art. 5(1)(c) data minimization: NEVER read/serialize `pm.email`
+            // (not even its local-part) on search payloads when `pm.name` is blank.
             let display_name = if !pm.name.trim().is_empty() {
                 pm.name.trim().to_owned()
             } else {
-                // Avoid emitting raw email as title if name was omitted: derive local part cleanly
-                pm.email
-                    .split('@')
-                    .next()
-                    .filter(|s| !s.trim().is_empty())
-                    .unwrap_or("Invited member")
-                    .to_owned()
+                "Invited member".to_owned()
             };
             let sg_opt = pm
                 .subgroup_id
@@ -1136,9 +1178,10 @@ fn project_search_candidates(
                     target_id: Some(pm.id.as_str().to_owned()),
                     present_id: None,
                 },
-                norm_title: norm_name.clone(),
+                norm_title: norm_name,
                 norm_description: String::new(),
-                norm_target_name: norm_name,
+                // Avoid double-counting the pending member's own name (already scored via `norm_title`).
+                norm_target_name: String::new(),
                 norm_subgroup_name: norm_sg,
                 norm_group_name: norm_group_name.clone(),
                 norm_url: String::new(),
@@ -1260,7 +1303,7 @@ fn project_search_candidates(
                 .as_deref()
                 .map(normalize_search_text)
                 .unwrap_or_default();
-            let norm_url = normalize_search_text(&present.url);
+            let norm_url = normalize_search_text(strip_url_boilerplate(&present.url));
 
             // SURPRISE SHIELD GATE: check is_present_recipient FIRST before touching claim fields!
             if is_present_recipient(present, viewer, group) {
@@ -1308,14 +1351,19 @@ fn project_search_candidates(
                 });
             } else {
                 // Non-recipient wish: safe to project claim/purchase coordination state.
+                // Never resolve display names for non-member/departed claimers.
                 let claimed_by_me = present.claimed_by.as_ref() == Some(viewer);
                 let claimed_by_id = present.claimed_by.clone();
                 let claimed_by_name = claimed_by_id.as_ref().map(|cid| {
-                    users_map
-                        .get(cid)
-                        .map(|u| u.name.clone())
-                        .filter(|n| !n.trim().is_empty())
-                        .unwrap_or_else(|| "Member".to_owned())
+                    if active_member_ids.contains(cid) {
+                        users_map
+                            .get(cid)
+                            .map(|u| u.name.clone())
+                            .filter(|n| !n.trim().is_empty())
+                            .unwrap_or_else(|| "Member".to_owned())
+                    } else {
+                        "Member".to_owned()
+                    }
                 });
                 let claim_status = match &present.claimed_by {
                     None => SearchClaimStatus::Available,
@@ -1392,8 +1440,8 @@ fn project_search_candidates(
     }
 
     authorized_groups_meta.sort_by(|a, b| {
-        a.1.to_lowercase()
-            .cmp(&b.1.to_lowercase())
+        normalize_search_text(&a.1)
+            .cmp(&normalize_search_text(&b.1))
             .then_with(|| a.0.as_str().cmp(b.0.as_str()))
     });
 
@@ -1915,6 +1963,8 @@ mod tests {
                 avatar_id: None,
                 added_by: alice.id.clone(),
                 created_at: ts(5),
+                last_invited_at: None,
+                invite_sent_count: 0,
             }],
             admin_reveal_own_claims: admin_reveal,
             subgroups: vec![

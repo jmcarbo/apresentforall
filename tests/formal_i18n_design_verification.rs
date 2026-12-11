@@ -1,10 +1,10 @@
-//! Machine-checked static & HTTP formal witness suite bridging Verus Theorems 40–48
+//! Machine-checked static & HTTP formal witness suite bridging Verus Theorems 40–56
 //! (`formal/gift_protocol_proofs.rs`) directly to the real repository source files:
 //!   - `static/js/i18n/locales/{en,es,ca,fr,de,ar}.js`
 //!   - `static/js/i18n/index.js`
 //!   - `static/index.html`
-//!   - `static/js/{api,app,components,compliance,state}.js`
-//!   - `static/css/{tokens,base,layout,components}.css`
+//!   - `static/js/{api,app,components,compliance,list_tools,search,state}.js`
+//!   - `static/css/{tokens,base,layout,components,search}.css`
 //!   - `src/adapters/inbound/http/mod.rs` (`Cache-Control: no-cache` on static assets)
 
 use std::collections::{BTreeMap, BTreeSet};
@@ -499,7 +499,7 @@ fn formal_witness_theorems_44_to_48_design_tokens_wcag_grid_and_breakpoints() {
         );
     }
 
-    // Theorem 47: Mechanically parse ALL 29 Verus LUM_* ground-truth constants from
+    // Theorem 47: Mechanically parse ALL 33 Verus LUM_* ground-truth constants from
     // formal/gift_protocol_proofs.rs and assert exact equality with static/css/tokens.css!
     let mut verus_lums: BTreeMap<String, u64> = BTreeMap::new();
     for line in verus_src.lines() {
@@ -523,14 +523,16 @@ fn formal_witness_theorems_44_to_48_design_tokens_wcag_grid_and_breakpoints() {
             verus_lums.insert(const_name, val);
         }
     }
-    let lum_token_map: [(&str, bool, &str); 29] = [
+    let lum_token_map: [(&str, bool, &str); 33] = [
         ("LUM_CANVAS", false, "--color-canvas"),
         ("LUM_SURFACE", false, "--color-surface"),
         ("LUM_SURFACE_SUBTLE", false, "--color-surface-subtle"),
+        ("LUM_SURFACE_HOVER", false, "--color-surface-hover"),
         ("LUM_INK", false, "--color-ink"),
         ("LUM_INK_SECONDARY", false, "--color-ink-secondary"),
         ("LUM_INK_MUTED", false, "--color-ink-muted"),
         ("LUM_ACCENT", false, "--color-accent"),
+        ("LUM_ACCENT_HOVER", false, "--color-accent-hover"),
         ("LUM_ACCENT_SOFT", false, "--color-accent-soft"),
         ("LUM_SAGE", false, "--color-sage"),
         ("LUM_SAGE_SOFT", false, "--color-sage-soft"),
@@ -541,7 +543,9 @@ fn formal_witness_theorems_44_to_48_design_tokens_wcag_grid_and_breakpoints() {
         ("LUM_DANGER", false, "--color-danger"),
         ("LUM_DANGER_SOFT", false, "--color-danger-soft"),
         ("LUM_HC_INK", true, "--color-ink"),
+        ("LUM_HC_INK_SECONDARY", true, "--color-ink-secondary"),
         ("LUM_HC_SURFACE", true, "--color-surface"),
+        ("LUM_HC_SURFACE_SUBTLE", true, "--color-surface-subtle"),
         ("LUM_HC_MUTED", true, "--color-ink-muted"),
         ("LUM_HC_ACCENT", true, "--color-accent"),
         ("LUM_HC_ACCENT_SOFT", true, "--color-accent-soft"),
@@ -781,13 +785,18 @@ fn formal_witness_theorem_51_avatar_constants_synced_with_verus() {
 
 #[test]
 fn formal_witness_theorems_53_and_55_search_and_toolbar_constants_synced_with_verus() {
+    use apresentforall::adapters::inbound::http::dto::SEARCH_MAX_RAW_QUERY_STRING_BYTES;
     use apresentforall::domain::search::{
-        SEARCH_DEFAULT_LIMIT, SEARCH_MAX_LIMIT, SEARCH_MAX_QUERY_LEN, SEARCH_MAX_RAW_QUERY_BYTES,
-        SEARCH_MAX_TOKENS,
+        SEARCH_DEFAULT_LIMIT, SEARCH_MAX_FILTER_PARAM_BYTES, SEARCH_MAX_LIMIT,
+        SEARCH_MAX_QUERY_LEN, SEARCH_MAX_RAW_QUERY_BYTES, SEARCH_MAX_TOKENS,
     };
 
     let formal_src = fs::read_to_string(repo_root().join("formal/gift_protocol_proofs.rs"))
         .expect("read formal/gift_protocol_proofs.rs");
+    let search_mod_src = formal_src
+        .split("pub mod search_and_ux_consistency_proofs {")
+        .nth(1)
+        .expect("Missing pub mod search_and_ux_consistency_proofs in gift_protocol_proofs.rs");
     let list_tools_js = fs::read_to_string(repo_root().join("static/js/list_tools.js"))
         .expect("read static/js/list_tools.js");
     let state_js =
@@ -798,13 +807,15 @@ fn formal_witness_theorems_53_and_55_search_and_toolbar_constants_synced_with_ve
         .expect("read static/js/search.js");
     let base_css =
         fs::read_to_string(repo_root().join("static/css/base.css")).expect("read static/css/base.css");
+    let layout_css = fs::read_to_string(repo_root().join("static/css/layout.css"))
+        .expect("read static/css/layout.css");
 
     let parse_verus_const = |name: &str| -> u64 {
         let prefix = format!("pub const {name}: u64 =");
-        let line = formal_src
+        let line = search_mod_src
             .lines()
             .find(|l| l.trim().starts_with(&prefix))
-            .unwrap_or_else(|| panic!("Missing Verus constant {name}"));
+            .unwrap_or_else(|| panic!("Missing Verus constant {name} in search_and_ux_consistency_proofs"));
         let raw = line
             .split('=')
             .nth(1)
@@ -841,6 +852,14 @@ fn formal_witness_theorems_53_and_55_search_and_toolbar_constants_synced_with_ve
         parse_verus_const("SEARCH_MAX_RAW_QUERY_BYTES"),
         SEARCH_MAX_RAW_QUERY_BYTES as u64
     );
+    assert_eq!(
+        parse_verus_const("SEARCH_MAX_FILTER_PARAM_BYTES"),
+        SEARCH_MAX_FILTER_PARAM_BYTES as u64
+    );
+    assert_eq!(
+        parse_verus_const("SEARCH_MAX_RAW_QUERY_STRING_BYTES"),
+        SEARCH_MAX_RAW_QUERY_STRING_BYTES as u64
+    );
     assert_eq!(parse_verus_const("SEARCH_MAX_QUERY_LEN"), SEARCH_MAX_QUERY_LEN as u64);
     assert_eq!(parse_verus_const("SEARCH_MAX_TOKENS"), SEARCH_MAX_TOKENS as u64);
     assert_eq!(parse_verus_const("SEARCH_DEFAULT_LIMIT"), SEARCH_DEFAULT_LIMIT as u64);
@@ -872,6 +891,29 @@ fn formal_witness_theorems_53_and_55_search_and_toolbar_constants_synced_with_ve
         base_css.contains(&format!("scroll-padding-top: {desktop_header_max}px;")),
         "Theorem 55 DRIFT: base.css scroll-padding-top must match Verus DESKTOP_HEADER_MAX_HEIGHT_PX ({desktop_header_max}px)"
     );
+    // Verify layout.css keeps utility icon triggers compact across ALL desktop widths (>=1024px)
+    // and collapses .user-pill__name at 1024px..1139px so 10-slot single-row budget never overflows.
+    assert!(
+        layout_css.contains("@media (min-width: 1024px) {\n  .app-header .btn-search-trigger,"),
+        "Theorem 55 DRIFT: layout.css must keep secondary header triggers compact at all desktop widths >=1024px"
+    );
+    assert!(
+        layout_css.contains("@media (min-width: 1024px) and (max-width: 1139px)"),
+        "Theorem 55 DRIFT: layout.css missing 1024px..1139px compact .user-pill__name guardrail"
+    );
+
+    // Parse UNIVERSAL_LIST_SURFACES array directly rather than substring-matching whole file
+    let surfaces_block = list_tools_js
+        .split("export const UNIVERSAL_LIST_SURFACES = Object.freeze([")
+        .nth(1)
+        .and_then(|rest| rest.split("]);").next())
+        .expect("Missing UNIVERSAL_LIST_SURFACES array in static/js/list_tools.js");
+    let parsed_surfaces: BTreeSet<String> = surfaces_block
+        .split('\'')
+        .enumerate()
+        .filter(|(i, _)| i % 2 == 1)
+        .map(|(_, s)| s.to_owned())
+        .collect();
 
     let expected_surfaces = [
         ("my-wishlist", "toolbar-my-wishlist"),
@@ -890,10 +932,15 @@ fn formal_witness_theorems_53_and_55_search_and_toolbar_constants_synced_with_ve
         expected_surfaces.len() as u64,
         "Theorem 55 DRIFT: UNIVERSAL_LIST_SURFACE_COUNT != 10 canonical surfaces"
     );
+    assert_eq!(
+        parsed_surfaces.len(),
+        expected_surfaces.len(),
+        "Theorem 55 DRIFT: UNIVERSAL_LIST_SURFACES entry count mismatch"
+    );
     for (surface_key, mount_id) in expected_surfaces {
         assert!(
-            list_tools_js.contains(&format!("'{surface_key}'")),
-            "Theorem 55 FAILED: surface '{surface_key}' missing from UNIVERSAL_LIST_SURFACES"
+            parsed_surfaces.contains(surface_key),
+            "Theorem 55 FAILED: surface '{surface_key}' missing from UNIVERSAL_LIST_SURFACES array"
         );
         assert!(
             state_js.contains(&format!("'{surface_key}'"))
@@ -903,6 +950,19 @@ fn formal_witness_theorems_53_and_55_search_and_toolbar_constants_synced_with_ve
         assert!(
             index_html.contains(&format!("id=\"{mount_id}\"")),
             "Theorem 55 FAILED: mount #{mount_id} missing from static/index.html"
+        );
+    }
+
+    // Verify JS CHAR_FOLD_MAP stays synced with Rust fold_char for non-NFD characters
+    let fold_block = list_tools_js
+        .split("const CHAR_FOLD_MAP = Object.freeze({")
+        .nth(1)
+        .and_then(|rest| rest.split("});").next())
+        .expect("Missing CHAR_FOLD_MAP in static/js/list_tools.js");
+    for required_fold in ["ß: 'ss'", "ø: 'o'", "ı: 'i'", "ł: 'l'", "ŀ: 'l'", "đ: 'd'", "ئ: 'ي'", "ؤ: 'و'"] {
+        assert!(
+            fold_block.contains(required_fold),
+            "Cross-language normalization DRIFT: CHAR_FOLD_MAP missing `{required_fold}`"
         );
     }
 
@@ -982,20 +1042,12 @@ fn formal_witness_theorem_56_search_css_logical_properties_wcag_and_grid() {
         "right",
         "float",
     ];
-    let lower_cleaned = cleaned.to_ascii_lowercase();
-    for phrase in ["text-align: left", "text-align: right"] {
-        assert!(
-            !lower_cleaned.contains(phrase),
-            "Theorem 56 RTL FAILED: physical CSS alignment '{phrase}' found in static/css/search.css"
-        );
-    }
 
-    // Per-declaration scan: physical properties, 4pt/8pt spacing grid, and zero hardcoded hex/rgb/hsl colors
+    // 1. Line-level hardcoded color scan (hex, rgb/rgba/hsl/hsla)
     for (idx, line) in cleaned.lines().enumerate() {
         let trimmed = line.trim();
         let lower = trimmed.to_ascii_lowercase();
 
-        // 1. Scan EVERY '#' on the line (not just the first) for hardcoded hex colors
         let mut rest = trimmed;
         while let Some(pos) = rest.find('#') {
             let after = &rest[pos + 1..];
@@ -1011,7 +1063,6 @@ fn formal_witness_theorem_56_search_css_logical_properties_wcag_and_grid() {
             rest = after;
         }
 
-        // 2. Forbid hardcoded rgb()/rgba()/hsl()/hsla() colors
         for fn_name in ["rgb(", "rgba(", "hsl(", "hsla("] {
             assert!(
                 !lower.contains(fn_name),
@@ -1019,34 +1070,54 @@ fn formal_witness_theorem_56_search_css_logical_properties_wcag_and_grid() {
                 idx + 1
             );
         }
+    }
 
-        // 3. Parse CSS property declarations (`prop: value;`)
-        if let Some((raw_prop, raw_val)) = lower.split_once(':') {
-            let prop = raw_prop.trim();
-            if !prop.contains('{') && !prop.contains(' ') && !prop.starts_with('@') {
+    // 2. Declaration-level scan across all `{ ... }` blocks (catches inline & multi-declaration rules,
+    //    whitespace-free `text-align:left`, and negative/fractional off-grid px values).
+    for segment in cleaned.split(['{', '}']) {
+        for decl in segment.split(';') {
+            let trimmed = decl.trim();
+            if trimmed.is_empty() || trimmed.starts_with('@') {
+                continue;
+            }
+            if let Some((raw_prop, raw_val)) = trimmed.split_once(':') {
+                let prop = raw_prop.trim().to_ascii_lowercase();
+                if prop.is_empty()
+                    || !prop
+                        .bytes()
+                        .all(|b| b.is_ascii_lowercase() || b.is_ascii_digit() || b == b'-')
+                {
+                    continue;
+                }
+                let val = raw_val.trim().to_ascii_lowercase();
+
+                if prop == "text-align" {
+                    assert!(
+                        val != "left" && val != "right",
+                        "Theorem 56 RTL FAILED: physical text-align '{val}' in static/css/search.css"
+                    );
+                }
+
                 assert!(
-                    !forbidden_physical_props.contains(&prop),
-                    "Theorem 56 RTL FAILED: physical CSS property '{prop}' in static/css/search.css:{}: {trimmed}",
-                    idx + 1
+                    !forbidden_physical_props.contains(&prop.as_str()),
+                    "Theorem 56 RTL FAILED: physical CSS property '{prop}' in static/css/search.css"
                 );
 
-                // 4. 4pt/8pt spacing grid verification on padding*/margin*/gap* declarations
                 if prop.starts_with("padding")
                     || prop.starts_with("margin")
                     || prop == "gap"
                     || prop == "row-gap"
                     || prop == "column-gap"
                 {
-                    let val = raw_val.trim_end_matches(';').trim();
                     for tok in val.split_whitespace() {
                         if let Some(num_str) = tok.strip_suffix("px")
-                            && let Ok(px) = num_str.parse::<u64>()
+                            && let Ok(px_f) = num_str.parse::<f64>()
                         {
-                            assert_eq!(
-                                px % 4,
-                                0,
-                                "Theorem 56 4pt Grid FAILED: {prop}: {tok} in static/css/search.css:{} is not a multiple of 4px",
-                                idx + 1
+                            let is_int_mult_4 =
+                                (px_f.fract().abs() < 1e-9) && ((px_f.round() as i64) % 4 == 0);
+                            assert!(
+                                is_int_mult_4,
+                                "Theorem 56 4pt Grid FAILED: {prop}: {tok} in static/css/search.css is not an integer multiple of 4px"
                             );
                         }
                     }
@@ -1059,6 +1130,9 @@ fn formal_witness_theorem_56_search_css_logical_properties_wcag_and_grid() {
     let search_std_pairs = [
         ("--color-amber", "--color-amber-soft", 4.5),
         ("--color-accent", "--color-accent-soft", 4.5),
+        ("--color-accent", "--color-canvas", 4.5),
+        ("--color-on-accent", "--color-accent", 4.5),
+        ("--color-accent-hover", "--color-surface-hover", 4.5),
         ("--color-ink", "--color-accent-soft", 7.0),
         ("--color-ink-secondary", "--color-accent-soft", 4.5),
         ("--color-shield", "--color-shield-soft", 7.0),
@@ -1075,7 +1149,11 @@ fn formal_witness_theorem_56_search_css_logical_properties_wcag_and_grid() {
         ("--color-ink", "--color-amber-soft", 7.0),
         ("--color-amber", "--color-amber-soft", 7.0),
         ("--color-accent", "--color-accent-soft", 7.0),
+        ("--color-on-accent", "--color-accent", 7.0),
+        ("--color-ink", "--color-accent-soft", 7.0),
+        ("--color-ink-secondary", "--color-accent-soft", 7.0),
         ("--color-shield", "--color-shield-soft", 7.0),
+        ("--color-shield", "--color-surface-subtle", 7.0),
     ];
     for (fg, bg, min_ratio) in search_hc_pairs {
         let r = wcag_contrast_ratio(&hc_tokens[fg], &hc_tokens[bg]);

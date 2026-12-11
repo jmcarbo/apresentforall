@@ -52,21 +52,26 @@ const CHAR_FOLD_MAP = Object.freeze({
   æ: 'ae',
   œ: 'oe',
   ł: 'l',
+  ŀ: 'l',
   đ: 'd',
+  ø: 'o',
+  ı: 'i',
   أ: 'ا',
   إ: 'ا',
   آ: 'ا',
   ٱ: 'ا',
   ة: 'ه',
   ى: 'ي',
+  ئ: 'ي',
+  ؤ: 'و',
 });
 
-const IGNORED_MARK_RE = /^[\u0300-\u036f\u064b-\u065f\u0670\u06d6-\u06ed\u0640\u00b7\u00ad]$/;
-const IGNORED_MARKS_GLOBAL_RE = /[\u0300-\u036f\u064b-\u065f\u0670\u06d6-\u06ed\u0640\u00b7\u00ad]/g;
+const IGNORED_MARK_RE = /^[\u0300-\u036f\u064b-\u065f\u0670\u06d6-\u06ed\u0640\u00ad\u200c-\u200f\u2066-\u2069]$/;
+const IGNORED_MARKS_GLOBAL_RE = /[\u0300-\u036f\u064b-\u065f\u0670\u06d6-\u06ed\u0640\u00ad\u200c-\u200f\u2066-\u2069]/g;
 
 /**
- * Normalize text for diacritic-, case-, Catalan middle-dot-, and Arabic-aware matching.
- * Linear time, zero ReDoS risk.
+ * Normalize text for diacritic-, case-, Catalan l·l-, and Arabic-aware matching.
+ * Linear time, zero ReDoS risk, parity with Rust `domain::search::normalize_search_text`.
  * @param {unknown} value
  * @returns {string}
  */
@@ -77,19 +82,38 @@ export function normalizeSearchText(value) {
     .toLowerCase()
     .replace(IGNORED_MARKS_GLOBAL_RE, '');
 
+  const chars = Array.from(decomposed);
   let out = '';
   let prevSpace = true;
-  for (const ch of decomposed) {
+  let prevWasL = false;
+  for (let idx = 0; idx < chars.length; idx += 1) {
+    const ch = chars[idx];
+    if (ch === '\u00b7') {
+      if (prevWasL && chars[idx + 1] === 'l') {
+        continue;
+      }
+      if (!prevSpace) {
+        out += ' ';
+        prevSpace = true;
+      }
+      prevWasL = false;
+      continue;
+    }
     const mapped = CHAR_FOLD_MAP[ch];
     if (mapped) {
       out += mapped;
       prevSpace = false;
+      prevWasL = mapped === 'l';
     } else if (/[\p{L}\p{N}]/u.test(ch)) {
       out += ch;
       prevSpace = false;
+      prevWasL = ch === 'l';
     } else if (!prevSpace) {
       out += ' ';
       prevSpace = true;
+      prevWasL = false;
+    } else {
+      prevWasL = false;
     }
   }
   return out.trim();
@@ -141,9 +165,9 @@ export function compareLocalizedText(a, b) {
 }
 
 /**
- * Partition plain text into non-overlapping [start, end) ranges matching query tokens
+ * Partition plain text into non-overlapping [start, end) UTF-16 ranges matching query tokens
  * without mutating or interpreting HTML. Extends spans across trailing combining marks
- * (NFD accents & Arabic harakat) so diacritics stay attached inside <mark>.
+ * (NFD accents & Arabic harakat) and stays 1:1 with UTF-16 code units for non-BMP characters.
  * @param {string} text
  * @param {string} query
  * @returns {Array<[number, number]>}
@@ -153,18 +177,45 @@ export function computeHighlightRanges(text, query) {
   const tokens = tokenizeSearchQuery(query);
   if (!source || tokens.length === 0) return [];
 
-  const normChars = [];
+  const normUnits = [];
   const origStarts = [];
   const origEnds = [];
+  let prevWasL = false;
+
+  const pushMappedUnit = (str, start, end) => {
+    for (let u = 0; u < str.length; u += 1) {
+      normUnits.push(str[u]);
+      origStarts.push(start);
+      origEnds.push(end);
+    }
+  };
 
   for (let i = 0; i < source.length; ) {
     const cp = source.codePointAt(i);
     const ch = String.fromCodePoint(cp);
     const nextIdx = i + ch.length;
 
-    // Combining diacritic / harakat following a base character: keep attached to previous span
+    // Catalan geminated ela (`l·l` / `L·L`): keep middle dot attached to preceding `l`
+    if (ch === '\u00b7') {
+      const nextCh = nextIdx < source.length ? source[nextIdx] : '';
+      if (prevWasL && (nextCh === 'l' || nextCh === 'L')) {
+        if (origEnds.length > 0 && normUnits[normUnits.length - 1] !== ' ') {
+          origEnds[origEnds.length - 1] = nextIdx;
+        }
+        i = nextIdx;
+        continue;
+      }
+      if (normUnits.length > 0 && normUnits[normUnits.length - 1] !== ' ') {
+        pushMappedUnit(' ', i, nextIdx);
+      }
+      prevWasL = false;
+      i = nextIdx;
+      continue;
+    }
+
+    // Combining diacritic / harakat / BiDi format mark: keep attached to previous span
     if (IGNORED_MARK_RE.test(ch)) {
-      if (origEnds.length > 0 && normChars[normChars.length - 1] !== ' ') {
+      if (origEnds.length > 0 && normUnits[normUnits.length - 1] !== ' ') {
         origEnds[origEnds.length - 1] = nextIdx;
       }
       i = nextIdx;
@@ -180,20 +231,20 @@ export function computeHighlightRanges(text, query) {
       const folded = CHAR_FOLD_MAP[sub] || sub;
       for (const fch of folded) {
         if (/[\p{L}\p{N}]/u.test(fch)) {
-          normChars.push(fch);
-          origStarts.push(i);
-          origEnds.push(nextIdx);
-        } else if (normChars.length > 0 && normChars[normChars.length - 1] !== ' ') {
-          normChars.push(' ');
-          origStarts.push(i);
-          origEnds.push(nextIdx);
+          pushMappedUnit(fch, i, nextIdx);
+          prevWasL = fch === 'l';
+        } else if (normUnits.length > 0 && normUnits[normUnits.length - 1] !== ' ') {
+          pushMappedUnit(' ', i, nextIdx);
+          prevWasL = false;
+        } else {
+          prevWasL = false;
         }
       }
     }
     i = nextIdx;
   }
 
-  const normStr = normChars.join('');
+  const normStr = normUnits.join('');
   if (!normStr) return [];
 
   const rawRanges = [];
@@ -437,6 +488,27 @@ export function isListToolbarDefault(toolbarState, surface, extraChips = []) {
  * @param {{ query: string, groupBy: string, sortBy: string, facets: Record<string, string>, drawerOpen: boolean }} toolbarState
  * @returns {boolean} true if toolbar is visible
  */
+/**
+ * Fully tear down and scrub a mounted list toolbar (for logout, 401 expiry, and GDPR Art. 17 erasure).
+ * @param {HTMLElement | null} containerEl
+ */
+export function destroyListToolbar(containerEl) {
+  if (!containerEl) return;
+  const existingRoot = containerEl.querySelector('.list-toolbar');
+  if (existingRoot) {
+    if (existingRoot._ltSrTimer) {
+      clearTimeout(existingRoot._ltSrTimer);
+      existingRoot._ltSrTimer = null;
+    }
+    existingRoot._ltLastSr = '';
+    existingRoot._ltConfig = null;
+    existingRoot._ltState = null;
+  }
+  containerEl.replaceChildren();
+  containerEl.hidden = true;
+  containerEl.setAttribute('aria-hidden', 'true');
+}
+
 export function syncListToolbar(containerEl, config, toolbarState) {
   if (!containerEl || !toolbarState) return false;
 
@@ -455,6 +527,16 @@ export function syncListToolbar(containerEl, config, toolbarState) {
       existingRoot._ltLastSr = '';
       const srStatus = existingRoot.querySelector('[data-toolbar-role="sr-status"]');
       if (srStatus) srStatus.textContent = '';
+      const searchInput = existingRoot.querySelector('[data-toolbar-role="search"]');
+      if (searchInput) searchInput.value = '';
+      const clearBtn = existingRoot.querySelector('[data-toolbar-role="clear-search"]');
+      if (clearBtn) clearBtn.hidden = true;
+      const activeBar = existingRoot.querySelector('[data-toolbar-role="active-bar"]');
+      if (activeBar) activeBar.hidden = true;
+      const activeChips = existingRoot.querySelector('[data-toolbar-role="active-chips"]');
+      if (activeChips) activeChips.replaceChildren();
+      const drawer = existingRoot.querySelector('[data-toolbar-role="drawer"]');
+      if (drawer) drawer.hidden = true;
     }
     containerEl.hidden = true;
     containerEl.setAttribute('aria-hidden', 'true');
@@ -571,12 +653,21 @@ export function syncListToolbar(containerEl, config, toolbarState) {
   const srStatus = root.querySelector('[data-toolbar-role="sr-status"]');
   if (srStatus) {
     const nextAnnouncement = isDefault ? '' : summaryText;
+    if (root._ltSrTimer) {
+      clearTimeout(root._ltSrTimer);
+      root._ltSrTimer = null;
+    }
     if (root._ltLastSr !== nextAnnouncement) {
-      if (root._ltSrTimer) clearTimeout(root._ltSrTimer);
       root._ltSrTimer = setTimeout(() => {
         root._ltSrTimer = null;
         root._ltLastSr = nextAnnouncement;
-        srStatus.textContent = isDefault ? summaryText : nextAnnouncement;
+        const message = isDefault ? summaryText : nextAnnouncement;
+        srStatus.textContent = '';
+        requestAnimationFrame(() => {
+          if (srStatus.isConnected && !containerEl.hidden) {
+            srStatus.textContent = message;
+          }
+        });
       }, 250);
     }
   }
@@ -717,6 +808,7 @@ function createToolbarSkeleton(surface) {
   });
 
   searchInput.addEventListener('keydown', (event) => {
+    if (event.isComposing || event.keyCode === 229) return;
     if (event.key === 'Escape' && searchInput.value) {
       event.preventDefault();
       event.stopPropagation();
@@ -755,8 +847,10 @@ function createToolbarSkeleton(surface) {
     cfg.onChange();
   });
 
-  // Escape inside Filters drawer closes the drawer and returns focus cleanly to Filters toggle
-  drawer.addEventListener('keydown', (event) => {
+  // Escape anywhere inside toolbar (including Filters toggle or drawer) closes the open
+  // drawer cleanly without leaking to parent <dialog> modals and returns focus to Filters.
+  root.addEventListener('keydown', (event) => {
+    if (event.isComposing || event.keyCode === 229) return;
     if (event.key === 'Escape') {
       const st = root._ltState;
       const cfg = root._ltConfig;

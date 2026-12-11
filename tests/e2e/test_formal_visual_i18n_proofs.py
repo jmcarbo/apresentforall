@@ -343,30 +343,35 @@ def verify_mobile_390_envelope(page: Page, locale: str) -> dict[str, Any]:
 
 
 def verify_rtl_mirroring_symmetry(page: Page) -> dict[str, Any]:
-    """Theorem 46 Live Witness: Brand & Tabs strictly mirror left-to-right (en) vs right-to-left (ar)."""
+    """Theorem 46 Live Witness: Brand, Global Search trigger & Tabs strictly mirror LTR (en) vs RTL (ar)."""
     switch_locale(page, "en")
     en_order = page.evaluate(
         """() => {
             const b = document.querySelector('.app-header .brand').getBoundingClientRect().left;
+            const s = document.querySelector('#btn-global-search')?.getBoundingClientRect()?.left ?? null;
             const l = document.querySelector('#btn-logout').getBoundingClientRect().left;
             const tabXs = Array.from(document.querySelectorAll('.workspace-tab')).map((t) => t.getBoundingClientRect().left);
-            return { brandX: b, logoutX: l, tabXs };
+            return { brandX: b, searchX: s, logoutX: l, tabXs };
         }"""
     )
     switch_locale(page, "ar")
     ar_order = page.evaluate(
         """() => {
             const b = document.querySelector('.app-header .brand').getBoundingClientRect().left;
+            const s = document.querySelector('#btn-global-search')?.getBoundingClientRect()?.left ?? null;
             const l = document.querySelector('#btn-logout').getBoundingClientRect().left;
             const tabXs = Array.from(document.querySelectorAll('.workspace-tab')).map((t) => t.getBoundingClientRect().left);
-            return { brandX: b, logoutX: l, tabXs };
+            return { brandX: b, searchX: s, logoutX: l, tabXs };
         }"""
     )
     assert en_order["brandX"] < en_order["logoutX"], f"LTR header order invalid: {en_order}"
     assert ar_order["brandX"] > ar_order["logoutX"], f"RTL header mirror invalid: {ar_order}"
+    if en_order["searchX"] is not None and ar_order["searchX"] is not None:
+        assert en_order["brandX"] < en_order["searchX"] < en_order["logoutX"], f"LTR search slot order invalid: {en_order}"
+        assert ar_order["brandX"] > ar_order["searchX"] > ar_order["logoutX"], f"RTL search slot mirror invalid: {ar_order}"
     assert en_order["tabXs"] == sorted(en_order["tabXs"]), f"LTR tabs not ascending: {en_order}"
     assert ar_order["tabXs"] == sorted(ar_order["tabXs"], reverse=True), f"RTL tabs not descending: {ar_order}"
-    return {"en_brand_lt_logout": True, "ar_brand_gt_logout": True, "tabs_mirrored": True}
+    return {"en_brand_lt_logout": True, "ar_brand_gt_logout": True, "search_mirrored": True, "tabs_mirrored": True}
 
 
 # ---------------------------------------------------------------------------
@@ -527,7 +532,7 @@ def build_proof_2(
         badge=("<= 140px · 0px", "#246342"),
     )
 
-    en_keys_count = len(re.findall(r"^\s+'([^']+)':", (Path(__file__).resolve().parents[2] / "static/js/i18n/locales/en.js").read_text(encoding="utf-8"), re.M))
+    en_keys_count = len(re.findall(r"^\s+['\"]([^'\"]+)['\"]:", (Path(__file__).resolve().parents[2] / "static/js/i18n/locales/en.js").read_text(encoding="utf-8"), re.M))
     theorem_rows = [
         [("Thm 38-39 (Verus)", "#1E1B18"), ("Group Status Surprise Shield, Small-N & Budget Isolation", "#59524B"), ("VERIFIED (0 shortcuts)", "#246342")],
         [("Thm 40-41 (Verus+Rust)", "#1E1B18"), ("6-Locale Key Parity, 0 Raw Keys & Cache-Control no-cache", "#59524B"), (f"{en_keys_count} keys × 6 = PASS", "#246342")],

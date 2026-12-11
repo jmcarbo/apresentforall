@@ -304,6 +304,26 @@ async fn api_json(
     (status, headers, bytes, parsed)
 }
 
+fn assert_no_forbidden_keys_recursive(val: &Value, forbidden: &[&str], path: &str) {
+    match val {
+        Value::Object(map) => {
+            for (k, v) in map {
+                assert!(
+                    !forbidden.contains(&k.as_str()),
+                    "forbidden PII/budget key '{k}' leaked at {path}.{k}: {val}"
+                );
+                assert_no_forbidden_keys_recursive(v, forbidden, &format!("{path}.{k}"));
+            }
+        }
+        Value::Array(arr) => {
+            for (idx, item) in arr.iter().enumerate() {
+                assert_no_forbidden_keys_recursive(item, forbidden, &format!("{path}[{idx}]"));
+            }
+        }
+        _ => {}
+    }
+}
+
 fn assert_wire_search_privacy(val: &Value) {
     let forbidden_everywhere = [
         "email",
@@ -322,15 +342,11 @@ fn assert_wire_search_privacy(val: &Value) {
         "purchased",
     ];
 
+    assert_no_forbidden_keys_recursive(val, &forbidden_everywhere, "$");
+
     if let Some(results) = val.get("results").and_then(Value::as_array) {
         for item in results {
             let obj = item.as_object().expect("result item object");
-            for key in forbidden_everywhere {
-                assert!(
-                    !obj.contains_key(key),
-                    "forbidden PII/budget key '{key}' leaked on search result wire payload: {item}"
-                );
-            }
             let kind = obj.get("entity_kind").and_then(Value::as_str).unwrap_or("");
             if matches!(kind, "my_wish" | "group" | "person" | "subgroup") {
                 for key in shielded_keys {
@@ -1028,4 +1044,319 @@ async fn test_batch_list_by_groups_and_search_rate_limit() {
     assert!(svc.search(&actor, &q).await.is_ok());
     let err = svc.search(&actor, &q).await.unwrap_err();
     assert!(matches!(err, DomainError::RateLimited(_)));
+}
+
+#[test]
+fn test_search_ranking_no_double_counting_pending_minimization_and_unicode_parity() {
+    use apresentforall::domain::entities::{Group, PendingMember, Present, RecipientTarget, Subgroup, User};
+    use apresentforall::domain::ids::{InviteCode, PendingMemberId, PresentId, SubgroupId};
+    use apresentforall::domain::search::{
+        RawSearchQuery, SearchEntityKind, SearchMatchedField, SearchSnapshotGroup,
+        execute_global_search, normalize_search_text, parse_search_query,
+    };
+    use std::collections::{BTreeMap, BTreeSet, HashMap};
+
+    // 1. Unicode normalization parity (Arabic NFC/NFD Hamza, BiDi marks, Catalan l·l vs Gift·Box, ø/ı/ŀ)
+    assert_eq!(normalize_search_text("مؤمن"), normalize_search_text("مو\u{0654}من"));
+    assert_eq!(normalize_search_text("رئيس"), normalize_search_text("ري\u{0654}يس"));
+    assert_eq!(normalize_search_text("ه\u{200F}دي\u{200C}ة"), "هديه");
+    assert_eq!(normalize_search_text("Col·legi"), "collegi");
+    assert_eq!(normalize_search_text("Coŀlegi"), "collegi");
+    assert_eq!(normalize_search_text("Gift·Box"), "gift box");
+    assert_eq!(normalize_search_text("Søren Işık"), "soren isik");
+
+    // 2. No score double/triple-counting & PendingMember blank-name email minimization
+    let now = chrono::Utc::now();
+    let alice = User {
+        id: UserId::new("u-alice"),
+        google_sub: "sub-alice".to_owned(),
+        email: "alice@example.com".to_owned(),
+        name: "Alice".to_owned(),
+        avatar_url: None,
+        custom_avatar_id: None,
+        created_at: now,
+        updated_at: now,
+    };
+    let bob = User {
+        id: UserId::new("u-bob"),
+        google_sub: "sub-bob".to_owned(),
+        email: "bob@example.com".to_owned(),
+        name: "Rivera".to_owned(),
+        avatar_url: None,
+        custom_avatar_id: None,
+        created_at: now,
+        updated_at: now,
+    };
+    let sg_id = SubgroupId::new("sg-riv");
+    let group = Group {
+        id: GroupId::new("grp-riv"),
+        name: "Rivera".to_owned(),
+        description: String::new(),
+        currency: "EUR".to_owned(),
+        invite_code: InviteCode::new("RIVERA99"),
+        created_by: alice.id.clone(),
+        member_ids: vec![alice.id.clone(), bob.id.clone()],
+        admin_ids: vec![alice.id.clone()],
+        pending_members: vec![PendingMember {
+            id: PendingMemberId::new("pm-blank"),
+            email: "secretlocalpart@private.invalid".to_owned(),
+            name: "   ".to_owned(),
+            subgroup_id: None,
+            make_admin: false,
+            avatar_id: None,
+            added_by: alice.id.clone(),
+            created_at: now,
+            last_invited_at: None,
+            invite_sent_count: 0,
+        }],
+        admin_reveal_own_claims: BTreeSet::new(),
+        subgroups: vec![Subgroup {
+            id: sg_id.clone(),
+            name: "Rivera".to_owned(),
+            description: String::new(),
+            created_by: alice.id.clone(),
+            created_at: now,
+        }],
+        managed_persons: vec![],
+        member_subgroups: BTreeMap::new(),
+        member_contact_emails: BTreeMap::new(),
+        member_avatars: BTreeMap::new(),
+        created_at: now,
+    };
+    let present = Present {
+        id: PresentId::new("p-riv"),
+        group_id: group.id.clone(),
+        recipient_id: bob.id.clone(),
+        recipient_target: Some(RecipientTarget::AccountUser(bob.id.clone())),
+        name: "Rivera".to_owned(),
+        description: String::new(),
+        url: "https://www.amazon.com/product/123".to_owned(),
+        image_url: None,
+        price_cents: Some(2500),
+        claimed_by: Some(UserId::new("u-departed-nonmember")),
+        claimed_at: Some(now),
+        purchased: false,
+        created_by: Some(bob.id.clone()),
+        created_at: now,
+        updated_at: now,
+    };
+    let mut users = HashMap::new();
+    users.insert(alice.id.clone(), alice.clone());
+    users.insert(bob.id.clone(), bob.clone());
+    // Departed user still present in map must NOT be resolved on claimer name
+    users.insert(
+        UserId::new("u-departed-nonmember"),
+        User {
+            id: UserId::new("u-departed-nonmember"),
+            google_sub: "sub-dep".to_owned(),
+            email: "dep@example.com".to_owned(),
+            name: "Secret Departed Name".to_owned(),
+            avatar_url: None,
+            custom_avatar_id: None,
+            created_at: now,
+            updated_at: now,
+        },
+    );
+
+    let snap = [SearchSnapshotGroup {
+        group: &group,
+        presents: &[present],
+    }];
+
+    // Exact match "Rivera": OtherWish must rank ahead of Person, Subgroup, and Group!
+    let q = parse_search_query(RawSearchQuery {
+        q: Some("Rivera".to_owned()),
+        ..Default::default()
+    })
+    .unwrap();
+    let res = execute_global_search(&snap, &alice.id, &users, &q);
+    assert_eq!(res.results[0].entity_kind, SearchEntityKind::OtherWish);
+    // Departed claimer name must fall back to "Member"
+    assert_eq!(res.results[0].claimed_by_name.as_deref(), Some("Member"));
+    // Subgroup must only match Title + GroupName (never duplicate TargetName or SubgroupName)
+    let sg_hit = res
+        .results
+        .iter()
+        .find(|r| r.entity_kind == SearchEntityKind::Subgroup)
+        .expect("subgroup hit");
+    assert_eq!(
+        sg_hit.matched_fields,
+        vec![SearchMatchedField::Title, SearchMatchedField::GroupName]
+    );
+
+    // Blank-name PendingMember must NEVER expose or match `secretlocalpart`
+    let q_secret = parse_search_query(RawSearchQuery {
+        q: Some("secretlocalpart".to_owned()),
+        ..Default::default()
+    })
+    .unwrap();
+    let secret_res = execute_global_search(&snap, &alice.id, &users, &q_secret);
+    assert_eq!(secret_res.total_matches, 0);
+
+    let q_all = SearchQuery::default();
+    let all_res = execute_global_search(&snap, &alice.id, &users, &q_all);
+    let pending_hit = all_res
+        .results
+        .iter()
+        .find(|r| r.id == "pm-blank")
+        .expect("pending hit");
+    assert_eq!(pending_hit.title, "Invited member");
+    assert!(!pending_hit.title.contains("secretlocalpart"));
+
+    // URL scheme/www boilerplate must NOT match every wish with a URL
+    for boilerplate in ["https", "www"] {
+        let q_bp = parse_search_query(RawSearchQuery {
+            q: Some(boilerplate.to_owned()),
+            ..Default::default()
+        })
+        .unwrap();
+        let bp_res = execute_global_search(&snap, &alice.id, &users, &q_bp);
+        assert_eq!(
+            bp_res.total_matches, 0,
+            "URL boilerplate '{boilerplate}' must not match wish URL"
+        );
+    }
+}
+
+#[tokio::test]
+async fn test_http_price_filters_sort_modes_strict_raw_query_and_zero_group_fast_path() {
+    let (app, _idp_base, idp_state, _dir) = setup_test_app().await;
+    let alice = login_user(&app, &idp_state, "alice").await;
+    let bob = login_user(&app, &idp_state, "bob").await;
+
+    // 0-group user fast path returns clean empty search response
+    let (st, _, _, empty_val) = api_json(&app, Method::GET, "/api/search", Some(&alice), None).await;
+    assert_eq!(st, StatusCode::OK);
+    assert_eq!(empty_val["total_matches"].as_u64().unwrap(), 0);
+    assert_wire_search_privacy(&empty_val);
+
+    // Create circle with boundary prices: 2499 (<25), 2500 (25-50), 4999 (25-50), 5000 (50-100), 10000 (100+), None (unpriced)
+    let (st, _, _, grp) = api_json(
+        &app,
+        Method::POST,
+        "/api/groups",
+        Some(&alice),
+        Some(json!({"name": "Price Circle", "description": "Boundary check", "currency": "EUR"})),
+    )
+    .await;
+    assert_eq!(st, StatusCode::CREATED);
+    let gid = grp["group"]["id"].as_str().unwrap().to_owned();
+    let invite_code = grp["group"]["invite_code"].as_str().unwrap().to_owned();
+    let (st, _, _, _) = api_json(
+        &app,
+        Method::POST,
+        "/api/groups/join",
+        Some(&bob),
+        Some(json!({"invite_code": invite_code})),
+    )
+    .await;
+    assert_eq!(st, StatusCode::OK);
+
+    for (name, price_cents) in [
+        ("Item A Under25", Some(2499)),
+        ("Item B Low25", Some(2500)),
+        ("Item C High49", Some(4999)),
+        ("Item D Fifty", Some(5000)),
+        ("Item E Hundred", Some(10000)),
+        ("Item F Unpriced", None),
+    ] {
+        let mut body = json!({
+            "name": name,
+            "description": "boundary",
+            "url": "https://shop.example/item"
+        });
+        if let Some(c) = price_cents {
+            body["price_cents"] = json!(c);
+        }
+        let (st, _, _, _) = api_json(
+            &app,
+            Method::POST,
+            &format!("/api/groups/{gid}/presents"),
+            Some(&bob),
+            Some(body),
+        )
+        .await;
+        assert_eq!(st, StatusCode::CREATED);
+    }
+
+    // Exact price range [2500..=4999] + disjunctive price_buckets conservation
+    let (st, _, raw_bytes, range_val) = api_json(
+        &app,
+        Method::GET,
+        "/api/search?min_price_cents=2500&max_price_cents=4999&sort=price_asc",
+        Some(&alice),
+        None,
+    )
+    .await;
+    assert_eq!(st, StatusCode::OK);
+    assert_wire_search_privacy(&range_val);
+    let raw_str = String::from_utf8_lossy(&raw_bytes);
+    assert!(!raw_str.contains(&invite_code));
+    assert!(!raw_str.contains("@example.com"));
+    assert!(!raw_str.contains("sub-"));
+
+    let hits = range_val["results"].as_array().unwrap();
+    assert_eq!(hits.len(), 2);
+    assert_eq!(hits[0]["price_cents"].as_u64(), Some(2500));
+    assert_eq!(hits[1]["price_cents"].as_u64(), Some(4999));
+    // Disjunctive price buckets must still count all 6 wishes across all buckets!
+    let bucket_sum: u64 = range_val["facets"]["price_buckets"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .map(|b| b["count"].as_u64().unwrap())
+        .sum();
+    assert_eq!(bucket_sum, 6);
+
+    // has_price=false returns only unpriced wish
+    let (st, _, _, unpriced_val) = api_json(
+        &app,
+        Method::GET,
+        "/api/search?has_price=false",
+        Some(&alice),
+        None,
+    )
+    .await;
+    assert_eq!(st, StatusCode::OK);
+    assert_eq!(unpriced_val["total_matches"].as_u64(), Some(1));
+    assert_eq!(unpriced_val["results"][0]["title"].as_str(), Some("Item F Unpriced"));
+
+    // sort=price_desc orders 10000 first
+    let (st, _, _, desc_val) = api_json(
+        &app,
+        Method::GET,
+        "/api/search?has_price=true&sort=price_desc",
+        Some(&alice),
+        None,
+    )
+    .await;
+    assert_eq!(st, StatusCode::OK);
+    assert_eq!(desc_val["results"][0]["price_cents"].as_u64(), Some(10000));
+
+    // Strict RawQuery validation: invalid UTF-8, malformed %, unknown param, leading +,
+    // empty repeated entity, >1024 raw bytes with <200 trimmed chars, >4096 raw query string
+    let padded_over_1024 = format!("/api/search?q={}espresso", "%20".repeat(1020));
+    let huge_qs = format!("/api/search?q={}", "a".repeat(4100));
+    for bad_uri in [
+        "/api/search?q=%FF%FE",
+        "/api/search?q=abc%2",
+        "/api/search?q=abc%ZZ",
+        "/api/search?entities=my_wish",
+        "/api/search?limit=%2B5",
+        "/api/search?min_price_cents=%2B100",
+        "/api/search?entity=&entity=my_wish",
+        "/api/search?entity=my_wish&entity=",
+        &padded_over_1024,
+        &huge_qs,
+    ] {
+        let (st, _, raw_err, err_val) =
+            api_json(&app, Method::GET, bad_uri, Some(&alice), None).await;
+        assert_eq!(
+            st,
+            StatusCode::BAD_REQUEST,
+            "expected JSON 400 for {bad_uri}, got {st} body={}",
+            String::from_utf8_lossy(&raw_err)
+        );
+        assert!(err_val.is_object() && err_val.get("error").is_some());
+    }
 }
