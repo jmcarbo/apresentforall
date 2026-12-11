@@ -5,9 +5,9 @@ use serde::{Deserialize, Serialize};
 
 use crate::config::sanitize_deploy_repo_url;
 use crate::domain::entities::{
-    BudgetPlan, BudgetStatus, ConsentRecord, ExtractedPresentMetadata, MailActivityRecord,
-    MailDeliveryStatus, MailDirection, MailEventKind, MailPreferences, RecipientTarget,
-    ReminderScope, SubgroupAssignmentTarget, User,
+    AvatarSource, BudgetPlan, BudgetStatus, ConsentRecord, ExtractedPresentMetadata,
+    MailActivityRecord, MailDeliveryStatus, MailDirection, MailEventKind, MailPreferences,
+    RecipientTarget, ReminderScope, SubgroupAssignmentTarget, User,
 };
 use crate::domain::errors::DomainError;
 use crate::domain::ids::{ManagedPersonId, SubgroupId, UserId};
@@ -164,6 +164,10 @@ pub struct MemberSummaryDto {
     pub avatar_url: Option<String>,
     #[serde(default)]
     pub has_custom_avatar: bool,
+    #[serde(default)]
+    pub has_group_avatar: bool,
+    #[serde(default)]
+    pub avatar_source: AvatarSource,
     pub contact_email: Option<String>,
     pub subgroup_id: Option<String>,
     pub is_admin: bool,
@@ -178,6 +182,8 @@ impl From<MemberSummaryView> for MemberSummaryDto {
             name: m.name,
             avatar_url: m.avatar_url,
             has_custom_avatar: m.has_custom_avatar,
+            has_group_avatar: m.has_group_avatar,
+            avatar_source: m.avatar_source,
             contact_email: m.contact_email,
             subgroup_id: m.subgroup_id.map(IntoString::into_string),
             is_admin: m.is_admin,
@@ -194,6 +200,8 @@ pub struct PendingMemberDto {
     pub subgroup_id: Option<String>,
     pub subgroup_name: Option<String>,
     pub make_admin: bool,
+    pub avatar_url: Option<String>,
+    pub has_custom_avatar: bool,
     pub added_by: String,
     pub created_at: DateTime<Utc>,
 }
@@ -207,6 +215,8 @@ impl From<PendingMemberView> for PendingMemberDto {
             subgroup_id: pm.subgroup_id.map(IntoString::into_string),
             subgroup_name: pm.subgroup_name,
             make_admin: pm.make_admin,
+            avatar_url: pm.avatar_url,
+            has_custom_avatar: pm.has_custom_avatar,
             added_by: pm.added_by.into_string(),
             created_at: pm.created_at,
         }
@@ -1500,6 +1510,10 @@ pub struct DsarGroupMembershipDto {
     pub subgroup_id: Option<String>,
     pub subgroup_name: Option<String>,
     pub contact_email: Option<String>,
+    pub group_avatar_id: Option<String>,
+    pub group_avatar_url: Option<String>,
+    pub group_avatar_content_type: Option<String>,
+    pub group_avatar_size_bytes: Option<usize>,
     pub group_created_at: DateTime<Utc>,
 }
 
@@ -1515,6 +1529,10 @@ impl From<DsarGroupMembershipView> for DsarGroupMembershipDto {
             subgroup_id: g.subgroup_id.map(IntoString::into_string),
             subgroup_name: g.subgroup_name,
             contact_email: g.contact_email,
+            group_avatar_id: g.group_avatar_id.map(IntoString::into_string),
+            group_avatar_url: g.group_avatar_url,
+            group_avatar_content_type: g.group_avatar_content_type,
+            group_avatar_size_bytes: g.group_avatar_size_bytes,
             group_created_at: g.group_created_at,
         }
     }
@@ -1819,6 +1837,7 @@ impl From<ManagedPersonStatusView> for ManagedPersonStatusDto {
 pub struct PendingMemberStatusDto {
     pub id: String,
     pub name: String,
+    pub avatar_url: Option<String>,
     pub subgroup_id: Option<String>,
     pub make_admin: bool,
 }
@@ -1828,6 +1847,7 @@ impl From<PendingMemberStatusView> for PendingMemberStatusDto {
         Self {
             id: v.id.to_string(),
             name: v.name,
+            avatar_url: v.avatar_url,
             subgroup_id: v.subgroup_id.map(|id| id.to_string()),
             make_admin: v.make_admin,
         }

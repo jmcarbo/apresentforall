@@ -1261,4 +1261,22 @@ export default {
   'sr.avatar_saved_person': 'Foto de perfil actualizada para {name}.',
   'sr.avatar_removed_self': 'Se ha quitado tu foto de perfil personalizada.',
   'sr.avatar_removed_person': 'Se ha quitado la foto de perfil de {name}.',
+  'avatar.photo_btn_aria': 'Foto — {name}',
+  'avatar.change_member_aria': 'Cambiar la foto del círculo de {name}',
+  'avatar.modal_title_member': 'Foto del círculo para {name}',
+  'avatar.modal_subtitle_member':
+    'Establece una foto para {name} solo en este círculo. Su foto personal no cambiará en otros círculos.',
+  'avatar.modal_subtitle_pending':
+    'Sube una foto para {name} en este círculo. Se conservará cuando inicie sesión con Google.',
+  'avatar.source_group_custom': 'Foto del círculo (establecida por un administrador)',
+  'avatar.source_member_personal': 'Foto personal del miembro',
+  'avatar.remove_group': 'Quitar foto del círculo',
+  'avatar.member_remove_reverts_note':
+    'Al quitar la foto del círculo se restablecerá su foto personal o sus iniciales.',
+  'avatar.self_group_override_note':
+    'Un administrador estableció una foto del círculo para ti en este grupo. Tu foto personal sigue mostrándose en la cabecera y en otros círculos.',
+  'avatar.saved_group': 'Se ha actualizado la foto del círculo de {name}.',
+  'avatar.removed_group': 'Se ha quitado la foto del círculo de {name}.',
+  'sr.avatar_saved_group': 'Foto del círculo actualizada para {name}.',
+  'sr.avatar_removed_group': 'Foto del círculo eliminada para {name}.',
 };

@@ -1,6 +1,6 @@
 use std::collections::{BTreeMap, BTreeSet};
-use std::sync::Arc;
 use std::sync::atomic::{AtomicBool, Ordering};
+use std::sync::{Arc, Mutex};
 
 use crate::application::mail_service::MailService;
 use crate::application::ports::{
@@ -31,6 +31,32 @@ use crate::domain::views::{
 };
 
 const MAX_INVITE_CODE_ATTEMPTS: usize = 10;
+
+/// Promotes the first avatar attached to `matched` pending member invitations into
+/// `group.member_avatars[uid]` when `uid` does not already have a group-scoped avatar,
+/// and returns any remaining/displaced pending avatar IDs to delete from disk after commit.
+fn promote_or_collect_pending_avatars(
+    group: &mut Group,
+    uid: &UserId,
+    matched: &[PendingMember],
+) -> Vec<AvatarId> {
+    let mut promoted: Option<AvatarId> = None;
+    let mut discarded: BTreeSet<AvatarId> = BTreeSet::new();
+    for pm in matched {
+        if let Some(ref aid) = pm.avatar_id {
+            if promoted.is_none() && !group.member_avatars.contains_key(uid) {
+                group.member_avatars.insert(uid.clone(), aid.clone());
+                promoted = Some(aid.clone());
+            } else if promoted.as_ref() != Some(aid) {
+                discarded.insert(aid.clone());
+            }
+        }
+    }
+    if let Some(live) = group.member_avatars.get(uid) {
+        discarded.remove(live);
+    }
+    discarded.into_iter().collect()
+}
 
 pub struct GroupService {
     groups: Arc<dyn GroupRepository>,
@@ -108,6 +134,7 @@ impl GroupService {
             managed_persons: Vec::new(),
             member_subgroups: BTreeMap::new(),
             member_contact_emails: BTreeMap::new(),
+            member_avatars: BTreeMap::new(),
             created_at: now,
         };
 
@@ -254,6 +281,8 @@ impl GroupService {
             let target_uid = target_user.id.clone();
             let sg_opt = subgroup_id.cloned();
             let email_cleanup = valid_email.clone();
+            let discarded_avatars: Arc<Mutex<Vec<AvatarId>>> = Arc::new(Mutex::new(Vec::new()));
+            let discarded_capture = Arc::clone(&discarded_avatars);
 
             let updated = self
                 .groups
@@ -284,13 +313,34 @@ impl GroupService {
                         {
                             group.admin_ids.push(target_uid.clone());
                         }
-                        group
-                            .pending_members
-                            .retain(|pm| !pm.email.eq_ignore_ascii_case(&email_cleanup));
+                        let (matched, remaining): (Vec<PendingMember>, Vec<PendingMember>) =
+                            group
+                                .pending_members
+                                .drain(..)
+                                .partition(|pm| pm.email.eq_ignore_ascii_case(&email_cleanup));
+                        let to_delete =
+                            promote_or_collect_pending_avatars(group, &target_uid, &matched);
+                        group.pending_members = remaining;
+                        if let Ok(mut slot) = discarded_capture.lock() {
+                            *slot = to_delete;
+                        }
                         Ok(())
                     }),
                 )
                 .await?;
+
+            if let Some(ref avatars) = self.avatars {
+                let to_delete = discarded_avatars
+                    .lock()
+                    .ok()
+                    .map(|mut s| std::mem::take(&mut *s))
+                    .unwrap_or_default();
+                if !to_delete.is_empty()
+                    && let Err(err) = avatars.delete_many(&to_delete).await
+                {
+                    tracing::warn!(error = %err, "failed to delete discarded pending avatars on admin_add_member");
+                }
+            }
 
             // Release the per-group lock BEFORE performing external network I/O (Resend email)
             // and detail hydration so slow mail delivery never blocks concurrent circle operations.
@@ -363,6 +413,7 @@ impl GroupService {
                         name: pending_name,
                         subgroup_id: sg_opt,
                         make_admin,
+                        avatar_id: None,
                         added_by: actor_id,
                         created_at: now,
                     });
@@ -395,7 +446,8 @@ impl GroupService {
         })
     }
 
-    /// Removes a pending member invitation from the circle (group admins only).
+    /// Removes a pending member invitation (and any attached pending avatar blob) from the circle
+    /// (group admins only).
     pub async fn remove_pending_member(
         &self,
         actor: &UserId,
@@ -405,6 +457,8 @@ impl GroupService {
         let _group_guard = self.group_lock.lock(group_id).await;
         let actor_id = actor.clone();
         let pid = pending_id.clone();
+        let removed_avatar: Arc<Mutex<Option<AvatarId>>> = Arc::new(Mutex::new(None));
+        let removed_capture = Arc::clone(&removed_avatar);
 
         let updated = self
             .groups
@@ -412,22 +466,33 @@ impl GroupService {
                 group_id,
                 Box::new(move |group| {
                     ensure_group_admin(group, &actor_id)?;
-                    let before = group.pending_members.len();
-                    group.pending_members.retain(|pm| pm.id != pid);
-                    if group.pending_members.len() == before {
-                        return Err(DomainError::NotFound);
+                    let pos = group
+                        .pending_members
+                        .iter()
+                        .position(|pm| pm.id == pid)
+                        .ok_or(DomainError::NotFound)?;
+                    let removed = group.pending_members.remove(pos);
+                    if let Ok(mut slot) = removed_capture.lock() {
+                        *slot = removed.avatar_id;
                     }
                     Ok(())
                 }),
             )
             .await?;
 
+        if let Some(ref avatars) = self.avatars
+            && let Some(aid) = removed_avatar.lock().ok().and_then(|mut s| s.take())
+            && let Err(err) = avatars.delete(&aid).await
+        {
+            tracing::warn!(avatar_id = %aid, error = %err, "failed to delete removed pending-member avatar");
+        }
+
         self.hydrate_group_detail(&updated, actor).await
     }
 
     /// Auto-claims any pending circle invitations matching `user.email` right after Google OAuth2
-    /// sign-in, preserving pre-assigned subgroup and admin role while keeping `reveal_own_claims`
-    /// strictly hidden (`false`) by default.
+    /// sign-in, preserving pre-assigned subgroup, admin role, and any admin-set pending avatar
+    /// while keeping `reveal_own_claims` strictly hidden (`false`) by default.
     pub async fn claim_pending_memberships_for_user(
         &self,
         user: &User,
@@ -489,6 +554,8 @@ impl GroupService {
             let email_match = normalized_email.clone();
             let newly_added = Arc::new(AtomicBool::new(false));
             let newly_added_flag = Arc::clone(&newly_added);
+            let discarded_avatars: Arc<Mutex<Vec<AvatarId>>> = Arc::new(Mutex::new(Vec::new()));
+            let discarded_capture = Arc::clone(&discarded_avatars);
 
             let mutate_res = self
                 .groups
@@ -507,7 +574,7 @@ impl GroupService {
 
                         if !group.is_member(&uid) {
                             if let Err(err) = ensure_group_member_limit(group, &uid) {
-                                // Restore pending entries if the group is full
+                                // Restore pending entries if the group is full (zero avatar changes)
                                 group.pending_members = remaining;
                                 group.pending_members.extend(matched);
                                 return Err(err);
@@ -536,6 +603,11 @@ impl GroupService {
                             group.admin_ids.push(uid.clone());
                         }
 
+                        let to_delete = promote_or_collect_pending_avatars(group, &uid, &matched);
+                        if let Ok(mut slot) = discarded_capture.lock() {
+                            *slot = to_delete;
+                        }
+
                         // Always leave group.admin_reveal_own_claims untouched (hidden by default)
                         group.pending_members = remaining;
                         Ok(())
@@ -545,6 +617,22 @@ impl GroupService {
 
             match mutate_res {
                 Ok(updated) => {
+                    if let Some(ref avatars) = self.avatars {
+                        let to_delete = discarded_avatars
+                            .lock()
+                            .ok()
+                            .map(|mut s| std::mem::take(&mut *s))
+                            .unwrap_or_default();
+                        if !to_delete.is_empty()
+                            && let Err(err) = avatars.delete_many(&to_delete).await
+                        {
+                            tracing::warn!(
+                                group_id = %group_id,
+                                error = %err,
+                                "failed to delete discarded pending avatars during claim"
+                            );
+                        }
+                    }
                     if newly_added.load(Ordering::SeqCst) {
                         claimed_count += 1;
                         if let Some(ref mail) = self.mail {
@@ -638,24 +726,46 @@ impl GroupService {
         let actor_id = actor.clone();
         let newly_added = Arc::new(AtomicBool::new(false));
         let newly_added_flag = Arc::clone(&newly_added);
+        let discarded_avatars: Arc<Mutex<Vec<AvatarId>>> = Arc::new(Mutex::new(Vec::new()));
+        let discarded_capture = Arc::clone(&discarded_avatars);
         let updated = self
             .groups
             .mutate_group(
                 &fresh.id,
                 Box::new(move |group| {
                     ensure_group_member_limit(group, &actor_id)?;
-                    if group.add_member(actor_id) {
+                    if group.add_member(actor_id.clone()) {
                         newly_added_flag.store(true, Ordering::SeqCst);
                     }
                     if let Some(ref email) = joining_email {
-                        group
+                        let (matched, remaining): (Vec<PendingMember>, Vec<PendingMember>) = group
                             .pending_members
-                            .retain(|pm| !pm.email.eq_ignore_ascii_case(email));
+                            .drain(..)
+                            .partition(|pm| pm.email.eq_ignore_ascii_case(email));
+                        let to_delete =
+                            promote_or_collect_pending_avatars(group, &actor_id, &matched);
+                        group.pending_members = remaining;
+                        if let Ok(mut slot) = discarded_capture.lock() {
+                            *slot = to_delete;
+                        }
                     }
                     Ok(())
                 }),
             )
             .await?;
+
+        if let Some(ref avatars) = self.avatars {
+            let to_delete = discarded_avatars
+                .lock()
+                .ok()
+                .map(|mut s| std::mem::take(&mut *s))
+                .unwrap_or_default();
+            if !to_delete.is_empty()
+                && let Err(err) = avatars.delete_many(&to_delete).await
+            {
+                tracing::warn!(error = %err, "failed to delete discarded pending avatars on join_group");
+            }
+        }
 
         if newly_added.load(Ordering::SeqCst)
             && let Some(ref mail) = self.mail
@@ -744,8 +854,8 @@ impl GroupService {
     ///    budget writes, subgroup assignments, joins, and duplicate delete requests.
     /// 2. Enforces `ensure_can_delete_group` BEFORE `validate_delete_group_confirmation` so
     ///    unauthorized users always get `403` and can never probe confirmation text.
-    /// 3. Deletes dependent presents and budgets BEFORE deleting the group file so a partial
-    ///    I/O failure can never leave invisible orphaned files on disk.
+    /// 3. Deletes dependent presents, budgets, and all group-owned avatars BEFORE deleting
+    ///    the group file so a partial I/O failure can never leave invisible orphaned files on disk.
     /// 4. Returns `GroupDeleteResultView` with zero buyer/claim counts (Surprise Shield).
     pub async fn delete_group(
         &self,
@@ -779,13 +889,9 @@ impl GroupService {
         // Delete dependent aggregates BEFORE removing the group file
         let deleted_presents = self.presents.delete_by_group(group_id).await?;
         let deleted_budgets = self.budgets.delete_by_group(group_id).await?;
-        let mp_avatar_ids: Vec<AvatarId> = group
-            .managed_persons
-            .iter()
-            .filter_map(|mp| mp.avatar_id.clone())
-            .collect();
+        let group_avatar_ids = group.all_group_avatar_ids();
         let deleted_avatars = if let Some(ref avatars) = self.avatars {
-            avatars.delete_many(&mp_avatar_ids).await?
+            avatars.delete_many(&group_avatar_ids).await?
         } else {
             0
         };

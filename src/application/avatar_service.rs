@@ -12,12 +12,12 @@ use crate::domain::avatar::{
 };
 use crate::domain::entities::{Group, User};
 use crate::domain::errors::DomainError;
-use crate::domain::ids::{AvatarId, GroupId, ManagedPersonId, UserId};
-use crate::domain::rules::build_group_detail_view;
+use crate::domain::ids::{AvatarId, GroupId, ManagedPersonId, PendingMemberId, UserId};
+use crate::domain::rules::{build_group_detail_view, ensure_group_admin};
 use crate::domain::views::GroupDetailView;
 
 /// Bounded sliding-window upload rate limit per authenticated user.
-const MAX_AVATAR_UPLOADS_PER_WINDOW: usize = 15;
+const MAX_AVATAR_UPLOADS_PER_WINDOW: usize = 30;
 const AVATAR_RATE_WINDOW_SECS: i64 = 600; // 10 minutes
 const MAX_TRACKED_RATE_LIMIT_USERS: usize = 1024;
 
@@ -197,6 +197,257 @@ impl AvatarService {
         Ok(updated)
     }
 
+    /// Uploads or replaces a group-scoped avatar for a signed-in member within `group_id`.
+    /// Strictly restricted to group admins (`group.is_admin(actor)`), and NEVER mutates the
+    /// target member's global `User::custom_avatar_id` (preserving cross-group isolation).
+    pub async fn upload_member_avatar(
+        &self,
+        actor: &UserId,
+        group_id: &GroupId,
+        target_user_id: &UserId,
+        raw_bytes: &[u8],
+    ) -> Result<GroupDetailView, DomainError> {
+        self.check_upload_rate_limit(actor)?;
+        let sanitized = validate_and_strip_avatar(raw_bytes)?;
+
+        let _lock = self.group_lock.lock(group_id).await;
+        let group = self
+            .groups
+            .find_by_id(group_id)
+            .await?
+            .ok_or(DomainError::NotFound)?;
+        // Oracle-safe ordering: verify admin role BEFORE probing target membership.
+        ensure_group_admin(&group, actor)?;
+        if !group.is_member(target_user_id) {
+            return Err(DomainError::NotFound);
+        }
+
+        let existing_group_avatar = group.member_group_avatar_id(target_user_id).cloned();
+        let new_id = self.id_gen.next_avatar_id();
+        self.avatars
+            .save_within_quota(
+                &new_id,
+                sanitized.format,
+                &sanitized.bytes,
+                existing_group_avatar.as_ref(),
+                MAX_TOTAL_AVATARS,
+                MAX_AVATAR_STORAGE_BYTES,
+            )
+            .await?;
+
+        let actor_clone = actor.clone();
+        let target_clone = target_user_id.clone();
+        let new_id_clone = new_id.clone();
+        let old_id_slot: Arc<Mutex<Option<AvatarId>>> = Arc::new(Mutex::new(None));
+        let old_id_capture = Arc::clone(&old_id_slot);
+
+        let updated_group = match self
+            .groups
+            .mutate_group(
+                group_id,
+                Box::new(move |g| {
+                    ensure_group_admin(g, &actor_clone)?;
+                    if !g.is_member(&target_clone) {
+                        return Err(DomainError::NotFound);
+                    }
+                    let prev = g.member_avatars.insert(target_clone, new_id_clone);
+                    if let Ok(mut slot) = old_id_capture.lock() {
+                        *slot = prev;
+                    }
+                    Ok(())
+                }),
+            )
+            .await
+        {
+            Ok(g) => g,
+            Err(err) => {
+                let _ = self.avatars.delete(&new_id).await;
+                return Err(err);
+            }
+        };
+
+        let old_id = old_id_slot.lock().ok().and_then(|mut s| s.take());
+        if let Some(prev) = old_id
+            && prev != new_id
+            && let Err(err) = self.avatars.delete(&prev).await
+        {
+            tracing::warn!(avatar_id = %prev, error = %err, "failed to delete replaced group member avatar");
+        }
+
+        self.hydrate_group_detail(&updated_group, actor).await
+    }
+
+    /// Removes a group-scoped avatar for a signed-in member within `group_id` (reverts to their
+    /// own custom avatar, Google OAuth photo, or initials).
+    /// Allowed for any group admin OR the member themselves (GDPR Art. 17/21 right to object).
+    pub async fn delete_member_avatar(
+        &self,
+        actor: &UserId,
+        group_id: &GroupId,
+        target_user_id: &UserId,
+    ) -> Result<GroupDetailView, DomainError> {
+        let _lock = self.group_lock.lock(group_id).await;
+        let actor_clone = actor.clone();
+        let target_clone = target_user_id.clone();
+        let old_id_slot: Arc<Mutex<Option<AvatarId>>> = Arc::new(Mutex::new(None));
+        let old_id_capture = Arc::clone(&old_id_slot);
+
+        let updated_group = self
+            .groups
+            .mutate_group(
+                group_id,
+                Box::new(move |g| {
+                    if !g.is_member(&actor_clone) {
+                        return Err(DomainError::NotGroupMember);
+                    }
+                    if actor_clone != target_clone && !g.is_admin(&actor_clone) {
+                        return Err(DomainError::Forbidden);
+                    }
+                    if !g.is_member(&target_clone) {
+                        return Err(DomainError::NotFound);
+                    }
+                    let prev = g.member_avatars.remove(&target_clone);
+                    if let Ok(mut slot) = old_id_capture.lock() {
+                        *slot = prev;
+                    }
+                    Ok(())
+                }),
+            )
+            .await?;
+
+        let old_id = old_id_slot.lock().ok().and_then(|mut s| s.take());
+        if let Some(prev) = old_id
+            && let Err(err) = self.avatars.delete(&prev).await
+        {
+            tracing::warn!(avatar_id = %prev, error = %err, "failed to delete removed group member avatar");
+        }
+
+        self.hydrate_group_detail(&updated_group, actor).await
+    }
+
+    /// Uploads or replaces a pending (not-yet-logged-in) invited member's avatar within `group_id`.
+    /// Strictly restricted to group admins (`group.is_admin(actor)`). Automatically promoted to
+    /// `Group::member_avatars` when the invitee signs in or joins the circle.
+    pub async fn upload_pending_member_avatar(
+        &self,
+        actor: &UserId,
+        group_id: &GroupId,
+        pending_id: &PendingMemberId,
+        raw_bytes: &[u8],
+    ) -> Result<GroupDetailView, DomainError> {
+        self.check_upload_rate_limit(actor)?;
+        let sanitized = validate_and_strip_avatar(raw_bytes)?;
+
+        let _lock = self.group_lock.lock(group_id).await;
+        let group = self
+            .groups
+            .find_by_id(group_id)
+            .await?
+            .ok_or(DomainError::NotFound)?;
+        ensure_group_admin(&group, actor)?;
+        let pending = group
+            .find_pending_member(pending_id)
+            .ok_or(DomainError::NotFound)?;
+
+        let new_id = self.id_gen.next_avatar_id();
+        self.avatars
+            .save_within_quota(
+                &new_id,
+                sanitized.format,
+                &sanitized.bytes,
+                pending.avatar_id.as_ref(),
+                MAX_TOTAL_AVATARS,
+                MAX_AVATAR_STORAGE_BYTES,
+            )
+            .await?;
+
+        let actor_clone = actor.clone();
+        let pid_clone = pending_id.clone();
+        let new_id_clone = new_id.clone();
+        let old_id_slot: Arc<Mutex<Option<AvatarId>>> = Arc::new(Mutex::new(None));
+        let old_id_capture = Arc::clone(&old_id_slot);
+
+        let updated_group = match self
+            .groups
+            .mutate_group(
+                group_id,
+                Box::new(move |g| {
+                    ensure_group_admin(g, &actor_clone)?;
+                    let pm = g
+                        .pending_members
+                        .iter_mut()
+                        .find(|m| m.id == pid_clone)
+                        .ok_or(DomainError::NotFound)?;
+                    let prev = pm.avatar_id.replace(new_id_clone);
+                    if let Ok(mut slot) = old_id_capture.lock() {
+                        *slot = prev;
+                    }
+                    Ok(())
+                }),
+            )
+            .await
+        {
+            Ok(g) => g,
+            Err(err) => {
+                let _ = self.avatars.delete(&new_id).await;
+                return Err(err);
+            }
+        };
+
+        let old_id = old_id_slot.lock().ok().and_then(|mut s| s.take());
+        if let Some(prev) = old_id
+            && prev != new_id
+            && let Err(err) = self.avatars.delete(&prev).await
+        {
+            tracing::warn!(avatar_id = %prev, error = %err, "failed to delete replaced pending-member avatar");
+        }
+
+        self.hydrate_group_detail(&updated_group, actor).await
+    }
+
+    /// Removes a pending invited member's custom avatar within `group_id` (group admins only).
+    pub async fn delete_pending_member_avatar(
+        &self,
+        actor: &UserId,
+        group_id: &GroupId,
+        pending_id: &PendingMemberId,
+    ) -> Result<GroupDetailView, DomainError> {
+        let _lock = self.group_lock.lock(group_id).await;
+        let actor_clone = actor.clone();
+        let pid_clone = pending_id.clone();
+        let old_id_slot: Arc<Mutex<Option<AvatarId>>> = Arc::new(Mutex::new(None));
+        let old_id_capture = Arc::clone(&old_id_slot);
+
+        let updated_group = self
+            .groups
+            .mutate_group(
+                group_id,
+                Box::new(move |g| {
+                    ensure_group_admin(g, &actor_clone)?;
+                    let pm = g
+                        .pending_members
+                        .iter_mut()
+                        .find(|m| m.id == pid_clone)
+                        .ok_or(DomainError::NotFound)?;
+                    let prev = pm.avatar_id.take();
+                    if let Ok(mut slot) = old_id_capture.lock() {
+                        *slot = prev;
+                    }
+                    Ok(())
+                }),
+            )
+            .await?;
+
+        let old_id = old_id_slot.lock().ok().and_then(|mut s| s.take());
+        if let Some(prev) = old_id
+            && let Err(err) = self.avatars.delete(&prev).await
+        {
+            tracing::warn!(avatar_id = %prev, error = %err, "failed to delete removed pending-member avatar");
+        }
+
+        self.hydrate_group_detail(&updated_group, actor).await
+    }
+
     /// Uploads or replaces a non-login managed person's avatar within `group_id`.
     /// Any member of `group_id` may upload; if `is_minor == true`, `parental_consent_attested` MUST be true.
     pub async fn upload_managed_person_avatar(
@@ -336,7 +587,8 @@ impl AvatarService {
     }
 
     /// Serves an avatar strictly to an authenticated viewer who owns it, shares at least one
-    /// circle with the avatar's owner, or belongs to the managed person's circle.
+    /// circle with the avatar's owner, or belongs to the circle owning a group-scoped member,
+    /// pending-member, or managed-person avatar.
     /// Returns uniform `DomainError::NotFound` for unauthorized/cross-group probes (zero IDOR oracle).
     pub async fn get_avatar_for_viewer(
         &self,
@@ -354,10 +606,10 @@ impl AvatarService {
             let mut co_member_ids: BTreeSet<UserId> = BTreeSet::new();
 
             for g in &viewer_groups {
-                if g.managed_persons
-                    .iter()
-                    .any(|mp| mp.avatar_id.as_ref() == Some(avatar_id))
-                {
+                if !g.is_member(&viewer.id) {
+                    continue;
+                }
+                if g.contains_avatar_id(avatar_id) {
                     authorized = true;
                     break;
                 }
@@ -405,11 +657,7 @@ impl AvatarService {
             live_ids.insert(aid);
         }
         for group in self.groups.list_all().await? {
-            for mp in group.managed_persons {
-                if let Some(aid) = mp.avatar_id {
-                    live_ids.insert(aid);
-                }
-            }
+            live_ids.extend(group.all_group_avatar_ids());
         }
 
         let orphans: Vec<AvatarId> = candidates

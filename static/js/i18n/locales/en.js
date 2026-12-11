@@ -1261,4 +1261,22 @@ export default {
   'sr.avatar_saved_person': 'Profile photo updated for {name}.',
   'sr.avatar_removed_self': 'Your custom profile photo has been removed.',
   'sr.avatar_removed_person': 'Profile photo removed for {name}.',
+  'avatar.photo_btn_aria': 'Photo — {name}',
+  'avatar.change_member_aria': 'Change circle photo for {name}',
+  'avatar.modal_title_member': 'Circle photo for {name}',
+  'avatar.modal_subtitle_member':
+    'Set a photo for {name} in this circle only. Their personal account photo stays unchanged in other circles.',
+  'avatar.modal_subtitle_pending':
+    'Upload a photo for {name} in this circle. It stays with them when they sign in with Google.',
+  'avatar.source_group_custom': 'Circle photo (set by admin)',
+  'avatar.source_member_personal': "Member's personal photo",
+  'avatar.remove_group': 'Remove Circle Photo',
+  'avatar.member_remove_reverts_note':
+    'Removing the circle photo restores their personal photo or initials.',
+  'avatar.self_group_override_note':
+    'An admin set a custom circle photo for you in this group. Your personal photo still appears in your header and other circles.',
+  'avatar.saved_group': 'Updated circle photo for {name}.',
+  'avatar.removed_group': 'Removed circle photo for {name}.',
+  'sr.avatar_saved_group': 'Circle photo updated for {name}.',
+  'sr.avatar_removed_group': 'Circle photo removed for {name}.',
 };

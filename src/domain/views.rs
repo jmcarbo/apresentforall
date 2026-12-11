@@ -2,8 +2,8 @@ use chrono::{DateTime, Utc};
 use serde::{Deserialize, Serialize};
 
 use crate::domain::entities::{
-    BudgetPlan, BudgetStatus, ConsentRecord, Group, MailActivityRecord, MailDeliveryStatus,
-    MailPreferences, User,
+    AvatarSource, BudgetPlan, BudgetStatus, ConsentRecord, Group, MailActivityRecord,
+    MailDeliveryStatus, MailPreferences, User,
 };
 use crate::domain::ids::{
     AvatarId, GroupId, InviteCode, ManagedPersonId, PendingMemberId, PresentId, SubgroupId, UserId,
@@ -97,6 +97,10 @@ pub struct MemberSummaryView {
     pub avatar_url: Option<String>,
     #[serde(default)]
     pub has_custom_avatar: bool,
+    #[serde(default)]
+    pub has_group_avatar: bool,
+    #[serde(default)]
+    pub avatar_source: AvatarSource,
     pub contact_email: Option<String>,
     pub subgroup_id: Option<SubgroupId>,
     pub is_admin: bool,
@@ -109,8 +113,10 @@ impl MemberSummaryView {
             id: user.id.clone(),
             name: user.name.clone(),
             email: user.email.clone(),
-            avatar_url: user.effective_avatar_url(),
+            avatar_url: group.effective_member_avatar_url(user),
             has_custom_avatar: user.has_custom_avatar(),
+            has_group_avatar: group.has_member_group_avatar(&user.id),
+            avatar_source: group.effective_member_avatar_source(user),
             contact_email: group.member_contact_emails.get(&user.id).cloned(),
             subgroup_id: group.member_subgroups.get(&user.id).cloned(),
             is_admin: group.is_admin(&user.id),
@@ -121,12 +127,21 @@ impl MemberSummaryView {
 
 impl From<&User> for MemberSummaryView {
     fn from(user: &User) -> Self {
+        let avatar_source = if user.has_custom_avatar() {
+            AvatarSource::Custom
+        } else if user.avatar_url.is_some() {
+            AvatarSource::Oauth
+        } else {
+            AvatarSource::None
+        };
         Self {
             id: user.id.clone(),
             name: user.name.clone(),
             email: user.email.clone(),
             avatar_url: user.effective_avatar_url(),
             has_custom_avatar: user.has_custom_avatar(),
+            has_group_avatar: false,
+            avatar_source,
             contact_email: None,
             subgroup_id: None,
             is_admin: false,
@@ -143,6 +158,10 @@ pub struct PendingMemberView {
     pub subgroup_id: Option<SubgroupId>,
     pub subgroup_name: Option<String>,
     pub make_admin: bool,
+    #[serde(default)]
+    pub avatar_url: Option<String>,
+    #[serde(default)]
+    pub has_custom_avatar: bool,
     pub added_by: UserId,
     pub created_at: DateTime<Utc>,
 }
@@ -441,6 +460,14 @@ pub struct DsarGroupMembershipView {
     pub subgroup_id: Option<SubgroupId>,
     pub subgroup_name: Option<String>,
     pub contact_email: Option<String>,
+    #[serde(default)]
+    pub group_avatar_id: Option<AvatarId>,
+    #[serde(default)]
+    pub group_avatar_url: Option<String>,
+    #[serde(default)]
+    pub group_avatar_content_type: Option<String>,
+    #[serde(default)]
+    pub group_avatar_size_bytes: Option<usize>,
     pub group_created_at: DateTime<Utc>,
 }
 
@@ -631,6 +658,8 @@ pub struct ManagedPersonStatusView {
 pub struct PendingMemberStatusView {
     pub id: PendingMemberId,
     pub name: String,
+    #[serde(default)]
+    pub avatar_url: Option<String>,
     pub subgroup_id: Option<SubgroupId>,
     pub make_admin: bool,
 }

@@ -3552,9 +3552,16 @@ html[data-contrast="high"] .select {
     padding: var(--space-4);
   }
 
+  .person-row__actions {
+    width: 100%;
+  }
+
   .subgroup-card__actions .btn,
   .person-row__actions .btn {
     flex: 1 1 auto;
+    white-space: normal;
+    text-align: center;
+    padding-block: var(--space-2);
   }
 
   .modal__header,
@@ -5483,6 +5490,22 @@ html[data-reduced-motion="true"] .status-action-card {
   color: var(--color-ink);
 }
 
+.avatar-modal__context-note {
+  margin: var(--space-1) 0 0;
+  max-width: 44ch;
+  font-size: var(--text-caption);
+  line-height: 1.45;
+  color: var(--color-ink-secondary);
+}
+
+.avatar-modal__self-group-remove {
+  margin-block-start: var(--space-1);
+  max-width: 100%;
+  white-space: normal;
+  text-align: center;
+  padding-block: var(--space-2);
+}
+
 .avatar-dropzone {
   display: flex;
   flex-direction: column;
@@ -5581,6 +5604,9 @@ html[data-reduced-motion="true"] .status-action-card {
 
 .avatar-modal__footer .btn {
   padding-inline: var(--space-3);
+  white-space: normal;
+  text-align: center;
+  padding-block: var(--space-2);
 }
 
 .avatar-modal__footer-end {
@@ -5606,6 +5632,15 @@ html[data-reading="enhanced"] .avatar-modal__footer-end {
   width: 100%;
   justify-content: flex-end;
   flex-wrap: wrap;
+}
+
+html[data-text-scale="130"] .person-row__actions .btn,
+html[data-font-scale="130"] .person-row__actions .btn,
+html[data-reading-spacing="true"] .person-row__actions .btn,
+html[data-reading="enhanced"] .person-row__actions .btn {
+  white-space: normal;
+  text-align: center;
+  padding-block: var(--space-2);
 }
 
 /* Compact inline avatar picker inside #modal-managed-person */
@@ -5649,6 +5684,11 @@ html[data-reading="enhanced"] .avatar-modal__footer-end {
   .avatar-inline-picker__actions {
     justify-content: center;
     width: 100%;
+  }
+
+  .avatar-modal__self-group-remove {
+    width: 100%;
+    justify-content: center;
   }
 
   .avatar-modal__footer {

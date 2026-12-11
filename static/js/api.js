@@ -314,6 +314,46 @@ export function deleteManagedPerson(groupId, personId) {
   );
 }
 
+export function uploadMemberAvatar(groupId, userId, blob) {
+  return request(
+    `/api/groups/${encodeURIComponent(groupId)}/members/${encodeURIComponent(userId)}/avatar`,
+    {
+      method: 'PUT',
+      headers: { 'Content-Type': blob?.type || 'image/webp' },
+      body: blob,
+    }
+  );
+}
+
+export function deleteMemberAvatar(groupId, userId) {
+  return request(
+    `/api/groups/${encodeURIComponent(groupId)}/members/${encodeURIComponent(userId)}/avatar`,
+    {
+      method: 'DELETE',
+    }
+  );
+}
+
+export function uploadPendingMemberAvatar(groupId, pendingId, blob) {
+  return request(
+    `/api/groups/${encodeURIComponent(groupId)}/pending-members/${encodeURIComponent(pendingId)}/avatar`,
+    {
+      method: 'PUT',
+      headers: { 'Content-Type': blob?.type || 'image/webp' },
+      body: blob,
+    }
+  );
+}
+
+export function deletePendingMemberAvatar(groupId, pendingId) {
+  return request(
+    `/api/groups/${encodeURIComponent(groupId)}/pending-members/${encodeURIComponent(pendingId)}/avatar`,
+    {
+      method: 'DELETE',
+    }
+  );
+}
+
 export function uploadManagedPersonAvatar(groupId, personId, blob) {
   return request(
     `/api/groups/${encodeURIComponent(groupId)}/managed-persons/${encodeURIComponent(personId)}/avatar`,

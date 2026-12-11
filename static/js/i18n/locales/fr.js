@@ -1261,4 +1261,22 @@ export default {
   'sr.avatar_saved_person': 'Photo de profil mise à jour pour {name}.',
   'sr.avatar_removed_self': 'Votre photo de profil personnalisée a été supprimée.',
   'sr.avatar_removed_person': 'Photo de profil supprimée pour {name}.',
+  'avatar.photo_btn_aria': 'Photo — {name}',
+  'avatar.change_member_aria': 'Modifier la photo du cercle de {name}',
+  'avatar.modal_title_member': 'Photo du cercle pour {name}',
+  'avatar.modal_subtitle_member':
+    'Définissez une photo pour {name} uniquement dans ce cercle. Sa photo personnelle reste inchangée dans les autres cercles.',
+  'avatar.modal_subtitle_pending':
+    'Téléversez une photo pour {name} dans ce cercle. Elle sera conservée lors de sa connexion avec Google.',
+  'avatar.source_group_custom': 'Photo du cercle (définie par un admin)',
+  'avatar.source_member_personal': 'Photo personnelle du membre',
+  'avatar.remove_group': 'Retirer la photo du cercle',
+  'avatar.member_remove_reverts_note':
+    'Retirer la photo du cercle rétablit sa photo personnelle ou ses initiales.',
+  'avatar.self_group_override_note':
+    'Un administrateur a défini une photo du cercle pour vous dans ce groupe. Votre photo personnelle reste affichée dans l’en-tête et vos autres cercles.',
+  'avatar.saved_group': 'Photo du cercle mise à jour pour {name}.',
+  'avatar.removed_group': 'Photo du cercle retirée pour {name}.',
+  'sr.avatar_saved_group': 'Photo du cercle mise à jour pour {name}.',
+  'sr.avatar_removed_group': 'Photo du cercle retirée pour {name}.',
 };

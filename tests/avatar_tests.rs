@@ -115,6 +115,8 @@ async fn mock_userinfo(
         "alice" => ("google-sub-alice", "alice@example.com", "Alice"),
         "bob" => ("google-sub-bob", "bob@example.com", "Bob"),
         "carol" => ("google-sub-carol", "carol@example.com", "Carol"),
+        "dave" => ("google-sub-dave", "dave@example.com", "Dave"),
+        "gina" => ("google-sub-gina", "gina@example.com", "Gina"),
         _ => ("google-sub-outsider", "outsider@example.com", "Outsider"),
     };
 
@@ -1201,4 +1203,1256 @@ async fn coppa_negative_minor_gate_managed_person_delete_others_wishlists_vary_a
     let (st, me_legacy) = api_json(&app, Method::GET, "/api/me", Some(&alice_cookie), None).await;
     assert_eq!(st, StatusCode::OK);
     assert_eq!(me_legacy["has_custom_avatar"], false);
+}
+
+#[tokio::test]
+async fn admin_group_member_avatar_authz_isolation_precedence_and_gdpr_self_remove() {
+    let (idp_base, idp) = spawn_mock_google_idp().await;
+    let temp_data = TempDir::new().unwrap();
+    let temp_static = TempDir::new().unwrap();
+    std::fs::write(temp_static.path().join("index.html"), "<html></html>").unwrap();
+
+    let app = build_app(&make_config(&temp_data, &temp_static, &idp_base)).unwrap();
+
+    let alice_cookie = login_user(&app, &idp, "alice").await;
+    let bob_cookie = login_user(&app, &idp, "bob").await;
+    let carol_cookie = login_user(&app, &idp, "carol").await;
+    let outsider_cookie = login_user(&app, &idp, "outsider").await;
+
+    let (_, alice_me) = api_json(&app, Method::GET, "/api/me", Some(&alice_cookie), None).await;
+    let (_, bob_me) = api_json(&app, Method::GET, "/api/me", Some(&bob_cookie), None).await;
+    let (_, carol_me) = api_json(&app, Method::GET, "/api/me", Some(&carol_cookie), None).await;
+    let (_, outsider_me) = api_json(&app, Method::GET, "/api/me", Some(&outsider_cookie), None).await;
+    let alice_id = alice_me["id"].as_str().unwrap().to_owned();
+    let bob_id = bob_me["id"].as_str().unwrap().to_owned();
+    let carol_id = carol_me["id"].as_str().unwrap().to_owned();
+    let outsider_id = outsider_me["id"].as_str().unwrap().to_owned();
+
+    // Group A: Alice (creator), Bob (member), Carol (will be promoted to co-admin)
+    let (st, ga_res) = api_json(
+        &app,
+        Method::POST,
+        "/api/groups",
+        Some(&alice_cookie),
+        Some(json!({"name": "Group Alpha", "currency": "EUR"})),
+    )
+    .await;
+    assert_eq!(st, StatusCode::CREATED);
+    let group_a = ga_res["group"]["id"].as_str().unwrap().to_owned();
+    let invite_a = ga_res["group"]["invite_code"].as_str().unwrap().to_owned();
+
+    for c in [&bob_cookie, &carol_cookie] {
+        let (st, _) = api_json(
+            &app,
+            Method::POST,
+            "/api/groups/join",
+            Some(c),
+            Some(json!({"invite_code": invite_a})),
+        )
+        .await;
+        assert_eq!(st, StatusCode::OK);
+    }
+
+    // Group B: Bob (creator), Carol, Outsider (Outsider shares Group B with Bob, NOT Group A!)
+    let (st, gb_res) = api_json(
+        &app,
+        Method::POST,
+        "/api/groups",
+        Some(&bob_cookie),
+        Some(json!({"name": "Group Beta", "currency": "EUR"})),
+    )
+    .await;
+    assert_eq!(st, StatusCode::CREATED);
+    let group_b = gb_res["group"]["id"].as_str().unwrap().to_owned();
+    let invite_b = gb_res["group"]["invite_code"].as_str().unwrap().to_owned();
+
+    for c in [&carol_cookie, &outsider_cookie] {
+        let (st, _) = api_json(
+            &app,
+            Method::POST,
+            "/api/groups/join",
+            Some(c),
+            Some(json!({"invite_code": invite_b})),
+        )
+        .await;
+        assert_eq!(st, StatusCode::OK);
+    }
+
+    let png_personal = sample_png_with_exif_and_text(b"BOB-PERSONAL-EXIF");
+    let png_group_1 = sample_png_with_exif_and_text(b"GROUP-A-EXIF-SECRET-1");
+    let jpeg_group_2 = sample_jpeg_with_exif(b"GROUP-A-EXIF-SECRET-2");
+
+    // Bob uploads his own global custom avatar
+    let (st, _, body) = api_raw(
+        &app,
+        Method::PUT,
+        "/api/me/avatar",
+        Some(&bob_cookie),
+        Some("image/png"),
+        true,
+        png_personal,
+    )
+    .await;
+    assert_eq!(st, StatusCode::OK);
+    let bob_personal_url = serde_json::from_slice::<Value>(&body).unwrap()["avatar_url"]
+        .as_str()
+        .unwrap()
+        .to_owned();
+    assert_eq!(count_avatar_files(temp_data.path()), 1);
+
+    // Non-admin Bob cannot PUT group member avatar (neither for Alice nor for himself)
+    for target in [&alice_id, &bob_id] {
+        let (st, _, _) = api_raw(
+            &app,
+            Method::PUT,
+            &format!("/api/groups/{group_a}/members/{target}/avatar"),
+            Some(&bob_cookie),
+            Some("image/png"),
+            true,
+            png_group_1.clone(),
+        )
+        .await;
+        assert_eq!(st, StatusCode::FORBIDDEN);
+    }
+    // Outsider cannot PUT into Group A
+    let (st, _, _) = api_raw(
+        &app,
+        Method::PUT,
+        &format!("/api/groups/{group_a}/members/{bob_id}/avatar"),
+        Some(&outsider_cookie),
+        Some("image/png"),
+        true,
+        png_group_1.clone(),
+    )
+    .await;
+    assert_eq!(st, StatusCode::FORBIDDEN);
+
+    // Admin Alice targeting a user NOT in Group A (even though valid in Group B!) -> 404 NotFound
+    let (st, _, _) = api_raw(
+        &app,
+        Method::PUT,
+        &format!("/api/groups/{group_a}/members/{outsider_id}/avatar"),
+        Some(&alice_cookie),
+        Some("image/png"),
+        true,
+        png_group_1.clone(),
+    )
+    .await;
+    assert_eq!(st, StatusCode::NOT_FOUND);
+
+    // Missing CSRF header -> 403 Forbidden
+    let (st, _, _) = api_raw(
+        &app,
+        Method::PUT,
+        &format!("/api/groups/{group_a}/members/{bob_id}/avatar"),
+        Some(&alice_cookie),
+        Some("image/png"),
+        false,
+        png_group_1.clone(),
+    )
+    .await;
+    assert_eq!(st, StatusCode::FORBIDDEN);
+
+    // Oversized > 512 KiB -> 413 Payload Too Large JSON
+    let (st, _, body) = api_raw(
+        &app,
+        Method::PUT,
+        &format!("/api/groups/{group_a}/members/{bob_id}/avatar"),
+        Some(&alice_cookie),
+        Some("image/png"),
+        true,
+        vec![0x89; MAX_AVATAR_BYTES + 1],
+    )
+    .await;
+    assert_eq!(st, StatusCode::PAYLOAD_TOO_LARGE);
+    assert_eq!(
+        serde_json::from_slice::<Value>(&body).unwrap()["error"],
+        "payload_too_large"
+    );
+
+    // SVG rejected -> 400 Bad Request
+    let (st, _, _) = api_raw(
+        &app,
+        Method::PUT,
+        &format!("/api/groups/{group_a}/members/{bob_id}/avatar"),
+        Some(&alice_cookie),
+        Some("image/png"),
+        true,
+        b"<svg xmlns='http://www.w3.org/2000/svg'><script>alert(1)</script></svg>".to_vec(),
+    )
+    .await;
+    assert_eq!(st, StatusCode::BAD_REQUEST);
+    assert_eq!(count_avatar_files(temp_data.path()), 1);
+
+    // Admin Alice sets circle photo for signed-in member Bob in Group A
+    let (st, _, body) = api_raw(
+        &app,
+        Method::PUT,
+        &format!("/api/groups/{group_a}/members/{bob_id}/avatar"),
+        Some(&alice_cookie),
+        Some("image/png"),
+        true,
+        png_group_1,
+    )
+    .await;
+    assert_eq!(st, StatusCode::OK);
+    let ga_after = serde_json::from_slice::<Value>(&body).unwrap();
+    let bob_in_a = ga_after["group"]["members"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .find(|m| m["id"] == bob_id)
+        .unwrap();
+    let group_a_bob_url = bob_in_a["avatar_url"].as_str().unwrap().to_owned();
+    assert_ne!(group_a_bob_url, bob_personal_url);
+    assert_eq!(bob_in_a["has_group_avatar"], true);
+    assert_eq!(bob_in_a["has_custom_avatar"], true);
+    assert_eq!(bob_in_a["avatar_source"], "group");
+    assert_eq!(count_avatar_files(temp_data.path()), 2);
+
+    // Verify EXIF stripped + security headers + strict cross-group IDOR isolation!
+    let (st, hdrs, bytes) = api_raw(
+        &app,
+        Method::GET,
+        &group_a_bob_url,
+        Some(&alice_cookie),
+        None,
+        false,
+        vec![],
+    )
+    .await;
+    assert_eq!(st, StatusCode::OK);
+    assert_eq!(hdrs.get(header::CONTENT_TYPE).unwrap(), "image/png");
+    assert_eq!(
+        hdrs.get(header::CONTENT_SECURITY_POLICY).unwrap(),
+        "default-src 'none'; sandbox"
+    );
+    assert_eq!(
+        hdrs.get("cross-origin-resource-policy").unwrap(),
+        "same-origin"
+    );
+    assert_eq!(hdrs.get(header::CACHE_CONTROL).unwrap(), "private, no-store");
+    assert_eq!(hdrs.get(header::VARY).unwrap(), "Cookie");
+    assert!(!bytes.windows(10).any(|w| w == b"GROUP-A-EX"));
+
+    // Bob (in Group A) can read it (200)
+    let (st, _, _) = api_raw(&app, Method::GET, &group_a_bob_url, Some(&bob_cookie), None, false, vec![]).await;
+    assert_eq!(st, StatusCode::OK);
+    // CRITICAL IDOR CHECK: Outsider shares Group B with Bob, NOT Group A -> MUST receive 404!
+    let (st, _, _) = api_raw(&app, Method::GET, &group_a_bob_url, Some(&outsider_cookie), None, false, vec![]).await;
+    assert_eq!(st, StatusCode::NOT_FOUND);
+    // Unauthenticated -> 401
+    let (st, _, _) = api_raw(&app, Method::GET, &group_a_bob_url, None, None, false, vec![]).await;
+    assert_eq!(st, StatusCode::UNAUTHORIZED);
+
+    // Cross-group isolation: Bob's global /api/me and Group B views are 100% UNCHANGED!
+    let (st, bob_me_after) = api_json(&app, Method::GET, "/api/me", Some(&bob_cookie), None).await;
+    assert_eq!(st, StatusCode::OK);
+    assert_eq!(bob_me_after["avatar_url"], bob_personal_url);
+
+    let (st, gb_detail) = api_json(
+        &app,
+        Method::GET,
+        &format!("/api/groups/{group_b}"),
+        Some(&carol_cookie),
+        None,
+    )
+    .await;
+    assert_eq!(st, StatusCode::OK);
+    let bob_in_b = gb_detail["group"]["members"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .find(|m| m["id"] == bob_id)
+        .unwrap();
+    assert_eq!(bob_in_b["avatar_url"], bob_personal_url);
+    assert_eq!(bob_in_b["has_group_avatar"], false);
+    assert_eq!(bob_in_b["avatar_source"], "custom");
+
+    // Verify propagation in Group A across /status, /others-wishlists, and /my-buying!
+    let (st, bob_wish) = api_json(
+        &app,
+        Method::POST,
+        &format!("/api/groups/{group_a}/presents"),
+        Some(&bob_cookie),
+        Some(json!({
+            "name": "Pour-Over Kettle",
+            "description": "Gooseneck kettle",
+            "url": "https://example.com/kettle"
+        })),
+    )
+    .await;
+    assert_eq!(st, StatusCode::CREATED);
+    let wish_id = bob_wish["present"]["id"].as_str().unwrap().to_owned();
+
+    let (st, others_a) = api_json(
+        &app,
+        Method::GET,
+        &format!("/api/groups/{group_a}/others-wishlists"),
+        Some(&alice_cookie),
+        None,
+    )
+    .await;
+    assert_eq!(st, StatusCode::OK);
+    let bob_wl = others_a["members"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .find(|m| m["user"]["id"] == bob_id)
+        .unwrap();
+    assert_eq!(bob_wl["user"]["avatar_url"], group_a_bob_url);
+    assert_eq!(bob_wl["presents"][0]["recipient_avatar_url"], group_a_bob_url);
+
+    // Claim Bob's wish -> verify /my-buying carries group_a_bob_url
+    let (st, _) = api_json(
+        &app,
+        Method::POST,
+        &format!("/api/groups/{group_a}/presents/{wish_id}/claim"),
+        Some(&alice_cookie),
+        None,
+    )
+    .await;
+    assert_eq!(st, StatusCode::OK);
+    let (st, buying_a) = api_json(
+        &app,
+        Method::GET,
+        &format!("/api/groups/{group_a}/my-buying"),
+        Some(&alice_cookie),
+        None,
+    )
+    .await;
+    assert_eq!(st, StatusCode::OK);
+    assert_eq!(buying_a["presents"][0]["recipient_avatar_url"], group_a_bob_url);
+
+    // Group A status carries group_a_bob_url; Group B status carries bob_personal_url
+    let (st, status_a) = api_json(
+        &app,
+        Method::GET,
+        &format!("/api/groups/{group_a}/status"),
+        Some(&alice_cookie),
+        None,
+    )
+    .await;
+    assert_eq!(st, StatusCode::OK);
+    let bob_status_a = status_a["status"]["unassigned"]["members"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .find(|m| m["id"] == bob_id)
+        .unwrap();
+    assert_eq!(bob_status_a["avatar_url"], group_a_bob_url);
+
+    // Promote Carol to co-admin -> Carol replaces Bob's Group A avatar with JPEG (0 orphans!)
+    let (st, _) = api_json(
+        &app,
+        Method::PUT,
+        &format!("/api/groups/{group_a}/members/{carol_id}/admin"),
+        Some(&alice_cookie),
+        Some(json!({"is_admin": true})),
+    )
+    .await;
+    assert_eq!(st, StatusCode::OK);
+
+    let (st, _, body) = api_raw(
+        &app,
+        Method::PUT,
+        &format!("/api/groups/{group_a}/members/{bob_id}/avatar"),
+        Some(&carol_cookie),
+        Some("image/jpeg"),
+        true,
+        jpeg_group_2.clone(),
+    )
+    .await;
+    assert_eq!(st, StatusCode::OK);
+    let group_a_bob_url_2 = serde_json::from_slice::<Value>(&body).unwrap()["group"]["members"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .find(|m| m["id"] == bob_id)
+        .unwrap()["avatar_url"]
+        .as_str()
+        .unwrap()
+        .to_owned();
+    assert_ne!(group_a_bob_url_2, group_a_bob_url);
+    assert_eq!(count_avatar_files(temp_data.path()), 2); // old blob wiped, zero orphans!
+
+    // Demote Carol -> Carol immediately receives 403 on PUT & DELETE for Bob
+    let (st, _) = api_json(
+        &app,
+        Method::PUT,
+        &format!("/api/groups/{group_a}/members/{carol_id}/admin"),
+        Some(&alice_cookie),
+        Some(json!({"is_admin": false})),
+    )
+    .await;
+    assert_eq!(st, StatusCode::OK);
+
+    let (st, _, _) = api_raw(
+        &app,
+        Method::PUT,
+        &format!("/api/groups/{group_a}/members/{bob_id}/avatar"),
+        Some(&carol_cookie),
+        Some("image/jpeg"),
+        true,
+        jpeg_group_2.clone(),
+    )
+    .await;
+    assert_eq!(st, StatusCode::FORBIDDEN);
+    let (st, _) = api_json(
+        &app,
+        Method::DELETE,
+        &format!("/api/groups/{group_a}/members/{bob_id}/avatar"),
+        Some(&carol_cookie),
+        None,
+    )
+    .await;
+    assert_eq!(st, StatusCode::FORBIDDEN);
+
+    // Missing CSRF on DELETE /members/{uid}/avatar -> 403 Forbidden
+    let (st, _, _) = api_raw(
+        &app,
+        Method::DELETE,
+        &format!("/api/groups/{group_a}/members/{bob_id}/avatar"),
+        Some(&alice_cookie),
+        None,
+        false,
+        vec![],
+    )
+    .await;
+    assert_eq!(st, StatusCode::FORBIDDEN);
+
+    // Admin Alice deletes Bob's Group A avatar -> reverts to Bob's personal avatar (source: "custom")
+    let (st, admin_del_res) = api_json(
+        &app,
+        Method::DELETE,
+        &format!("/api/groups/{group_a}/members/{bob_id}/avatar"),
+        Some(&alice_cookie),
+        None,
+    )
+    .await;
+    assert_eq!(st, StatusCode::OK);
+    let bob_after_admin_del = admin_del_res["group"]["members"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .find(|m| m["id"] == bob_id)
+        .unwrap();
+    assert_eq!(bob_after_admin_del["avatar_url"], bob_personal_url);
+    assert_eq!(bob_after_admin_del["has_group_avatar"], false);
+    assert_eq!(bob_after_admin_del["avatar_source"], "custom");
+    assert_eq!(count_avatar_files(temp_data.path()), 1);
+
+    // Admin self-override PUT & DELETE + fallback-to-OAuth precedence ("group" -> "oauth"):
+    // Alice has no personal custom avatar, only her Google OAuth picture.
+    let (st, _, body) = api_raw(
+        &app,
+        Method::PUT,
+        &format!("/api/groups/{group_a}/members/{alice_id}/avatar"),
+        Some(&alice_cookie),
+        Some("image/jpeg"),
+        true,
+        jpeg_group_2.clone(),
+    )
+    .await;
+    assert_eq!(st, StatusCode::OK);
+    let alice_in_a = serde_json::from_slice::<Value>(&body).unwrap()["group"]["members"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .find(|m| m["id"] == alice_id)
+        .unwrap()
+        .clone();
+    assert_eq!(alice_in_a["has_group_avatar"], true);
+    assert_eq!(alice_in_a["avatar_source"], "group");
+    assert!(alice_in_a["avatar_url"].as_str().unwrap().starts_with("/api/avatars/avt_"));
+    assert_eq!(count_avatar_files(temp_data.path()), 2);
+
+    // Alice's global /api/me remains OAuth (group override never mutates User::custom_avatar_id)
+    let (st, alice_me_during) = api_json(&app, Method::GET, "/api/me", Some(&alice_cookie), None).await;
+    assert_eq!(st, StatusCode::OK);
+    assert_eq!(alice_me_during["has_custom_avatar"], false);
+    assert_eq!(alice_me_during["avatar_url"], "https://cdn.example.com/alice.png");
+
+    // Admin deletes her own Group A override -> falls back directly to Google OAuth ("oauth")!
+    let (st, alice_del_self) = api_json(
+        &app,
+        Method::DELETE,
+        &format!("/api/groups/{group_a}/members/{alice_id}/avatar"),
+        Some(&alice_cookie),
+        None,
+    )
+    .await;
+    assert_eq!(st, StatusCode::OK);
+    let alice_reverted = alice_del_self["group"]["members"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .find(|m| m["id"] == alice_id)
+        .unwrap();
+    assert_eq!(alice_reverted["has_group_avatar"], false);
+    assert_eq!(alice_reverted["avatar_source"], "oauth");
+    assert_eq!(alice_reverted["avatar_url"], "https://cdn.example.com/alice.png");
+    assert_eq!(count_avatar_files(temp_data.path()), 1);
+
+    // Re-set Bob's Group A avatar with JPEG so DSAR + GDPR Art. 17/21 self-remove can be verified
+    let (st, _, body) = api_raw(
+        &app,
+        Method::PUT,
+        &format!("/api/groups/{group_a}/members/{bob_id}/avatar"),
+        Some(&alice_cookie),
+        Some("image/jpeg"),
+        true,
+        jpeg_group_2,
+    )
+    .await;
+    assert_eq!(st, StatusCode::OK);
+    let group_a_bob_url_3 = serde_json::from_slice::<Value>(&body).unwrap()["group"]["members"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .find(|m| m["id"] == bob_id)
+        .unwrap()["avatar_url"]
+        .as_str()
+        .unwrap()
+        .to_owned();
+    assert_eq!(count_avatar_files(temp_data.path()), 2);
+
+    // GDPR Art. 15 DSAR Export: Bob's export discloses his Group A avatar metadata (and none for Group B)
+    let (st, dsar) = api_json(
+        &app,
+        Method::GET,
+        "/api/compliance/export",
+        Some(&bob_cookie),
+        None,
+    )
+    .await;
+    assert_eq!(st, StatusCode::OK);
+    let dsar_groups = dsar["groups"].as_array().unwrap();
+    let dsar_a = dsar_groups.iter().find(|g| g["group_id"] == group_a).unwrap();
+    let dsar_b = dsar_groups.iter().find(|g| g["group_id"] == group_b).unwrap();
+    assert_eq!(dsar_a["group_avatar_url"], group_a_bob_url_3);
+    assert_eq!(dsar_a["group_avatar_content_type"], "image/jpeg");
+    assert!(dsar_a["group_avatar_size_bytes"].as_u64().unwrap() > 0);
+    assert!(dsar_b["group_avatar_id"].is_null());
+
+    // GDPR Art. 17/21 self-remove: Non-admin Bob unilaterally removes his own Group A override!
+    let (st, del_self_res) = api_json(
+        &app,
+        Method::DELETE,
+        &format!("/api/groups/{group_a}/members/{bob_id}/avatar"),
+        Some(&bob_cookie),
+        None,
+    )
+    .await;
+    assert_eq!(st, StatusCode::OK);
+    let bob_reverted = del_self_res["group"]["members"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .find(|m| m["id"] == bob_id)
+        .unwrap();
+    assert_eq!(bob_reverted["avatar_url"], bob_personal_url);
+    assert_eq!(bob_reverted["has_group_avatar"], false);
+    assert_eq!(bob_reverted["avatar_source"], "custom");
+    assert_eq!(count_avatar_files(temp_data.path()), 1); // only bob_personal remains
+
+    // Bob's personal avatar still serves 200 OK
+    let (st, _, _) = api_raw(&app, Method::GET, &bob_personal_url, Some(&bob_cookie), None, false, vec![]).await;
+    assert_eq!(st, StatusCode::OK);
+}
+
+#[tokio::test]
+async fn admin_pending_member_avatar_promotion_cleanup_gc_and_gdpr_erasure() {
+    let (idp_base, idp) = spawn_mock_google_idp().await;
+    let temp_data = TempDir::new().unwrap();
+    let temp_static = TempDir::new().unwrap();
+    std::fs::write(temp_static.path().join("index.html"), "<html></html>").unwrap();
+
+    let runtime = build_app_runtime(&make_config(&temp_data, &temp_static, &idp_base)).unwrap();
+    let app = runtime.router.clone();
+
+    let alice_cookie = login_user(&app, &idp, "alice").await;
+    let bob_cookie = login_user(&app, &idp, "bob").await;
+    let outsider_cookie = login_user(&app, &idp, "outsider").await;
+
+    let (_, bob_me) = api_json(&app, Method::GET, "/api/me", Some(&bob_cookie), None).await;
+    let bob_id = bob_me["id"].as_str().unwrap().to_owned();
+
+    // Create Group A (Alice creator, Bob regular member)
+    let (st, ga_res) = api_json(
+        &app,
+        Method::POST,
+        "/api/groups",
+        Some(&alice_cookie),
+        Some(json!({"name": "Pending Circle", "currency": "EUR"})),
+    )
+    .await;
+    assert_eq!(st, StatusCode::CREATED);
+    let group_a = ga_res["group"]["id"].as_str().unwrap().to_owned();
+    let invite_a = ga_res["group"]["invite_code"].as_str().unwrap().to_owned();
+
+    let (st, _) = api_json(
+        &app,
+        Method::POST,
+        "/api/groups/join",
+        Some(&bob_cookie),
+        Some(json!({"invite_code": invite_a})),
+    )
+    .await;
+    assert_eq!(st, StatusCode::OK);
+
+    // Group B shares Alice & Outsider (Outsider is co-member with Alice in B, NOT in A!)
+    let (st, gb_res) = api_json(
+        &app,
+        Method::POST,
+        "/api/groups",
+        Some(&alice_cookie),
+        Some(json!({"name": "Other Circle", "currency": "EUR"})),
+    )
+    .await;
+    assert_eq!(st, StatusCode::CREATED);
+    let group_b = gb_res["group"]["id"].as_str().unwrap().to_owned();
+    let invite_b = gb_res["group"]["invite_code"].as_str().unwrap().to_owned();
+    let (st, _) = api_json(
+        &app,
+        Method::POST,
+        "/api/groups/join",
+        Some(&outsider_cookie),
+        Some(json!({"invite_code": invite_b})),
+    )
+    .await;
+    assert_eq!(st, StatusCode::OK);
+
+    // Invite pending members Dave, Gina, Frank, and Legacy Keep (none have logged in yet!)
+    let mut pending_ids = HashMap::new();
+    for (email, name) in [
+        ("dave@example.com", "Dave Pending"),
+        ("gina@example.com", "Gina InviteCode"),
+        ("frank@example.com", "Frank Removed"),
+        ("legacy@example.com", "Legacy Pending"),
+    ] {
+        let (st, add_res) = api_json(
+            &app,
+            Method::POST,
+            &format!("/api/groups/{group_a}/members"),
+            Some(&alice_cookie),
+            Some(json!({"email": email, "name": name})),
+        )
+        .await;
+        assert_eq!(st, StatusCode::CREATED);
+        assert_eq!(add_res["outcome"], "pending_created");
+        pending_ids.insert(email, add_res["pending_member_id"].as_str().unwrap().to_owned());
+    }
+    let pm_dave = &pending_ids["dave@example.com"];
+    let pm_gina = &pending_ids["gina@example.com"];
+    let pm_frank = &pending_ids["frank@example.com"];
+
+    let png = sample_png_with_exif_and_text(b"PENDING-EXIF-SECRET");
+    let webp = sample_webp_with_exif(b"PENDING-WEBP-SECRET");
+
+    // Non-admin Bob cannot PUT/DELETE pending member avatar -> 403
+    let (st, _, _) = api_raw(
+        &app,
+        Method::PUT,
+        &format!("/api/groups/{group_a}/pending-members/{pm_dave}/avatar"),
+        Some(&bob_cookie),
+        Some("image/png"),
+        true,
+        png.clone(),
+    )
+    .await;
+    assert_eq!(st, StatusCode::FORBIDDEN);
+    let (st, _) = api_json(
+        &app,
+        Method::DELETE,
+        &format!("/api/groups/{group_a}/pending-members/{pm_dave}/avatar"),
+        Some(&bob_cookie),
+        None,
+    )
+    .await;
+    assert_eq!(st, StatusCode::FORBIDDEN);
+
+    // Missing CSRF header on pending avatar PUT & DELETE -> 403
+    let (st, _, _) = api_raw(
+        &app,
+        Method::PUT,
+        &format!("/api/groups/{group_a}/pending-members/{pm_dave}/avatar"),
+        Some(&alice_cookie),
+        Some("image/png"),
+        false,
+        png.clone(),
+    )
+    .await;
+    assert_eq!(st, StatusCode::FORBIDDEN);
+    let (st, _, _) = api_raw(
+        &app,
+        Method::DELETE,
+        &format!("/api/groups/{group_a}/pending-members/{pm_dave}/avatar"),
+        Some(&alice_cookie),
+        None,
+        false,
+        vec![],
+    )
+    .await;
+    assert_eq!(st, StatusCode::FORBIDDEN);
+
+    // Cross-group pending target injection: Admin Alice in Group B targeting Group A's pm_dave -> 404!
+    let (st, _, _) = api_raw(
+        &app,
+        Method::PUT,
+        &format!("/api/groups/{group_b}/pending-members/{pm_dave}/avatar"),
+        Some(&alice_cookie),
+        Some("image/png"),
+        true,
+        png.clone(),
+    )
+    .await;
+    assert_eq!(st, StatusCode::NOT_FOUND);
+    let (st, _) = api_json(
+        &app,
+        Method::DELETE,
+        &format!("/api/groups/{group_b}/pending-members/{pm_dave}/avatar"),
+        Some(&alice_cookie),
+        None,
+    )
+    .await;
+    assert_eq!(st, StatusCode::NOT_FOUND);
+    assert_eq!(count_avatar_files(temp_data.path()), 0);
+
+    // Admin Alice uploads photo for pending member Dave, deletes it via DELETE (happy path!), then re-uploads WebP
+    let (st, _, _) = api_raw(
+        &app,
+        Method::PUT,
+        &format!("/api/groups/{group_a}/pending-members/{pm_dave}/avatar"),
+        Some(&alice_cookie),
+        Some("image/png"),
+        true,
+        png.clone(),
+    )
+    .await;
+    assert_eq!(st, StatusCode::OK);
+    assert_eq!(count_avatar_files(temp_data.path()), 1);
+
+    // Happy-path DELETE /pending-members/{pm_id}/avatar: clears avatar_url, keeps pending row, wipes file!
+    let (st, del_pm_avt) = api_json(
+        &app,
+        Method::DELETE,
+        &format!("/api/groups/{group_a}/pending-members/{pm_dave}/avatar"),
+        Some(&alice_cookie),
+        None,
+    )
+    .await;
+    assert_eq!(st, StatusCode::OK);
+    let dave_after_del = del_pm_avt["group"]["pending_members"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .find(|pm| pm["id"] == *pm_dave)
+        .expect("pending row must remain after deleting only its avatar");
+    assert!(dave_after_del["avatar_url"].is_null());
+    assert_eq!(dave_after_del["has_custom_avatar"], false);
+    assert_eq!(count_avatar_files(temp_data.path()), 0);
+
+    // Re-upload WebP for Dave
+    let (st, _, body) = api_raw(
+        &app,
+        Method::PUT,
+        &format!("/api/groups/{group_a}/pending-members/{pm_dave}/avatar"),
+        Some(&alice_cookie),
+        Some("image/webp"),
+        true,
+        webp.clone(),
+    )
+    .await;
+    assert_eq!(st, StatusCode::OK);
+    assert_eq!(count_avatar_files(temp_data.path()), 1);
+    let dave_pending_url = serde_json::from_slice::<Value>(&body).unwrap()["group"]["pending_members"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .find(|pm| pm["id"] == *pm_dave)
+        .unwrap()["avatar_url"]
+        .as_str()
+        .unwrap()
+        .to_owned();
+
+    // Pending avatar is visible to Group A member Bob (200) and hidden from co-member-of-Alice Outsider in Group B (404)!
+    let (st, _, _) = api_raw(&app, Method::GET, &dave_pending_url, Some(&bob_cookie), None, false, vec![]).await;
+    assert_eq!(st, StatusCode::OK);
+    let (st, _, _) = api_raw(&app, Method::GET, &dave_pending_url, Some(&outsider_cookie), None, false, vec![]).await;
+    assert_eq!(st, StatusCode::NOT_FOUND);
+
+    // Group Status exposes pending avatar_url without leaking email
+    let (st, status_a) = api_json(
+        &app,
+        Method::GET,
+        &format!("/api/groups/{group_a}/status"),
+        Some(&bob_cookie),
+        None,
+    )
+    .await;
+    assert_eq!(st, StatusCode::OK);
+    let dave_status = status_a["status"]["unassigned"]["pending_members"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .find(|pm| pm["id"] == *pm_dave)
+        .unwrap();
+    assert_eq!(dave_status["avatar_url"], dave_pending_url);
+    assert!(dave_status.get("email").is_none());
+
+    // Upload avatars for Gina (pending), Frank (pending), and Bob (signed-in member)
+    for uri in [
+        format!("/api/groups/{group_a}/pending-members/{pm_gina}/avatar"),
+        format!("/api/groups/{group_a}/pending-members/{pm_frank}/avatar"),
+        format!("/api/groups/{group_a}/members/{bob_id}/avatar"),
+    ] {
+        let (st, _, _) = api_raw(&app, Method::PUT, &uri, Some(&alice_cookie), Some("image/png"), true, png.clone()).await;
+        assert_eq!(st, StatusCode::OK);
+    }
+    assert_eq!(count_avatar_files(temp_data.path()), 4);
+
+    // Delete pending member Frank -> immediately wipes Frank's avatar blob from disk!
+    let (st, _) = api_json(
+        &app,
+        Method::DELETE,
+        &format!("/api/groups/{group_a}/pending-members/{pm_frank}"),
+        Some(&alice_cookie),
+        None,
+    )
+    .await;
+    assert_eq!(st, StatusCode::OK);
+    assert_eq!(count_avatar_files(temp_data.path()), 3);
+
+    // Orphan GC (run_storage_maintenance): live pending + group-member avatars MUST SURVIVE!
+    // Also plant a synthetic stale orphan file to prove GC still sweeps real orphans.
+    let orphan_path = temp_data
+        .path()
+        .join("avatars")
+        .join("avt_ffffffffffffffffffffffffffffffff.png");
+    std::fs::write(&orphan_path, &png).unwrap();
+    assert_eq!(count_avatar_files(temp_data.path()), 4);
+    let pruned = runtime
+        .avatar_service
+        .prune_orphaned_avatars(std::time::Duration::ZERO)
+        .await
+        .unwrap();
+    assert_eq!(pruned, 1, "GC must sweep only the synthetic orphan and keep all 3 live group/pending avatars");
+    assert!(!orphan_path.exists());
+    assert_eq!(count_avatar_files(temp_data.path()), 3);
+
+    // Dave signs in via OAuth -> auto-claims pending invite AND promotes pending avatar to Group::member_avatars!
+    let dave_cookie = login_user(&app, &idp, "dave").await;
+    let (_, dave_me) = api_json(&app, Method::GET, "/api/me", Some(&dave_cookie), None).await;
+    let dave_id = dave_me["id"].as_str().unwrap().to_owned();
+
+    let (st, ga_after_dave) = api_json(
+        &app,
+        Method::GET,
+        &format!("/api/groups/{group_a}"),
+        Some(&alice_cookie),
+        None,
+    )
+    .await;
+    assert_eq!(st, StatusCode::OK);
+    let dave_member = ga_after_dave["group"]["members"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .find(|m| m["id"] == dave_id)
+        .unwrap();
+    assert_eq!(dave_member["avatar_url"], dave_pending_url);
+    assert_eq!(dave_member["has_group_avatar"], true);
+    assert_eq!(dave_member["avatar_source"], "group");
+    assert_eq!(count_avatar_files(temp_data.path()), 3); // exact conservation!
+
+    // Gina signs in & joins via invite code (auto-claim already runs on login; verify seamless join)
+    let gina_cookie = login_user(&app, &idp, "gina").await;
+    let (st, gina_join) = api_json(
+        &app,
+        Method::POST,
+        "/api/groups/join",
+        Some(&gina_cookie),
+        Some(json!({"invite_code": invite_a})),
+    )
+    .await;
+    assert_eq!(st, StatusCode::OK);
+    let (_, gina_me) = api_json(&app, Method::GET, "/api/me", Some(&gina_cookie), None).await;
+    let gina_id = gina_me["id"].as_str().unwrap().to_owned();
+    let gina_member = gina_join["group"]["members"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .find(|m| m["id"] == gina_id)
+        .unwrap();
+    assert_eq!(gina_member["has_group_avatar"], true);
+    assert!(gina_member["avatar_url"].as_str().unwrap().starts_with("/api/avatars/avt_"));
+    assert_eq!(count_avatar_files(temp_data.path()), 3);
+
+    // GDPR Art. 17 Account Erasure for Bob (who has own personal avatar + Group A admin-set avatar):
+    let (st, _, _) = api_raw(&app, Method::PUT, "/api/me/avatar", Some(&bob_cookie), Some("image/png"), true, png.clone()).await;
+    assert_eq!(st, StatusCode::OK);
+    assert_eq!(count_avatar_files(temp_data.path()), 4);
+
+    let (st, erase_res) = api_json(
+        &app,
+        Method::DELETE,
+        "/api/compliance/account",
+        Some(&bob_cookie),
+        Some(json!({"confirm": "DELETE MY ACCOUNT"})),
+    )
+    .await;
+    assert_eq!(st, StatusCode::OK);
+    // Must wipe BOTH Bob's personal avatar AND Bob's Group A admin-set avatar (2 total)!
+    assert_eq!(erase_res["erased"]["avatars_deleted"], 2);
+    assert_eq!(count_avatar_files(temp_data.path()), 2); // Dave + Gina remain intact!
+
+    // Surviving Group A JSON on disk MUST contain ZERO references to erased bob_id!
+    let group_a_path = temp_data.path().join("groups").join(format!("{group_a}.json"));
+    let group_a_json = std::fs::read_to_string(&group_a_path).unwrap();
+    assert!(!group_a_json.contains(&bob_id), "Erased user ID still present in surviving group JSON!");
+
+    // Legacy JSON compatibility: strip BOTH `member_avatars` AND `pending_members[0].avatar_id` and verify clean reload!
+    let mut ga_doc: Value = serde_json::from_str(&group_a_json).unwrap();
+    let saved_member_avatars = ga_doc.as_object_mut().unwrap().remove("member_avatars").unwrap();
+    assert!(
+        !ga_doc["pending_members"].as_array().unwrap().is_empty(),
+        "Legacy pending member must still exist to verify missing pending avatar_id deserialization"
+    );
+    ga_doc["pending_members"][0].as_object_mut().unwrap().remove("avatar_id");
+    std::fs::write(&group_a_path, serde_json::to_string_pretty(&ga_doc).unwrap()).unwrap();
+    let (st, ga_legacy) = api_json(&app, Method::GET, &format!("/api/groups/{group_a}"), Some(&alice_cookie), None).await;
+    assert_eq!(st, StatusCode::OK);
+    assert_eq!(ga_legacy["group"]["members"].as_array().unwrap().len(), 3);
+    assert!(ga_legacy["group"]["pending_members"][0]["avatar_url"].is_null());
+    assert_eq!(ga_legacy["group"]["pending_members"][0]["has_custom_avatar"], false);
+
+    // Restore member_avatars so group deletion verifies full cascade wipe
+    ga_doc.as_object_mut().unwrap().insert("member_avatars".to_owned(), saved_member_avatars);
+    std::fs::write(&group_a_path, serde_json::to_string_pretty(&ga_doc).unwrap()).unwrap();
+
+    // Group Deletion Cascade: deleting Group A wipes Dave's & Gina's member avatars (0 files left!)
+    let (st, del_g) = api_json(
+        &app,
+        Method::DELETE,
+        &format!("/api/groups/{group_a}"),
+        Some(&alice_cookie),
+        Some(json!({"confirm_name": "Pending Circle"})),
+    )
+    .await;
+    assert_eq!(st, StatusCode::OK);
+    assert_eq!(del_g["deleted"]["deleted_avatars"], 2);
+    assert_eq!(count_avatar_files(temp_data.path()), 0);
+}
+
+#[tokio::test]
+async fn join_group_and_admin_add_member_pending_promotion_discard_unclaimed_gdpr_and_rate_limit() {
+    let (idp_base, idp) = spawn_mock_google_idp().await;
+    let temp_data = TempDir::new().unwrap();
+    let temp_static = TempDir::new().unwrap();
+    std::fs::write(temp_static.path().join("index.html"), "<html></html>").unwrap();
+
+    let app = build_app(&make_config(&temp_data, &temp_static, &idp_base)).unwrap();
+
+    let alice_cookie = login_user(&app, &idp, "alice").await;
+    let bob_cookie = login_user(&app, &idp, "bob").await;
+    let carol_cookie = login_user(&app, &idp, "carol").await;
+    let gina_cookie = login_user(&app, &idp, "gina").await;
+
+    let (_, alice_me) = api_json(&app, Method::GET, "/api/me", Some(&alice_cookie), None).await;
+    let (_, bob_me) = api_json(&app, Method::GET, "/api/me", Some(&bob_cookie), None).await;
+    let (_, carol_me) = api_json(&app, Method::GET, "/api/me", Some(&carol_cookie), None).await;
+    let alice_id = alice_me["id"].as_str().unwrap().to_owned();
+    let bob_id = bob_me["id"].as_str().unwrap().to_owned();
+    let carol_id = carol_me["id"].as_str().unwrap().to_owned();
+
+    let png = sample_png_with_exif_and_text(b"JOIN-PROMO-EXIF");
+
+    // --- 1. Real `join_group` promotion + duplicate discard for ALREADY-logged-in Carol ---
+    let (st, ga_res) = api_json(
+        &app,
+        Method::POST,
+        "/api/groups",
+        Some(&alice_cookie),
+        Some(json!({"name": "Join Promo Circle", "currency": "EUR"})),
+    )
+    .await;
+    assert_eq!(st, StatusCode::CREATED);
+    let group_a = ga_res["group"]["id"].as_str().unwrap().to_owned();
+    let invite_a = ga_res["group"]["invite_code"].as_str().unwrap().to_owned();
+
+    // Create 2 placeholder pending rows, upload real avatar blobs to both, then point both to carol@example.com
+    let mut pm_ids_a = Vec::new();
+    let mut pm_urls_a = Vec::new();
+    for (email, name) in [("carol-p1@example.com", "Carol 1"), ("carol-p2@example.com", "Carol 2")] {
+        let (st, add_res) = api_json(
+            &app,
+            Method::POST,
+            &format!("/api/groups/{group_a}/members"),
+            Some(&alice_cookie),
+            Some(json!({"email": email, "name": name})),
+        )
+        .await;
+        assert_eq!(st, StatusCode::CREATED);
+        let pm_id = add_res["pending_member_id"].as_str().unwrap().to_owned();
+        let (st, _, body) = api_raw(
+            &app,
+            Method::PUT,
+            &format!("/api/groups/{group_a}/pending-members/{pm_id}/avatar"),
+            Some(&alice_cookie),
+            Some("image/png"),
+            true,
+            png.clone(),
+        )
+        .await;
+        assert_eq!(st, StatusCode::OK);
+        let url = serde_json::from_slice::<Value>(&body).unwrap()["group"]["pending_members"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .find(|pm| pm["id"] == pm_id)
+            .unwrap()["avatar_url"]
+            .as_str()
+            .unwrap()
+            .to_owned();
+        pm_ids_a.push(pm_id);
+        pm_urls_a.push(url);
+    }
+    assert_eq!(count_avatar_files(temp_data.path()), 2);
+
+    let ga_path = temp_data.path().join("groups").join(format!("{group_a}.json"));
+    let mut ga_doc: Value = serde_json::from_str(&std::fs::read_to_string(&ga_path).unwrap()).unwrap();
+    for pm in ga_doc["pending_members"].as_array_mut().unwrap() {
+        pm["email"] = json!("carol@example.com");
+    }
+    std::fs::write(&ga_path, serde_json::to_string_pretty(&ga_doc).unwrap()).unwrap();
+
+    // Carol (already logged in!) joins via invite code -> promotes first pending avatar, discards + wipes second!
+    let (st, join_res) = api_json(
+        &app,
+        Method::POST,
+        "/api/groups/join",
+        Some(&carol_cookie),
+        Some(json!({"invite_code": invite_a})),
+    )
+    .await;
+    assert_eq!(st, StatusCode::OK);
+    let carol_member = join_res["group"]["members"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .find(|m| m["id"] == carol_id)
+        .unwrap();
+    assert_eq!(carol_member["has_group_avatar"], true);
+    assert_eq!(carol_member["avatar_source"], "group");
+    assert_eq!(carol_member["avatar_url"], pm_urls_a[0]);
+    assert!(join_res["group"]["pending_members"].as_array().unwrap().is_empty());
+    assert_eq!(count_avatar_files(temp_data.path()), 1, "Duplicate pending avatar must be wiped on join_group");
+
+    // --- 2. Real `admin_add_member` (existing-user branch) promotion + discard for Bob ---
+    let (st, gb_res) = api_json(
+        &app,
+        Method::POST,
+        "/api/groups",
+        Some(&alice_cookie),
+        Some(json!({"name": "Admin Add Promo Circle", "currency": "EUR"})),
+    )
+    .await;
+    assert_eq!(st, StatusCode::CREATED);
+    let group_b = gb_res["group"]["id"].as_str().unwrap().to_owned();
+
+    let mut pm_urls_b = Vec::new();
+    for (email, name) in [("bob-p1@example.com", "Bob 1"), ("bob-p2@example.com", "Bob 2")] {
+        let (st, add_res) = api_json(
+            &app,
+            Method::POST,
+            &format!("/api/groups/{group_b}/members"),
+            Some(&alice_cookie),
+            Some(json!({"email": email, "name": name})),
+        )
+        .await;
+        assert_eq!(st, StatusCode::CREATED);
+        let pm_id = add_res["pending_member_id"].as_str().unwrap().to_owned();
+        let (st, _, body) = api_raw(
+            &app,
+            Method::PUT,
+            &format!("/api/groups/{group_b}/pending-members/{pm_id}/avatar"),
+            Some(&alice_cookie),
+            Some("image/png"),
+            true,
+            png.clone(),
+        )
+        .await;
+        assert_eq!(st, StatusCode::OK);
+        let url = serde_json::from_slice::<Value>(&body).unwrap()["group"]["pending_members"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .find(|pm| pm["id"] == pm_id)
+            .unwrap()["avatar_url"]
+            .as_str()
+            .unwrap()
+            .to_owned();
+        pm_urls_b.push(url);
+    }
+    assert_eq!(count_avatar_files(temp_data.path()), 3);
+
+    let gb_path = temp_data.path().join("groups").join(format!("{group_b}.json"));
+    let mut gb_doc: Value = serde_json::from_str(&std::fs::read_to_string(&gb_path).unwrap()).unwrap();
+    for pm in gb_doc["pending_members"].as_array_mut().unwrap() {
+        pm["email"] = json!("bob@example.com");
+    }
+    std::fs::write(&gb_path, serde_json::to_string_pretty(&gb_doc).unwrap()).unwrap();
+
+    // Admin Alice adds existing user Bob by email -> promotes first pending avatar, discards + wipes second!
+    let (st, add_existing_res) = api_json(
+        &app,
+        Method::POST,
+        &format!("/api/groups/{group_b}/members"),
+        Some(&alice_cookie),
+        Some(json!({"email": "bob@example.com", "name": "Bob"})),
+    )
+    .await;
+    assert_eq!(st, StatusCode::CREATED);
+    assert_eq!(add_existing_res["outcome"], "member_added");
+    let bob_member_b = add_existing_res["group"]["members"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .find(|m| m["id"] == bob_id)
+        .unwrap();
+    assert_eq!(bob_member_b["has_group_avatar"], true);
+    assert_eq!(bob_member_b["avatar_url"], pm_urls_b[0]);
+    assert!(add_existing_res["group"]["pending_members"].as_array().unwrap().is_empty());
+    assert_eq!(count_avatar_files(temp_data.path()), 2, "Duplicate pending avatar must be wiped on admin_add_member");
+
+    // --- 3. GDPR Art. 17 erasure for user with UNCLAIMED pending-member avatar (non-member!) ---
+    // Add placeholder pending row in Group A, upload real avatar, rewrite email to gina@example.com
+    let (st, gina_pm_res) = api_json(
+        &app,
+        Method::POST,
+        &format!("/api/groups/{group_a}/members"),
+        Some(&alice_cookie),
+        Some(json!({"email": "gina-unclaimed@example.com", "name": "Gina Unclaimed"})),
+    )
+    .await;
+    assert_eq!(st, StatusCode::CREATED);
+    let pm_gina_unclaimed = gina_pm_res["pending_member_id"].as_str().unwrap().to_owned();
+    let (st, _, _) = api_raw(
+        &app,
+        Method::PUT,
+        &format!("/api/groups/{group_a}/pending-members/{pm_gina_unclaimed}/avatar"),
+        Some(&alice_cookie),
+        Some("image/png"),
+        true,
+        png.clone(),
+    )
+    .await;
+    assert_eq!(st, StatusCode::OK);
+    assert_eq!(count_avatar_files(temp_data.path()), 3);
+
+    let mut ga_doc2: Value = serde_json::from_str(&std::fs::read_to_string(&ga_path).unwrap()).unwrap();
+    ga_doc2["pending_members"][0]["email"] = json!("gina@example.com");
+    std::fs::write(&ga_path, serde_json::to_string_pretty(&ga_doc2).unwrap()).unwrap();
+
+    let (st, erase_gina) = api_json(
+        &app,
+        Method::DELETE,
+        "/api/compliance/account",
+        Some(&gina_cookie),
+        Some(json!({"confirm": "DELETE MY ACCOUNT"})),
+    )
+    .await;
+    assert_eq!(st, StatusCode::OK);
+    assert_eq!(erase_gina["erased"]["groups_left"], 0);
+    assert_eq!(erase_gina["erased"]["avatars_deleted"], 1);
+    assert_eq!(count_avatar_files(temp_data.path()), 2);
+    let ga_after_gina_erase = std::fs::read_to_string(&ga_path).unwrap();
+    assert!(!ga_after_gina_erase.contains("gina@example.com"), "Unclaimed pending email residue remained!");
+
+    // --- 4. GDPR Art. 17 solo-group erasure owning ALL 3 group avatar kinds (member + pending + managed) ---
+    let (st, solo_res) = api_json(
+        &app,
+        Method::POST,
+        "/api/groups",
+        Some(&alice_cookie),
+        Some(json!({"name": "Alice Solo Mixed", "currency": "EUR"})),
+    )
+    .await;
+    assert_eq!(st, StatusCode::CREATED);
+    let solo_group = solo_res["group"]["id"].as_str().unwrap().to_owned();
+
+    let (st, mp_res) = api_json(
+        &app,
+        Method::POST,
+        &format!("/api/groups/{solo_group}/managed-persons"),
+        Some(&alice_cookie),
+        Some(json!({"name": "Solo Kid", "is_minor": true, "parental_consent_attested": true})),
+    )
+    .await;
+    assert_eq!(st, StatusCode::CREATED);
+    let solo_kid_id = mp_res["group"]["managed_persons"][0]["id"].as_str().unwrap().to_owned();
+
+    let (st, pm_solo_res) = api_json(
+        &app,
+        Method::POST,
+        &format!("/api/groups/{solo_group}/members"),
+        Some(&alice_cookie),
+        Some(json!({"email": "solo-pending@example.com", "name": "Solo Pending"})),
+    )
+    .await;
+    assert_eq!(st, StatusCode::CREATED);
+    let solo_pm_id = pm_solo_res["pending_member_id"].as_str().unwrap().to_owned();
+
+    for uri in [
+        format!("/api/groups/{solo_group}/members/{alice_id}/avatar"),
+        format!("/api/groups/{solo_group}/managed-persons/{solo_kid_id}/avatar"),
+        format!("/api/groups/{solo_group}/pending-members/{solo_pm_id}/avatar"),
+    ] {
+        let (st, _, _) = api_raw(&app, Method::PUT, &uri, Some(&alice_cookie), Some("image/png"), true, png.clone()).await;
+        assert_eq!(st, StatusCode::OK);
+    }
+    assert_eq!(count_avatar_files(temp_data.path()), 5); // carol(A) + bob(B) + 3 in solo_group
+
+    // --- 5. Rate-limit test: 30 uploads per window allowed, 31st returns 429 rate_limited ---
+    // Alice has made 8 avatar uploads so far (2 in A, 2 in B, 1 gina unclaimed, 3 in solo_group).
+    // Perform 22 more uploads to reach exactly 30, then confirm the 31st returns 429 with 0 extra files!
+    for i in 0..22 {
+        let uri = if i % 2 == 0 {
+            format!("/api/groups/{solo_group}/members/{alice_id}/avatar")
+        } else {
+            format!("/api/groups/{solo_group}/pending-members/{solo_pm_id}/avatar")
+        };
+        let (st, _, _) = api_raw(&app, Method::PUT, &uri, Some(&alice_cookie), Some("image/png"), true, png.clone()).await;
+        assert_eq!(st, StatusCode::OK, "Upload #{} within 30-upload window should succeed", 9 + i);
+    }
+    assert_eq!(count_avatar_files(temp_data.path()), 5);
+
+    let (st, _, rl_body) = api_raw(
+        &app,
+        Method::PUT,
+        &format!("/api/groups/{solo_group}/members/{alice_id}/avatar"),
+        Some(&alice_cookie),
+        Some("image/png"),
+        true,
+        png,
+    )
+    .await;
+    assert_eq!(st, StatusCode::TOO_MANY_REQUESTS);
+    assert_eq!(serde_json::from_slice::<Value>(&rl_body).unwrap()["error"], "rate_limited");
+    assert_eq!(count_avatar_files(temp_data.path()), 5, "Rate-limited 31st upload must write 0 files");
+
+    // Now erase Alice's account -> solo_group is deleted & wipes all 3 solo avatars (carol + bob survive = 2)
+    let (st, erase_alice) = api_json(
+        &app,
+        Method::DELETE,
+        "/api/compliance/account",
+        Some(&alice_cookie),
+        Some(json!({"confirm": "DELETE MY ACCOUNT"})),
+    )
+    .await;
+    assert_eq!(st, StatusCode::OK);
+    assert_eq!(erase_alice["erased"]["groups_deleted"], 1);
+    assert_eq!(erase_alice["erased"]["avatars_deleted"], 3);
+    assert_eq!(count_avatar_files(temp_data.path()), 2);
 }

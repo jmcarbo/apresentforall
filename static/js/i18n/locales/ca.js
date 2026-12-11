@@ -1261,4 +1261,22 @@ export default {
   'sr.avatar_saved_person': 'Foto de perfil actualitzada per a {name}.',
   'sr.avatar_removed_self': 'S’ha tret la teva foto de perfil personalitzada.',
   'sr.avatar_removed_person': 'S’ha tret la foto de perfil de {name}.',
+  'avatar.photo_btn_aria': 'Foto — {name}',
+  'avatar.change_member_aria': 'Canvia la foto del cercle de {name}',
+  'avatar.modal_title_member': 'Foto del cercle per a {name}',
+  'avatar.modal_subtitle_member':
+    'Defineix una foto per a {name} només en aquest cercle. La seva foto personal no canviarà en altres cercles.',
+  'avatar.modal_subtitle_pending':
+    'Puja una foto per a {name} en aquest cercle. Es mantindrà quan iniciï sessió amb Google.',
+  'avatar.source_group_custom': 'Foto del cercle (definida per un administrador)',
+  'avatar.source_member_personal': 'Foto personal del membre',
+  'avatar.remove_group': 'Treu la foto del cercle',
+  'avatar.member_remove_reverts_note':
+    'Treure la foto del cercle restaurarà la seva foto personal o les inicials.',
+  'avatar.self_group_override_note':
+    'Un administrador ha definit una foto del cercle per a tu en aquest grup. La teva foto personal continua apareixent a la capçalera i en altres cercles.',
+  'avatar.saved_group': 'S’ha actualitzat la foto del cercle de {name}.',
+  'avatar.removed_group': 'S’ha tret la foto del cercle de {name}.',
+  'sr.avatar_saved_group': 'Foto del cercle actualitzada per a {name}.',
+  'sr.avatar_removed_group': 'Foto del cercle eliminada per a {name}.',
 };
