@@ -354,7 +354,7 @@ These IDs serve as the canonical verification matrix for Rust backend tests, Ver
 | **`COMP-12`** | **Strict Cookie Security Flags** | `apfa_session` (`Max-Age=1209600`), `apfa_oauth_state` (`Max-Age=600`), and `apfa_consent_id` (`Max-Age=15552000`) ALL set `HttpOnly; SameSite=Lax; Path=/` (plus `Secure` when `COOKIE_SECURE=true` / HTTPS). |
 | **`COMP-13`** | **Automated Retention Pruning (14-Day Sessions & 180-Day Consents)** | `run_storage_maintenance` prunes expired `/data/sessions/*.json` (`>14d`), expired `/data/consents/*.json` (`>180d` CNIL TTL), and stale `.tmp-*.json` across all 8 plain-file collections on startup and every 6 hours, verified by deterministic clock tests. |
 | **`COMP-14`** | **Cross-Border & Sub-Processor Transparency (Google, Optional Resend, Fly.io)** | Privacy Policy UI dynamically displays `hosting_region` (`FLY_REGION` or `"Self-hosted local server"`), discloses Google LLC (user-initiated OAuth 2.0 sign-in), dynamically discloses Resend Inc. when `mail_subprocessor_enabled` is `true` (and confirms disabled otherwise), affirms zero ad/font/analytics processors, and discloses Fly Volume 5-day rolling snapshot retention. |
-| **`COMP-15`** | **Unconfigured Operator Warning & Toolkit Disclaimer** | When default placeholder `LEGAL_OPERATOR_NAME` or `LEGAL_CONTACT_EMAIL` is unchanged (fresh self-host or default `fly.toml`), `GET /api/compliance/legal-notice` returns `operator_configured: false` and the Legal Notice modal displays a clear configuration reminder so operators cannot inadvertently launch publicly with placeholder entity metadata. |
+| **`COMP-15`** | **Unconfigured Operator Warning & Toolkit Disclaimer** | When default placeholder `LEGAL_OPERATOR_NAME`, `LEGAL_OPERATOR_ADDRESS`, or `LEGAL_CONTACT_EMAIL` is unchanged (fresh self-host or default `fly.toml`), `GET /api/compliance/legal-notice` returns `operator_configured: false` and the Legal Notice modal displays a clear configuration reminder so operators cannot inadvertently launch publicly with placeholder entity metadata. |
 
 ### 8.2 Internationalization & RTL Acceptance Criteria (`I18N-01..06`)
 
@@ -402,6 +402,8 @@ Because **A Present For All** is self-hosted (e.g., via [`DEPLOY_FLY.md`](DEPLOY
 | `LEGAL_VAT_ID` | **Optional** *(commercial DE/EU)* | `DE123456789` | Commercial VAT identification number (*USt-IdNr.* / NIF under DDG § 5 / LSSI-CE). |
 
 **Staging Legal Metadata on Fly.io (matching [`DEPLOY_FLY.md`](DEPLOY_FLY.md)):**
+- **GitHub Actions (recommended):** Configure the `LEGAL_*` values (with a single-line, comma-separated `LEGAL_OPERATOR_ADDRESS`) as **Repository Variables** (or **Secrets**; Repository Variables take precedence) under **Settings → Secrets and variables → Actions → Variables**. [`.github/workflows/fly-deploy.yml`](../.github/workflows/fly-deploy.yml) forwards them to `./scripts/deploy_fly.sh`, which renders them into `fly.toml [env]`.
+- **Manual `flyctl` CLI:** Edit `[env]` in [`fly.toml`](../fly.toml), pass `LEGAL_*` env vars to `./scripts/deploy_fly.sh`, or stage via `fly secrets import` (note that Fly Secrets override `fly.toml [env]`, so run `fly secrets unset LEGAL_OPERATOR_NAME ... --app <your-app-name>` if migrating from `fly secrets import` to GitHub Repository Variables):
 ```bash
 fly secrets import --app my-family-presents --stage <<'EOF'
 LEGAL_OPERATOR_NAME=Jane Rivera
@@ -412,7 +414,7 @@ LEGAL_JURISDICTION=European Union (Spain — GDPR, LOPDGDD, LSSI-CE, EAA)
 LEGAL_PRIVACY_POLICY_VERSION=2026-12-10
 EOF
 ```
-> Non-secret values may alternatively be edited directly under `[env]` in [`fly.toml`](../fly.toml), while keeping `GOOGLE_CLIENT_SECRET` and optional `RESEND_API_KEY` strictly in `fly secrets`.
+> Keep `GOOGLE_CLIENT_SECRET` and optional `RESEND_API_KEY` strictly in GitHub **Actions secrets** / `fly secrets` (never Repository Variables or `fly.toml`).
 
 ### 9.2 Regional Data Residency on Fly.io
 

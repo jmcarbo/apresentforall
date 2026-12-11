@@ -150,6 +150,10 @@ has_control_chars() {
     if [[ "$val" == *$'\n'* || "$val" == *$'\r'* ]]; then
         return 0
     fi
+    # Reject Unicode C1 control chars (U+0080..=U+009F -> UTF-8 0xC2 0x80..0x9F), matching Rust char::is_control.
+    if (LC_ALL=C; [[ "$val" == *$'\xc2'[$'\x80'-$'\x9f']* ]]); then
+        return 0
+    fi
     local ctrl
     ctrl="$(printf '%s' "$val" | LC_ALL=C tr -dc '\000-\037\177'; printf 'x')"
     [[ "$ctrl" != "x" ]]
@@ -700,7 +704,113 @@ validate_inputs() {
         fi
     fi
 
+    normalize_optional_config_vars
     validate_legal_values
+}
+
+is_valid_ascii_email() {
+    local email="$1"
+    local LC_ALL=C
+    # Mirrors src/domain/rules.rs::validate_optional_email:
+    # ASCII-only, <=254 bytes, local 1..=64 (no leading/trailing/consecutive dots),
+    # domain labels 1..=63 (no leading/trailing hyphens), alphabetic TLD >=2 chars.
+    if [[ -z "$email" ]] || has_control_chars "$email"; then
+        return 1
+    fi
+    # Reject any non-ASCII or whitespace byte
+    if [[ -n "$(printf '%s' "$email" | LC_ALL=C tr -d '\041-\176')" ]]; then
+        return 1
+    fi
+    # Every byte is now printable ASCII, so character length equals byte length
+    if (( ${#email} > 254 )); then
+        return 1
+    fi
+    # Must contain exactly one '@'
+    local local_part="${email%%@*}"
+    local domain_part="${email#*@}"
+    if [[ "$local_part" == "$email" || "$domain_part" == *@* ]]; then
+        return 1
+    fi
+    if (( ${#local_part} < 1 || ${#local_part} > 64 )); then
+        return 1
+    fi
+    if [[ "$local_part" == .* || "$local_part" == *. || "$local_part" == *..* ]]; then
+        return 1
+    fi
+    local local_re=$'^[A-Za-z0-9.!#$%&\'*+/=?^_`{|}~-]+$'
+    if [[ ! "$local_part" =~ $local_re ]]; then
+        return 1
+    fi
+    if [[ -z "$domain_part" || "$domain_part" != *.* || "$domain_part" == .* || "$domain_part" == *. || "$domain_part" == *..* ]]; then
+        return 1
+    fi
+    local -a labels=()
+    IFS='.' read -r -a labels <<< "$domain_part"
+    if (( ${#labels[@]} < 2 )); then
+        return 1
+    fi
+    local label_re='^[A-Za-z0-9]([A-Za-z0-9-]*[A-Za-z0-9])?$'
+    local lbl
+    for lbl in "${labels[@]}"; do
+        if (( ${#lbl} < 1 || ${#lbl} > 63 )); then
+            return 1
+        fi
+        if [[ ! "$lbl" =~ $label_re ]]; then
+            return 1
+        fi
+    done
+    local tld="${labels[${#labels[@]}-1]}"
+    local tld_re='^[A-Za-z]{2,}$'
+    if [[ ! "$tld" =~ $tld_re ]]; then
+        return 1
+    fi
+    return 0
+}
+
+is_valid_mail_from() {
+    local val="$1"
+    # Mirrors src/config.rs::sanitize_mail_from: <=320 bytes, no control chars,
+    # either bare ASCII email, "<email>", or "Display Name <email>" without stray '<'/'>'.
+    if [[ -z "$val" ]] || has_control_chars "$val"; then
+        return 1
+    fi
+    local byte_len
+    byte_len="$(LC_ALL=C; printf '%s' "${#val}")"
+    if (( byte_len > 320 )); then
+        return 1
+    fi
+    if [[ "$val" == *\<* || "$val" == *\>* ]]; then
+        local from_re='^([^<>]*)<([^<>]+)>$'
+        if [[ "$val" =~ $from_re ]]; then
+            local addr="${BASH_REMATCH[2]}"
+            addr="${addr#"${addr%%[! ]*}"}"
+            addr="${addr%"${addr##*[! ]}"}"
+            is_valid_ascii_email "$addr"
+            return $?
+        fi
+        return 1
+    fi
+    is_valid_ascii_email "$val"
+}
+
+normalize_optional_config_vars() {
+    # Normalize ONLY the 11 non-credential config vars (NEVER credentials like API keys/OAuth secrets).
+    # Rejects control characters FIRST (so embedded CR/LF/TAB still fail), then trims ASCII spaces so
+    # whitespace-only values from GitHub's Variables UI are treated cleanly as unset (matching src/config.rs).
+    local var_name val trimmed
+    for var_name in MAIL_FROM MAIL_REPLY_TO APP_PUBLIC_URL "${LEGAL_ENV_VARS[@]}"; do
+        val="${!var_name:-}"
+        if [[ -z "$val" ]]; then
+            continue
+        fi
+        if has_control_chars "$val"; then
+            log_error "Environment variable ${var_name} must not contain control characters, newline, or carriage return."
+            exit 2
+        fi
+        trimmed="${val#"${val%%[! ]*}"}"
+        trimmed="${trimmed%"${trimmed##*[! ]}"}"
+        printf -v "$var_name" '%s' "$trimmed"
+    done
 }
 
 validate_legal_values() {
@@ -732,12 +842,11 @@ validate_legal_values() {
         fi
     done
 
-    local email_re='^[^[:space:]@]+@[^[:space:]@]+\.[^[:space:]@]+$'
     local email_var
     for email_var in LEGAL_CONTACT_EMAIL LEGAL_DPO_EMAIL; do
         val="${!email_var:-}"
-        if [[ -n "$val" && ! "$val" =~ $email_re ]]; then
-            log_error "Environment variable ${email_var} must be a valid email address."
+        if [[ -n "$val" ]] && ! is_valid_ascii_email "$val"; then
+            log_error "Environment variable ${email_var} must be a valid ASCII email address."
             exit 2
         fi
     done
@@ -818,6 +927,20 @@ validate_secret_values() {
         # Mirrors src/config.rs: printable ASCII only (0x21..=0x7E)
         if [[ -n "$(printf '%s' "$RESEND_API_KEY" | LC_ALL=C tr -d '\041-\176')" ]]; then
             log_error "Environment variable RESEND_API_KEY must contain printable non-whitespace ASCII characters only."
+            exit 2
+        fi
+    fi
+
+    if [[ -n "${MAIL_FROM:-}" ]]; then
+        if ! is_valid_mail_from "$MAIL_FROM"; then
+            log_error "Environment variable MAIL_FROM must be a valid ASCII email or 'Display Name <email>' (<=320 bytes)."
+            exit 2
+        fi
+    fi
+
+    if [[ -n "${MAIL_REPLY_TO:-}" ]]; then
+        if ! is_valid_ascii_email "$MAIL_REPLY_TO"; then
+            log_error "Environment variable MAIL_REPLY_TO must be a valid bare ASCII email address (no display name, <=254 bytes)."
             exit 2
         fi
     fi
