@@ -981,6 +981,8 @@ def run_third_party_mail_suite() -> dict[str, Any]:
                 page_alice.wait_for_selector("#modal-email-reminder[open]", state="hidden", timeout=10000)
 
                 # Shopping & Budgets email button (Bob)
+                page_bob.click("#tab-my-buying")
+                page_bob.wait_for_selector("#btn-email-shopping-list", state="visible", timeout=10000)
                 fitts_measurements["email_shopping_list_btn"] = measure_height(page_bob, "#btn-email-shopping-list")
                 wcag_measurements.append(measure_contrast(page_bob, "#btn-email-shopping-list", "Email Shopping List Button"))
 
@@ -1105,7 +1107,7 @@ def run_third_party_mail_suite() -> dict[str, Any]:
                 # Mail Settings modal shows calm Email Not Configured state + disabled test button
                 page_dis.click("#btn-mail-settings")
                 page_dis.wait_for_selector("#modal-mail-settings[open]", state="visible", timeout=10000)
-                assert "Email Not Configured" in page_dis.locator("#mail-provider-pill").inner_text()
+                assert "Not Configured" in page_dis.locator("#mail-provider-pill").inner_text()
                 assert page_dis.locator("#btn-send-test-email").is_disabled()
                 page_dis.click('#modal-mail-settings [data-close-modal="modal-mail-settings"]')
 

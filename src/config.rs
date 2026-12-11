@@ -13,6 +13,56 @@ use crate::domain::rules::validate_optional_email;
 pub const DEFAULT_DEPLOY_REPO_URL: &str = "https://github.com/jmcarbo/apresentforall";
 pub const DEFAULT_RESEND_API_BASE_URL: &str = "https://api.resend.com";
 pub const DEFAULT_MAIL_FROM: &str = "A Present For All <onboarding@resend.dev>";
+pub const DEFAULT_LEGAL_OPERATOR_NAME: &str = "A Present For All (Self-Hosted Instance)";
+pub const DEFAULT_LEGAL_OPERATOR_ADDRESS: &str =
+    "Configured by instance operator via LEGAL_OPERATOR_ADDRESS";
+pub const DEFAULT_LEGAL_CONTACT_EMAIL: &str = "privacy@example.invalid";
+pub const DEFAULT_LEGAL_JURISDICTION: &str = "EU/EEA (GDPR, ePrivacy, EAA), UK (UK GDPR, PECR), US (CCPA/CPRA, COPPA, ADA), Brazil (LGPD), Canada (PIPEDA/Law 25), Japan (APPI)";
+pub const DEFAULT_PRIVACY_POLICY_VERSION: &str = "2026-12-10";
+
+const MAX_LEGAL_NAME_LEN: usize = 200;
+const MAX_LEGAL_ADDRESS_LEN: usize = 400;
+const MAX_LEGAL_REGISTER_LEN: usize = 300;
+const MAX_LEGAL_VAT_LEN: usize = 100;
+const MAX_LEGAL_JURISDICTION_LEN: usize = 400;
+const MAX_POLICY_VERSION_LEN: usize = 64;
+
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct LegalConfig {
+    pub operator_name: String,
+    pub operator_address: String,
+    pub contact_email: String,
+    pub dpo_email: Option<String>,
+    pub register_info: Option<String>,
+    pub vat_id: Option<String>,
+    pub jurisdiction: String,
+    pub privacy_policy_version: String,
+}
+
+impl Default for LegalConfig {
+    fn default() -> Self {
+        Self {
+            operator_name: DEFAULT_LEGAL_OPERATOR_NAME.to_owned(),
+            operator_address: DEFAULT_LEGAL_OPERATOR_ADDRESS.to_owned(),
+            contact_email: DEFAULT_LEGAL_CONTACT_EMAIL.to_owned(),
+            dpo_email: None,
+            register_info: None,
+            vat_id: None,
+            jurisdiction: DEFAULT_LEGAL_JURISDICTION.to_owned(),
+            privacy_policy_version: DEFAULT_PRIVACY_POLICY_VERSION.to_owned(),
+        }
+    }
+}
+
+impl LegalConfig {
+    /// Returns `true` when the operator has replaced placeholder defaults with real details
+    /// including a valid postal address (required under DDG §5, LSSI-CE, and LCEN).
+    pub fn is_configured(&self) -> bool {
+        self.contact_email != DEFAULT_LEGAL_CONTACT_EMAIL
+            && !self.operator_name.contains("Self-Hosted Instance")
+            && self.operator_address != DEFAULT_LEGAL_OPERATOR_ADDRESS
+    }
+}
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum MailProviderKind {
@@ -93,6 +143,7 @@ pub struct AppConfig {
     pub deploy_repo_url: String,
     pub google_oauth: GoogleOAuthConfig,
     pub mail: MailConfig,
+    pub legal: LegalConfig,
 }
 
 impl AppConfig {
@@ -205,6 +256,37 @@ impl AppConfig {
             allow_local_endpoint,
         };
 
+        let legal = LegalConfig {
+            operator_name: sanitize_legal_text(
+                get("LEGAL_OPERATOR_NAME").as_deref(),
+                MAX_LEGAL_NAME_LEN,
+            )
+            .unwrap_or_else(|| DEFAULT_LEGAL_OPERATOR_NAME.to_owned()),
+            operator_address: sanitize_legal_text(
+                get("LEGAL_OPERATOR_ADDRESS").as_deref(),
+                MAX_LEGAL_ADDRESS_LEN,
+            )
+            .unwrap_or_else(|| DEFAULT_LEGAL_OPERATOR_ADDRESS.to_owned()),
+            contact_email: sanitize_legal_email(get("LEGAL_CONTACT_EMAIL").as_deref())
+                .unwrap_or_else(|| DEFAULT_LEGAL_CONTACT_EMAIL.to_owned()),
+            dpo_email: sanitize_legal_email(get("LEGAL_DPO_EMAIL").as_deref()),
+            register_info: sanitize_legal_text(
+                get("LEGAL_REGISTER_INFO").as_deref(),
+                MAX_LEGAL_REGISTER_LEN,
+            ),
+            vat_id: sanitize_legal_text(get("LEGAL_VAT_ID").as_deref(), MAX_LEGAL_VAT_LEN),
+            jurisdiction: sanitize_legal_text(
+                get("LEGAL_JURISDICTION").as_deref(),
+                MAX_LEGAL_JURISDICTION_LEN,
+            )
+            .unwrap_or_else(|| DEFAULT_LEGAL_JURISDICTION.to_owned()),
+            privacy_policy_version: sanitize_legal_text(
+                get("LEGAL_PRIVACY_POLICY_VERSION").as_deref(),
+                MAX_POLICY_VERSION_LEN,
+            )
+            .unwrap_or_else(|| DEFAULT_PRIVACY_POLICY_VERSION.to_owned()),
+        };
+
         Self {
             host,
             port,
@@ -217,6 +299,7 @@ impl AppConfig {
             deploy_repo_url,
             google_oauth,
             mail,
+            legal,
         }
     }
 
@@ -371,6 +454,29 @@ fn extract_clean_http_origin(raw: &str) -> Option<String> {
 /// (rejecting CR/LF, NUL, other ASCII control characters, and non-ASCII bytes).
 pub fn is_valid_resend_api_key(s: &str) -> bool {
     !s.is_empty() && s.bytes().all(|b| b.is_ascii() && !b.is_ascii_control())
+}
+
+/// Sanitizes a single-line legal disclosure text field, rejecting CR/LF, control characters,
+/// empty strings, and values exceeding `max_chars`.
+pub fn sanitize_legal_text(raw: Option<&str>, max_chars: usize) -> Option<String> {
+    let raw = raw?;
+    if contains_crlf(raw) || raw.chars().any(char::is_control) {
+        return None;
+    }
+    let trimmed = raw.trim();
+    if trimmed.is_empty() || trimmed.chars().count() > max_chars {
+        return None;
+    }
+    Some(trimmed.to_owned())
+}
+
+/// Sanitizes an optional legal contact/DPO email address, rejecting control characters and invalid emails.
+pub fn sanitize_legal_email(raw: Option<&str>) -> Option<String> {
+    let raw = raw?;
+    if contains_crlf(raw) || raw.chars().any(char::is_control) {
+        return None;
+    }
+    validate_optional_email(Some(raw)).ok().flatten()
 }
 
 fn contains_crlf(s: &str) -> bool {
@@ -647,5 +753,83 @@ mod tests {
         );
         assert_eq!(cfg_valid.mail.reply_to.as_deref(), Some("help@example.com"));
         assert!(cfg_valid.mail.is_resend_ready());
+    }
+
+    #[test]
+    fn legal_config_defaults_and_env_overrides() {
+        let defaults = AppConfig::from_lookup(lookup_from(&[]));
+        assert_eq!(defaults.legal, LegalConfig::default());
+        assert_eq!(defaults.legal.operator_name, DEFAULT_LEGAL_OPERATOR_NAME);
+        assert_eq!(
+            defaults.legal.operator_address,
+            DEFAULT_LEGAL_OPERATOR_ADDRESS
+        );
+        assert_eq!(defaults.legal.contact_email, DEFAULT_LEGAL_CONTACT_EMAIL);
+        assert_eq!(defaults.legal.dpo_email, None);
+        assert_eq!(defaults.legal.register_info, None);
+        assert_eq!(defaults.legal.vat_id, None);
+        assert_eq!(defaults.legal.jurisdiction, DEFAULT_LEGAL_JURISDICTION);
+        assert_eq!(
+            defaults.legal.privacy_policy_version,
+            DEFAULT_PRIVACY_POLICY_VERSION
+        );
+        assert!(!defaults.legal.is_configured());
+
+        let custom = AppConfig::from_lookup(lookup_from(&[
+            ("LEGAL_OPERATOR_NAME", "  Acme Gifts GmbH  "),
+            ("LEGAL_OPERATOR_ADDRESS", "Hauptstrasse 42, 10115 Berlin"),
+            ("LEGAL_CONTACT_EMAIL", "Privacy@Acme.DE"),
+            ("LEGAL_DPO_EMAIL", "DPO@Acme.DE"),
+            ("LEGAL_REGISTER_INFO", "Amtsgericht Charlottenburg HRB 12345"),
+            ("LEGAL_VAT_ID", "DE123456789"),
+            ("LEGAL_JURISDICTION", "Germany (DDG, DSGVO)"),
+            ("LEGAL_PRIVACY_POLICY_VERSION", "2026-12-15"),
+        ]));
+        assert!(custom.legal.is_configured());
+        assert_eq!(custom.legal.operator_name, "Acme Gifts GmbH");
+        assert_eq!(
+            custom.legal.operator_address,
+            "Hauptstrasse 42, 10115 Berlin"
+        );
+        assert_eq!(custom.legal.contact_email, "privacy@acme.de");
+        assert_eq!(custom.legal.dpo_email.as_deref(), Some("dpo@acme.de"));
+        assert_eq!(
+            custom.legal.register_info.as_deref(),
+            Some("Amtsgericht Charlottenburg HRB 12345")
+        );
+        assert_eq!(custom.legal.vat_id.as_deref(), Some("DE123456789"));
+        assert_eq!(custom.legal.jurisdiction, "Germany (DDG, DSGVO)");
+        assert_eq!(custom.legal.privacy_policy_version, "2026-12-15");
+    }
+
+    #[test]
+    fn legal_config_rejects_invalid_emails_and_control_chars() {
+        let cfg = AppConfig::from_lookup(lookup_from(&[
+            ("LEGAL_OPERATOR_NAME", "Bad\r\nOperator"),
+            ("LEGAL_OPERATOR_ADDRESS", "Line1\nLine2"),
+            ("LEGAL_CONTACT_EMAIL", "not-an-email"),
+            ("LEGAL_DPO_EMAIL", "dpo@evil.com\r\nInjected"),
+            ("LEGAL_REGISTER_INFO", "Reg\x00Bad"),
+            ("LEGAL_VAT_ID", "   "),
+            ("LEGAL_PRIVACY_POLICY_VERSION", "v1\n2"),
+        ]));
+        assert_eq!(cfg.legal.operator_name, DEFAULT_LEGAL_OPERATOR_NAME);
+        assert_eq!(cfg.legal.operator_address, DEFAULT_LEGAL_OPERATOR_ADDRESS);
+        assert_eq!(cfg.legal.contact_email, DEFAULT_LEGAL_CONTACT_EMAIL);
+        assert_eq!(cfg.legal.dpo_email, None);
+        assert_eq!(cfg.legal.register_info, None);
+        assert_eq!(cfg.legal.vat_id, None);
+        assert_eq!(
+            cfg.legal.privacy_policy_version,
+            DEFAULT_PRIVACY_POLICY_VERSION
+        );
+        assert!(!cfg.legal.is_configured());
+
+        // Missing postal address MUST still report is_configured() == false (DDG §5 / LSSI-CE / LCEN)
+        let missing_address = AppConfig::from_lookup(lookup_from(&[
+            ("LEGAL_OPERATOR_NAME", "Acme Gifts GmbH"),
+            ("LEGAL_CONTACT_EMAIL", "privacy@acme.de"),
+        ]));
+        assert!(!missing_address.legal.is_configured());
     }
 }

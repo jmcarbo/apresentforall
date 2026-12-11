@@ -26,7 +26,9 @@ use apresentforall::adapters::outbound::fs::mail_prefs_repo::FileMailPreferences
 use apresentforall::adapters::outbound::oauth::google::GoogleOAuthConfig;
 use apresentforall::application::ports::{MailActivityRepository, MailPreferencesRepository};
 use apresentforall::build_app;
-use apresentforall::config::{AppConfig, DEFAULT_DEPLOY_REPO_URL, MailConfig, MailProviderKind};
+use apresentforall::config::{
+    AppConfig, DEFAULT_DEPLOY_REPO_URL, LegalConfig, MailConfig, MailProviderKind,
+};
 use apresentforall::domain::entities::{
     MailActivityRecord, MailDeliveryStatus, MailDirection, MailEventKind, MailPreferences,
 };
@@ -426,6 +428,7 @@ async fn resend_all_nine_email_flows_retry_csrf_preferences_and_surprise_shield(
             app_public_url: "https://gifts.example.com".to_owned(),
             allow_local_endpoint: true,
         },
+        legal: LegalConfig::default(),
     };
 
     let app = build_app(&config).unwrap();
@@ -1213,6 +1216,7 @@ async fn disabled_mail_mode_runs_gracefully_and_returns_400_on_manual_sends() {
             redirect_uri: "http://127.0.0.1:3000/auth/google/callback".to_owned(),
         },
         mail: MailConfig::default(),
+        legal: LegalConfig::default(),
     };
 
     let app = build_app(&config).unwrap();

@@ -21,6 +21,14 @@ kill_timeout = 10
   COOKIE_SECURE = "true"
   ALLOW_PRIVATE_SCRAPE_URLS = "false"
   RUST_LOG = "apresentforall=info,tower_http=info"
+  # Multi-country Legal Notice / Impressum / Privacy operator defaults
+  # (replace with your real entity details before public production launch, or override via `fly secrets import`):
+  LEGAL_OPERATOR_NAME = "A Present For All (Self-Hosted Instance)"
+  LEGAL_OPERATOR_ADDRESS = "Configured by instance operator via LEGAL_OPERATOR_ADDRESS"
+  LEGAL_CONTACT_EMAIL = "privacy@example.invalid"
+  LEGAL_DPO_EMAIL = ""
+  LEGAL_JURISDICTION = "EU/EEA (GDPR, ePrivacy, EAA), UK (UK GDPR, PECR), US (CCPA/CPRA, COPPA, ADA), Brazil (LGPD), Canada (PIPEDA/Law 25), Japan (APPI)"
+  LEGAL_PRIVACY_POLICY_VERSION = "2026-12-10"
 
 [mounts]
   source = "apfa_data"

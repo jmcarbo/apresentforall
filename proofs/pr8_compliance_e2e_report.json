@@ -1,0 +1,226 @@
+{
+  "checks": [
+    {
+      "name": "1. Zero External CDN / Third-Party Requests Pre-Consent + Security Headers",
+      "status": "PASS",
+      "detail": "0 third-party requests (22 same-origin), Permissions-Policy, Referrer-Policy='strict-origin-when-cross-origin', nosniff, DENY, strict font-free CSP, localStorage=0"
+    },
+    {
+      "name": "2. CNIL / EDPB Equal-Prominence Cookie Banner + 180-Day TTL + Revocation",
+      "status": "PASS",
+      "detail": "All 3 CTAs=44px identical styles (contrast 17.14:1), Reject->0 localStorage, Opt-in->180d TTL & apfa_* stored, Revoke->cleared"
+    },
+    {
+      "name": "3. Global Privacy Control (Sec-GPC: 1 & navigator.globalPrivacyControl)",
+      "status": "PASS",
+      "detail": "#cookie-banner suppressed, 'GPC Active' visible, Vary='Sec-GPC', preferences=false & external_media=false enforced, live unlock when GPC disabled verified"
+    },
+    {
+      "name": "4. Pre-Consent Cross-Origin External Media Gating",
+      "status": "PASS",
+      "detail": "0 mock-store image requests pre-consent, .external-media-gate + 'Load external images' shown; 1-click consent -> naturalWidth > 0"
+    },
+    {
+      "name": "5. 6-Locale i18n (en, es, ca, fr, de, ar) + Arabic RTL Covering PR #5/#6/#7 UI",
+      "status": "PASS",
+      "detail": "804x6=4824 strings parity (0 missing), PR #5/#6/#7 modals verified in authentic Arabic, RTL ArrowLeft/ArrowRight & 0px overflow on Desktop 1440px + Mobile 390px"
+    },
+    {
+      "name": "6. COPPA / GDPR Art. 8 Minor Data Minimization",
+      "status": "PASS",
+      "detail": "is_minor clears & disables email + shows parental consent; API rejected missing attestation (400) & minor email (400); Leo Rivera shows 'Minor · Privacy Protected' with 0 Email Invite buttons"
+    },
+    {
+      "name": "7. Localized Legal Disclosures Center (Impressum + Resend Sub-Processor + EAA)",
+      "status": "PASS",
+      "detail": "All 4 legal tabs verified, live Impressum & Resend (100-entry) sub-processor shown, GET /api/compliance/legal-notice?locale=de & ?locale=ar verified"
+    },
+    {
+      "name": "8. GDPR Art. 15/20 DSAR Portable JSON Export (Art. 15(4) Shield Even When Admin Unhid)",
+      "status": "PASS",
+      "detail": "apresentforall-data-export.json verified (profile, consent, mail_prefs, 2 mail_activity, budgets, reveal_own_claims=true, 0 forbidden keys in 2 wishes)"
+    },
+    {
+      "name": "9. GDPR Art. 17 Right to Erasure Across All 8 Collections + Admin-Priority Transfer",
+      "status": "PASS",
+      "detail": "All Alice files wiped on disk, old session=401, empty solo circle deleted, co-admin Bob promoted to creator (usr_b9371b5f7f974d61a5ca0bcce7b66ecb), Carol's wish released to Available"
+    },
+    {
+      "name": "10. WCAG 2.2 AA / EAA Accessibility Features",
+      "status": "PASS",
+      "detail": "Alt+A + focus trap + Escape restore, High Contrast=21.0:1 AAA, 130% scale, line-height=1.75, letter/word spacing active, #a11y-live-polite='Switched to People & Families.'"
+    },
+    {
+      "name": "11. Responsive (1440x900 & 390x844) + Fitts's Law (>= 44px) + Zero Console/Page Errors",
+      "status": "PASS",
+      "detail": "0px overflow across desktop & 390px mobile (EN, AR RTL, HC+130%+Reading, all modals & cookie banner), min Fitts=44px >= 44px, 0 errors"
+    },
+    {
+      "name": "12. Plain-File Persistence Across Hard Rust Server Restart",
+      "status": "PASS",
+      "detail": "PID 330882->331498, user__usr_b9371b5f7f974d61a5ca0bcce7b66ecb.json (180d TTL) & promoted creator circle persisted cleanly"
+    }
+  ],
+  "metrics": {
+    "security_headers": {
+      "third_party_requests_pre_consent": 0,
+      "same_origin_assets": 22,
+      "permissions_policy": "camera=(), microphone=(), geolocation=(), interest-cohort=(), browsing-topics=()",
+      "referrer_policy": "strict-origin-when-cross-origin",
+      "x_content_type_options": "nosniff",
+      "x_frame_options": "DENY",
+      "csp_zero_google_fonts": true,
+      "localStorage_pre_consent": 0
+    },
+    "cookie_banner": {
+      "reject_height": 44,
+      "customize_height": 44,
+      "accept_height": 44,
+      "equal_prominence_verified": true,
+      "contrasts": {
+        "reject": 17.14,
+        "customize": 17.14,
+        "accept": 17.14
+      },
+      "ttl_days": 180,
+      "revocation_cleared_localStorage": true
+    },
+    "gpc": {
+      "banner_auto_suppressed": true,
+      "badge_visible": true,
+      "vary_header": "Sec-GPC",
+      "server_override_enforced": true,
+      "live_gpc_unlock_verified": true
+    },
+    "external_media_gating": {
+      "pre_consent_store_requests": 0,
+      "placeholder_visible_pre_consent": true,
+      "post_consent_img_loaded": true
+    },
+    "i18n_parity": {
+      "en": {
+        "count": 804,
+        "missing": 0,
+        "extra": 0
+      },
+      "es": {
+        "count": 804,
+        "missing": 0,
+        "extra": 0
+      },
+      "ca": {
+        "count": 804,
+        "missing": 0,
+        "extra": 0
+      },
+      "fr": {
+        "count": 804,
+        "missing": 0,
+        "extra": 0
+      },
+      "de": {
+        "count": 804,
+        "missing": 0,
+        "extra": 0
+      },
+      "ar": {
+        "count": 804,
+        "missing": 0,
+        "extra": 0
+      }
+    },
+    "locales": {
+      "en": {
+        "dir": "ltr",
+        "tab_label": "My Wishlist",
+        "price": "€68.00"
+      },
+      "es": {
+        "dir": "ltr",
+        "tab_label": "Mi Lista",
+        "price": "68,00 €"
+      },
+      "ca": {
+        "dir": "ltr",
+        "tab_label": "La Meva Llista",
+        "price": "68,00 €"
+      },
+      "fr": {
+        "dir": "ltr",
+        "tab_label": "Ma Liste",
+        "price": "68,00 €"
+      },
+      "de": {
+        "dir": "ltr",
+        "tab_label": "Meine Liste",
+        "price": "68,00 €"
+      },
+      "ar": {
+        "dir": "rtl",
+        "tab_label": "قائمتي",
+        "price": "‏٦٨٫٠٠ €"
+      }
+    },
+    "dsar_export": {
+      "filename": "apresentforall-data-export.json",
+      "reveal_own_claims_was_true": true,
+      "my_wishes_count": 2,
+      "mail_activity_count": 2,
+      "budgets_count": 1,
+      "forbidden_buyer_keys_in_my_wishes": 0
+    },
+    "gdpr_erasure": {
+      "erased": {
+        "erased_user_id": "usr_bc0b34ed78ba409f8db2500135ad4f98",
+        "sessions_revoked": 1,
+        "claims_released": 1,
+        "presents_deleted": 1,
+        "groups_left": 1,
+        "groups_deleted": 1,
+        "budgets_deleted": 1,
+        "consents_deleted": 1,
+        "mail_preferences_deleted": true,
+        "mail_activity_deleted": true
+      },
+      "old_session_status": 401,
+      "co_admin_bob_promoted_creator": true,
+      "solo_circle_deleted_on_disk": true,
+      "alice_claim_released_to_available": true
+    },
+    "accessibility": {
+      "alt_a_shortcut": true,
+      "focus_trap_and_restore": true,
+      "high_contrast_ratio": 21.0,
+      "reading_metrics": {
+        "htmlAttr": "true",
+        "htmlDir": "ltr",
+        "fontSize": 20.8,
+        "lineHeightRatio": 1.75,
+        "letterSpacing": 2.496,
+        "wordSpacing": 3.328
+      },
+      "live_polite_announcement": "Switched to People & Families."
+    },
+    "fitts_heights_px": {
+      "a11y_header_btn": 44,
+      "lang_select_app": 44,
+      "mail_header_btn": 44,
+      "tab_my_wishlist": 123.5,
+      "export_my_data_btn": 44,
+      "erase_account_btn": 44
+    },
+    "persistence_restart": {
+      "old_pid": 330882,
+      "new_pid": 331498,
+      "bob_consent_file": "user__usr_b9371b5f7f974d61a5ca0bcce7b66ecb.json",
+      "ttl_days": 180,
+      "expires_at": "2027-06-09T05:37:08.715078522Z"
+    }
+  },
+  "summary": {
+    "total": 12,
+    "passed": 12,
+    "failed": 0,
+    "generated_at": "2026-12-11T05:37:21.202632+00:00"
+  }
+}

@@ -20,7 +20,7 @@ use url::Url;
 
 use apresentforall::adapters::outbound::oauth::google::GoogleOAuthConfig;
 use apresentforall::build_app;
-use apresentforall::config::{AppConfig, DEFAULT_DEPLOY_REPO_URL, MailConfig};
+use apresentforall::config::{AppConfig, DEFAULT_DEPLOY_REPO_URL, LegalConfig, MailConfig};
 
 #[derive(Clone)]
 struct MockIdpState {
@@ -311,11 +311,12 @@ async fn full_end_to_end_http_api_privacy_oauth_pkce_and_coordination() {
             redirect_uri: "http://127.0.0.1:3000/auth/google/callback".to_owned(),
         },
         mail: MailConfig::default(),
+        legal: LegalConfig::default(),
     };
 
     let app = build_app(&config).unwrap();
 
-    // 1. Health & security headers (including CSP and Cache-Control: no-store)
+    // 1. Health & security headers (including font-free CSP, Permissions-Policy, and Cache-Control: no-store)
     let (status, headers, body) = send_json(&app, Method::GET, "/api/health", None, None).await;
     assert_eq!(status, StatusCode::OK);
     assert_eq!(serde_json::from_str::<Value>(&body).unwrap(), json!({"status": "ok"}));
@@ -333,8 +334,14 @@ async fn full_end_to_end_http_api_privacy_oauth_pkce_and_coordination() {
         .unwrap();
     assert!(csp.contains("frame-ancestors 'none'"));
     assert!(csp.contains("base-uri 'self'"));
-    assert!(csp.contains("https://fonts.googleapis.com"));
-    assert!(csp.contains("img-src 'self' https: http: data:"));
+    assert!(!csp.contains("fonts.googleapis.com"));
+    assert!(!csp.contains("fonts.gstatic.com"));
+    assert!(csp.contains("font-src 'self' data:"));
+    assert!(csp.contains("img-src 'self' data: https: http:"));
+    assert_eq!(
+        headers.get("permissions-policy").unwrap(),
+        "camera=(), microphone=(), geolocation=(), interest-cohort=(), browsing-topics=()"
+    );
 
     // 2. Unauthenticated /api/me -> 401
     let (status, _, _) = send_json(&app, Method::GET, "/api/me", None, None).await;
@@ -859,6 +866,7 @@ async fn fly_deploy_info_returns_public_metadata_and_never_leaks_secrets() {
             redirect_uri: "http://127.0.0.1:3000/auth/google/callback".to_owned(),
         },
         mail: MailConfig::default(),
+        legal: LegalConfig::default(),
     };
 
     let local_app = build_app(&local_config).unwrap();
@@ -930,6 +938,7 @@ async fn fly_deploy_info_returns_public_metadata_and_never_leaks_secrets() {
             redirect_uri: "https://family-gifts-prod.fly.dev/auth/google/callback".to_owned(),
         },
         mail: MailConfig::default(),
+        legal: LegalConfig::default(),
     };
 
     let fly_app = build_app(&fly_config).unwrap();
@@ -984,6 +993,7 @@ async fn prices_budgets_optional_emails_children_and_subgroups_end_to_end() {
             redirect_uri: "http://127.0.0.1:3000/auth/google/callback".to_owned(),
         },
         mail: MailConfig::default(),
+        legal: LegalConfig::default(),
     };
 
     let app = build_app(&config).unwrap();
@@ -1779,6 +1789,7 @@ async fn safe_group_deletion_http_api_authorization_surprise_shield_csrf_and_dis
             redirect_uri: "http://127.0.0.1:3000/auth/google/callback".to_owned(),
         },
         mail: MailConfig::default(),
+        legal: LegalConfig::default(),
     };
     let app = build_app(&config).unwrap();
 

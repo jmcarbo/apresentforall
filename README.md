@@ -51,7 +51,8 @@ data/
 ├── sessions/<session_id>.json
 ├── budgets/<group_id>/<user_id>.json
 ├── mail_prefs/<user_id>.json
-└── mail_logs/<user_id>.json          # Bounded 100-entry ring buffer per user
+├── mail_logs/<user_id>.json          # Bounded 100-entry ring buffer per user
+└── consents/<subject_key>.json       # 180-day CNIL TTL consent audit records (user:<uid> or anon:<apfa_consent_id>)
 ```
 
 Writes use atomic temporary-file creation (`0600` on Unix) + `fsync` + `rename` + parent-directory `fsync`, serialized with async read-write locks so concurrent requests can never double-claim a present.
@@ -101,7 +102,7 @@ Deploy **A Present For All** to Fly.io as an HTTPS-enforced, single-machine (`--
 - **Tiny actual disk usage (< 1 MB for typical circles)**: ~500 bytes per plain JSON file, product images are linked by URL (never stored on disk), expired sessions and stale temp files are pruned automatically on startup and every 6 hours, and built-in domain quotas bound growth (`500` presents/group, `100` members/group, `50` groups/user).
 - **Lean runtime**: Runs on a `256mb` `shared-cpu-1x` Fly Machine (~15 MB RSS for the stripped `7.7 MB` Rust binary, `153 MB` container image) with `auto_stop_machines = "stop"` so idle compute scales to zero.
 
-See the complete guides in [`docs/GOOGLE_CLOUD_SETUP.md`](docs/GOOGLE_CLOUD_SETUP.md) (step-by-step Google Cloud & OAuth 2.0 setup), [`docs/DEPLOY_FLY.md`](docs/DEPLOY_FLY.md) (Fly.io token setup, persistent volume architecture, and backup/restore commands), and [`docs/EMAIL_RESEND_SETUP.md`](docs/EMAIL_RESEND_SETUP.md) (optional Resend email notifications).
+See the complete guides in [`docs/GOOGLE_CLOUD_SETUP.md`](docs/GOOGLE_CLOUD_SETUP.md) (step-by-step Google Cloud & OAuth 2.0 setup), [`docs/DEPLOY_FLY.md`](docs/DEPLOY_FLY.md) (Fly.io token setup, persistent volume architecture, `LEGAL_*` operator config, and backup/restore commands), [`docs/EMAIL_RESEND_SETUP.md`](docs/EMAIL_RESEND_SETUP.md) (optional Resend email notifications), and [`docs/COMPLIANCE_AND_ACCESSIBILITY.md`](docs/COMPLIANCE_AND_ACCESSIBILITY.md) (multi-country privacy compliance, 6-locale i18n/RTL, WCAG 2.2 AA / EAA accessibility, and Verus Theorems 30–37).
 
 ## Third-Party Email (Resend — Optional)
 
@@ -115,6 +116,13 @@ Transactional email notifications (circle invites, shopping list summaries, wish
 | `APP_PUBLIC_URL` | Optional public base URL for email links (omitted unless set so the app derives it from `GOOGLE_REDIRECT_URI` with fallback to `FLY_APP_NAME`) |
 
 Both `./scripts/deploy_fly.sh` (via stdin `flyctl secrets import --stage`) and `.github/workflows/fly-deploy.yml` (via optional repository **Actions secrets**) forward these variables automatically when set and omit them cleanly when unset. Follow the complete setup walkthrough—including SPF/DKIM domain verification, least-privilege API keys, and all 9 Surprise-Shield email capabilities—in [`docs/EMAIL_RESEND_SETUP.md`](docs/EMAIL_RESEND_SETUP.md).
+
+## Internationalization (6 Locales + Arabic RTL), Multi-Country Compliance & Accessibility
+
+- **6-Locale i18n & Native Arabic RTL**: Full 100% key-parity translations in **English (`en`)**, **Español (`es`)**, **Català (`ca`)**, **Français (`fr`)**, **Deutsch (`de`)**, and **العربية (`ar`, native `dir="rtl"`)** using CSS logical properties, locale-aware `Intl` currency/date formatting, consent-free in-memory locale switching, and RTL-reversed WAI-ARIA tab arrow navigation.
+- **Multi-Country Privacy & Cookie Controls**: Engineered for EU/EEA GDPR & ePrivacy, UK GDPR/PECR, German DDG § 5 *Impressum* & *LG München I* (zero external Google Fonts CDN), Spanish LSSI-CE, French LCEN / CNIL (equal-prominence 1-click reject banner & 180-day consent TTL via `HttpOnly` `apfa_consent_id` + `/data/consents/<subject_key>.json`), US CCPA/CPRA + automatic **Global Privacy Control (`Sec-GPC: 1`)**, US COPPA / GDPR Art. 8 minor data minimization (`parental_consent_attested` + zero email), CAN-SPAM, Brazil LGPD, Canada PIPEDA / Quebec Law 25, and Japan APPI. Includes self-service GDPR Art. 15/20 JSON export (`GET /api/compliance/export`, preserving Art. 15(4) Surprise Shield buyer-blindness even for reveal-toggled group admins) and immediate GDPR Art. 17 account erasure (`DELETE /api/compliance/account`, releasing claims, transferring circle ownership with admin priority, and wiping `mail_prefs/`, `mail_logs/`, `budgets/`, `sessions/`, and `consents/`).
+- **WCAG 2.2 AA / EAA Accessibility**: Built-in Accessibility Settings (`Alt+A` shortcut) with **21:1 AAA High Contrast** (`data-contrast="high"`, auto-honoring `prefers-contrast: more`), **115% / 130% Text Scale** (`data-text-scale`), **Reduced Motion** (`data-reduced-motion="true"`), **WCAG 1.4.12 Reading Spacing** (`data-reading-spacing="true"`), strict `<dialog>` focus traps & restoration, dual ARIA live announcers, and `≥ 44px` Fitts's Law touch targets.
+- **Full Blueprint & Operator Checklist**: See [`docs/COMPLIANCE_AND_ACCESSIBILITY.md`](docs/COMPLIANCE_AND_ACCESSIBILITY.md) for the complete regulatory matrix, cookie/storage inventory, PR #5/#6/#7 compliance architecture, Verus formal verification mapping (Theorems 30–37), measurable acceptance criteria (`COMP-01..15`, `I18N-01..06`, `A11Y-01..10`), and `LEGAL_*` operator setup checklist.
 
 ## Verification & Proofs
 

@@ -22,10 +22,17 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
 
     let runtime = build_app_runtime(&config)?;
 
-    match run_storage_maintenance(&config.data_dir, &runtime.auth_service).await {
+    match run_storage_maintenance(
+        &config.data_dir,
+        &runtime.auth_service,
+        &runtime.compliance_service,
+    )
+    .await
+    {
         Ok(report) => tracing::info!(
             stale_temp_files_removed = report.stale_temp_files_removed,
             expired_sessions_pruned = report.expired_sessions_pruned,
+            expired_consents_pruned = report.expired_consents_pruned,
             "startup storage maintenance completed"
         ),
         Err(err) => tracing::warn!(
@@ -50,6 +57,7 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
 
     let maintenance_data_dir = config.data_dir.clone();
     let maintenance_auth = runtime.auth_service.clone();
+    let maintenance_compliance = runtime.compliance_service.clone();
     let mut maintenance_shutdown_rx = shutdown_rx.clone();
     let maintenance_task = tokio::spawn(async move {
         let mut ticker = interval(STORAGE_MAINTENANCE_INTERVAL);
@@ -60,10 +68,15 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
         loop {
             tokio::select! {
                 _ = ticker.tick() => {
-                    match run_storage_maintenance(&maintenance_data_dir, &maintenance_auth).await {
+                    match run_storage_maintenance(
+                        &maintenance_data_dir,
+                        &maintenance_auth,
+                        &maintenance_compliance,
+                    ).await {
                         Ok(report) => tracing::info!(
                             stale_temp_files_removed = report.stale_temp_files_removed,
                             expired_sessions_pruned = report.expired_sessions_pruned,
+                            expired_consents_pruned = report.expired_consents_pruned,
                             "periodic storage maintenance completed"
                         ),
                         Err(err) => tracing::warn!(

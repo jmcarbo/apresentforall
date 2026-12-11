@@ -1,10 +1,16 @@
 /**
  * Pure XSS-Safe DOM Component Builders — A Present For All
  *
- * Security invariant: All dynamic DOM nodes are constructed via createElement /
- * createElementNS with textContent, and all URLs assigned to href/src are
- * strictly validated to be http:// or https://.
+ * Security & Privacy Invariants:
+ * 1. All dynamic DOM nodes are constructed via createElement / createElementNS
+ *    with textContent (ZERO innerHTML / outerHTML / insertAdjacentHTML).
+ * 2. All URLs assigned to href/src are strictly validated to be http:// or https://.
+ * 3. Cross-origin product thumbnail images and external avatars are strictly gated
+ *    behind consent.external_media === true (zero pre-consent third-party requests).
  */
+
+import { t, formatCurrency, formatDateTime } from './i18n/index.js';
+import { isExternalMediaAllowed } from './state.js';
 
 const SVG_NS = 'http://www.w3.org/2000/svg';
 
@@ -29,16 +35,13 @@ export function currencySymbol(code) {
 }
 
 /**
- * Format integer cents into a clean currency string (e.g. "€49.99").
+ * Format integer cents into a locale-aware currency string via Intl.NumberFormat.
  * @param {number | null | undefined} cents
  * @param {string} [currency]
  * @returns {string | null}
  */
 export function formatCents(cents, currency = 'EUR') {
-  if (typeof cents !== 'number' || !Number.isFinite(cents)) return null;
-  const sym = currencySymbol(currency);
-  const absFormatted = (Math.abs(cents) / 100).toFixed(2);
-  return cents < 0 ? `-${sym}${absFormatted}` : `${sym}${absFormatted}`;
+  return formatCurrency(cents, currency);
 }
 
 /**
@@ -74,7 +77,7 @@ export function parsePriceToCents(raw) {
   if (!/^\d+(\.\d{1,2})?$/.test(cleaned)) {
     return {
       ok: false,
-      error: 'Please enter a valid non-negative amount with up to 2 decimals (e.g. 49.99).',
+      error: t('toast.price_invalid'),
     };
   }
 
@@ -82,7 +85,7 @@ export function parsePriceToCents(raw) {
   if (!Number.isFinite(parsed) || parsed < 0 || parsed > 1_000_000) {
     return {
       ok: false,
-      error: 'Please enter an amount between 0 and 1,000,000.',
+      error: t('toast.price_range'),
     };
   }
 
@@ -90,7 +93,7 @@ export function parsePriceToCents(raw) {
 }
 
 /* ==========================================================================
-   URL & Text Helpers
+   URL, Origin & Text Helpers
    ========================================================================== */
 
 /**
@@ -114,6 +117,36 @@ export function sanitizeHttpUrl(raw) {
 }
 
 /**
+ * True if a validated HTTP(S) URL points to a different origin than window.location.
+ * @param {string | null} safeUrl
+ * @returns {boolean}
+ */
+export function isCrossOriginUrl(safeUrl) {
+  if (!safeUrl) return false;
+  try {
+    const parsed = new URL(safeUrl);
+    if (typeof window !== 'undefined' && window.location && window.location.origin) {
+      return parsed.origin !== window.location.origin;
+    }
+    return true;
+  } catch {
+    return true;
+  }
+}
+
+/**
+ * True if loading this validated image URL is permitted under current external media consent.
+ * Same-origin images are always allowed; cross-origin images require explicit external_media consent.
+ * @param {string | null} safeUrl
+ * @returns {boolean}
+ */
+export function canLoadImageUrl(safeUrl) {
+  if (!safeUrl) return false;
+  if (!isCrossOriginUrl(safeUrl)) return true;
+  return isExternalMediaAllowed();
+}
+
+/**
  * Extract clean display hostname from a validated URL (e.g. "bookshop.org").
  * @param {string} validUrl
  * @returns {string}
@@ -123,7 +156,7 @@ export function formatDomain(validUrl) {
     const host = new URL(validUrl).hostname;
     return host.replace(/^www\./i, '');
   } catch {
-    return 'store';
+    return t('present.store_fallback');
   }
 }
 
@@ -148,7 +181,7 @@ export function getInitials(name) {
  */
 function getMonogramChar(title) {
   if (typeof title !== 'string' || !title.trim()) return '✦';
-  const match = title.trim().match(/[A-Za-z0-9]/);
+  const match = title.trim().match(/[\p{L}\p{N}]/u);
   return match ? match[0].toUpperCase() : title.trim().charAt(0).toUpperCase();
 }
 
@@ -254,6 +287,11 @@ export function svgIcon(name, size = 16) {
       add('path', { d: 'M12 22s8-4 8-10V5l-8-3-8 3v7c0 6 8 10 8 10z' });
       add('path', { d: 'm9 12 2 2 4-4' });
       break;
+    case 'image':
+      add('rect', { x: 3, y: 3, width: 18, height: 18, rx: 2 });
+      add('circle', { cx: 8.5, cy: 8.5, r: 1.5 });
+      add('polyline', { points: '21 15 16 10 5 21' });
+      break;
     case 'bag':
       add('path', { d: 'M6 2 3 6v14a2 2 0 0 0 2 2h14a2 2 0 0 0 2-2V6l-3-4z' });
       add('line', { x1: 3, y1: 6, x2: 21, y2: 6 });
@@ -331,6 +369,7 @@ export function svgIcon(name, size = 16) {
 
 /**
  * Populate an existing avatar container element with either an img or initials.
+ * Cross-origin avatars are strictly gated behind external_media consent.
  * @param {HTMLElement} container
  * @param {string | null | undefined} name
  * @param {string | null | undefined} avatarUrl
@@ -340,7 +379,7 @@ export function populateAvatar(container, name, avatarUrl) {
   const safeUrl = sanitizeHttpUrl(avatarUrl);
   const initials = getInitials(name);
 
-  if (safeUrl) {
+  if (safeUrl && canLoadImageUrl(safeUrl)) {
     const img = el('img', {
       className: 'avatar__img',
       src: safeUrl,
@@ -400,7 +439,7 @@ export function buildPriceBadge(priceCents, currency = 'EUR', { showMutedUnset =
     return el('span', { className: 'price-badge', text: formatted });
   }
   if (showMutedUnset) {
-    return el('span', { className: 'price-badge price-badge--muted', text: 'No price set' });
+    return el('span', { className: 'price-badge price-badge--muted', text: t('present.no_price') });
   }
   return null;
 }
@@ -412,17 +451,63 @@ export function buildPriceBadge(priceCents, currency = 'EUR', { showMutedUnset =
  * @returns {HTMLElement}
  */
 export function buildMonogram(title, safeStoreUrl = null) {
-  const hint = safeStoreUrl ? formatDomain(safeStoreUrl) : 'Wishlist item';
+  const hint = safeStoreUrl ? formatDomain(safeStoreUrl) : t('present.wishlist_item');
   return el(
     'div',
     { className: 'present-card__monogram' },
-    el('span', { className: 'present-card__monogram-letter', 'aria-hidden': 'true', text: getMonogramChar(title) }),
+    el('span', {
+      className: 'present-card__monogram-letter',
+      'aria-hidden': 'true',
+      text: getMonogramChar(title),
+    }),
     el('span', { className: 'present-card__monogram-hint', text: hint })
   );
 }
 
 /**
- * Build present media area with safe image + automatic monogram fallback on error.
+ * Build a warm-editorial local SVG placeholder when cross-origin product images are blocked
+ * prior to external_media consent — ZERO external image HTTP requests made.
+ * @param {string} safeImgUrl
+ * @param {{ compact?: boolean }} [opts]
+ * @returns {HTMLElement}
+ */
+export function buildExternalMediaPlaceholder(safeImgUrl, { compact = false } = {}) {
+  const host = formatDomain(safeImgUrl);
+  if (compact) {
+    return el(
+      'button',
+      {
+        type: 'button',
+        className: 'external-media-gate external-media-gate--compact',
+        dataset: { action: 'enable-external-media' },
+        'aria-label': `${t('media_gate.load_btn')} (${host})`,
+        title: t('media_gate.load_btn'),
+      },
+      el('span', { className: 'external-media-gate__icon', 'aria-hidden': 'true' }, svgIcon('image', 16))
+    );
+  }
+
+  return el(
+    'div',
+    { className: 'external-media-gate', role: 'group', 'aria-label': t('media_gate.title') },
+    el('span', { className: 'external-media-gate__icon', 'aria-hidden': 'true' }, svgIcon('image', 20)),
+    el('span', { className: 'external-media-gate__title', text: t('media_gate.title') }),
+    el('span', { className: 'external-media-gate__host', text: host }),
+    el(
+      'button',
+      {
+        type: 'button',
+        className: 'btn btn--secondary external-media-gate__btn',
+        dataset: { action: 'enable-external-media' },
+      },
+      svgIcon('eye', 14),
+      el('span', { text: t('media_gate.load_btn') })
+    )
+  );
+}
+
+/**
+ * Build present media area with strict pre-consent cross-origin gating + monogram fallback.
  * @param {object} present
  * @param {string | null} safeStoreUrl
  * @returns {HTMLElement}
@@ -432,10 +517,15 @@ function buildPresentMedia(present, safeStoreUrl) {
   const safeImg = sanitizeHttpUrl(present.image_url);
 
   if (safeImg) {
+    if (!canLoadImageUrl(safeImg)) {
+      wrapper.appendChild(buildExternalMediaPlaceholder(safeImg));
+      return wrapper;
+    }
+
     const img = el('img', {
       className: 'present-card__img',
       src: safeImg,
-      alt: present.name || 'Gift photo',
+      alt: present.name || t('present.gift_photo_alt'),
       loading: 'lazy',
       referrerpolicy: 'no-referrer',
     });
@@ -464,9 +554,9 @@ function buildStoreLink(safeUrl) {
       href: safeUrl,
       target: '_blank',
       rel: 'noopener noreferrer',
-      'aria-label': `View store at ${domain} (opens in new tab)`,
+      'aria-label': t('present.store_link_aria', { domain }),
     },
-    el('span', { text: `View store (${domain}) ↗` })
+    el('span', { text: t('present.store_link', { domain }) })
   );
 }
 
@@ -498,28 +588,28 @@ function buildBudgetStatusBadge(status, customLabel = null) {
         'span',
         { className: 'status-badge status-badge--over-budget' },
         svgIcon('alert-triangle', 14),
-        el('span', { text: customLabel || 'Over budget' })
+        el('span', { text: customLabel || t('budget.status_over') })
       );
     case 'near_limit':
       return el(
         'span',
         { className: 'status-badge status-badge--near-limit' },
         svgIcon('alert-circle', 14),
-        el('span', { text: customLabel || 'Near limit' })
+        el('span', { text: customLabel || t('budget.status_near') })
       );
     case 'on_track':
       return el(
         'span',
         { className: 'status-badge status-badge--on-track' },
         svgIcon('check-circle', 14),
-        el('span', { text: customLabel || 'On track' })
+        el('span', { text: customLabel || t('budget.status_on_track') })
       );
     default:
       return el(
         'span',
         { className: 'status-badge status-badge--neutral' },
         svgIcon('wallet', 14),
-        el('span', { text: customLabel || 'No cap' })
+        el('span', { text: customLabel || t('budget.status_no_cap') })
       );
   }
 }
@@ -572,10 +662,16 @@ function buildProgressBar({
   const remainingCents = safeBudget - safeCommitted;
   const tailText =
     remainingCents < 0
-      ? `${formatCents(Math.abs(remainingCents), currency)} over budget`
-      : `${formatCents(remainingCents, currency)} remaining`;
+      ? t('budget.over_amount', { amount: formatCents(Math.abs(remainingCents), currency) })
+      : t('budget.remaining', { amount: formatCents(remainingCents, currency) });
 
-  const valueText = `${formatCents(safeCommitted, currency)} of ${formatCents(safeBudget, currency)} used (${formatCents(safePurchased, currency)} purchased, ${formatCents(toBuyCents, currency)} to buy), ${tailText}`;
+  const valueText = t('budget.valuetext', {
+    committed: formatCents(safeCommitted, currency),
+    budget: formatCents(safeBudget, currency),
+    purchased: formatCents(safePurchased, currency),
+    toBuy: formatCents(toBuyCents, currency),
+    tail: tailText,
+  });
 
   const track = el('div', {
     className: 'budget-progress__track',
@@ -627,13 +723,17 @@ function buildProgressBar({
           'span',
           { className: 'budget-progress__legend-item' },
           el('span', { className: pSwatchCls }),
-          el('span', { text: `Purchased (${formatCents(safePurchased, currency)})` })
+          el('span', {
+            text: t('budget.legend_purchased', { amount: formatCents(safePurchased, currency) }),
+          })
         ),
         el(
           'span',
           { className: 'budget-progress__legend-item' },
           el('span', { className: cSwatchCls }),
-          el('span', { text: `To buy (${formatCents(toBuyCents, currency)})` })
+          el('span', {
+            text: t('budget.legend_to_buy', { amount: formatCents(toBuyCents, currency) }),
+          })
         )
       )
     );
@@ -667,14 +767,14 @@ export function buildMyWishlistCard(present, currency = 'EUR', { revealOwnClaims
 
   const statusItems = [];
   if (revealOwnClaims === true) {
-    const buyerName = present.claimed_by_name || 'someone in your circle';
+    const buyerName = present.claimed_by_name || t('present.someone_in_circle');
     if (present.purchased === true) {
       statusItems.push(
         el(
           'span',
           { className: 'status-badge status-badge--purchased' },
           svgIcon('check-circle', 14),
-          el('span', { text: `Purchased by ${buyerName}` })
+          el('span', { text: t('admin.card_purchased_by', { name: buyerName }) })
         )
       );
     } else if (present.claimed_by_name || present.claimed_by_id) {
@@ -683,7 +783,7 @@ export function buildMyWishlistCard(present, currency = 'EUR', { revealOwnClaims
           'span',
           { className: 'status-badge status-badge--other' },
           svgIcon('gift', 14),
-          el('span', { text: `Claimed by ${buyerName}` })
+          el('span', { text: t('admin.card_claimed_by', { name: buyerName }) })
         )
       );
     } else {
@@ -691,7 +791,7 @@ export function buildMyWishlistCard(present, currency = 'EUR', { revealOwnClaims
         el(
           'span',
           { className: 'status-badge status-badge--neutral' },
-          el('span', { text: 'Available — not claimed yet' })
+          el('span', { text: t('admin.card_available_unclaimed') })
         )
       );
     }
@@ -706,7 +806,9 @@ export function buildMyWishlistCard(present, currency = 'EUR', { revealOwnClaims
     body.appendChild(el('div', { className: 'present-card__status-row' }, ...statusItems));
   }
 
-  body.appendChild(el('h3', { className: 'present-card__title', text: present.name || 'Untitled wish' }));
+  body.appendChild(
+    el('h3', { className: 'present-card__title', text: present.name || t('present.untitled') })
+  );
 
   if (present.description && present.description.trim()) {
     body.appendChild(el('p', { className: 'present-card__desc', text: present.description.trim() }));
@@ -727,7 +829,7 @@ export function buildMyWishlistCard(present, currency = 'EUR', { revealOwnClaims
       dataset: { action: 'edit-present', presentId: present.id },
     },
     svgIcon('edit', 15),
-    el('span', { text: 'Edit' })
+    el('span', { text: t('present.edit') })
   );
 
   const deleteBtn = el(
@@ -738,7 +840,7 @@ export function buildMyWishlistCard(present, currency = 'EUR', { revealOwnClaims
       dataset: { action: 'delete-present', presentId: present.id },
     },
     svgIcon('trash', 15),
-    el('span', { text: 'Delete' })
+    el('span', { text: t('present.delete') })
   );
 
   footer.appendChild(editBtn);
@@ -777,7 +879,7 @@ export function buildMemberFilterPills({ subgroups = [], managedPersons = [], me
         'aria-pressed': selectedFilter === 'all' ? 'true' : 'false',
         dataset: { action: 'filter-member', memberId: 'all' },
       },
-      el('span', { text: 'All' }),
+      el('span', { text: t('others.filter_all') }),
       el('span', { className: 'filter-pill__count', text: `(${totalPresents})` })
     )
   );
@@ -805,7 +907,7 @@ export function buildMemberFilterPills({ subgroups = [], managedPersons = [], me
           dataset: { action: 'filter-member', memberId: key },
         },
         svgIcon('home', 14),
-        el('span', { text: sg.name || 'Family' }),
+        el('span', { text: sg.name || t('people.family_fallback') }),
         el('span', { className: 'filter-pill__count', text: `(${totalSg})` })
       )
     );
@@ -825,7 +927,7 @@ export function buildMemberFilterPills({ subgroups = [], managedPersons = [], me
           'aria-pressed': selectedFilter === key ? 'true' : 'false',
           dataset: { action: 'filter-member', memberId: key },
         },
-        el('span', { text: person.name || 'Person' }),
+        el('span', { text: person.name || t('people.person_fallback') }),
         el('span', { className: 'filter-pill__count', text: `(${count})` })
       )
     );
@@ -844,7 +946,7 @@ export function buildMemberFilterPills({ subgroups = [], managedPersons = [], me
           'aria-pressed': String(selectedFilter) === uid ? 'true' : 'false',
           dataset: { action: 'filter-member', memberId: uid },
         },
-        el('span', { text: entry.user?.name || 'Member' }),
+        el('span', { text: entry.user?.name || t('app.member_fallback') }),
         el('span', { className: 'filter-pill__count', text: `(${count})` })
       )
     );
@@ -894,7 +996,7 @@ export function buildOtherPresentCard(
           'span',
           { className: 'status-badge status-badge--purchased' },
           svgIcon('check-circle', 14),
-          el('span', { text: 'Purchased by you' })
+          el('span', { text: t('present.status_purchased_by_you') })
         )
       );
     } else {
@@ -903,18 +1005,18 @@ export function buildOtherPresentCard(
           'span',
           { className: 'status-badge status-badge--mine' },
           svgIcon('bag', 14),
-          el('span', { text: "You're buying this" })
+          el('span', { text: t('present.status_buying') })
         )
       );
     }
   } else if (claimedByOther) {
-    const buyerName = present.claimed_by_name || 'someone in your circle';
+    const buyerName = present.claimed_by_name || t('present.someone_in_circle');
     statusRow.appendChild(
       el(
         'span',
         { className: 'status-badge status-badge--other' },
         svgIcon('lock', 14),
-        el('span', { text: `Claimed by ${buyerName}` })
+        el('span', { text: t('present.status_claimed_by', { name: buyerName }) })
       )
     );
   } else {
@@ -923,7 +1025,7 @@ export function buildOtherPresentCard(
         'span',
         { className: 'status-badge status-badge--available' },
         svgIcon('check-circle', 14),
-        el('span', { text: 'Available' })
+        el('span', { text: t('present.status_available') })
       )
     );
   }
@@ -934,7 +1036,9 @@ export function buildOtherPresentCard(
   }
 
   body.appendChild(statusRow);
-  body.appendChild(el('h3', { className: 'present-card__title', text: present.name || 'Untitled wish' }));
+  body.appendChild(
+    el('h3', { className: 'present-card__title', text: present.name || t('present.untitled') })
+  );
 
   if (present.description && present.description.trim()) {
     body.appendChild(el('p', { className: 'present-card__desc', text: present.description.trim() }));
@@ -960,13 +1064,13 @@ export function buildOtherPresentCard(
           disabled: isBusy,
           dataset: { action: 'unclaim', presentId: present.id },
         },
-        el('span', { text: isBusy ? 'Updating…' : 'Release' })
+        el('span', { text: isBusy ? t('present.updating') : t('present.release') })
       )
     );
     footer.appendChild(
       el('span', {
         className: 'present-card__claim-note present-card__claim-note--mine',
-        text: 'Saved in your Shopping & Budgets list',
+        text: t('present.saved_in_shopping'),
       })
     );
   } else if (claimedByOther) {
@@ -980,14 +1084,14 @@ export function buildOtherPresentCard(
           'aria-disabled': 'true',
         },
         svgIcon('lock', 15),
-        el('span', { text: 'Already claimed' })
+        el('span', { text: t('present.already_claimed') })
       )
     );
-    const buyerName = present.claimed_by_name || 'Another member';
+    const buyerName = present.claimed_by_name || t('present.another_member');
     footer.appendChild(
       el('span', {
         className: 'present-card__claim-note',
-        text: `${buyerName} has this covered — no duplicate needed`,
+        text: t('present.covered_note', { name: buyerName }),
       })
     );
   } else {
@@ -1001,7 +1105,7 @@ export function buildOtherPresentCard(
           dataset: { action: 'claim', presentId: present.id },
         },
         svgIcon('gift', 15),
-        el('span', { text: isBusy ? 'Claiming…' : "I'll buy this" })
+        el('span', { text: isBusy ? t('present.claiming') : t('present.claim_cta') })
       )
     );
   }
@@ -1020,7 +1124,7 @@ export function buildOtherPresentCard(
             dataset: { action: 'edit-present', presentId: present.id },
           },
           svgIcon('edit', 15),
-          el('span', { text: 'Edit' })
+          el('span', { text: t('present.edit') })
         ),
         el(
           'button',
@@ -1031,7 +1135,7 @@ export function buildOtherPresentCard(
             dataset: { action: 'delete-present', presentId: present.id },
           },
           svgIcon('trash', 15),
-          el('span', { text: 'Remove' })
+          el('span', { text: t('admin.remove_btn') })
         )
       )
     );
@@ -1048,7 +1152,6 @@ export const buildGroupPresentCard = buildOtherPresentCard;
  * @param {object} entry
  * @param {Set<string>} busyIds
  * @param {string} currency
- * @param {object | null} subgroupBudget
  * @returns {HTMLElement}
  */
 export function buildSubgroupWishlistSection(entry, busyIds, currency = 'EUR') {
@@ -1058,18 +1161,23 @@ export function buildSubgroupWishlistSection(entry, busyIds, currency = 'EUR') {
 
   const section = el('section', {
     className: 'recipient-section',
-    'aria-label': `Shared wishes for ${sg.name}`,
+    'aria-label': t('others.shared_aria', { name: sg.name }),
   });
 
   const badges = el('div', { className: 'recipient-header__badges' });
   badges.appendChild(
-    el('span', { className: 'recipient-badge recipient-badge--family' }, svgIcon('home', 12), el('span', { text: 'Shared family gifts' }))
+    el(
+      'span',
+      { className: 'recipient-badge recipient-badge--family' },
+      svgIcon('home', 12),
+      el('span', { text: t('others.shared_badge') })
+    )
   );
 
   const mainInfo = el(
     'div',
     { className: 'recipient-header__main' },
-    el('h3', { className: 'recipient-header__name', text: `Shared for ${sg.name}` }),
+    el('h3', { className: 'recipient-header__name', text: t('others.shared_title', { name: sg.name }) }),
     sg.description ? el('p', { className: 'recipient-header__note', text: sg.description }) : null,
     badges
   );
@@ -1079,7 +1187,10 @@ export function buildSubgroupWishlistSection(entry, busyIds, currency = 'EUR') {
     { className: 'recipient-header__actions' },
     el('span', {
       className: 'recipient-header__meta',
-      text: presents.length === 0 ? 'No shared wishes yet' : `${availableCount} of ${presents.length} available`,
+      text:
+        presents.length === 0
+          ? t('others.no_shared_wishes')
+          : t('others.available_of', { available: availableCount, total: presents.length }),
     }),
     el(
       'button',
@@ -1094,7 +1205,7 @@ export function buildSubgroupWishlistSection(entry, busyIds, currency = 'EUR') {
         },
       },
       svgIcon('plus', 15),
-      el('span', { text: 'Add gift for this family' })
+      el('span', { text: t('others.add_for_family') })
     )
   );
 
@@ -1114,7 +1225,7 @@ export function buildSubgroupWishlistSection(entry, busyIds, currency = 'EUR') {
         { className: 'empty-state' },
         el('p', {
           className: 'empty-state__text',
-          text: `No shared gifts added for ${sg.name} yet. Anyone in the circle can suggest a shared household gift.`,
+          text: t('others.shared_empty', { name: sg.name }),
         })
       )
     );
@@ -1131,6 +1242,7 @@ export function buildSubgroupWishlistSection(entry, busyIds, currency = 'EUR') {
 
 /**
  * Build a Non-Login Person (e.g., Child or Relative) wishlist section.
+ * Displays calm COPPA / GDPR Art. 8 Minor Privacy Protected badge when person.is_minor is true.
  * @param {object} entry
  * @param {Set<string>} busyIds
  * @param {string} currency
@@ -1143,38 +1255,62 @@ export function buildManagedPersonWishlistSection(entry, busyIds, currency = 'EU
 
   const section = el('section', {
     className: 'recipient-section',
-    'aria-label': `${person.name}'s wishlist`,
+    'aria-label': t('others.person_wishlist_aria', { name: person.name }),
   });
 
   const badges = el('div', { className: 'recipient-header__badges' });
-  badges.appendChild(
-    el(
-      'span',
-      { className: 'recipient-badge recipient-badge--nologin' },
-      svgIcon('user', 12),
-      el('span', { text: 'No login · managed' })
-    )
-  );
-  if (person.subgroup_name) {
+  if (person.is_minor) {
     badges.appendChild(
-      el('span', { className: 'recipient-badge recipient-badge--family' }, svgIcon('home', 12), el('span', { text: person.subgroup_name }))
+      el(
+        'span',
+        { className: 'recipient-badge recipient-badge--minor' },
+        svgIcon('shield', 12),
+        el('span', { text: t('people.minor_privacy_protected') })
+      )
+    );
+  } else {
+    badges.appendChild(
+      el(
+        'span',
+        { className: 'recipient-badge recipient-badge--nologin' },
+        svgIcon('user', 12),
+        el('span', { text: t('others.managed_badge') })
+      )
     );
   }
-  if (person.email) {
+  if (person.subgroup_name) {
     badges.appendChild(
-      el('span', { className: 'recipient-badge recipient-badge--email' }, svgIcon('mail', 12), el('span', { text: person.email }))
+      el(
+        'span',
+        { className: 'recipient-badge recipient-badge--family' },
+        svgIcon('home', 12),
+        el('span', { text: person.subgroup_name })
+      )
+    );
+  }
+  if (person.email && !person.is_minor) {
+    badges.appendChild(
+      el(
+        'span',
+        { className: 'recipient-badge recipient-badge--email' },
+        svgIcon('mail', 12),
+        el('span', { text: person.email })
+      )
     );
   }
 
   const mainInfo = el(
     'div',
     { className: 'recipient-header__main' },
-    el('h3', { className: 'recipient-header__name', text: `${person.name}'s Wishlist` }),
+    el('h3', {
+      className: 'recipient-header__name',
+      text: t('others.person_wishlist_title', { name: person.name }),
+    }),
     person.notes ? el('p', { className: 'recipient-header__note', text: person.notes }) : null,
     badges,
     el('p', {
       className: 'recipient-header__helper',
-      text: 'Managed profile — claims visible to signed-in members to prevent duplicates.',
+      text: t('others.managed_helper'),
     })
   );
 
@@ -1183,7 +1319,10 @@ export function buildManagedPersonWishlistSection(entry, busyIds, currency = 'EU
     { className: 'recipient-header__actions' },
     el('span', {
       className: 'recipient-header__meta',
-      text: presents.length === 0 ? 'No wishes added yet' : `${availableCount} of ${presents.length} available`,
+      text:
+        presents.length === 0
+          ? t('others.no_wishes_yet')
+          : t('others.available_of', { available: availableCount, total: presents.length }),
     }),
     el(
       'button',
@@ -1198,7 +1337,7 @@ export function buildManagedPersonWishlistSection(entry, busyIds, currency = 'EU
         },
       },
       svgIcon('plus', 15),
-      el('span', { text: `Add gift for ${person.name}` })
+      el('span', { text: t('others.add_for_person', { name: person.name }) })
     )
   );
 
@@ -1218,7 +1357,7 @@ export function buildManagedPersonWishlistSection(entry, busyIds, currency = 'EU
         { className: 'empty-state' },
         el('p', {
           className: 'empty-state__text',
-          text: `No gifts added for ${person.name} yet. Click “Add gift for ${person.name}” above to add ideas everyone can coordinate on.`,
+          text: t('others.managed_empty', { name: person.name }),
         })
       )
     );
@@ -1249,27 +1388,35 @@ export function buildRecipientSection(
   subgroupNameFallback = null,
   { isAdmin = false } = {}
 ) {
-  const user = entry.user || { id: '', name: 'Member' };
+  const user = entry.user || { id: '', name: t('app.member_fallback') };
   const presents = Array.isArray(entry.presents) ? entry.presents : [];
   const availableCount = presents.filter((p) => !p.claimed_by_id && !p.claimed_by_me).length;
 
   const section = el('section', {
     className: 'recipient-section',
-    'aria-label': `${user.name}'s wishlist`,
+    'aria-label': t('others.person_wishlist_aria', { name: user.name }),
   });
 
   const badges = el('div', { className: 'recipient-header__badges' });
   const subgroupName = user.subgroup_name || subgroupNameFallback;
   if (subgroupName) {
     badges.appendChild(
-      el('span', { className: 'recipient-badge recipient-badge--family' }, svgIcon('home', 12), el('span', { text: subgroupName }))
+      el(
+        'span',
+        { className: 'recipient-badge recipient-badge--family' },
+        svgIcon('home', 12),
+        el('span', { text: subgroupName })
+      )
     );
   }
 
   const mainInfo = el(
     'div',
     { className: 'recipient-header__main' },
-    el('h3', { className: 'recipient-header__name', text: `${user.name}'s Wishlist` }),
+    el('h3', {
+      className: 'recipient-header__name',
+      text: t('others.person_wishlist_title', { name: user.name }),
+    }),
     badges.childNodes.length > 0 ? badges : null
   );
 
@@ -1280,8 +1427,8 @@ export function buildRecipientSection(
       className: 'recipient-header__meta',
       text:
         presents.length === 0
-          ? 'No wishes added yet'
-          : `${availableCount} of ${presents.length} available`,
+          ? t('others.no_wishes_yet')
+          : t('others.available_of', { available: availableCount, total: presents.length }),
     }),
     isAdmin
       ? el(
@@ -1292,11 +1439,11 @@ export function buildRecipientSection(
             dataset: {
               action: 'add-member-wish',
               userId: user.id,
-              userName: user.name || 'Member',
+              userName: user.name || t('app.member_fallback'),
             },
           },
           svgIcon('plus', 15),
-          el('span', { text: 'Add Wish' })
+          el('span', { text: t('admin.add_wish_btn') })
         )
       : null
   );
@@ -1318,8 +1465,8 @@ export function buildRecipientSection(
         el('p', {
           className: 'empty-state__text',
           text: isAdmin
-            ? `${user.name} hasn't added any wishes to this circle yet. As an admin, you can click “+ Add Wish” above to add one for them.`
-            : `${user.name} hasn't added any wishes to this circle yet.`,
+            ? t('admin.others_member_empty_admin', { name: user.name })
+            : t('others.member_empty', { name: user.name }),
         })
       )
     );
@@ -1351,27 +1498,30 @@ export function buildRecipientSection(
 export function buildBudgetTotalSummary(budget, currency = 'EUR') {
   const frag = document.createDocumentFragment();
   const subgroupEntries = Array.isArray(budget?.subgroups) ? budget.subgroups : [];
-  const hasTotalCap = typeof budget?.total_budget_cents === 'number' && Number.isFinite(budget.total_budget_cents);
+  const hasTotalCap =
+    typeof budget?.total_budget_cents === 'number' && Number.isFinite(budget.total_budget_cents);
   const hasAnySubgroupCap = subgroupEntries.some(
     (s) => typeof s.budget_cents === 'number' && Number.isFinite(s.budget_cents)
   );
 
   const committedCents = typeof budget?.total_committed_cents === 'number' ? budget.total_committed_cents : 0;
   const purchasedCents = typeof budget?.total_purchased_cents === 'number' ? budget.total_purchased_cents : 0;
-  const unpricedCount =
-    budget?.unpriced_item_count ?? budget?.unpriced_claimed_count ?? 0;
+  const unpricedCount = budget?.unpriced_item_count ?? budget?.unpriced_claimed_count ?? 0;
 
   if (!hasTotalCap && !hasAnySubgroupCap) {
     const copy = el(
       'div',
       { className: 'budget-empty__copy' },
-      el('p', { className: 'budget-empty__title', text: 'Set a total or per-family budget to stay on track' }),
+      el('p', { className: 'budget-empty__title', text: t('budget.empty_title') }),
       el('p', {
         className: 'budget-empty__text',
         text:
           committedCents > 0
-            ? `You currently have ${formatCents(committedCents, currency)} committed (${formatCents(purchasedCents, currency)} purchased). Add optional private caps any time.`
-            : 'Keep track of your total spend and per-family limits privately. Only you can ever see your budgets.',
+            ? t('budget.empty_with_spend', {
+                committed: formatCents(committedCents, currency),
+                purchased: formatCents(purchasedCents, currency),
+              })
+            : t('budget.empty_no_spend'),
       })
     );
 
@@ -1383,7 +1533,7 @@ export function buildBudgetTotalSummary(budget, currency = 'EUR') {
         dataset: { action: 'open-edit-budgets' },
       },
       svgIcon('wallet', 15),
-      el('span', { text: 'Set my budgets' })
+      el('span', { text: t('budget.set_my_btn') })
     );
 
     frag.appendChild(el('div', { className: 'budget-empty' }, copy, cta));
@@ -1391,7 +1541,10 @@ export function buildBudgetTotalSummary(budget, currency = 'EUR') {
       frag.appendChild(
         el('p', {
           className: 'budget-unpriced-note',
-          text: `${unpricedCount} claimed ${unpricedCount === 1 ? 'gift has' : 'gifts have'} no price set yet.`,
+          text: t(
+            unpricedCount === 1 ? 'budget.unpriced_note_one' : 'budget.unpriced_note_other',
+            { count: unpricedCount }
+          ),
         })
       );
     }
@@ -1404,22 +1557,22 @@ export function buildBudgetTotalSummary(budget, currency = 'EUR') {
     el(
       'div',
       { className: 'budget-metric' },
-      el('span', { className: 'budget-metric__label', text: 'Committed' }),
+      el('span', { className: 'budget-metric__label', text: t('budget.metric_committed') }),
       el('span', { className: 'budget-metric__value', text: formatCents(committedCents, currency) })
     ),
     el(
       'div',
       { className: 'budget-metric' },
-      el('span', { className: 'budget-metric__label', text: 'Purchased' }),
+      el('span', { className: 'budget-metric__label', text: t('budget.metric_purchased') }),
       el('span', { className: 'budget-metric__value', text: formatCents(purchasedCents, currency) })
     ),
     el(
       'div',
       { className: 'budget-metric' },
-      el('span', { className: 'budget-metric__label', text: 'Total Budget' }),
+      el('span', { className: 'budget-metric__label', text: t('budget.metric_total') }),
       el('span', {
         className: 'budget-metric__value',
-        text: hasTotalCap ? formatCents(budget.total_budget_cents, currency) : 'No total cap',
+        text: hasTotalCap ? formatCents(budget.total_budget_cents, currency) : t('budget.no_total_cap'),
       })
     )
   );
@@ -1436,11 +1589,13 @@ export function buildBudgetTotalSummary(budget, currency = 'EUR') {
 
     let statusLabel;
     if (status === 'over_budget' || remainingCents < 0) {
-      statusLabel = `Over budget · ${formatCents(Math.abs(remainingCents), currency)} over`;
+      statusLabel = t('budget.label_over', {
+        amount: formatCents(Math.abs(remainingCents), currency),
+      });
     } else if (status === 'near_limit') {
-      statusLabel = `Near limit · ${formatCents(remainingCents, currency)} remaining`;
+      statusLabel = t('budget.label_near', { amount: formatCents(remainingCents, currency) });
     } else {
-      statusLabel = `On track · ${formatCents(remainingCents, currency)} remaining`;
+      statusLabel = t('budget.label_on_track', { amount: formatCents(remainingCents, currency) });
     }
 
     metricsRow.appendChild(buildBudgetStatusBadge(status, statusLabel));
@@ -1452,7 +1607,7 @@ export function buildBudgetTotalSummary(budget, currency = 'EUR') {
         budgetCents,
         status,
         currency,
-        ariaLabel: 'Total gift budget progress',
+        ariaLabel: t('budget.total_progress_aria'),
         showLegend: true,
       })
     );
@@ -1464,7 +1619,12 @@ export function buildBudgetTotalSummary(budget, currency = 'EUR') {
     frag.appendChild(
       el('p', {
         className: 'budget-unpriced-note',
-        text: `Includes ${unpricedCount} claimed ${unpricedCount === 1 ? 'gift' : 'gifts'} without a price set.`,
+        text: t(
+          unpricedCount === 1
+            ? 'budget.includes_unpriced_one'
+            : 'budget.includes_unpriced_other',
+          { count: unpricedCount }
+        ),
       })
     );
   }
@@ -1483,7 +1643,6 @@ export function buildBudgetSubgroupsGrid(budget, groupSubgroups = [], currency =
   const frag = document.createDocumentFragment();
   const entries = Array.isArray(budget?.subgroups) ? budget.subgroups : [];
 
-  // Show cards if budget has subgroup breakdown entries
   const list =
     entries.length > 0
       ? entries
@@ -1499,8 +1658,9 @@ export function buildBudgetSubgroupsGrid(budget, groupSubgroups = [], currency =
         }));
 
   for (const sg of list) {
-    const name = sg.subgroup_name || sg.name || 'Family';
-    const budgetCents = typeof sg.budget_cents === 'number' && Number.isFinite(sg.budget_cents) ? sg.budget_cents : null;
+    const name = sg.subgroup_name || sg.name || t('people.family_fallback');
+    const budgetCents =
+      typeof sg.budget_cents === 'number' && Number.isFinite(sg.budget_cents) ? sg.budget_cents : null;
     const committedCents = typeof sg.committed_cents === 'number' ? sg.committed_cents : 0;
     const purchasedCents = typeof sg.purchased_cents === 'number' ? sg.purchased_cents : 0;
     const remainingCents =
@@ -1528,7 +1688,7 @@ export function buildBudgetSubgroupsGrid(budget, groupSubgroups = [], currency =
     const figureText =
       budgetCents !== null
         ? `${formatCents(committedCents, currency)} / ${formatCents(budgetCents, currency)}`
-        : `${formatCents(committedCents, currency)} committed · No budget set`;
+        : t('budget.committed_no_cap', { amount: formatCents(committedCents, currency) });
     card.appendChild(el('p', { className: 'budget-subgroup-card__figures', text: figureText }));
 
     if (budgetCents !== null) {
@@ -1539,7 +1699,7 @@ export function buildBudgetSubgroupsGrid(budget, groupSubgroups = [], currency =
           budgetCents,
           status,
           currency,
-          ariaLabel: `${name} budget progress`,
+          ariaLabel: t('budget.family_progress_aria', { name }),
           showLegend: false,
         })
       );
@@ -1549,25 +1709,22 @@ export function buildBudgetSubgroupsGrid(budget, groupSubgroups = [], currency =
     if (remainingCents !== null) {
       footParts.push(
         remainingCents < 0
-          ? `${formatCents(Math.abs(remainingCents), currency)} over budget`
-          : `${formatCents(remainingCents, currency)} remaining`
+          ? t('budget.over_amount', { amount: formatCents(Math.abs(remainingCents), currency) })
+          : t('budget.remaining', { amount: formatCents(remainingCents, currency) })
       );
     }
-    footParts.push(`Purchased: ${formatCents(purchasedCents, currency)}`);
+    footParts.push(t('budget.purchased_inline', { amount: formatCents(purchasedCents, currency) }));
 
     const foot = el(
       'div',
       { className: 'budget-subgroup-card__foot' },
       el('span', { text: footParts.join(' · ') }),
-      unpriced > 0
-        ? el('span', { text: `+${unpriced} unpriced` })
-        : null
+      unpriced > 0 ? el('span', { text: t('budget.unpriced_plus', { count: unpriced }) }) : null
     );
     card.appendChild(foot);
     frag.appendChild(card);
   }
 
-  // Individual / Unassigned spend card (only when any spend or unpriced gift falls outside subgroups)
   const unassigned = budget?.unassigned;
   if (unassigned) {
     const uCommitted = typeof unassigned.committed_cents === 'number' ? unassigned.committed_cents : 0;
@@ -1581,22 +1738,29 @@ export function buildBudgetSubgroupsGrid(budget, groupSubgroups = [], currency =
         el(
           'div',
           { className: 'budget-subgroup-card__head' },
-          el('h3', { className: 'budget-subgroup-card__title', text: 'Individual / Unassigned' }),
-          el('span', { className: 'status-badge status-badge--neutral' }, svgIcon('user', 14), el('span', { text: 'Individual' }))
+          el('h3', { className: 'budget-subgroup-card__title', text: t('budget.individual_title') }),
+          el(
+            'span',
+            { className: 'status-badge status-badge--neutral' },
+            svgIcon('user', 14),
+            el('span', { text: t('budget.individual_badge') })
+          )
         )
       );
       card.appendChild(
         el('p', {
           className: 'budget-subgroup-card__figures',
-          text: `${formatCents(uCommitted, currency)} committed`,
+          text: t('budget.committed_only', { amount: formatCents(uCommitted, currency) }),
         })
       );
       card.appendChild(
         el(
           'div',
           { className: 'budget-subgroup-card__foot' },
-          el('span', { text: `Purchased: ${formatCents(uPurchased, currency)}` }),
-          uUnpriced > 0 ? el('span', { text: `+${uUnpriced} unpriced` }) : null
+          el('span', {
+            text: t('budget.purchased_inline', { amount: formatCents(uPurchased, currency) }),
+          }),
+          uUnpriced > 0 ? el('span', { text: t('budget.unpriced_plus', { count: uUnpriced }) }) : null
         )
       );
       frag.appendChild(card);
@@ -1622,26 +1786,30 @@ export function buildBuyingItemRow(item, isBusy = false, currency = 'EUR') {
     dataset: { presentId: item.id },
   });
 
-  // Thumbnail or monogram
+  // Thumbnail or consent-gated placeholder or monogram
   const thumb = el('div', { className: 'buying-item__thumb' });
   if (safeImg) {
-    const img = el('img', {
-      className: 'buying-item__img',
-      src: safeImg,
-      alt: item.name || 'Gift photo',
-      loading: 'lazy',
-      referrerpolicy: 'no-referrer',
-    });
-    img.addEventListener('error', () => {
-      thumb.replaceChildren(
-        el('span', {
-          className: 'present-card__monogram-letter',
-          'aria-hidden': 'true',
-          text: getMonogramChar(item.name),
-        })
-      );
-    });
-    thumb.appendChild(img);
+    if (!canLoadImageUrl(safeImg)) {
+      thumb.appendChild(buildExternalMediaPlaceholder(safeImg, { compact: true }));
+    } else {
+      const img = el('img', {
+        className: 'buying-item__img',
+        src: safeImg,
+        alt: item.name || t('present.gift_photo_alt'),
+        loading: 'lazy',
+        referrerpolicy: 'no-referrer',
+      });
+      img.addEventListener('error', () => {
+        thumb.replaceChildren(
+          el('span', {
+            className: 'present-card__monogram-letter',
+            'aria-hidden': 'true',
+            text: getMonogramChar(item.name),
+          })
+        );
+      });
+      thumb.appendChild(img);
+    }
   } else {
     thumb.appendChild(
       el('span', {
@@ -1658,19 +1826,22 @@ export function buildBuyingItemRow(item, isBusy = false, currency = 'EUR') {
 
   const metaRow = el('div', { className: 'buying-item__meta-row' });
   const targetKind = item.target_kind || 'user';
-  const recipientName = item.target_name || item.recipient_name || 'Member';
+  const recipientName = item.target_name || item.recipient_name || t('app.member_fallback');
 
   let recipientAvatar;
   let recipientLabel;
   if (targetKind === 'subgroup') {
     recipientAvatar = buildFamilyAvatar('sm');
-    recipientLabel = `For ${recipientName} · Shared`;
+    recipientLabel = t('buying.for_shared', { name: recipientName });
   } else if (targetKind === 'managed_person') {
     recipientAvatar = buildAvatar({ name: recipientName }, 'sm', 'nologin');
-    recipientLabel = `For ${recipientName} · No login`;
+    recipientLabel = t('buying.for_nologin', { name: recipientName });
   } else {
-    recipientAvatar = buildAvatar({ name: recipientName, avatar_url: item.recipient_avatar_url }, 'sm');
-    recipientLabel = `For ${recipientName}`;
+    recipientAvatar = buildAvatar(
+      { name: recipientName, avatar_url: item.recipient_avatar_url },
+      'sm'
+    );
+    recipientLabel = t('buying.for_member', { name: recipientName });
   }
 
   metaRow.appendChild(
@@ -1679,14 +1850,21 @@ export function buildBuyingItemRow(item, isBusy = false, currency = 'EUR') {
 
   if (item.subgroup_name && targetKind !== 'subgroup') {
     metaRow.appendChild(
-      el('span', { className: 'recipient-badge recipient-badge--family' }, svgIcon('home', 12), el('span', { text: item.subgroup_name }))
+      el(
+        'span',
+        { className: 'recipient-badge recipient-badge--family' },
+        svgIcon('home', 12),
+        el('span', { text: item.subgroup_name })
+      )
     );
   }
 
   metaRow.appendChild(buildPriceBadge(item.price_cents, currency, { showMutedUnset: true }));
   content.appendChild(metaRow);
 
-  content.appendChild(el('h3', { className: 'buying-item__title', text: item.name || 'Untitled wish' }));
+  content.appendChild(
+    el('h3', { className: 'buying-item__title', text: item.name || t('present.untitled') })
+  );
 
   if (item.description && item.description.trim()) {
     content.appendChild(el('p', { className: 'buying-item__desc', text: item.description.trim() }));
@@ -1716,7 +1894,7 @@ export function buildBuyingItemRow(item, isBusy = false, currency = 'EUR') {
       },
     },
     svgIcon(purchased ? 'check' : 'bag', 16),
-    el('span', { text: purchased ? 'Purchased' : 'Mark as Purchased' })
+    el('span', { text: purchased ? t('buying.purchased') : t('buying.mark_purchased') })
   );
 
   const releaseBtn = el(
@@ -1727,7 +1905,7 @@ export function buildBuyingItemRow(item, isBusy = false, currency = 'EUR') {
       disabled: isBusy,
       dataset: { action: 'unclaim', presentId: item.id },
     },
-    el('span', { text: 'Release claim' })
+    el('span', { text: t('buying.release_claim') })
   );
 
   actions.appendChild(purchaseBtn);
@@ -1772,13 +1950,18 @@ export function buildSubgroupCard(subgroup, assignedMembers = [], assignedPerson
     membersBox.appendChild(
       el('span', {
         className: 'subgroup-card__empty-hint',
-        text: 'No people assigned yet — use the family selector below to add members or children.',
+        text: t('people.family_empty_members'),
       })
     );
   } else {
     for (const m of assignedMembers) {
       membersBox.appendChild(
-        el('span', { className: 'member-chip' }, buildAvatar(m, 'sm'), el('span', { text: m.name || 'Member' }))
+        el(
+          'span',
+          { className: 'member-chip' },
+          buildAvatar(m, 'sm'),
+          el('span', { text: m.name || t('app.member_fallback') })
+        )
       );
     }
     for (const p of assignedPersons) {
@@ -1787,7 +1970,9 @@ export function buildSubgroupCard(subgroup, assignedMembers = [], assignedPerson
           'span',
           { className: 'member-chip' },
           buildAvatar(p, 'sm', 'nologin'),
-          el('span', { text: `${p.name || 'Person'} · No login` })
+          el('span', {
+            text: t('people.nologin_chip', { name: p.name || t('people.person_fallback') }),
+          })
         )
       );
     }
@@ -1810,7 +1995,7 @@ export function buildSubgroupCard(subgroup, assignedMembers = [], assignedPerson
         },
       },
       svgIcon('plus', 15),
-      el('span', { text: 'Add shared gift' })
+      el('span', { text: t('people.add_shared_gift') })
     ),
     el(
       'button',
@@ -1820,7 +2005,7 @@ export function buildSubgroupCard(subgroup, assignedMembers = [], assignedPerson
         dataset: { action: 'edit-subgroup', subgroupId: subgroup.id },
       },
       svgIcon('edit', 15),
-      el('span', { text: 'Edit' })
+      el('span', { text: t('present.edit') })
     ),
     el(
       'button',
@@ -1830,7 +2015,7 @@ export function buildSubgroupCard(subgroup, assignedMembers = [], assignedPerson
         dataset: { action: 'delete-subgroup', subgroupId: subgroup.id },
       },
       svgIcon('trash', 15),
-      el('span', { text: 'Delete' })
+      el('span', { text: t('present.delete') })
     )
   );
   card.appendChild(actions);
@@ -1851,7 +2036,7 @@ function buildSubgroupSelect({
 }) {
   const select = el('select', {
     className: 'select select--compact',
-    'aria-label': `Family or subgroup for ${personName}`,
+    'aria-label': t('people.family_select_aria', { name: personName }),
     dataset: {
       action: 'assign-subgroup',
       targetKind,
@@ -1862,7 +2047,7 @@ function buildSubgroupSelect({
   select.appendChild(
     el('option', {
       value: '',
-      text: 'No family / Individual',
+      text: t('people.no_family_option'),
       selected: !currentSubgroupId,
     })
   );
@@ -1877,7 +2062,7 @@ function buildSubgroupSelect({
     select.appendChild(
       el('option', {
         value: String(sg.id),
-        text: isBlockedOwnSubgroup ? `${sg.name} (they must join themselves)` : sg.name,
+        text: isBlockedOwnSubgroup ? t('people.must_join_themselves', { name: sg.name }) : sg.name,
         selected: isSelected,
         disabled: isBlockedOwnSubgroup,
       })
@@ -1920,19 +2105,23 @@ export function buildPeopleList(
     const canEditEmail = isMe || actorIsAdmin;
     const canToggleAdmin = actorIsAdmin && !memberIsCreator && !isMe;
 
+    const nameLabel = isMe
+      ? t('app.you_suffix', { name: member.name || t('app.member_fallback') })
+      : member.name || t('app.member_fallback');
+
     const nameRow = el(
       'div',
       { className: 'person-row__name-row' },
-      el('span', { className: 'person-row__name', text: isMe ? `${member.name} (You)` : member.name || 'Member' })
+      el('span', { className: 'person-row__name', text: nameLabel })
     );
 
     if (memberIsCreator) {
       nameRow.appendChild(
-        el('span', { className: 'role-badge role-badge--creator', text: 'Creator' })
+        el('span', { className: 'role-badge role-badge--creator', text: t('role.creator') })
       );
     } else if (memberIsAdmin) {
       nameRow.appendChild(
-        el('span', { className: 'role-badge role-badge--admin', text: 'Admin' })
+        el('span', { className: 'role-badge role-badge--admin', text: t('role.admin') })
       );
     }
 
@@ -1942,14 +2131,14 @@ export function buildPeopleList(
           'span',
           { className: 'recipient-badge recipient-badge--email' },
           svgIcon('mail', 12),
-          el('span', { text: `Contact: ${member.contact_email}` })
+          el('span', { text: t('people.contact_label', { email: member.contact_email }) })
         )
       );
     }
 
     const subText = member.email
-      ? `Google account: ${member.email}`
-      : 'Signed-in member';
+      ? t('people.google_account', { email: member.email })
+      : t('people.signed_in_member');
 
     const identity = el(
       'div',
@@ -1966,7 +2155,7 @@ export function buildPeopleList(
         targetId: member.id,
         currentSubgroupId: member.subgroup_id,
         subgroups,
-        personName: member.name || 'Member',
+        personName: member.name || t('app.member_fallback'),
         disabledSubgroupId: isMe ? null : mySubgroupId,
       }),
       canEditEmail
@@ -1978,7 +2167,7 @@ export function buildPeopleList(
               dataset: { action: 'edit-member-email', userId: member.id },
             },
             svgIcon('mail', 15),
-            el('span', { text: member.contact_email ? 'Edit email' : 'Add email' })
+            el('span', { text: member.contact_email ? t('people.edit_email') : t('people.add_email') })
           )
         : null,
       canToggleAdmin
@@ -1994,7 +2183,7 @@ export function buildPeopleList(
               },
             },
             svgIcon('shield', 15),
-            el('span', { text: memberIsAdmin ? 'Remove Admin' : 'Make Admin' })
+            el('span', { text: memberIsAdmin ? t('admin.remove_admin_btn') : t('admin.make_admin_btn') })
           )
         : null
     );
@@ -2009,10 +2198,12 @@ export function buildPeopleList(
       el(
         'div',
         { className: 'people-group__header' },
-        el('h3', { className: 'people-group__title', text: 'Signed-In Members' }),
+        el('h3', { className: 'people-group__title', text: t('people.signed_in_heading') }),
         el('span', {
           className: 'section-head__count',
-          text: `${members.length} ${members.length === 1 ? 'member' : 'members'}`,
+          text: t(members.length === 1 ? 'group_bar.member_one' : 'group_bar.member_other', {
+            count: members.length,
+          }),
         })
       ),
       membersList
@@ -2028,21 +2219,43 @@ export function buildPeopleList(
         { className: 'person-row' },
         el('p', {
           className: 'person-row__sub',
-          text: 'No non-login people added yet. Add children or relatives who won’t sign in so everyone can coordinate their gifts together.',
+          text: t('people.nologin_empty'),
         })
       )
     );
   } else {
     for (const person of managedPersons) {
+      const isMinor = Boolean(person.is_minor);
       const nameRow = el(
         'div',
         { className: 'person-row__name-row' },
-        el('span', { className: 'person-row__name', text: person.name || 'Person' }),
-        el('span', { className: 'recipient-badge recipient-badge--nologin', text: 'No login' }),
-        person.email
-          ? el('span', { className: 'recipient-badge recipient-badge--email' }, svgIcon('mail', 12), el('span', { text: person.email }))
-          : el('span', { className: 'recipient-badge', text: 'No email' })
+        el('span', { className: 'person-row__name', text: person.name || t('people.person_fallback') }),
+        el('span', { className: 'recipient-badge recipient-badge--nologin', text: t('people.badge_nologin') })
       );
+
+      if (isMinor) {
+        nameRow.appendChild(
+          el(
+            'span',
+            { className: 'recipient-badge recipient-badge--minor' },
+            svgIcon('shield', 12),
+            el('span', { text: t('people.minor_privacy_protected') })
+          )
+        );
+      } else if (person.email) {
+        nameRow.appendChild(
+          el(
+            'span',
+            { className: 'recipient-badge recipient-badge--email' },
+            svgIcon('mail', 12),
+            el('span', { text: person.email })
+          )
+        );
+      } else {
+        nameRow.appendChild(
+          el('span', { className: 'recipient-badge', text: t('people.badge_noemail') })
+        );
+      }
 
       const info = el('div', { className: 'person-row__info' }, nameRow);
       if (person.notes && person.notes.trim()) {
@@ -2072,9 +2285,9 @@ export function buildPeopleList(
             },
           },
           svgIcon('plus', 15),
-          el('span', { text: 'Add gift' })
+          el('span', { text: t('people.add_gift') })
         ),
-        person.email
+        person.email && !isMinor
           ? el(
               'button',
               {
@@ -2088,7 +2301,7 @@ export function buildPeopleList(
                 },
               },
               svgIcon('mail', 15),
-              el('span', { text: 'Email Invite' })
+              el('span', { text: t('mail.invite_btn') })
             )
           : null,
         el(
@@ -2099,7 +2312,7 @@ export function buildPeopleList(
             dataset: { action: 'edit-managed-person', personId: person.id },
           },
           svgIcon('edit', 15),
-          el('span', { text: 'Edit' })
+          el('span', { text: t('present.edit') })
         ),
         el(
           'button',
@@ -2109,7 +2322,7 @@ export function buildPeopleList(
             dataset: { action: 'delete-managed-person', personId: person.id },
           },
           svgIcon('trash', 15),
-          el('span', { text: 'Delete' })
+          el('span', { text: t('present.delete') })
         )
       );
 
@@ -2121,7 +2334,7 @@ export function buildPeopleList(
           targetId: person.id,
           currentSubgroupId: person.subgroup_id,
           subgroups,
-          personName: person.name || 'Person',
+          personName: person.name || t('people.person_fallback'),
         }),
         actions
       );
@@ -2137,10 +2350,13 @@ export function buildPeopleList(
       el(
         'div',
         { className: 'people-group__header' },
-        el('h3', { className: 'people-group__title', text: 'People Without Login (e.g., Children)' }),
+        el('h3', { className: 'people-group__title', text: t('people.nologin_heading') }),
         el('span', {
           className: 'section-head__count',
-          text: `${managedPersons.length} ${managedPersons.length === 1 ? 'person' : 'people'}`,
+          text: t(
+            managedPersons.length === 1 ? 'people.people_count_one' : 'people.people_count_other',
+            { count: managedPersons.length }
+          ),
         })
       ),
       managedList
@@ -2159,7 +2375,7 @@ export function buildPeopleList(
 export function buildPendingMembersList(pendingMembers = [], { isAdmin = false } = {}) {
   const frag = document.createDocumentFragment();
   for (const pm of pendingMembers) {
-    const displayName = (pm.name && pm.name.trim()) || pm.email || 'Pending member';
+    const displayName = (pm.name && pm.name.trim()) || pm.email || t('admin.pending_fallback');
     const nameRow = el(
       'div',
       { className: 'person-row__name-row' },
@@ -2168,7 +2384,7 @@ export function buildPendingMembersList(pendingMembers = [], { isAdmin = false }
         'span',
         { className: 'recipient-badge recipient-badge--nologin' },
         svgIcon('clock', 12),
-        el('span', { text: 'Waiting for sign-in' })
+        el('span', { text: t('admin.pending_waiting') })
       )
     );
 
@@ -2185,7 +2401,7 @@ export function buildPendingMembersList(pendingMembers = [], { isAdmin = false }
 
     if (pm.make_admin) {
       nameRow.appendChild(
-        el('span', { className: 'role-badge role-badge--admin', text: 'Will join as Admin' })
+        el('span', { className: 'role-badge role-badge--admin', text: t('admin.pending_will_be_admin') })
       );
     }
 
@@ -2217,7 +2433,7 @@ export function buildPendingMembersList(pendingMembers = [], { isAdmin = false }
               },
             },
             svgIcon('trash', 15),
-            el('span', { text: 'Remove' })
+            el('span', { text: t('admin.remove_btn') })
           )
         )
       : null;
@@ -2241,7 +2457,9 @@ export function buildMembersStrip(members, currentUserId, managedPersons = []) {
   const frag = document.createDocumentFragment();
   for (const member of members) {
     const isMe = currentUserId && String(member.id) === String(currentUserId);
-    const label = isMe ? `${member.name} (You)` : member.name;
+    const label = isMe
+      ? t('app.you_suffix', { name: member.name || t('app.member_fallback') })
+      : member.name || t('app.member_fallback');
     frag.appendChild(
       el(
         'span',
@@ -2257,7 +2475,9 @@ export function buildMembersStrip(members, currentUserId, managedPersons = []) {
         'span',
         { className: 'member-chip' },
         buildAvatar(person, 'sm', 'nologin'),
-        el('span', { text: `${person.name} (No login)` })
+        el('span', {
+          text: t('app.nologin_suffix', { name: person.name || t('people.person_fallback') }),
+        })
       )
     );
   }
@@ -2282,7 +2502,7 @@ export function buildDeleteGroupTriggerButton() {
       dataset: { action: 'open-delete-group' },
     },
     svgIcon('trash', 16),
-    el('span', { text: 'Delete Circle…' })
+    el('span', { text: t('danger.trigger_btn') })
   );
 }
 
@@ -2294,10 +2514,10 @@ export function buildDeleteGroupTriggerButton() {
 export function buildDeleteGroupImpactGrid(preview) {
   const frag = document.createDocumentFragment();
   const metrics = [
-    { label: 'Members', value: Number(preview?.member_count) || 0 },
-    { label: 'Non-Login People', value: Number(preview?.managed_person_count) || 0 },
-    { label: 'Families / Subgroups', value: Number(preview?.subgroup_count) || 0 },
-    { label: 'Total Wishes', value: Number(preview?.present_count) || 0 },
+    { label: t('delete_group.stat_members'), value: Number(preview?.member_count) || 0 },
+    { label: t('delete_group.stat_managed'), value: Number(preview?.managed_person_count) || 0 },
+    { label: t('delete_group.stat_subgroups'), value: Number(preview?.subgroup_count) || 0 },
+    { label: t('delete_group.stat_wishes'), value: Number(preview?.present_count) || 0 },
   ];
 
   for (const metric of metrics) {
@@ -2329,19 +2549,11 @@ export function buildDeleteGroupClaimsWarning(preview) {
 
   let message = '';
   if (myClaims > 0 && otherClaims > 0) {
-    message =
-      `You have ${myClaims} active gift ${myClaims === 1 ? 'commitment' : 'commitments'} for others, ` +
-      `and ${otherClaims} ${otherClaims === 1 ? 'gift' : 'gifts'} for other members/kids ` +
-      `${otherClaims === 1 ? 'is' : 'are'} currently claimed.`;
+    message = t('delete_group.claims_both', { myClaims, otherClaims });
   } else if (myClaims > 0) {
-    message =
-      `You have ${myClaims} active gift ${myClaims === 1 ? 'commitment' : 'commitments'} for others in this circle. ` +
-      `Deleting the circle will permanently remove those shopping commitments.`;
+    message = t('delete_group.claims_mine', { myClaims });
   } else {
-    message =
-      `${otherClaims} ${otherClaims === 1 ? 'gift' : 'gifts'} for other members/kids ` +
-      `${otherClaims === 1 ? 'is' : 'are'} currently claimed in this circle. ` +
-      `Deleting the circle will permanently remove those active claims.`;
+    message = t('delete_group.claims_others', { otherClaims });
   }
 
   const frag = document.createDocumentFragment();
@@ -2352,7 +2564,7 @@ export function buildDeleteGroupClaimsWarning(preview) {
     el(
       'div',
       { className: 'delete-group-warning__body' },
-      el('p', { className: 'delete-group-warning__title', text: 'Active gift commitments in this circle' }),
+      el('p', { className: 'delete-group-warning__title', text: t('delete_group.claims_title') }),
       el('p', { className: 'delete-group-warning__text', text: message })
     )
   );
@@ -2415,29 +2627,29 @@ export function showToast(container, message, type = 'info', durationMs = 4200) 
    Email & Notifications (Resend) Builders
    ========================================================================== */
 
-const MAIL_EVENT_LABELS = Object.freeze({
-  circle_invite: 'Circle Invite',
-  shopping_list_summary: 'Shopping List',
-  wishlist_reminder: 'Wishlist Reminder',
-  test_email: 'Test Email',
-  member_joined: 'New Member Joined',
-  wish_added: 'New Wish Added',
-  claimed_wish_edited: 'Claimed Wish Updated',
-  claimed_wish_removed: 'Claimed Wish Removed',
-  claim_released: 'Wish Released',
-  group_deleted: 'Circle Closed',
+const MAIL_EVENT_KEY_MAP = Object.freeze({
+  circle_invite: 'mail.event_circle_invite',
+  shopping_list_summary: 'mail.event_shopping_list_summary',
+  wishlist_reminder: 'mail.event_wishlist_reminder',
+  test_email: 'mail.event_test_email',
+  member_joined: 'mail.event_member_joined',
+  wish_added: 'mail.event_wish_added',
+  claimed_wish_edited: 'mail.event_claimed_wish_edited',
+  claimed_wish_removed: 'mail.event_claimed_wish_removed',
+  claim_released: 'mail.event_claim_released',
+  group_deleted: 'mail.event_group_deleted',
 });
 
 /**
- * Map a snake_case MailEventKind value to a warm human-readable label.
+ * Map a snake_case MailEventKind value to a localized human-readable label.
  * @param {string | null | undefined} kind
  * @returns {string}
  */
 export function formatMailEventLabel(kind) {
-  if (typeof kind !== 'string' || !kind.trim()) return 'Email';
+  if (typeof kind !== 'string' || !kind.trim()) return t('mail.event_default');
   const normalized = kind.trim().toLowerCase();
-  if (Object.hasOwn(MAIL_EVENT_LABELS, normalized)) {
-    return MAIL_EVENT_LABELS[normalized];
+  if (Object.hasOwn(MAIL_EVENT_KEY_MAP, normalized)) {
+    return t(MAIL_EVENT_KEY_MAP[normalized]);
   }
   return normalized
     .split('_')
@@ -2447,19 +2659,7 @@ export function formatMailEventLabel(kind) {
 }
 
 function formatActivityTimestamp(isoString) {
-  if (!isoString) return '';
-  try {
-    const date = new Date(isoString);
-    if (Number.isNaN(date.getTime())) return '';
-    return date.toLocaleString(undefined, {
-      month: 'short',
-      day: 'numeric',
-      hour: '2-digit',
-      minute: '2-digit',
-    });
-  } catch {
-    return '';
-  }
+  return formatDateTime(isoString);
 }
 
 /**
@@ -2473,7 +2673,7 @@ export function buildMailActivityList(activity = []) {
     frag.appendChild(
       el('p', {
         className: 'mail-activity-empty',
-        text: 'No email activity yet. Invites you send, shopping list exports, and notifications delivered to you will appear here.',
+        text: t('mail.activity_empty'),
       })
     );
     return frag;
@@ -2482,24 +2682,25 @@ export function buildMailActivityList(activity = []) {
   for (const entry of activity) {
     if (!entry || typeof entry !== 'object') continue;
     const eventLabel = formatMailEventLabel(entry.event_kind);
-    const directionLabel = entry.direction === 'delivered_to_me' ? 'Received' : 'Sent';
+    const directionLabel =
+      entry.direction === 'delivered_to_me' ? t('mail.dir_received') : t('mail.dir_sent');
     const rawStatus = String(entry.status || '').toLowerCase();
 
     let statusClass = 'status-badge status-badge--neutral';
     let statusIcon = 'mail';
-    let statusLabel = 'Skipped';
+    let statusLabel = t('mail.status_skipped');
     if (rawStatus === 'sent') {
       statusClass = 'status-badge status-badge--on-track';
       statusIcon = 'check-circle';
-      statusLabel = 'Delivered';
+      statusLabel = t('mail.status_delivered');
     } else if (rawStatus === 'failed') {
       statusClass = 'status-badge status-badge--over-budget';
       statusIcon = 'alert-triangle';
-      statusLabel = 'Failed';
+      statusLabel = t('mail.status_failed');
     } else if (rawStatus === 'skipped_disabled') {
       statusClass = 'status-badge status-badge--near-limit';
       statusIcon = 'alert-circle';
-      statusLabel = 'Disabled';
+      statusLabel = t('mail.status_disabled');
     }
 
     const badges = el(
@@ -2523,7 +2724,7 @@ export function buildMailActivityList(activity = []) {
       ? `${entry.recipient_name} <${entry.recipient_email}>`
       : entry.recipient_email || '';
     if (recipientDisplay) {
-      metaParts.push(el('span', { text: `To: ${recipientDisplay}` }));
+      metaParts.push(el('span', { text: t('mail.activity_to', { recipient: recipientDisplay }) }));
     }
     if (entry.group_name) {
       metaParts.push(el('span', { text: `· ${entry.group_name}` }));
@@ -2554,16 +2755,18 @@ export function buildMailActivityList(activity = []) {
 }
 
 /**
- * Build quick-pick buttons for non-login managed persons who have an optional email.
- * @param {Array<{ id: string, name: string, email?: string | null }>} managedPersons
+ * Build quick-pick buttons for non-login adult managed persons who have an optional email.
+ * Minors are strictly excluded.
+ * @param {Array<{ id: string, name: string, email?: string | null, is_minor?: boolean }>} managedPersons
  * @returns {DocumentFragment}
  */
 export function buildInviteQuickPicks(managedPersons = []) {
   const frag = document.createDocumentFragment();
   for (const person of managedPersons) {
+    if (person?.is_minor) continue;
     const email = String(person?.email || '').trim();
     if (!email) continue;
-    const name = String(person?.name || 'Contact').trim();
+    const name = String(person?.name || t('people.person_fallback')).trim();
     frag.appendChild(
       el(
         'button',

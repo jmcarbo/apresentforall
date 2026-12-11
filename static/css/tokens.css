@@ -1,70 +1,73 @@
 /* ==========================================================================
    Design Tokens — A Present For All
    Warm Editorial Paper & Craft aesthetic · Strict 8pt Spacing Grid · WCAG AA/AAA
+   Zero third-party font CDN requests (LG München / DSGVO compliant)
    ========================================================================== */
 
 :root {
-  /* --- Color Palette: Surfaces & Paper --- */
-  --color-canvas: #FAF7F2;          /* Warm alabaster paper */
+  /* --- Surfaces & Neutrals --- */
+  --color-canvas: #FAF7F2;          /* Warm alabaster / linen paper */
   --color-surface: #FFFFFF;         /* Crisp warm ivory card */
   --color-surface-subtle: #F3EDE3;  /* Secondary linen tint (tabs, bars, pills) */
   --color-surface-hover: #EFE7DA;   /* Tactile warm hover state */
+  --color-surface-purchased: #FAFDFB;
+  --color-surface-danger-card: #FFFBFB;
+  --color-surface-claimed-other: #FCFBF8;
   --color-border: #E6DFD3;          /* Subtle warm hairline */
   --color-border-strong: #D4C9B8;   /* Input & interactive border */
 
-  /* --- Color Palette: Ink & Typography (WCAG AA/AAA verified) --- */
-  --color-ink: #1E1B18;             /* Espresso charcoal (>14:1 on canvas & surface) */
-  --color-ink-secondary: #59524B;   /* Warm stone (>6.5:1 on surface, >6.1:1 on canvas) */
-  --color-ink-muted: #6E665E;       /* Secondary caption (>5.0:1 on surface) */
+  /* --- Ink & Typography Contrast (WCAG AA/AAA) --- */
+  --color-ink: #1E1B18;             /* Rich charcoal ink (~15.5:1 on canvas) */
+  --color-ink-secondary: #534B42;   /* Warm espresso body secondary (~7.5:1) */
+  --color-ink-muted: #695F55;       /* Accessible muted caption (~5.5:1) */
 
-  /* --- Color Palette: Brand & Primary Action (Terracotta / Vermilion) --- */
-  --color-accent: #B8421B;          /* Terracotta (>5.3:1 with #FFFFFF text) */
-  --color-accent-hover: #9A3412;    /* Deep terracotta hover (>6.9:1 with #FFFFFF) */
-  --color-accent-soft: #FCEEE9;     /* Soft blush terracotta tint */
-  --color-accent-border: #EAC0B0;   /* Soft terracotta hairline */
+  /* --- Semantic Palette --- */
+  /* Primary CTA: Warm Terracotta / Vermilion (>= 5.2:1 with white text) */
+  --color-accent: #B8421B;
+  --color-accent-hover: #9C3513;
+  --color-accent-soft: #FBECE6;
+  --color-accent-border: #EAC0B1;
   --color-on-accent: #FFFFFF;
 
-  /* --- Color Palette: Semantic Status --- */
-  /* Available / Purchased positive (Forest Sage, >6.5:1 on soft tint) */
+  /* Positive / Available / Purchased: Deep Forest Sage (>= 6.3:1 with white) */
   --color-sage: #246342;
-  --color-sage-hover: #1B4D33;
+  --color-sage-hover: #1C4E34;
   --color-sage-soft: #EAF4EE;
-  --color-sage-border: #BFE0CD;
+  --color-sage-border: #B8DAC6;
 
-  /* Claimed / Reserved (Warm Amber Slate, >6.1:1 on soft tint) */
-  --color-amber: #8A4B08;
+  /* Claimed by Someone Else: Warm Amber-Slate (>= 6.1:1 on amber-soft) */
+  --color-amber: #7C4A10;
   --color-amber-soft: #FDF3E3;
   --color-amber-border: #ECD2A8;
 
-  /* Privacy / Surprise Shield (Deep Indigo Ink, >8:1 on soft tint) */
+  /* Privacy / Surprise Shield: Calm Slate Indigo (>= 7.5:1 on shield-soft) */
   --color-shield: #2C436E;
   --color-shield-soft: #EEF2F8;
-  --color-shield-border: #C7D4EA;
+  --color-shield-border: #CBD6E9;
 
-  /* Destructive (Deep Crimson, >6.4:1 on white) */
-  --color-danger: #A62626;
-  --color-danger-hover: #861C1C;
+  /* Destructive / Error: Editorial Crimson (>= 6.0:1) */
+  --color-danger: #B32626;
+  --color-danger-hover: #8F1D1D;
   --color-danger-soft: #FDECEC;
   --color-danger-border: #F2BDBD;
 
-  /* --- Typography --- */
-  --font-serif: 'Fraunces', Georgia, 'Times New Roman', serif;
-  --font-sans: 'Plus Jakarta Sans', -apple-system, BlinkMacSystemFont, 'Segoe UI', Roboto, sans-serif;
+  /* --- Typography (Zero-Latency Local Editorial Stack) --- */
+  --font-serif: 'Iowan Old Style', 'Palatino Linotype', 'Book Antiqua', Palatino, Georgia, 'Times New Roman', serif;
+  --font-sans: -apple-system, BlinkMacSystemFont, 'Segoe UI', Roboto, 'Helvetica Neue', Arial, sans-serif;
   --font-mono: ui-monospace, 'SFMono-Regular', Menlo, Monaco, Consolas, monospace;
 
   /* Strict Modular Scale */
-  --text-h1: 2rem;        /* 32px */
-  --text-h1-hero: clamp(2rem, 4vw, 3rem); /* Editorial hero display */
-  --text-h2: 1.5rem;      /* 24px */
-  --text-h3: 1.125rem;    /* 18px */
-  --text-body: 1rem;      /* 16px */
-  --text-small: 0.875rem; /* 14px */
-  --text-caption: 0.75rem;/* 12px */
+  --text-h1-hero: clamp(2.125rem, 4vw, 3.125rem);
+  --text-h1: clamp(1.5rem, 2.5vw, 1.875rem);
+  --text-h2: clamp(1.2rem, 1.8vw, 1.45rem);
+  --text-h3: 1.0625rem;
+  --text-body: 1rem;
+  --text-small: 0.875rem;
+  --text-caption: 0.8125rem;
 
-  --leading-tight: 1.18;
-  --leading-snug: 1.32;
+  --leading-tight: 1.15;
+  --leading-snug: 1.3;
   --leading-body: 1.55;
-
   --tracking-tight: -0.02em;
   --tracking-wide: 0.06em;
 
@@ -77,36 +80,134 @@
   --space-6: 32px;
   --space-7: 48px;
   --space-8: 64px;
+  --space-9: 80px;
 
-  /* --- Radii --- */
+  /* --- Layout & Measure --- */
+  --container-max: 1200px;
+  --measure: 65ch;
+  --touch-target: 44px;
+
+  /* --- Shape & Tactile Elevation --- */
   --radius-sm: 6px;
   --radius-md: 10px;
-  --radius-lg: 14px;
-  --radius-xl: 20px;
-  --radius-pill: 9999px;
+  --radius-lg: 16px;
+  --radius-xl: 22px;
+  --radius-pill: 999px;
 
-  /* --- Elevation (Subtle Editorial Paper Shadows) --- */
   --shadow-xs: 0 1px 2px rgba(30, 27, 24, 0.05);
-  --shadow-sm: 0 2px 6px rgba(30, 27, 24, 0.06), 0 1px 2px rgba(30, 27, 24, 0.04);
-  --shadow-md: 0 8px 24px rgba(30, 27, 24, 0.08), 0 2px 6px rgba(30, 27, 24, 0.04);
-  --shadow-lg: 0 20px 48px rgba(30, 27, 24, 0.14), 0 4px 12px rgba(30, 27, 24, 0.06);
-
-  /* --- Layout & Touch Targets --- */
-  --touch-target: 44px;
-  --container-max: 1160px;
-  --measure: 64ch;
-
-  /* --- Focus Ring --- */
-  --focus-ring: 0 0 0 3px rgba(184, 66, 27, 0.32);
+  --shadow-sm: 0 2px 8px rgba(30, 27, 24, 0.06), 0 1px 2px rgba(30, 27, 24, 0.04);
+  --shadow-md: 0 10px 28px rgba(30, 27, 24, 0.09), 0 2px 6px rgba(30, 27, 24, 0.04);
+  --shadow-lg: 0 22px 48px rgba(30, 27, 24, 0.16), 0 4px 12px rgba(30, 27, 24, 0.08);
+  --focus-ring: 0 0 0 3px rgba(184, 66, 27, 0.28);
 
   /* --- Motion --- */
-  --ease-out: cubic-bezier(0.2, 0.8, 0.2, 1);
-  --duration-fast: 150ms;
+  --ease-out: cubic-bezier(0.22, 1, 0.36, 1);
+  --duration-fast: 140ms;
   --duration-base: 220ms;
 
   /* --- Z-index Layers --- */
-  --z-header: 30;
   --z-sticky: 20;
+  --z-header: 30;
+  --z-banner: 45;
   --z-modal: 60;
   --z-toast: 80;
+}
+
+/* ==========================================================================
+   RTL Arabic Typography Overrides (Preserve Cursive Joining)
+   ========================================================================== */
+:root[dir="rtl"] {
+  --font-serif: 'Geeza Pro', 'Noto Naskh Arabic', 'Arabic Typesetting', 'Tahoma', Georgia, serif;
+  --font-sans: 'Geeza Pro', 'Noto Naskh Arabic', 'Tahoma', -apple-system, BlinkMacSystemFont, 'Segoe UI', Arial, sans-serif;
+  --tracking-tight: 0;
+  --tracking-wide: 0;
+}
+
+/* ==========================================================================
+   WCAG AAA High-Contrast Mode (21:1 Canvas/Ink, >= 10:1 Accents, 2px Borders)
+   ========================================================================== */
+:root[data-contrast="high"] {
+  --color-canvas: #FFFFFF;
+  --color-surface: #FFFFFF;
+  --color-surface-subtle: #F2F2F2;
+  --color-surface-hover: #E5E5E5;
+  --color-surface-purchased: #FFFFFF;
+  --color-surface-danger-card: #FFFFFF;
+  --color-surface-claimed-other: #F2F2F2;
+  --color-border: #1A1A1A;
+  --color-border-strong: #000000;
+
+  --color-ink: #000000;
+  --color-ink-secondary: #1A1A1A;
+  --color-ink-muted: #262626;
+
+  --color-accent: #7A2104;
+  --color-accent-hover: #571600;
+  --color-accent-soft: #FFF0EB;
+  --color-accent-border: #7A2104;
+  --color-on-accent: #FFFFFF;
+
+  --color-sage: #0E4D2C;
+  --color-sage-hover: #08381F;
+  --color-sage-soft: #EBF7F0;
+  --color-sage-border: #0E4D2C;
+
+  --color-amber: #693700;
+  --color-amber-soft: #FFF8EB;
+  --color-amber-border: #693700;
+
+  --color-shield: #003366;
+  --color-shield-soft: #EDF4FC;
+  --color-shield-border: #003366;
+
+  --color-danger: #8C0F0F;
+  --color-danger-hover: #690808;
+  --color-danger-soft: #FDEAEA;
+  --color-danger-border: #8C0F0F;
+
+  --focus-ring: 0 0 0 3px #003366;
+}
+
+@media (prefers-contrast: more) {
+  :root:not([data-contrast="standard"]) {
+    --color-canvas: #FFFFFF;
+    --color-surface: #FFFFFF;
+    --color-surface-subtle: #F2F2F2;
+    --color-surface-hover: #E5E5E5;
+    --color-surface-purchased: #FFFFFF;
+    --color-surface-danger-card: #FFFFFF;
+    --color-surface-claimed-other: #F2F2F2;
+    --color-border: #1A1A1A;
+    --color-border-strong: #000000;
+
+    --color-ink: #000000;
+    --color-ink-secondary: #1A1A1A;
+    --color-ink-muted: #262626;
+
+    --color-accent: #7A2104;
+    --color-accent-hover: #571600;
+    --color-accent-soft: #FFF0EB;
+    --color-accent-border: #7A2104;
+    --color-on-accent: #FFFFFF;
+
+    --color-sage: #0E4D2C;
+    --color-sage-hover: #08381F;
+    --color-sage-soft: #EBF7F0;
+    --color-sage-border: #0E4D2C;
+
+    --color-amber: #693700;
+    --color-amber-soft: #FFF8EB;
+    --color-amber-border: #693700;
+
+    --color-shield: #003366;
+    --color-shield-soft: #EDF4FC;
+    --color-shield-border: #003366;
+
+    --color-danger: #8C0F0F;
+    --color-danger-hover: #690808;
+    --color-danger-soft: #FDEAEA;
+    --color-danger-border: #8C0F0F;
+
+    --focus-ring: 0 0 0 3px #003366;
+  }
 }
