@@ -17,6 +17,8 @@ Before clicking **Deploy to Fly.io** or running `./scripts/deploy_fly.sh`, gathe
 | `region` | Yes | `iad`, `mad`, `fra`, `lhr`, `sjc` | 3-letter Fly.io region closest to your gift circle. |
 | `fly_org` | Yes | `personal` | Your Fly.io organization slug (`fly orgs list`). |
 | `volume_size_gb` | No (default `1`) | `1` | Initial persistent volume size in GB (`1` = Fly.io minimum, `~$0.15/month`). Auto-extends by `1gb` only at `90%` utilization up to a strict `2gb` cap (`initial_size + 1gb`). |
+| `RESEND_API_KEY`, `MAIL_FROM`, `MAIL_REPLY_TO`, `APP_PUBLIC_URL` | No (opt-in email) | `A Present For All <gifts@yourdomain.com>` | Optional transactional email via Resend. Leave `RESEND_API_KEY` unset to disable email cleanly (see [`docs/EMAIL_RESEND_SETUP.md`](./EMAIL_RESEND_SETUP.md)). |
+| `LEGAL_OPERATOR_NAME`, `LEGAL_OPERATOR_ADDRESS`, `LEGAL_CONTACT_EMAIL`, `LEGAL_DPO_EMAIL`, `LEGAL_JURISDICTION`, `LEGAL_PRIVACY_POLICY_VERSION` | Recommended for public prod | `Jane Rivera`, `privacy@yourdomain.example` | Multi-country Impressum, Privacy Policy, DPO, and policy-version metadata (see [Multi-Country Legal Notice, Privacy & DPO Configuration](#multi-country-legal-notice-privacy--dpo-configuration) and [`docs/COMPLIANCE_AND_ACCESSIBILITY.md`](./COMPLIANCE_AND_ACCESSIBILITY.md)). Optional commercial fields: `LEGAL_REGISTER_INFO`, `LEGAL_VAT_ID`. |
 
 > **Fly.io Billing Note:** Fly.io requires a valid payment method on file to deploy apps and attach persistent volumes. Because `fly.toml` uses Fly's smallest `shared-cpu-1x` (`256mb`) machine with `auto_stop_machines = "stop"`, `auto_start_machines = true`, `min_machines_running = 0`, and a `1gb` volume (`~$0.15/month`), idle compute scales to zero automatically and monthly usage stays well inside Fly.io's minimal free/low-cost budget.
 
@@ -154,7 +156,11 @@ fly deploy --config fly.toml --app my-family-presents --remote-only --ha=false -
 ├── users/<user_id>.json
 ├── groups/<group_id>.json
 ├── presents/<present_id>.json
-└── sessions/<session_id>.json
+├── sessions/<session_id>.json
+├── budgets/<group_id>/<user_id>.json
+├── mail_prefs/<user_id>.json
+├── mail_logs/<user_id>.json          # Bounded 100-entry ring buffer per user
+└── consents/<subject_key>.json       # 180-day CNIL TTL consent audit records (user:<uid> or anon:<apfa_consent_id>)
 ```
 
 - **No split-brain**: Each Fly Volume is a local NVMe block device attached to a single Fly Machine. Deploying with `--ha=false` guarantees exactly **one** machine owns `apfa_data`, so in-process async `RwLock` + atomic `temp+fsync+rename` writes preserve strict exclusivity (no double-buying) across concurrent requests.
@@ -162,15 +168,47 @@ fly deploy --config fly.toml --app my-family-presents --remote-only --ha=false -
 - **Auto-stop & conservative auto-extend**: `fly.toml` stops the `256mb` machine automatically when idle (`auto_stop_machines = "stop"`, `min_machines_running = 0`), cold-starts cleanly on incoming HTTPS traffic (`auto_start_machines = true`), and extends the `1gb` volume by `1gb` only if disk usage ever reaches `90%`, capped at a strict `auto_extend_size_limit = "2gb"` (`initial_size + 1gb` when deployed via `./scripts/deploy_fly.sh`).
 - **In-memory OAuth PKCE state + auto-stop note**: Short-lived OAuth2 PKCE challenge/state tokens are kept in `InMemoryOAuthStateRepository`. If the machine happens to auto-stop while a user leaves the Google consent screen open for several minutes before clicking Allow, the callback will safely reject the expired state — simply click **Continue with Google** again to complete login seamlessly (once signed in, user sessions are persisted on `/data/sessions/` and survive restarts).
 
+### Multi-Country Legal Notice, Privacy & DPO Configuration
+
+For public or multi-region deployments (EU/EEA GDPR Art. 13, German DDG § 5 *Impressum*, Spanish LSSI-CE Art. 10, French LCEN Art. 6-III, UK GDPR, US CCPA/CPRA, Brazil LGPD Art. 41, Canada PIPEDA / Quebec Law 25, Japan APPI), **A Present For All** hydrates its localized Legal Notice, Privacy Policy, Accessibility Statement, and `GET /api/compliance/legal-notice` payload from non-secret `LEGAL_*` environment variables.
+
+`fly.toml` ships safe placeholder defaults under `[env]` so fresh deploys boot immediately with `operator_configured: false` (displaying a clear operator reminder in the Legal Notice modal until you supply your real details):
+
+| Variable | Default in `fly.toml` | Purpose |
+| --- | --- | --- |
+| `LEGAL_OPERATOR_NAME` | `A Present For All (Self-Hosted Instance)` | Legal name of the individual or organization operating the instance (Data Controller). |
+| `LEGAL_OPERATOR_ADDRESS` | `Configured by instance operator via LEGAL_OPERATOR_ADDRESS` | Summonable postal address (*ladungsfähige Anschrift* under DDG § 5 / LSSI-CE / LCEN). |
+| `LEGAL_CONTACT_EMAIL` | `privacy@example.invalid` | Rapid electronic contact for legal notices, DSAR inquiries, and EAA/ADA accessibility feedback. |
+| `LEGAL_DPO_EMAIL` | *(empty — falls back to `LEGAL_CONTACT_EMAIL`)* | Data Protection Officer / Quebec Privacy Officer / Brazil *Encarregado* contact email. |
+| `LEGAL_JURISDICTION` | `EU/EEA (GDPR, ePrivacy, EAA), UK (UK GDPR, PECR), US (CCPA/CPRA, COPPA, ADA), Brazil (LGPD), Canada (PIPEDA/Law 25), Japan (APPI)` | Governing jurisdiction & supervisory authority context displayed in legal disclosures. |
+| `LEGAL_PRIVACY_POLICY_VERSION` | `2026-12-10` | Active privacy policy version tag; bumping this value automatically prompts returning visitors for fresh re-consent. |
+| `LEGAL_REGISTER_INFO` *(optional)* | *(unset)* | Commercial register court/number (e.g., German *Handelsregister* under DDG § 5 for commercial operators). |
+| `LEGAL_VAT_ID` *(optional)* | *(unset)* | Commercial VAT identification number (e.g., *USt-IdNr.* under DDG § 5 / EU VAT Directive). |
+
+Before launching publicly, either edit these values directly under `[env]` in `fly.toml` or override them at runtime via `fly secrets import` (alongside optional Resend email secrets from [`docs/EMAIL_RESEND_SETUP.md`](./EMAIL_RESEND_SETUP.md)):
+
+```bash
+fly secrets import --app my-family-presents --stage <<'EOF'
+LEGAL_OPERATOR_NAME=Jane Rivera
+LEGAL_OPERATOR_ADDRESS=Calle Mayor 12, 28013 Madrid, Spain
+LEGAL_CONTACT_EMAIL=privacy@rivera-gifts.example
+LEGAL_DPO_EMAIL=dpo@rivera-gifts.example
+LEGAL_JURISDICTION=European Union (Spain — GDPR, LOPDGDD, LSSI-CE, EAA)
+LEGAL_PRIVACY_POLICY_VERSION=2026-12-10
+EOF
+```
+
+> **Regional Data Residency & Compliance Guide:** Pin your Fly Volume (`--region`) to match your primary jurisdiction (`fra`/`ams`/`mad`/`cdg` for EU/EEA, `lhr` for UK, `yul`/`yyz` for Canada/Quebec, `iad`/`sjc`/`ord` for US, `gru` for Brazil, `nrt` for Japan). For the complete jurisdictional matrix, consent/GPC behavior, Resend sub-processor disclosures, and pre-launch compliance checklist, see [`docs/COMPLIANCE_AND_ACCESSIBILITY.md`](./COMPLIANCE_AND_ACCESSIBILITY.md).
+
 ### Small Persistent Disk Budget & Footprint
 
 **A Present For All** is specifically engineered for tiny persistent disk footprints:
 
 - **Minimum Fly Volume + strict ceiling**: Fly.io's smallest supported persistent volume is **1 GB** (`~$0.15/month`, covered inside Fly's `$5/mo` Free plan allowance with a card on file). Because Fly Volumes cannot be shrunk once created or extended, `fly.toml` keeps `initial_size = "1gb"` and caps auto-extend tightly at `auto_extend_size_limit = "2gb"` (`auto_extend_size_threshold = 90`, `auto_extend_size_increment = "1gb"`) so an unexpected burst can never irreversibly inflate storage bills.
 - **Tiny actual disk usage (< 1 MB for typical family/team circles)**:
-  - Each plain JSON record (`users/`, `groups/`, `presents/`, `sessions/`) is ~500 bytes.
+  - Each plain JSON record (`users/`, `groups/`, `presents/`, `sessions/`, `budgets/`, `mail_prefs/`, `consents/`) is ~500 bytes, and `mail_logs/<user_id>.json` is strictly bounded to a 100-entry ring buffer per user.
   - Product preview images are stored as **URLs**, never downloaded or cached onto `/data`.
-  - Automatic cleanup prunes expired session files and stale `.tmp-*` write artifacts on startup and every 6 hours.
+  - Automatic cleanup prunes expired session files (`>14d`), expired consent records (`>180d` CNIL TTL), and stale `.tmp-*` write artifacts on startup and every 6 hours.
   - Built-in domain quotas prevent runaway disk growth (`500` presents per group, `100` members per group, `50` groups per user).
 - **Lean compute & rootfs**: The stripped `7.7 MB` Rust binary uses ~15 MB RSS on a `256mb` `shared-cpu-1x` VM (`~$2.19/mo` always-on, or pennies/month with `auto_stop_machines = "stop"`), and the hardened runtime image is only `153 MB`.
 

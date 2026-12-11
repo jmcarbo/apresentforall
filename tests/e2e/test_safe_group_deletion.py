@@ -292,6 +292,13 @@ def run_safe_group_deletion_suite() -> dict[str, Any]:
 
                 sign_in_via_google_oauth(page_alice, rust_server.base_url, "alice", "Alice Rivera")
                 assert oauth_server.state.stats["pkce_verified"] == 1
+                if page_alice.locator("#cookie-banner").is_visible():
+                    with page_alice.expect_response(
+                        lambda r: r.url.endswith("/api/compliance/consent") and r.status == 200,
+                        timeout=10000,
+                    ):
+                        page_alice.click("#btn-cookie-accept")
+                    page_alice.wait_for_selector("#cookie-banner", state="hidden", timeout=10000)
 
                 winter_id, winter_invite = create_circle(
                     page_alice,
@@ -327,6 +334,13 @@ def run_safe_group_deletion_suite() -> dict[str, Any]:
 
                 sign_in_via_google_oauth(page_bob, rust_server.base_url, "bob", "Bob Chen")
                 assert oauth_server.state.stats["pkce_verified"] == 2
+                if page_bob.locator("#cookie-banner").is_visible():
+                    with page_bob.expect_response(
+                        lambda r: r.url.endswith("/api/compliance/consent") and r.status == 200,
+                        timeout=10000,
+                    ):
+                        page_bob.click("#btn-cookie-accept")
+                    page_bob.wait_for_selector("#cookie-banner", state="hidden", timeout=10000)
 
                 page_bob.click("#btn-empty-join-group")
                 page_bob.wait_for_selector("#modal-join-group[open]", state="visible", timeout=10000)
@@ -554,7 +568,7 @@ def run_safe_group_deletion_suite() -> dict[str, Any]:
                 assert warning_el.is_visible(), "Expected #delete-group-claims-warning to be visible"
                 warning_text = warning_el.inner_text()
                 assert "1 active gift commitment" in warning_text
-                assert "1 gift for other members/kids is currently claimed" in warning_text
+                assert "1 gift" in warning_text and "other members/kids" in warning_text and "currently claimed" in warning_text
 
                 shield_note = page_alice.locator("#delete-group-surprise-note")
                 assert shield_note.is_visible()

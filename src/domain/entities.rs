@@ -66,6 +66,10 @@ pub struct ManagedPerson {
     pub notes: String,
     #[serde(default)]
     pub subgroup_id: Option<SubgroupId>,
+    #[serde(default)]
+    pub is_minor: bool,
+    #[serde(default)]
+    pub parental_consent_attested: bool,
     pub created_by: UserId,
     pub created_at: DateTime<Utc>,
 }
@@ -385,4 +389,33 @@ pub struct MailActivityRecord {
     #[serde(default)]
     pub error_summary: Option<String>,
     pub created_at: DateTime<Utc>,
+}
+
+/// Persisted ePrivacy / GDPR / CPRA consent audit record keyed by `subject_key`
+/// (`user:<user_id>` for authenticated accounts or `anon:<consent_id>` for visitors).
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct ConsentRecord {
+    pub subject_key: String,
+    pub necessary: bool,
+    pub preferences: bool,
+    pub external_media: bool,
+    pub gpc_applied: bool,
+    pub locale: String,
+    pub policy_version: String,
+    pub updated_at: DateTime<Utc>,
+    pub expires_at: DateTime<Utc>,
+}
+
+impl ConsentRecord {
+    pub fn is_expired(&self, now: DateTime<Utc>) -> bool {
+        now >= self.expires_at
+    }
+
+    pub fn effective_allows_preferences(&self, now: DateTime<Utc>) -> bool {
+        !self.is_expired(now) && !self.gpc_applied && self.preferences
+    }
+
+    pub fn effective_allows_external_media(&self, now: DateTime<Utc>) -> bool {
+        !self.is_expired(now) && !self.gpc_applied && self.external_media
+    }
 }

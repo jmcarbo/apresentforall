@@ -1,7 +1,10 @@
 use chrono::{DateTime, Utc};
 use serde::{Deserialize, Serialize};
 
-use crate::domain::entities::{BudgetStatus, Group, MailDeliveryStatus, User};
+use crate::domain::entities::{
+    BudgetPlan, BudgetStatus, ConsentRecord, Group, MailActivityRecord, MailDeliveryStatus,
+    MailPreferences, User,
+};
 use crate::domain::ids::{
     GroupId, InviteCode, ManagedPersonId, PendingMemberId, PresentId, SubgroupId, UserId,
 };
@@ -157,6 +160,8 @@ pub struct ManagedPersonView {
     pub notes: String,
     pub subgroup_id: Option<SubgroupId>,
     pub subgroup_name: Option<String>,
+    pub is_minor: bool,
+    pub parental_consent_attested: bool,
     pub created_by: UserId,
     pub created_at: DateTime<Utc>,
 }
@@ -344,4 +349,138 @@ pub struct MailBatchDeliveryResultView {
     pub skipped: usize,
     pub failed: usize,
     pub results: Vec<MailDeliveryResultView>,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct ConsentStatusView {
+    pub has_choice: bool,
+    pub necessary: bool,
+    pub preferences: bool,
+    pub external_media: bool,
+    pub gpc_signal_detected: bool,
+    pub gpc_applied: bool,
+    pub locale: String,
+    pub policy_version: String,
+    pub updated_at: Option<DateTime<Utc>>,
+    pub expires_at: Option<DateTime<Utc>>,
+    pub ttl_days: i64,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct CookieDisclosureView {
+    pub name: String,
+    pub category: String,
+    pub purpose: String,
+    pub retention: String,
+    pub http_only: bool,
+    pub same_site: String,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct LegalNoticeView {
+    pub locale: String,
+    pub supported_locales: Vec<String>,
+    pub operator_name: String,
+    pub operator_address: String,
+    pub contact_email: String,
+    pub dpo_email: Option<String>,
+    pub register_info: Option<String>,
+    pub vat_id: Option<String>,
+    pub jurisdiction: String,
+    pub privacy_policy_version: String,
+    pub operator_configured: bool,
+    pub hosting_region: Option<String>,
+    pub mail_subprocessor_enabled: bool,
+    pub mail_subprocessor_name: Option<String>,
+    pub mail_retention_max_entries: usize,
+    pub consent_ttl_days: i64,
+    pub cookies: Vec<CookieDisclosureView>,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct DsarProfileView {
+    pub id: UserId,
+    pub google_sub: String,
+    pub email: String,
+    pub name: String,
+    pub avatar_url: Option<String>,
+    pub created_at: DateTime<Utc>,
+    pub updated_at: DateTime<Utc>,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct DsarGroupMembershipView {
+    pub group_id: GroupId,
+    pub group_name: String,
+    pub currency: String,
+    pub is_creator: bool,
+    pub is_admin: bool,
+    pub reveal_own_claims: bool,
+    pub subgroup_id: Option<SubgroupId>,
+    pub subgroup_name: Option<String>,
+    pub contact_email: Option<String>,
+    pub group_created_at: DateTime<Utc>,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct DsarManagedPersonView {
+    pub group_id: GroupId,
+    pub group_name: String,
+    pub person: ManagedPersonView,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct DsarSubgroupView {
+    pub group_id: GroupId,
+    pub group_name: String,
+    pub subgroup: SubgroupView,
+}
+
+/// Sanitized session metadata for GDPR Art. 15 DSAR export.
+/// SECURITY INVARIANT: Intentionally omits the opaque `SessionId` cookie token value.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct ExportedSessionView {
+    pub created_at: DateTime<Utc>,
+    pub expires_at: DateTime<Utc>,
+}
+
+/// GDPR Art. 15 / Art. 20 portable data export.
+///
+/// CRITICAL PRIVACY INVARIANT (GDPR Art. 15(4) — rights and freedoms of others):
+/// `my_wishes` MUST ALWAYS be projected with blind `project_for_recipient(...)` so
+/// `claimed_by_id`, `claimed_by_name`, and `purchased` are strictly `None` (omitted from JSON)
+/// on both personal and subgroup wishes, EVEN IF the user had `admin_reveal_own_claims` enabled.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct DsarExportView {
+    pub exported_at: DateTime<Utc>,
+    pub policy_version: String,
+    pub profile: DsarProfileView,
+    pub consent: Option<ConsentRecord>,
+    pub active_sessions: Vec<ExportedSessionView>,
+    pub mail_preferences: MailPreferences,
+    pub mail_activity: Vec<MailActivityRecord>,
+    pub groups: Vec<DsarGroupMembershipView>,
+    pub my_wishes: Vec<RecipientPresentView>,
+    pub my_claims: Vec<BuyingPresentView>,
+    pub my_budgets: Vec<BudgetPlan>,
+    pub created_managed_persons: Vec<DsarManagedPersonView>,
+    pub created_subgroups: Vec<DsarSubgroupView>,
+}
+
+/// Summary returned after permanent account erasure (GDPR Art. 17).
+///
+/// PRIVACY INVARIANT: Contains ZERO fields revealing whether other members claimed
+/// or purchased any of the erased user's wishes.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct AccountErasureResultView {
+    pub erased_user_id: UserId,
+    pub sessions_revoked: usize,
+    pub claims_released: usize,
+    pub presents_deleted: usize,
+    pub groups_left: usize,
+    pub groups_deleted: usize,
+    pub budgets_deleted: usize,
+    pub consents_deleted: usize,
+    pub mail_preferences_deleted: bool,
+    pub mail_activity_deleted: bool,
 }

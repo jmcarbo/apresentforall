@@ -19,16 +19,20 @@ use crate::adapters::inbound::http::csrf::{OriginTuple, csrf_protect};
 use crate::adapters::inbound::http::dto::FlyDeployInfoDto;
 use crate::adapters::inbound::http::error::ApiErrorBody;
 use crate::adapters::inbound::http::handlers::{
-    auth, budgets, deploy, groups, health, mail, presents,
+    auth, budgets, compliance, deploy, groups, health, mail, presents,
 };
 use crate::application::auth_service::AuthService;
 use crate::application::budget_service::BudgetService;
+use crate::application::compliance_service::ComplianceService;
 use crate::application::group_service::GroupService;
 use crate::application::mail_service::MailService;
 use crate::application::metadata_service::MetadataService;
 use crate::application::present_service::PresentService;
 
-const CONTENT_SECURITY_POLICY: &str = "default-src 'self'; script-src 'self'; style-src 'self' https://fonts.googleapis.com; font-src 'self' https://fonts.gstatic.com; img-src 'self' https: http: data:; connect-src 'self'; object-src 'none'; frame-ancestors 'none'; base-uri 'self'; form-action 'self'";
+const CONTENT_SECURITY_POLICY_PROD: &str = "default-src 'self'; script-src 'self'; style-src 'self' 'unsafe-inline'; font-src 'self' data:; img-src 'self' data: https:; connect-src 'self'; object-src 'none'; frame-ancestors 'none'; base-uri 'self'; form-action 'self'";
+const CONTENT_SECURITY_POLICY_DEV: &str = "default-src 'self'; script-src 'self'; style-src 'self' 'unsafe-inline'; font-src 'self' data:; img-src 'self' data: https: http:; connect-src 'self'; object-src 'none'; frame-ancestors 'none'; base-uri 'self'; form-action 'self'";
+const PERMISSIONS_POLICY: &str =
+    "camera=(), microphone=(), geolocation=(), interest-cohort=(), browsing-topics=()";
 
 #[derive(Clone)]
 pub struct AppState {
@@ -38,7 +42,9 @@ pub struct AppState {
     pub budget_service: Arc<BudgetService>,
     pub metadata_service: Arc<MetadataService>,
     pub mail_service: Arc<MailService>,
+    pub compliance_service: Arc<ComplianceService>,
     pub cookie_secure: bool,
+    pub allow_private_scrape_urls: bool,
     pub allowed_origin: Option<OriginTuple>,
     pub fly_deploy_info: Arc<FlyDeployInfoDto>,
 }
@@ -143,6 +149,13 @@ pub fn build_router(state: AppState, static_dir: PathBuf) -> Router {
             "/groups/{group_id}/mail/reminder",
             post(mail::send_wishlist_reminder),
         )
+        .route("/compliance/legal-notice", get(compliance::get_legal_notice))
+        .route(
+            "/compliance/consent",
+            get(compliance::get_consent).put(compliance::put_consent),
+        )
+        .route("/compliance/export", get(compliance::export_my_data))
+        .route("/compliance/account", delete(compliance::erase_my_account))
         .fallback(api_not_found)
         .layer(middleware::from_fn_with_state(state.clone(), csrf_protect))
         .layer(SetResponseHeaderLayer::overriding(
@@ -164,6 +177,11 @@ pub fn build_router(state: AppState, static_dir: PathBuf) -> Router {
     let static_service = ServeDir::new(static_dir).fallback(ServeFile::new(index_file));
 
     let cookie_secure = state.cookie_secure;
+    let csp = if state.allow_private_scrape_urls {
+        CONTENT_SECURITY_POLICY_DEV
+    } else {
+        CONTENT_SECURITY_POLICY_PROD
+    };
 
     let router = Router::new()
         .nest("/api", api_routes)
@@ -185,7 +203,11 @@ pub fn build_router(state: AppState, static_dir: PathBuf) -> Router {
         ))
         .layer(SetResponseHeaderLayer::overriding(
             HeaderName::from_static("content-security-policy"),
-            HeaderValue::from_static(CONTENT_SECURITY_POLICY),
+            HeaderValue::from_static(csp),
+        ))
+        .layer(SetResponseHeaderLayer::overriding(
+            HeaderName::from_static("permissions-policy"),
+            HeaderValue::from_static(PERMISSIONS_POLICY),
         ));
 
     if cookie_secure {

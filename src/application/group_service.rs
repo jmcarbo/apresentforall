@@ -23,8 +23,8 @@ use crate::domain::rules::{
     ensure_group_managed_person_limit, ensure_group_member_limit,
     ensure_group_pending_member_limit, ensure_group_subgroup_limit, ensure_user_group_limit,
     validate_currency, validate_delete_group_confirmation, validate_group_description,
-    validate_group_name, validate_notes, validate_optional_email, validate_person_name,
-    validate_required_email, validate_subgroup_name,
+    validate_group_name, validate_managed_person_coppa, validate_notes, validate_optional_email,
+    validate_person_name, validate_required_email, validate_subgroup_name,
 };
 use crate::domain::views::{
     AdminAddMemberResultView, GroupDeletePreviewView, GroupDeleteResultView, GroupDetailView,
@@ -833,6 +833,7 @@ impl GroupService {
         self.hydrate_group_detail(&updated, actor).await
     }
 
+    #[allow(clippy::too_many_arguments)]
     pub async fn add_managed_person(
         &self,
         actor: &UserId,
@@ -841,10 +842,14 @@ impl GroupService {
         email: Option<&str>,
         notes: Option<&str>,
         subgroup_id: Option<&SubgroupId>,
+        is_minor: bool,
+        parental_consent_attested: bool,
     ) -> Result<GroupDetailView, DomainError> {
         let valid_name = validate_person_name(name)?;
         let valid_email = validate_optional_email(email)?;
+        validate_managed_person_coppa(is_minor, valid_email.as_deref(), parental_consent_attested)?;
         let valid_notes = validate_notes(notes)?;
+        let effective_parental_consent = is_minor && parental_consent_attested;
         let _group_guard = self.group_lock.lock(group_id).await;
         let person_id = self.id_gen.next_managed_person_id();
         let now = self.clock.now();
@@ -874,6 +879,8 @@ impl GroupService {
                         email: valid_email,
                         notes: valid_notes,
                         subgroup_id: sg_opt,
+                        is_minor,
+                        parental_consent_attested: effective_parental_consent,
                         created_by: actor_id,
                         created_at: now,
                     });
@@ -895,10 +902,14 @@ impl GroupService {
         email: Option<&str>,
         notes: Option<&str>,
         subgroup_id: Option<&SubgroupId>,
+        is_minor: bool,
+        parental_consent_attested: bool,
     ) -> Result<GroupDetailView, DomainError> {
         let valid_name = validate_person_name(name)?;
         let valid_email = validate_optional_email(email)?;
+        validate_managed_person_coppa(is_minor, valid_email.as_deref(), parental_consent_attested)?;
         let valid_notes = validate_notes(notes)?;
+        let effective_parental_consent = is_minor && parental_consent_attested;
         let _group_guard = self.group_lock.lock(group_id).await;
         let actor_id = actor.clone();
         let pid = person_id.clone();
@@ -929,6 +940,8 @@ impl GroupService {
                     person.email = valid_email;
                     person.notes = valid_notes;
                     person.subgroup_id = sg_opt;
+                    person.is_minor = is_minor;
+                    person.parental_consent_attested = effective_parental_consent;
                     Ok(())
                 }),
             )
