@@ -99,6 +99,11 @@ pub const PQC_EXPORT_ARGON2_MAX_PARALLELISM: u32 = 4;
 /// Maximum .pqc.json file accepted by the offline tool, including base64 and metadata.
 pub const PQC_MAX_EXPORT_BUNDLE_BYTES: usize = 32 * 1024 * 1024;
 
+/// Leave room for the JSON metadata, base64 expansion, and authentication tag.
+pub const PQC_MAX_EXPORT_METADATA_BYTES: usize = 8 * 1024;
+pub const PQC_MAX_EXPORT_PLAINTEXT_BYTES: usize =
+    (PQC_MAX_EXPORT_BUNDLE_BYTES - PQC_MAX_EXPORT_METADATA_BYTES) / 4 * 3 - PQC_AEAD_TAG_BYTES;
+
 /// Maximum concurrent Argon2id GDPR encrypted export operations allowed server-wide (<= 38 MiB RAM).
 pub const PQC_MAX_CONCURRENT_EXPORTS: usize = 2;
 

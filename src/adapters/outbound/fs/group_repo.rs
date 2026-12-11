@@ -7,8 +7,7 @@ use tokio::sync::RwLock;
 
 use crate::adapters::outbound::crypto::storage_cipher::PassthroughStorageCipher;
 use crate::adapters::outbound::fs::storage::{
-    atomic_write_json_with_cipher, delete_file, ensure_dir, entity_file_path,
-    read_json_with_cipher,
+    atomic_write_json_with_cipher, delete_file, ensure_dir, entity_file_path, read_json_with_cipher,
 };
 use crate::application::ports::{GroupMutator, GroupRepository, StorageCipher};
 use crate::domain::entities::Group;
@@ -72,7 +71,10 @@ fn list_all_groups_verified(
         return Ok(Vec::new());
     }
     let entries = fs::read_dir(dir).map_err(|e| {
-        DomainError::StorageError(format!("failed to list groups directory {}: {e}", dir.display()))
+        DomainError::StorageError(format!(
+            "failed to list groups directory {}: {e}",
+            dir.display()
+        ))
     })?;
     let mut groups = Vec::new();
     for entry in entries {
@@ -211,11 +213,7 @@ impl GroupRepository for FileGroupRepository {
         .map_err(|e| DomainError::StorageError(format!("task join error: {e}")))?
     }
 
-    async fn mutate_group(
-        &self,
-        id: &GroupId,
-        mutate: GroupMutator,
-    ) -> Result<Group, DomainError> {
+    async fn mutate_group(&self, id: &GroupId, mutate: GroupMutator) -> Result<Group, DomainError> {
         if !id.is_valid() {
             return Err(DomainError::NotFound);
         }
@@ -256,9 +254,11 @@ impl GroupRepository for FileGroupRepository {
             #[cfg(unix)]
             if cipher.mode().is_enabled() {
                 // Commit the unlink before the irreversible loss of the decryption key.
-                fs::File::open(&dir).and_then(|file| file.sync_all()).map_err(|e| {
-                    DomainError::StorageError(format!("failed to sync groups directory: {e}"))
-                })?;
+                fs::File::open(&dir)
+                    .and_then(|file| file.sync_all())
+                    .map_err(|e| {
+                        DomainError::StorageError(format!("failed to sync groups directory: {e}"))
+                    })?;
             }
             // Crypto-shred the circle's isolated PQ keypair immediately after removing the group
             // file so BOTH `GroupService::delete_group` and GDPR Art. 17 empty-group GC shred it!

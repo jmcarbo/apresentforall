@@ -1749,3 +1749,23 @@ fn formal_witness_outbound_pq_tls13_x25519mlkem768_clienthello_wire_proof() {
     );
     assert_eq!(client_ss.secret_bytes().len(), 64);
 }
+
+#[test]
+fn startup_errors_redact_legacy_session_filenames() {
+    let dir = TempDir::new().unwrap();
+    let mut config = dummy_app_config(dir.path(), "http://127.0.0.1:9");
+    config.pqc = pqc_strict_config(0x11);
+    let sessions = dir.path().join("sessions");
+    fs::create_dir(&sessions).unwrap();
+    let token = "legacy_bearer_token";
+    fs::File::create(sessions.join(format!("{token}.json")))
+        .unwrap()
+        .set_len(5 * 1024 * 1024)
+        .unwrap();
+    for migrate in [true, false] {
+        config.pqc.migrate_on_startup = migrate;
+        let err = initialize_storage_cipher(&config).err().unwrap().to_string();
+        assert!(!err.contains(token));
+        assert!(err.contains("session"));
+    }
+}

@@ -14,9 +14,8 @@ use crate::domain::entities::{BudgetPlan, Group, Present};
 use crate::domain::errors::DomainError;
 use crate::domain::ids::GroupId;
 use crate::domain::pqc::{
-    KeyScope, PQC_MAX_JSON_ENVELOPE_BYTES, PqMigrationReport,
-    PQC_ENVELOPE_OVERHEAD_BYTES, PQC_ENVELOPE_VERSION, PQC_SCOPE_KIND_GROUP, PQC_SCOPE_KIND_INSTANCE,
-    validate_canonical_rel_path,
+    KeyScope, PQC_ENVELOPE_OVERHEAD_BYTES, PQC_ENVELOPE_VERSION, PQC_MAX_JSON_ENVELOPE_BYTES,
+    PQC_SCOPE_KIND_GROUP, PQC_SCOPE_KIND_INSTANCE, PqMigrationReport, validate_canonical_rel_path,
 };
 
 const MAX_SEGMENT_LEN: usize = 140;
@@ -27,11 +26,13 @@ pub(crate) fn directory_exists(dir: &Path) -> Result<bool, DomainError> {
     match fs::symlink_metadata(dir) {
         Ok(meta) if meta.is_dir() => Ok(true),
         Ok(_) => Err(DomainError::StorageError(format!(
-            "refusing non-directory or symlink at {}", dir.display()
+            "refusing non-directory or symlink at {}",
+            dir.display()
         ))),
         Err(e) if e.kind() == std::io::ErrorKind::NotFound => Ok(false),
         Err(e) => Err(DomainError::StorageError(format!(
-            "failed to stat directory {}: {e}", dir.display()
+            "failed to stat directory {}: {e}",
+            dir.display()
         ))),
     }
 }
@@ -60,28 +61,31 @@ pub fn ensure_dir(dir: &Path) -> Result<(), DomainError> {
             let metadata = fs::symlink_metadata(dir)?;
             let handle = File::open(dir)?;
             let opened = handle.metadata()?;
-            if !metadata.is_dir() || metadata.dev() != opened.dev() || metadata.ino() != opened.ino() {
+            if !metadata.is_dir()
+                || metadata.dev() != opened.dev()
+                || metadata.ino() != opened.ino()
+            {
                 return Err(std::io::Error::other("directory changed during open"));
             }
             Ok(handle)
-        })().map_err(|e| DomainError::StorageError(format!(
-            "failed to verify directory {}: {e}", dir.display()
-        )))?;
-        verified.set_permissions(fs::Permissions::from_mode(0o700)).map_err(|e| {
-            DomainError::StorageError(format!(
-                "failed to set permissions on directory {}: {e}",
-                dir.display()
-            ))
+        })()
+        .map_err(|e| {
+            DomainError::StorageError(format!("failed to verify directory {}: {e}", dir.display()))
         })?;
+        verified
+            .set_permissions(fs::Permissions::from_mode(0o700))
+            .map_err(|e| {
+                DomainError::StorageError(format!(
+                    "failed to set permissions on directory {}: {e}",
+                    dir.display()
+                ))
+            })?;
     }
 
     #[cfg(not(unix))]
     {
         fs::create_dir_all(dir).map_err(|e| {
-            DomainError::StorageError(format!(
-                "failed to create directory {}: {e}",
-                dir.display()
-            ))
+            DomainError::StorageError(format!("failed to create directory {}: {e}", dir.display()))
         })?;
     }
 
@@ -119,7 +123,10 @@ pub fn canonical_rel_path(data_dir: &Path, path: &Path) -> Result<String, Domain
     Ok(joined)
 }
 
-fn open_regular_file_bounded(path: &Path, max_bytes: usize) -> Result<Option<(File, usize)>, DomainError> {
+fn open_regular_file_bounded(
+    path: &Path,
+    max_bytes: usize,
+) -> Result<Option<(File, usize)>, DomainError> {
     let meta = match fs::symlink_metadata(path) {
         Ok(m) => m,
         Err(err) if err.kind() == std::io::ErrorKind::NotFound => return Ok(None),
@@ -261,11 +268,15 @@ fn atomic_write_with_ext(path: &Path, payload: &[u8], tmp_ext: &str) -> Result<(
     // Never replace a readable record with a file too large for the bounded reader.
     if tmp_ext == "json" && payload.len() > PQC_MAX_JSON_ENVELOPE_BYTES {
         return Err(DomainError::StorageError(format!(
-            "JSON record {} exceeds the on-disk size limit", path.display()
+            "JSON record {} exceeds the on-disk size limit",
+            path.display()
         )));
     }
     let parent = path.parent().ok_or_else(|| {
-        DomainError::StorageError(format!("invalid file path without parent: {}", path.display()))
+        DomainError::StorageError(format!(
+            "invalid file path without parent: {}",
+            path.display()
+        ))
     })?;
     ensure_dir(parent)?;
 
@@ -590,7 +601,10 @@ pub fn count_legacy_plaintext_files(data_dir: &Path) -> Result<usize, DomainErro
 
 /// Check the wire format and collection scope even when startup migration is off.
 /// The AEAD and exact key scope are verified separately when opening a record.
-pub fn verify_strict_storage(data_dir: &Path, cipher: &dyn StorageCipher) -> Result<usize, DomainError> {
+pub fn verify_strict_storage(
+    data_dir: &Path,
+    cipher: &dyn StorageCipher,
+) -> Result<usize, DomainError> {
     scan_storage(data_dir, Some(cipher))
 }
 
@@ -605,7 +619,11 @@ fn scan_storage(data_dir: &Path, strict: Option<&dyn StorageCipher>) -> Result<u
     Ok(count)
 }
 
-fn check_record(path: &Path, collection: &str, strict: Option<&dyn StorageCipher>) -> Result<bool, DomainError> {
+fn check_record(
+    path: &Path,
+    collection: &str,
+    strict: Option<&dyn StorageCipher>,
+) -> Result<bool, DomainError> {
     let max_len = if collection == "avatars" {
         crate::domain::avatar::MAX_AVATAR_BYTES + PQC_ENVELOPE_OVERHEAD_BYTES
     } else {
@@ -616,9 +634,9 @@ fn check_record(path: &Path, collection: &str, strict: Option<&dyn StorageCipher
     };
     let mut prefix = Zeroizing::new([0u8; PQC_ENVELOPE_OVERHEAD_BYTES]);
     let bytes = &mut prefix[..len.min(PQC_ENVELOPE_OVERHEAD_BYTES)];
-    file.read_exact(bytes).map_err(|e| DomainError::StorageError(format!(
-        "failed to inspect storage envelope: {e}"
-    )))?;
+    file.read_exact(bytes).map_err(|e| {
+        DomainError::StorageError(format!("failed to inspect storage envelope: {e}"))
+    })?;
     let Some(header) = peek_envelope_header(bytes)? else {
         return Ok(false);
     };
@@ -634,10 +652,14 @@ fn check_record(path: &Path, collection: &str, strict: Option<&dyn StorageCipher
             "strict mode requires migration of legacy envelopes in pq-hybrid mode on a trusted volume".to_owned()
         ));
     }
-    let Some(cipher) = strict else { return Ok(true); };
+    let Some(cipher) = strict else {
+        return Ok(true);
+    };
     let valid_key = match (collection, cipher.peek_envelope_scope(bytes)) {
         ("groups", Some(KeyScope::Group(gid))) => path.file_stem() == Some(gid.as_str().as_ref()),
-        ("budgets", Some(KeyScope::Group(gid))) => path.parent().and_then(Path::file_name) == Some(gid.as_str().as_ref()),
+        ("budgets", Some(KeyScope::Group(gid))) => {
+            path.parent().and_then(Path::file_name) == Some(gid.as_str().as_ref())
+        }
         ("presents", Some(KeyScope::Group(_))) => true,
         // A crash may leave orphaned records after their parent group was shredded.
         ("presents" | "budgets", None) => true,
@@ -652,7 +674,11 @@ fn check_record(path: &Path, collection: &str, strict: Option<&dyn StorageCipher
     Ok(true)
 }
 
-fn count_plaintext_in_dir(dir: &Path, collection: &str, strict: Option<&dyn StorageCipher>) -> Result<usize, DomainError> {
+fn count_plaintext_in_dir(
+    dir: &Path,
+    collection: &str,
+    strict: Option<&dyn StorageCipher>,
+) -> Result<usize, DomainError> {
     let entries = match fs::read_dir(dir) {
         Ok(e) => e,
         Err(e) if e.kind() == std::io::ErrorKind::NotFound => return Ok(0),
@@ -691,7 +717,9 @@ fn count_plaintext_in_dir(dir: &Path, collection: &str, strict: Option<&dyn Stor
         }
         if !meta.file_type().is_file() {
             if strict.is_some() {
-                return Err(DomainError::StorageError(format!("non-regular entry in {collection}")));
+                return Err(DomainError::StorageError(format!(
+                    "non-regular entry in {collection}"
+                )));
             }
             continue;
         }
@@ -716,7 +744,9 @@ fn decrypt_for_group_migration(
     } else {
         group_scope
     };
-    cipher.decrypt(source_scope, rel_path, raw).map(Zeroizing::new)
+    cipher
+        .decrypt(source_scope, rel_path, raw)
+        .map(Zeroizing::new)
 }
 
 /// Crash-safe, idempotent startup migration upgrading legacy plaintext (or legacy Instance-scoped
@@ -739,7 +769,14 @@ pub fn migrate_data_dir_to_pqc(
     }
 
     // Pass 1: Instance-scoped JSON collections + binary avatars
-    for sub in ["users", "sessions", "consents", "mail_prefs", "mail_logs", "avatars"] {
+    for sub in [
+        "users",
+        "sessions",
+        "consents",
+        "mail_prefs",
+        "mail_logs",
+        "avatars",
+    ] {
         let dir = data_dir.join(sub);
         if !directory_exists(&dir)? {
             continue;
@@ -789,7 +826,8 @@ pub fn migrate_data_dir_to_pqc(
             };
             if is_avatar && plaintext.len() > crate::domain::avatar::MAX_AVATAR_BYTES {
                 return Err(DomainError::StorageError(format!(
-                    "oversized avatar during migration: {}", path.display()
+                    "oversized avatar during migration: {}",
+                    path.display()
                 )));
             }
             let sealed = cipher.encrypt(&KeyScope::Instance, &rel_path, &plaintext)?;
@@ -943,7 +981,8 @@ pub fn migrate_data_dir_to_pqc(
             })?;
             if !present.id.is_valid() || path.file_stem() != Some(present.id.as_str().as_ref()) {
                 return Err(DomainError::StorageError(format!(
-                    "present id mismatch during PQC migration for {}", path.display()
+                    "present id mismatch during PQC migration for {}",
+                    path.display()
                 )));
             }
             if !live_groups.contains(&present.group_id) {
@@ -1022,7 +1061,8 @@ pub fn migrate_data_dir_to_pqc(
                     continue;
                 }
                 report.files_scanned += 1;
-                let Some(raw) = read_regular_file_bounded(&path, PQC_MAX_JSON_ENVELOPE_BYTES)? else {
+                let Some(raw) = read_regular_file_bounded(&path, PQC_MAX_JSON_ENVELOPE_BYTES)?
+                else {
                     continue;
                 };
                 let was_plaintext = !cipher.is_encrypted_blob(&raw);
@@ -1041,7 +1081,10 @@ pub fn migrate_data_dir_to_pqc(
                         path.display()
                     ))
                 })?;
-                if plan.group_id != gid || !plan.user_id.is_valid() || path.file_stem() != Some(plan.user_id.as_str().as_ref()) {
+                if plan.group_id != gid
+                    || !plan.user_id.is_valid()
+                    || path.file_stem() != Some(plan.user_id.as_str().as_ref())
+                {
                     return Err(DomainError::StorageError(format!(
                         "budget entity id mismatch during PQC migration for {}",
                         path.display()
@@ -1113,9 +1156,12 @@ pub fn find_stale_orphaned_group_key_ids(
         match fs::symlink_metadata(&group_file) {
             Ok(_) => continue,
             Err(e) if e.kind() == std::io::ErrorKind::NotFound => {}
-            Err(e) => return Err(DomainError::StorageError(format!(
-                "failed to stat group file {}: {e}", group_file.display()
-            ))),
+            Err(e) => {
+                return Err(DomainError::StorageError(format!(
+                    "failed to stat group file {}: {e}",
+                    group_file.display()
+                )));
+            }
         }
         if let Ok(modified) = meta.modified()
             && let Ok(age) = now.duration_since(modified)
@@ -1125,4 +1171,156 @@ pub fn find_stale_orphaned_group_key_ids(
         }
     }
     Ok(orphaned)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::adapters::outbound::crypto::storage_cipher::PostQuantumStorageCipher;
+    use crate::adapters::outbound::fs::group_repo::FileGroupRepository;
+    use crate::adapters::outbound::fs::present_repo::FilePresentRepository;
+    use crate::application::ports::{GroupRepository, PresentRepository};
+    use crate::config::PqcConfig;
+    use crate::domain::pqc::PqEncryptionMode;
+    use chrono::Utc;
+    use serde_json::json;
+    use std::sync::Arc;
+
+    fn strict_cipher(dir: &Path) -> Arc<PostQuantumStorageCipher> {
+        Arc::new(
+            PostQuantumStorageCipher::initialize(
+                dir,
+                &PqcConfig {
+                    mode: PqEncryptionMode::PqHybridStrict,
+                    master_key: Some(Zeroizing::new([42; 32])),
+                    ..Default::default()
+                },
+            )
+            .unwrap(),
+        )
+    }
+
+    fn group(id: &str) -> Group {
+        serde_json::from_value(json!({
+            "id": id, "name": "Circle", "invite_code": "INVITE",
+            "created_by": "alice", "member_ids": ["alice"], "created_at": Utc::now()
+        }))
+        .unwrap()
+    }
+
+    fn present(id: &str, group: &Group) -> Present {
+        serde_json::from_value(json!({
+            "id": id, "group_id": group.id, "recipient_id": "alice",
+            "name": "Gift", "description": "", "url": "", "purchased": false,
+            "created_at": Utc::now(), "updated_at": Utc::now()
+        }))
+        .unwrap()
+    }
+
+    #[tokio::test]
+    async fn encrypted_search_and_import_preserve_group_isolation() {
+        let temp = tempfile::tempdir().unwrap();
+        let dir = temp.path();
+        let cipher = strict_cipher(dir);
+        let groups = FileGroupRepository::with_cipher(dir, cipher.clone()).unwrap();
+        let presents = FilePresentRepository::with_cipher(dir, cipher.clone()).unwrap();
+        let a = group("a");
+        let b = group("b");
+        groups.create(&a).await.unwrap();
+        groups.create(&b).await.unwrap();
+        let ids = [b.id.clone(), a.id.clone(), a.id.clone()];
+        assert_eq!(
+            groups.find_many_by_ids(&ids).await.unwrap(),
+            [b.clone(), a.clone()]
+        );
+
+        let first = present("one", &a);
+        let sibling = present("two", &b);
+        presents
+            .create_many(&[first.clone(), sibling.clone()])
+            .await
+            .unwrap();
+        let selected = [a.id.clone()].into_iter().collect();
+        assert_eq!(presents.list_by_groups(&selected).await.unwrap(), [first]);
+        let sibling_path = dir.join("presents/two.json");
+        let sealed = fs::read(&sibling_path).unwrap();
+        assert_eq!(
+            cipher.peek_envelope_scope(&sealed),
+            Some(KeyScope::Group(b.id.clone()))
+        );
+
+        let collision = present("two", &a);
+        assert!(
+            presents
+                .replace_group_presents(&a.id, &[collision])
+                .await
+                .is_err()
+        );
+        let next = present("three", &a);
+        assert_eq!(
+            presents
+                .replace_group_presents(&a.id, std::slice::from_ref(&next))
+                .await
+                .unwrap(),
+            1
+        );
+        assert_eq!(presents.list_by_groups(&selected).await.unwrap(), [next]);
+        assert_eq!(fs::read(sibling_path).unwrap(), sealed);
+        assert_eq!(verify_strict_storage(dir, cipher.as_ref()).unwrap(), 0);
+    }
+
+    #[test]
+    fn strict_startup_checks_version_scope_and_key_availability() {
+        let temp = tempfile::tempdir().unwrap();
+        let dir = temp.path();
+        let cipher = strict_cipher(dir);
+        let path = dir.join("groups/a.json");
+        let budget = dir.join("budgets/a/alice.json");
+        let instance = KeyScope::Instance;
+        atomic_write_json_with_cipher(dir, &path, &group("a"), cipher.as_ref(), &instance).unwrap();
+        let plan = json!({"user_id":"alice","group_id":"a","updated_at":Utc::now()});
+        atomic_write_json_with_cipher(dir, &budget, &plan, cipher.as_ref(), &instance).unwrap();
+        assert_eq!(count_legacy_plaintext_files(dir).unwrap(), 2);
+        assert!(verify_strict_storage(dir, cipher.as_ref()).is_err());
+        let report = migrate_data_dir_to_pqc(dir, cipher.as_ref(), false).unwrap();
+        assert_eq!(report.files_reencrypted, 2);
+        assert_eq!(verify_strict_storage(dir, cipher.as_ref()).unwrap(), 0);
+
+        let mut record = fs::read(&path).unwrap();
+        record[8] = 1;
+        fs::write(&path, &record).unwrap();
+        assert_eq!(count_legacy_plaintext_files(dir).unwrap(), 1);
+        assert!(verify_strict_storage(dir, cipher.as_ref()).is_err());
+        assert!(migrate_data_dir_to_pqc(dir, cipher.as_ref(), false).is_err());
+        record[8] = PQC_ENVELOPE_VERSION;
+        record[12] ^= 1;
+        fs::write(&path, &record).unwrap();
+        assert!(verify_strict_storage(dir, cipher.as_ref()).is_err());
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn collection_symlinks_are_rejected_before_chmod_cleanup_or_migration() {
+        use std::os::unix::fs::{PermissionsExt, symlink};
+        let temp = tempfile::tempdir().unwrap();
+        let dir = temp.path();
+        let cipher = strict_cipher(dir);
+        let target = dir.join("external");
+        fs::create_dir(&target).unwrap();
+        fs::set_permissions(&target, fs::Permissions::from_mode(0o750)).unwrap();
+        fs::write(target.join(".tmp-test"), b"abc").unwrap();
+        fs::write(target.join("record.json"), b"{}").unwrap();
+        let link = dir.join("users");
+        symlink(&target, &link).unwrap();
+        assert!(ensure_dir(&link).is_err());
+        assert!(migrate_data_dir_to_pqc(dir, cipher.as_ref(), false).is_err());
+        assert!(cleanup_stale_temp_files(dir, Duration::ZERO).is_err());
+        assert!(verify_strict_storage(dir, cipher.as_ref()).is_err());
+        assert_eq!(
+            fs::metadata(&target).unwrap().permissions().mode() & 0o777,
+            0o750
+        );
+        assert_eq!(fs::read(target.join("record.json")).unwrap(), b"{}");
+        assert!(target.join(".tmp-test").exists());
+    }
 }

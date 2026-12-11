@@ -108,7 +108,7 @@ Optional Post-Quantum Encryption Environment Variables (never printed to stdout/
 Optional Post-Quantum Configuration (rendered into fly.toml [env]):
   PQ_ENCRYPTION_MODE                     Optional mode override: disabled|pq-hybrid|pq-hybrid-strict
   PQ_KEY_EPOCH                           Idempotent instance key rotation target (1..64)
-  PQ_MIGRATE_ON_STARTUP                  Migrate existing data on startup (true|false, defaults to true when enabled)
+  PQ_MIGRATE_ON_STARTUP                  Migrate existing data on startup (true|false, defaults to true only in pq-hybrid)
   PQ_REENCRYPT_RETIRED_ON_STARTUP         Re-encrypt retired records during migration (true|false, default false)
 
 Optional Email (Resend) Environment Variables (never printed to stdout/stderr):
@@ -764,7 +764,11 @@ validate_inputs() {
             *) log_error "$flag must be true or false."; exit 2 ;;
         esac
     done
-    if [[ "${PQ_REENCRYPT_RETIRED_ON_STARTUP:-}" == true && "${PQ_MIGRATE_ON_STARTUP:-}" == false ]]; then
+    local default_migration=true
+    if [[ "$PQ_ENCRYPTION_MODE_VALUE" == pq-hybrid-strict ]]; then
+        default_migration=false
+    fi
+    if [[ "${PQ_REENCRYPT_RETIRED_ON_STARTUP:-}" == true && "${PQ_MIGRATE_ON_STARTUP:-$default_migration}" == false ]]; then
         log_error "PQ_REENCRYPT_RETIRED_ON_STARTUP requires PQ_MIGRATE_ON_STARTUP."
         exit 2
     fi

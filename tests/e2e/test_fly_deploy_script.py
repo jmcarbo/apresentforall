@@ -1811,6 +1811,7 @@ class TestFlyDeployScript(unittest.TestCase):
             ("too_many_epochs", [], {"PQ_MASTER_KEY": pq_hex, "PQ_KEY_EPOCH": "65"}),
             ("epoch_without_key", [], {"PQ_KEY_EPOCH": "2"}),
             ("malformed_migration", [], {"PQ_MASTER_KEY": pq_hex, "PQ_MIGRATE_ON_STARTUP": "typo"}),
+            ("strict_requires_explicit_migration", ["--pq-encryption-mode", "pq-hybrid-strict"], {"PQ_MASTER_KEY": pq_hex, "PQ_REENCRYPT_RETIRED_ON_STARTUP": "true"}),
             ("conflicting_migration", [], {**rotation_settings, "PQ_MASTER_KEY": pq_hex, "PQ_MIGRATE_ON_STARTUP": "false"}),
         ]
         for label, extra_args, extra_env in bad_pqc_cases:

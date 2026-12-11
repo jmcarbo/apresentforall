@@ -90,6 +90,25 @@ pub struct AppRuntime {
 pub fn initialize_storage_cipher(
     config: &AppConfig,
 ) -> Result<(Arc<dyn StorageCipher>, Option<PqMigrationReport>), DomainError> {
+    // A legacy session filename is itself a bearer token. Keep the directory
+    // actionable in startup diagnostics without logging the path or its AAD.
+    initialize_storage_inner(config).map_err(redact_session_path)
+}
+
+fn redact_session_path(error: DomainError) -> DomainError {
+    match error {
+        DomainError::StorageError(message) if message.replace('\\', "/").contains("sessions/") => {
+            DomainError::StorageError(
+                "failed to inspect or migrate a session record (path redacted)".into(),
+            )
+        }
+        other => other,
+    }
+}
+
+fn initialize_storage_inner(
+    config: &AppConfig,
+) -> Result<(Arc<dyn StorageCipher>, Option<PqMigrationReport>), DomainError> {
     config.pqc.validate().map_err(DomainError::StorageError)?;
 
     if !config.pqc.mode.is_enabled() {
@@ -114,21 +133,17 @@ pub fn initialize_storage_cipher(
             config.pqc.reencrypt_retired_on_startup,
         )?)
     } else {
-        let remaining = count_legacy_plaintext_files(&config.data_dir)?;
-        cipher.set_migration_complete(remaining == 0);
-        if config.pqc.mode.is_strict() && remaining > 0 {
-            return Err(DomainError::StorageError(format!(
-                "PQ_ENCRYPTION_MODE=pq-hybrid-strict refused startup: {remaining} legacy plaintext file(s) remain in DATA_DIR while PQ_MIGRATE_ON_STARTUP=false"
-            )));
+        if !config.pqc.mode.is_strict() {
+            cipher.set_migration_complete(count_legacy_plaintext_files(&config.data_dir)? == 0);
         }
         None
     };
 
     if config.pqc.mode.is_strict() {
-        let remaining = verify_strict_storage(&config.data_dir)?;
+        let remaining = verify_strict_storage(&config.data_dir, cipher.as_ref())?;
         if remaining > 0 {
             return Err(DomainError::StorageError(format!(
-                "PQ_ENCRYPTION_MODE=pq-hybrid-strict refused startup: {remaining} unencrypted file(s) remain after migration"
+                "PQ_ENCRYPTION_MODE=pq-hybrid-strict refused startup: {remaining} unencrypted file(s) remain in DATA_DIR"
             )));
         }
         cipher.set_migration_complete(true);
@@ -170,6 +185,16 @@ pub fn build_app_runtime(config: &AppConfig) -> Result<AppRuntime, DomainError> 
         &config.data_dir,
         storage_cipher.clone(),
     )?);
+    // Upgrading legacy bearer-token filenames also seals those sessions,
+    // even if the operator deferred the general plaintext migration.
+    if config.pqc.mode.is_enabled()
+        && !config.pqc.migrate_on_startup
+        && !storage_cipher.posture().migration_complete
+    {
+        let remaining =
+            count_legacy_plaintext_files(&config.data_dir).map_err(redact_session_path)?;
+        storage_cipher.set_migration_complete(remaining == 0);
+    }
     let consent_repo = Arc::new(FileConsentRepository::with_cipher(
         &config.data_dir,
         storage_cipher.clone(),
@@ -186,7 +211,9 @@ pub fn build_app_runtime(config: &AppConfig) -> Result<AppRuntime, DomainError> 
     let group_lock = Arc::new(InMemoryGroupLock::new());
 
     let oauth_gateway = Arc::new(GoogleOAuthGateway::new(config.google_oauth.clone())?);
-    let url_fetcher = Arc::new(HttpUrlMetadataFetcher::new(config.allow_private_scrape_urls)?);
+    let url_fetcher = Arc::new(HttpUrlMetadataFetcher::new(
+        config.allow_private_scrape_urls,
+    )?);
 
     let email_gateway: Arc<dyn EmailGateway> = match config.mail.provider {
         MailProviderKind::Resend if config.mail.is_resend_ready() => {
@@ -404,7 +431,9 @@ pub async fn run_storage_maintenance(
         cleanup_stale_temp_files(&dir, STALE_TEMP_FILE_MAX_AGE)
     })
     .await
-    .map_err(|e| DomainError::StorageError(format!("storage maintenance task join error: {e}")))??;
+    .map_err(|e| {
+        DomainError::StorageError(format!("storage maintenance task join error: {e}"))
+    })??;
 
     let expired_sessions_pruned = auth_service.prune_expired_sessions().await?;
     let expired_consents_pruned = compliance_service.prune_expired_consents().await?;

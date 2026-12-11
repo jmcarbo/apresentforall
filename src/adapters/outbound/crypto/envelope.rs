@@ -157,12 +157,12 @@ pub(super) fn open_for_storage(
     validate_canonical_rel_path(rel_path)?;
     validate_scope_id(scope)?;
 
-    let peek = peek_envelope_header(stored)?.ok_or_else(|| {
-        DomainError::StorageError("missing APFAPQ01 envelope magic".to_owned())
-    })?;
+    let peek = peek_envelope_header(stored)?
+        .ok_or_else(|| DomainError::StorageError("missing APFAPQ01 envelope magic".to_owned()))?;
     if peek.version == 1 && !allow_legacy {
         return Err(DomainError::StorageError(
-            "legacy storage envelope requires migration in pq-hybrid mode on a trusted volume".to_owned()
+            "legacy storage envelope requires migration in pq-hybrid mode on a trusted volume"
+                .to_owned(),
         ));
     }
     if peek.scope_kind != scope.scope_kind_byte() {
@@ -176,9 +176,10 @@ pub(super) fn open_for_storage(
         ));
     }
 
-    let header: &[u8; PQC_ENVELOPE_HEADER_BYTES] = stored[..PQC_ENVELOPE_HEADER_BYTES]
-        .try_into()
-        .map_err(|_| DomainError::StorageError("invalid APFAPQ01 header length".to_owned()))?;
+    let header: &[u8; PQC_ENVELOPE_HEADER_BYTES] =
+        stored[..PQC_ENVELOPE_HEADER_BYTES]
+            .try_into()
+            .map_err(|_| DomainError::StorageError("invalid APFAPQ01 header length".to_owned()))?;
 
     let mut xwing_ct = [0u8; PQC_XWING_CT_BYTES];
     xwing_ct.copy_from_slice(&header[28..28 + PQC_XWING_CT_BYTES]);
@@ -268,7 +269,9 @@ fn derive_storage_cek(
     ikm[..32].copy_from_slice(ss_hybrid);
     Hkdf::<Sha256>::new(None, keypair.seed_bytes())
         .expand(b"apfa-pqc-storage-writer-v2", &mut ikm[32..])
-        .map_err(|_| DomainError::StorageError("HKDF storage writer expansion failed".to_owned()))?;
+        .map_err(|_| {
+            DomainError::StorageError("HKDF storage writer expansion failed".to_owned())
+        })?;
     expand_cek(&ikm[..], nonce, aad)
 }
 
@@ -297,12 +300,33 @@ mod tests {
 
     #[test]
     fn public_key_only_records_require_legacy_migration() {
-        let kp = XWingKeyPair::generate().unwrap();
-        let kid = [0xAB; 16];
+        use crate::adapters::outbound::crypto::keyring::{
+            instance_keyring_path, load_and_verify_keyring,
+        };
+        use crate::domain::pqc::PqEncryptionMode;
+        use crate::initialize_storage_cipher;
+        let temp = tempfile::tempdir().unwrap();
+        let dir = temp.path();
+        let mut cfg = crate::config::AppConfig::from_lookup(|_| None);
+        cfg.data_dir = dir.to_owned();
+        cfg.pqc.mode = PqEncryptionMode::PqHybrid;
+        cfg.pqc.master_key = Some(Zeroizing::new(std::array::from_fn(|i| i as u8)));
+        initialize_storage_cipher(&cfg).unwrap();
+        let (ring, _) = load_and_verify_keyring(
+            &instance_keyring_path(dir),
+            &KeyScope::Instance,
+            cfg.pqc.master_key.as_deref().unwrap(),
+            None,
+        )
+        .unwrap();
+        let active = ring.active_entry().unwrap();
+        let kp = &active.keypair;
+        let kid = active.kid_raw;
         let scope = KeyScope::Instance;
         let path = "users/alice.json";
-        let sealed = seal_envelope(&kp, &kid, &scope, path, b"record").unwrap();
-        let mut header: [u8; PQC_ENVELOPE_HEADER_BYTES] = sealed[..PQC_ENVELOPE_HEADER_BYTES].try_into().unwrap();
+        let sealed = seal_envelope(kp, &kid, &scope, path, b"record").unwrap();
+        let mut header: [u8; PQC_ENVELOPE_HEADER_BYTES] =
+            sealed[..PQC_ENVELOPE_HEADER_BYTES].try_into().unwrap();
         let kem = header[28..28 + PQC_XWING_CT_BYTES].try_into().unwrap();
         let ss = kp.decapsulate(&kem).unwrap();
         for version in [1, PQC_ENVELOPE_VERSION] {
@@ -311,12 +335,38 @@ mod tests {
             let nonce = header[28 + PQC_XWING_CT_BYTES..].try_into().unwrap();
             let cek = expand_cek(&ss[..], &nonce, &aad).unwrap();
             let ciphertext = XChaCha20Poly1305::new((&*cek).into())
-                .encrypt(XNonce::from_slice(&nonce), Payload {msg: b"record", aad: &aad}).unwrap();
+                .encrypt(
+                    XNonce::from_slice(&nonce),
+                    Payload {
+                        msg: b"record",
+                        aad: &aad,
+                    },
+                )
+                .unwrap();
             let record = [&header[..], &ciphertext].concat();
-            assert!(open_envelope(&kp, &kid, &scope, path, &record).is_err());
-            let legacy = open_for_storage(&kp, &kid, &scope, path, &record, true);
+            assert!(open_envelope(kp, &kid, &scope, path, &record).is_err());
+            let legacy = open_for_storage(kp, &kid, &scope, path, &record, true);
             assert_eq!(legacy.is_ok(), version == 1);
+            if version == 1 {
+                std::fs::create_dir(dir.join("users")).unwrap();
+                std::fs::write(dir.join(path), record).unwrap();
+            }
         }
+
+        let (old, _) = initialize_storage_cipher(&cfg).unwrap();
+        assert!(!old.posture().migration_complete);
+        cfg.pqc.mode = PqEncryptionMode::PqHybridStrict;
+        assert!(initialize_storage_cipher(&cfg).is_err());
+        cfg.pqc.mode = PqEncryptionMode::PqHybrid;
+        cfg.pqc.migrate_on_startup = true;
+        let (_, report) = initialize_storage_cipher(&cfg).unwrap();
+        assert_eq!(report.unwrap().files_reencrypted, 1);
+        cfg.pqc.mode = PqEncryptionMode::PqHybridStrict;
+        cfg.pqc.migrate_on_startup = false;
+        let (strict, _) = initialize_storage_cipher(&cfg).unwrap();
+        let upgraded = std::fs::read(dir.join(path)).unwrap();
+        assert_eq!(upgraded[8], PQC_ENVELOPE_VERSION);
+        assert_eq!(strict.decrypt(&scope, path, &upgraded).unwrap(), b"record");
     }
 
     #[test]
@@ -327,8 +377,8 @@ mod tests {
         let scope_b = KeyScope::Group(GroupId::new("grp_beta"));
 
         let plaintext = br#"{"hello":"post-quantum world"}"#;
-        let sealed = seal_envelope(&kp, &kid, &scope_a, "presents/pre_1.json", plaintext)
-            .expect("seal");
+        let sealed =
+            seal_envelope(&kp, &kid, &scope_a, "presents/pre_1.json", plaintext).expect("seal");
         assert_eq!(sealed.len(), plaintext.len() + PQC_ENVELOPE_OVERHEAD_BYTES);
 
         let opened =
@@ -343,7 +393,14 @@ mod tests {
 
         // Wrong scope kind (Instance vs Group) fails authentication
         assert!(
-            open_envelope(&kp, &kid, &KeyScope::Instance, "presents/pre_1.json", &sealed).is_err()
+            open_envelope(
+                &kp,
+                &kid,
+                &KeyScope::Instance,
+                "presents/pre_1.json",
+                &sealed
+            )
+            .is_err()
         );
 
         // Bit-flip in ML-KEM ciphertext, X25519 epk, nonce, or payload fails authentication

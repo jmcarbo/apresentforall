@@ -481,7 +481,8 @@ fn parse_pqc_config(get: &impl Fn(&str) -> Option<String>) -> PqcConfig {
             default
         })
     };
-    let migrate_on_startup = startup_flag("PQ_MIGRATE_ON_STARTUP", mode.is_enabled());
+    // Strict restarts must not silently bless plaintext as authenticated records.
+    let migrate_on_startup = startup_flag("PQ_MIGRATE_ON_STARTUP", mode == PqEncryptionMode::PqHybrid);
     let reencrypt_retired_on_startup = startup_flag("PQ_REENCRYPT_RETIRED_ON_STARTUP", false);
 
     if mode.is_enabled() && master_key.is_none() && errors.is_empty() {
@@ -1131,6 +1132,14 @@ mod tests {
         ]));
         assert!(cfg_strict.pqc.validate().is_ok());
         assert_eq!(cfg_strict.pqc.mode, PqEncryptionMode::PqHybridStrict);
+        assert!(!cfg_strict.pqc.migrate_on_startup);
+        assert!(cfg.pqc.migrate_on_startup);
+        let explicit = AppConfig::from_lookup(lookup_from(&[
+            ("PQ_MASTER_KEY", hex_key),
+            ("PQ_ENCRYPTION_MODE", "pq-hybrid-strict"),
+            ("PQ_MIGRATE_ON_STARTUP", "true"),
+        ]));
+        assert!(explicit.pqc.migrate_on_startup);
 
         // Standard padded base64 (44 chars) and unpadded base64url (43 chars)
         let raw_bytes: Vec<u8> = (10u8..42u8).collect();
