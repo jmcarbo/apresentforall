@@ -1234,6 +1234,13 @@ export default {
   'avatar.photo_btn': 'صورة',
   'avatar.change_self_aria': 'تغيير صورتك الشخصية ({name})',
   'avatar.change_person_aria': 'تغيير الصورة الشخصية لـ {name}',
+  'avatar.trigger_family': 'تعديل صورة عائلة {name}',
+  'avatar.modal_title_family': 'صورة العائلة',
+  'avatar.modal_subtitle_family':
+    'لا يرى هذه الصورة سوى أعضاء هذه الدائرة. عند عدم اختيار صورة، تظهر الصور الرمزية لجميع أفراد العائلة.',
+  'avatar.source_no_family_photo': 'لا توجد صورة للعائلة',
+  'avatar.saved_family': 'تم تحديث صورة عائلة {name}.',
+  'avatar.removed_family': 'تمت إزالة صورة عائلة {name}.',
   'avatar.modal_title_self': 'صورتك الشخصية',
   'avatar.modal_title_person': 'صورة {name}',
   'avatar.modal_subtitle_self': 'ارفع صورة مربعة تظهر في جميع دوائر الهدايا الخاصة بك.',

@@ -17,6 +17,14 @@ Paste a mobile product link into a wish. The app keeps the selected SKU when Ori
 
 If the store times out, denies access or serves an empty page, the app can suggest a [draft from the link](proofs/origins_mocked_link_only.png) for recognized product paths with a numeric `#/sku/…` selector. The warning asks you to review the suggested name and SKU. The app never infers a price or photo from the link.
 
+## Family photos
+
+In **People & Families**, select the camera on a family card to add, change, or remove its photo. Any member of the circle can edit the family and see the photo. Without a usable photo, the card stacks the avatars or initials of everyone assigned to the family, including people without logins and pending invitees. Empty families keep the house icon.
+
+The browser crops and resizes uploads to 256 × 256 pixels. API clients can send PNG, JPEG, or WebP bytes (up to 512 KiB) with `PUT /api/groups/{group_id}/subgroups/{subgroup_id}/avatar`. Use `DELETE` on the same path to restore the stack. Circle exports omit photos. Merging preserves photos on matching families, and wiping removes them.
+
+[Desktop example](proofs/family_photo_desktop.png) · [Photo editor](proofs/family_photo_editor.png) · [Mobile after removal](proofs/family_photo_restored.png) · [Large family in Arabic](proofs/family_photo_rtl.png)
+
 ## Changing a wish recipient
 
 Choose **Edit** on a wish you manage and select a new recipient. Moving the wish releases any claim and clears its purchase status. Editing other details keeps the claim intact.
@@ -46,19 +54,20 @@ src/
 └── main.rs                   # Composition root (Dependency Injection)
 
 static/                       # Vanilla HTML5, modular CSS3 (4pt/8pt grid, WCAG AA/AAA), XSS-safe ES6 JS (zero innerHTML)
-formal/                       # Verus formal specifications, proofs (57 verified, 0 errors), and executable refinement
+formal/                       # Verus formal specifications, proofs, and executable refinement
 tests/                        # Rust unit/integration/concurrency/SSRF/API tests + Playwright E2E & visual proof suite
 proofs/                       # Recorded HD MP4/WebM walkthrough videos, screenshots, and annotated UI/UX proof plates
 ```
 
 ## Plain-File Disk Storage Layout
 
-All application state is stored as pretty-printed, human-readable JSON files under `DATA_DIR` (default `./data`):
+Application records are stored as pretty-printed JSON and uploaded images as separate files under `DATA_DIR` (default `./data`):
 
 ```text
 data/
 ├── users/<user_id>.json
 ├── groups/<group_id>.json
+├── avatars/<avatar_id>.<extension>   # Sanitized PNG, JPEG or WebP
 ├── presents/<present_id>.json
 ├── sessions/<session_id>.json
 ├── budgets/<group_id>/<user_id>.json
@@ -140,7 +149,7 @@ Both `./scripts/deploy_fly.sh` (via stdin `flyctl secrets import --stage` / `fly
 
 ## Verification & Proofs
 
-### 1. Verus Formal Verification (57 Verified, 0 Errors)
+### 1. Verus Formal Verification
 
 ```bash
 ./scripts/verify_formal.sh
@@ -153,6 +162,7 @@ Formally proves in [`formal/gift_protocol_proofs.rs`](formal/gift_protocol_proof
 - Authorization of unclaim, purchase, edit, and delete operations
 - Inductive invariant preservation across arbitrary finite action traces
 - Checked executable refinement (`ExecSystemState`)
+- Family photo permissions, isolation and revocation, with an executable model of the photo, complete member stack and empty family states (Theorems 52–54)
 
 ### 2. Rust Unit, Concurrency, SSRF, CSRF & API Integration Tests
 
@@ -166,7 +176,8 @@ cargo test
 ```bash
 cargo build
 python3 tests/e2e/test_origins_extractor.py --proof  # Replay the Origins mobile redirect and simulate an outage
-python3 tests/e2e/test_e2e_full.py       # 10/10 E2E scenarios incl. OAuth2+PKCE, URL scraping, blindness, CSRF, restart persistence
+python3 tests/e2e/test_e2e_full.py       # 11 E2E scenarios incl. OAuth2+PKCE, URL scraping, blindness, CSRF, restart persistence
+python3 tests/e2e/test_family_photos.py --proofs  # Regenerate the desktop, editor and mobile screenshots
 python3 tests/e2e/record_demo_videos.py  # Records proofs/demo_full_workflow.mp4, proofs/demo_mobile_responsive.mp4 & storyboard
 python3 tests/e2e/generate_ux_proofs.py  # Runs live WCAG/8pt/Fitts's Law/typography audit & builds proofs/ux_proof_1..4.png
 ```

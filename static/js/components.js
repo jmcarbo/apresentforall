@@ -925,6 +925,8 @@ export function populateAvatar(container, name, avatarUrl) {
       loading: 'lazy',
     });
     img.addEventListener('error', () => {
+      // The shared editor may have moved on to another person or family.
+      if (img.parentNode !== container) return;
       container.replaceChildren(document.createTextNode(initials));
     });
     container.appendChild(img);
@@ -952,6 +954,7 @@ export function populateAvatarPreview(container, name, previewUrl) {
       alt: '',
     });
     img.addEventListener('error', () => {
+      if (img.parentNode !== container) return;
       container.replaceChildren(document.createTextNode(initials));
     });
     container.appendChild(img);
@@ -982,13 +985,14 @@ export function buildAvatar(user, size = '', variant = '') {
  * @param {{
  *   entity: { name?: string, avatar_url?: string, has_custom_avatar?: boolean },
  *   variant?: string,
- *   targetKind: 'self' | 'member' | 'managed_person' | 'pending_member',
+ *   targetKind: 'self' | 'member' | 'managed_person' | 'pending_member' | 'subgroup',
+ *   group?: object,
  *   targetId?: string,
  *   ariaLabel: string,
  * }} opts
  * @returns {HTMLButtonElement}
  */
-function buildEditableAvatarTrigger({ entity, variant = '', targetKind, targetId = '', ariaLabel }) {
+function buildEditableAvatarTrigger({ entity, variant = '', targetKind, targetId = '', ariaLabel, group }) {
   const dataset = {
     action: 'open-avatar-modal',
     avatarTarget: targetKind,
@@ -1008,18 +1012,58 @@ function buildEditableAvatarTrigger({ entity, variant = '', targetKind, targetId
       title: ariaLabel,
       dataset,
     },
-    buildAvatar(entity, 'md', variant),
+    targetKind === 'subgroup'
+      ? buildFamilyAvatar('md', entity, group)
+      : buildAvatar(entity, 'md', variant),
     el('span', { className: 'avatar-edit-pip', 'aria-hidden': 'true' }, svgIcon('camera', 12))
   );
 }
 
+// Always use the full roster, even on a filtered wishlist or shopping list.
+function familyPeople(subgroup, group) {
+  const assigned = [];
+  for (const [people, variant] of [
+    [group?.members, ''],
+    [group?.managed_persons, 'nologin'],
+    [group?.pending_members, 'pending'],
+  ]) {
+    for (const person of people || []) {
+      if (subgroup.id && person.subgroup_id === subgroup.id) assigned.push({ person, variant });
+    }
+  }
+  return assigned;
+}
+
 /**
- * Build a subgroup / family emblem avatar.
- * @param {'sm' | 'md'} [size]
+ * Show the private family photo, falling back to every assigned person's effective
+ * avatar or initials. Status buckets already contain their own roster.
+ * @param {'xs' | 'sm' | 'md' | 'xl'} size
+ * @param {object} subgroup
+ * @param {object} [group]
  * @returns {HTMLElement}
  */
-export function buildFamilyAvatar(size = 'md') {
-  const iconSize = size === 'sm' ? 14 : 18;
+export function buildFamilyAvatar(size, subgroup, group = subgroup) {
+  if (typeof subgroup.avatar_url === 'string' && SAME_ORIGIN_AVATAR_RE.test(subgroup.avatar_url)) {
+    const photo = buildAvatar(subgroup, size, 'family');
+    photo.querySelector('img').addEventListener('error', () => {
+      photo.replaceWith(buildFamilyFallback(size, subgroup, group));
+    });
+    return photo;
+  }
+  return buildFamilyFallback(size, subgroup, group);
+}
+
+function buildFamilyFallback(size, subgroup, group) {
+  const people = familyPeople(subgroup, group);
+  if (people.length) {
+    const memberSize = size === 'xl' ? 'md' : size;
+    return el(
+      'span',
+      { className: `family-avatar-stack family-avatar-stack--${size}`, 'aria-hidden': 'true' },
+      ...people.map(({ person, variant }) => buildAvatar(person, memberSize, variant))
+    );
+  }
+  const iconSize = size === 'xl' ? 36 : size === 'md' ? 18 : 14;
   return el(
     'span',
     { className: `avatar avatar--${size} avatar--family`, 'aria-hidden': 'true' },
@@ -1472,11 +1516,14 @@ export const buildMyPresentCard = buildMyWishlistCard;
 
 /**
  * Build uncluttered filter pills for All, Families/Subgroups, Children/No-login, and Signed-in Members.
- * @param {{ subgroups: Array<object>, managedPersons: Array<object>, members: Array<object> }} data
+ * @param {{ subgroups: Array<object>, managedPersons: Array<object>, members: Array<object>, group: object }} data
  * @param {string} selectedFilter
  * @returns {DocumentFragment}
  */
-export function buildMemberFilterPills({ subgroups = [], managedPersons = [], members = [] }, selectedFilter) {
+export function buildMemberFilterPills(
+  { subgroups = [], managedPersons = [], members = [], group },
+  selectedFilter
+) {
   const frag = document.createDocumentFragment();
 
   const countIn = (list) =>
@@ -1516,11 +1563,11 @@ export function buildMemberFilterPills({ subgroups = [], managedPersons = [], me
         'button',
         {
           type: 'button',
-          className: 'filter-pill',
+          className: 'filter-pill filter-pill--with-avatar',
           'aria-pressed': selectedFilter === key ? 'true' : 'false',
           dataset: { action: 'filter-member', memberId: key },
         },
-        svgIcon('home', 14),
+        buildFamilyAvatar('xs', sg, group),
         el('span', { text: sg.name || t('people.family_fallback') }),
         el('span', { className: 'filter-pill__count', text: `(${formatNumber(totalSg)})` })
       )
@@ -1772,13 +1819,14 @@ export const buildGroupPresentCard = buildOtherPresentCard;
  * @param {object} entry
  * @param {Set<string>} busyIds
  * @param {string} currency
+ * @param {{ isAdmin?: boolean, group?: object }} [opts]
  * @returns {HTMLElement}
  */
 export function buildSubgroupWishlistSection(
   entry,
   busyIds,
   currency = 'EUR',
-  { isAdmin = false } = {}
+  { isAdmin = false, group } = {}
 ) {
   const sg = entry.subgroup || entry;
   const presents = Array.isArray(entry.presents) ? entry.presents : [];
@@ -1838,7 +1886,7 @@ export function buildSubgroupWishlistSection(
   const header = el(
     'div',
     { className: 'recipient-header' },
-    el('div', { className: 'recipient-header__identity' }, buildFamilyAvatar('md'), mainInfo),
+    el('div', { className: 'recipient-header__identity' }, buildFamilyAvatar('md', sg, group), mainInfo),
     actions
   );
 
@@ -2402,9 +2450,10 @@ export function buildBudgetSubgroupsGrid(budget, groupSubgroups = [], currency =
  * @param {object} item
  * @param {boolean} isBusy
  * @param {string} [currency]
+ * @param {object} [group]
  * @returns {HTMLElement}
  */
-export function buildBuyingItemRow(item, isBusy = false, currency = 'EUR') {
+export function buildBuyingItemRow(item, isBusy = false, currency = 'EUR', group = null) {
   const safeStoreUrl = sanitizeHttpUrl(item.url);
   const safeImg = sanitizeHttpUrl(item.image_url);
   const purchased = Boolean(item.purchased);
@@ -2468,7 +2517,11 @@ export function buildBuyingItemRow(item, isBusy = false, currency = 'EUR') {
   let recipientAvatar;
   let recipientLabel;
   if (targetKind === 'subgroup') {
-    recipientAvatar = buildFamilyAvatar('sm');
+    recipientAvatar = buildFamilyAvatar(
+      'sm',
+      { id: item.target_id, avatar_url: item.recipient_avatar_url },
+      group
+    );
     recipientLabel = t('buying.for_shared', { name: recipientName });
   } else if (targetKind === 'managed_person') {
     recipientAvatar = buildAvatar(
@@ -2563,11 +2616,10 @@ export function buildBuyingItemRow(item, isBusy = false, currency = 'EUR') {
 /**
  * Build a Family / Subgroup management card.
  * @param {object} subgroup
- * @param {Array<object>} assignedMembers
- * @param {Array<object>} assignedPersons
+ * @param {object} group
  * @returns {HTMLElement}
  */
-export function buildSubgroupCard(subgroup, assignedMembers = [], assignedPersons = []) {
+export function buildSubgroupCard(subgroup, group) {
   const card = el('article', {
     className: 'subgroup-card',
     dataset: { subgroupId: subgroup.id },
@@ -2582,12 +2634,19 @@ export function buildSubgroupCard(subgroup, assignedMembers = [], assignedPerson
       el('h3', { className: 'subgroup-card__title', text: subgroup.name }),
       subgroup.description ? el('p', { className: 'subgroup-card__desc', text: subgroup.description }) : null
     ),
-    buildFamilyAvatar('md')
+    buildEditableAvatarTrigger({
+      entity: subgroup,
+      targetKind: 'subgroup',
+      targetId: subgroup.id,
+      ariaLabel: t('avatar.trigger_family', { name: subgroup.name }),
+      group,
+    })
   );
   card.appendChild(head);
 
   const membersBox = el('div', { className: 'subgroup-card__members' });
-  if (assignedMembers.length === 0 && assignedPersons.length === 0) {
+  const people = familyPeople(subgroup, group);
+  if (!people.length) {
     membersBox.appendChild(
       el('span', {
         className: 'subgroup-card__empty-hint',
@@ -2595,25 +2654,19 @@ export function buildSubgroupCard(subgroup, assignedMembers = [], assignedPerson
       })
     );
   } else {
-    for (const m of assignedMembers) {
+    for (const { person, variant } of people) {
+      let label = person.name || t('app.member_fallback');
+      if (variant === 'nologin') {
+        label = t('people.nologin_chip', { name: person.name || t('people.person_fallback') });
+      } else if (variant === 'pending') {
+        label = `${person.name || t('admin.pending_fallback')} · ${t('admin.pending_waiting')}`;
+      }
       membersBox.appendChild(
         el(
           'span',
           { className: 'member-chip' },
-          buildAvatar(m, 'sm'),
-          el('span', { text: m.name || t('app.member_fallback') })
-        )
-      );
-    }
-    for (const p of assignedPersons) {
-      membersBox.appendChild(
-        el(
-          'span',
-          { className: 'member-chip' },
-          buildAvatar(p, 'sm', 'nologin'),
-          el('span', {
-            text: t('people.nologin_chip', { name: p.name || t('people.person_fallback') }),
-          })
+          buildAvatar(person, 'sm', variant),
+          el('span', { text: label })
         )
       );
     }
@@ -5011,7 +5064,7 @@ function buildSubgroupBucketCard(
         'div',
         { className: 'status-subgroup-card__identity' },
         isSubgroup
-          ? buildFamilyAvatar('sm')
+          ? buildFamilyAvatar('sm', bucket)
           : el('span', { className: 'avatar avatar--sm', 'aria-hidden': 'true' }, svgIcon('users', 15)),
         el(
           'div',

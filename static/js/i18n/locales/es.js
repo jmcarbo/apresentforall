@@ -1234,6 +1234,13 @@ export default {
   'avatar.photo_btn': 'Foto',
   'avatar.change_self_aria': 'Cambiar tu foto de perfil ({name})',
   'avatar.change_person_aria': 'Cambiar la foto de perfil de {name}',
+  'avatar.trigger_family': 'Editar la foto familiar de {name}',
+  'avatar.modal_title_family': 'Foto familiar',
+  'avatar.modal_subtitle_family':
+    'Solo los miembros de este círculo pueden ver la foto. Si no hay foto, se muestran los avatares de todos los miembros de la familia.',
+  'avatar.source_no_family_photo': 'Sin foto familiar',
+  'avatar.saved_family': 'Se ha actualizado la foto familiar de {name}.',
+  'avatar.removed_family': 'Se ha eliminado la foto familiar de {name}.',
   'avatar.modal_title_self': 'Tu foto de perfil',
   'avatar.modal_title_person': 'Foto de {name}',
   'avatar.modal_subtitle_self': 'Sube una foto cuadrada que se mostrará en tus círculos de regalos.',

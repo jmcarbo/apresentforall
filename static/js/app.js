@@ -55,6 +55,7 @@ import {
   buildExternalMediaPlaceholder,
   populateAvatar,
   populateAvatarPreview,
+  buildFamilyAvatar,
   prepareAvatarBlob,
   buildMyWishlistCard,
   buildMemberFilterPills,
@@ -1520,6 +1521,7 @@ function renderMyWishlist() {
 function renderOthersWishlists() {
   const currency = getActiveCurrency();
   const isAdmin = isActiveGroupAdmin();
+  const group = state.activeGroupDetail;
   const subgroups = getVisibleOtherSubgroups();
   const managedPersons = state.othersManagedPersons;
   const members = state.othersWishlists;
@@ -1546,7 +1548,7 @@ function renderOthersWishlists() {
   }
 
   dom.memberFilterBar.appendChild(
-    buildMemberFilterPills({ subgroups, managedPersons, members }, state.selectedMemberId)
+    buildMemberFilterPills({ subgroups, managedPersons, members, group }, state.selectedMemberId)
   );
 
   const filter = state.selectedMemberId || 'all';
@@ -1574,7 +1576,7 @@ function renderOthersWishlists() {
 
   for (const entry of visibleSubgroups) {
     dom.othersContainer.appendChild(
-      buildSubgroupWishlistSection(entry, state.busyPresentIds, currency, { isAdmin })
+      buildSubgroupWishlistSection(entry, state.busyPresentIds, currency, { isAdmin, group })
     );
   }
 
@@ -1648,7 +1650,7 @@ function renderMyBuying() {
   );
   for (const item of sorted) {
     dom.myBuyingList.appendChild(
-      buildBuyingItemRow(item, state.busyPresentIds.has(String(item.id)), currency)
+      buildBuyingItemRow(item, state.busyPresentIds.has(String(item.id)), currency, state.activeGroupDetail)
     );
   }
 }
@@ -1709,7 +1711,6 @@ function renderPeopleAndFamilies() {
   const subgroups = getSubgroups();
   const members = getMembers();
   const managedPersons = getManagedPersons();
-  const pendingMembers = getPendingMembers();
 
   if (dom.subgroupsCount) {
     dom.subgroupsCount.textContent = tp('people.families_count', subgroups.length);
@@ -1734,9 +1735,7 @@ function renderPeopleAndFamilies() {
   } else {
     dom.subgroupsGrid.className = 'subgroups-grid';
     for (const sg of subgroups) {
-      const sgMembers = members.filter((m) => String(m.subgroup_id ?? '') === String(sg.id));
-      const sgPersons = managedPersons.filter((p) => String(p.subgroup_id ?? '') === String(sg.id));
-      dom.subgroupsGrid.appendChild(buildSubgroupCard(sg, sgMembers, sgPersons));
+      dom.subgroupsGrid.appendChild(buildSubgroupCard(sg, state.activeGroupDetail));
     }
   }
 
@@ -2204,7 +2203,7 @@ async function handlePossibleDeletedGroupError(err, failedGroupId) {
    Data Loading
    ========================================================================== */
 
-async function loadActiveGroupWorkspace() {
+async function loadActiveGroupWorkspace(fallbackGroup = null) {
   const groupId = state.activeGroupId;
   if (!groupId) {
     renderWorkspace();
@@ -2251,6 +2250,11 @@ async function loadActiveGroupWorkspace() {
   } catch (err) {
     if (seq !== workspaceLoadSeq) return;
     if (await handlePossibleDeletedGroupError(err, groupId)) return;
+    // Keep a committed avatar change visible even if a separate wishlist request fails.
+    if (fallbackGroup?.id === state.activeGroupId && seq === workspaceLoadSeq) {
+      setGroupWorkspaceData({ group: fallbackGroup });
+      renderPeopleAndFamilies();
+    }
     notify(formatApiErrorToast(err, 'toast.group_load_error'), 'error');
   }
 }
@@ -4975,6 +4979,7 @@ const personInlineAvatarState = {
 };
 
 const avatarModalState = {
+  session: null,
   targetKind: 'self',
   targetId: null,
   name: '',
@@ -5274,6 +5279,7 @@ function renderAvatarModalError() {
 function resolveAvatarFallbackName(targetKind) {
   if (targetKind === 'self' || targetKind === 'member') return t('app.member_fallback');
   if (targetKind === 'pending_member') return t('admin.pending_fallback');
+  if (targetKind === 'subgroup') return t('people.family_fallback');
   return t('people.person_fallback');
 }
 
@@ -5284,6 +5290,7 @@ function renderAvatarModal() {
   const isMember = kind === 'member';
   const isPending = kind === 'pending_member';
   const isManaged = kind === 'managed_person';
+  const isFamily = kind === 'subgroup';
   const isGroupScopedBadge = isMember || isPending;
   const displayName = avatarModalState.name || resolveAvatarFallbackName(kind);
   const isBusy = Boolean(avatarModalState.busyAction);
@@ -5294,6 +5301,8 @@ function renderAvatarModal() {
   if (dom.modalAvatarTitle) {
     if (isSelf) {
       dom.modalAvatarTitle.textContent = t('avatar.modal_title_self');
+    } else if (isFamily) {
+      dom.modalAvatarTitle.textContent = t('avatar.modal_title_family');
     } else if (isMember) {
       dom.modalAvatarTitle.textContent = t('avatar.modal_title_member', { name: displayName });
     } else {
@@ -5303,6 +5312,8 @@ function renderAvatarModal() {
   if (dom.modalAvatarSubtitle) {
     if (isSelf) {
       dom.modalAvatarSubtitle.textContent = t('avatar.modal_subtitle_self');
+    } else if (isFamily) {
+      dom.modalAvatarSubtitle.textContent = t('avatar.modal_subtitle_family');
     } else if (isMember) {
       dom.modalAvatarSubtitle.textContent = t('avatar.modal_subtitle_member', {
         name: displayName,
@@ -5321,12 +5332,18 @@ function renderAvatarModal() {
     dom.avatarModalPersonName.textContent = displayName;
   }
   if (dom.avatarModalPreview) {
-    dom.avatarModalPreview.classList.toggle('avatar--nologin', isManaged);
-    dom.avatarModalPreview.classList.toggle('avatar--pending', isPending);
-    const previewSrc = avatarModalState.pendingUpload
-      ? avatarModalState.pendingUpload.dataUrl
-      : avatarModalState.currentUrl;
-    populateAvatarPreview(dom.avatarModalPreview, displayName, previewSrc);
+    const preview = dom.avatarModalPreview;
+    if (isFamily && !avatarModalState.pendingUpload) {
+      const subgroup = { id: avatarModalState.targetId, avatar_url: avatarModalState.currentUrl };
+      preview.className = 'avatar-modal__family-preview';
+      preview.replaceChildren(buildFamilyAvatar('xl', subgroup, state.activeGroupDetail));
+    } else {
+      preview.className = 'avatar avatar--xl';
+      preview.classList.toggle('avatar--nologin', isManaged);
+      preview.classList.toggle('avatar--pending', isPending);
+      const previewSrc = avatarModalState.pendingUpload?.dataUrl || avatarModalState.currentUrl;
+      populateAvatarPreview(preview, displayName, previewSrc);
+    }
   }
   if (dom.avatarModalSourcePill) {
     dom.avatarModalSourcePill.classList.remove(
@@ -5348,6 +5365,10 @@ function renderAvatarModal() {
       dom.avatarModalSourcePill.classList.add('status-badge--available');
       iconName = 'check-circle';
       labelKey = 'avatar.source_custom';
+    } else if (isFamily) {
+      dom.avatarModalSourcePill.classList.add('status-badge--neutral');
+      iconName = 'home';
+      labelKey = 'avatar.source_no_family_photo';
     } else if (isMember && avatarModalState.hasPersonalCustomAvatar) {
       dom.avatarModalSourcePill.classList.add('status-badge--neutral');
       iconName = 'user';
@@ -5496,14 +5517,15 @@ function openAvatarModal({ targetKind = 'self', targetId = null, personId = null
     avatarModalState.hasCustomAvatar = Boolean(member.has_group_avatar);
     avatarModalState.hasPersonalCustomAvatar = Boolean(member.has_custom_avatar);
     avatarModalState.openedFromHeader = false;
-  } else if (targetKind === 'managed_person') {
-    const person = getManagedPersons().find((p) => String(p.id) === String(resolvedId));
-    if (!person) return;
-    avatarModalState.targetKind = 'managed_person';
-    avatarModalState.targetId = String(person.id);
-    avatarModalState.name = (person.name || '').trim();
-    avatarModalState.currentUrl = person.avatar_url || null;
-    avatarModalState.hasCustomAvatar = Boolean(person.has_custom_avatar || person.avatar_url);
+  } else if (targetKind === 'managed_person' || targetKind === 'subgroup') {
+    const targets = targetKind === 'subgroup' ? getSubgroups() : getManagedPersons();
+    const target = targets.find((item) => String(item.id) === String(resolvedId));
+    if (!target) return;
+    avatarModalState.targetKind = targetKind;
+    avatarModalState.targetId = String(target.id);
+    avatarModalState.name = (target.name || '').trim();
+    avatarModalState.currentUrl = target.avatar_url || null;
+    avatarModalState.hasCustomAvatar = Boolean(target.has_custom_avatar || target.avatar_url);
     avatarModalState.openedFromHeader = false;
   } else if (targetKind === 'pending_member') {
     const pending = getPendingMembers().find((pm) => String(pm.id) === String(resolvedId));
@@ -5526,6 +5548,8 @@ function openAvatarModal({ targetKind = 'self', targetId = null, personId = null
     );
   }
 
+  // A new editor must never inherit an in-flight image decode or save from a previous target.
+  avatarModalState.session = { groupId: state.activeGroupId };
   avatarModalState.pendingUpload = null;
   avatarModalState.busyAction = null;
   avatarModalState.errorState = null;
@@ -5536,193 +5560,128 @@ function openAvatarModal({ targetKind = 'self', targetId = null, personId = null
   dom.btnAvatarChooseFile?.focus();
 }
 
+function isCurrentAvatarSession(session) {
+  return Boolean(
+    session &&
+    dom.modalAvatar?.open &&
+    avatarModalState.session === session &&
+    (avatarModalState.targetKind === 'self' || session.groupId === state.activeGroupId)
+  );
+}
+
 async function handleAvatarModalFile(file) {
-  if (!file || avatarModalState.busyAction) return;
+  const { session } = avatarModalState;
+  if (!file || avatarModalState.busyAction || !isCurrentAvatarSession(session)) return;
   avatarModalState.errorState = null;
+  avatarModalState.pendingUpload = null;
+  avatarModalState.busyAction = 'prepare';
+  renderAvatarModal();
   try {
     const prepared = await prepareAvatarBlob(file);
+    if (!isCurrentAvatarSession(session)) return;
     avatarModalState.pendingUpload = prepared;
-    renderAvatarModal();
     announce(t('sr.avatar_preview_ready'));
   } catch (err) {
-    avatarModalState.pendingUpload = null;
+    if (!isCurrentAvatarSession(session)) return;
     avatarModalState.errorState = { type: 'prep', code: err?.code || 'decode_failed' };
-    renderAvatarModal();
   } finally {
-    if (dom.inputAvatarFile) {
-      dom.inputAvatarFile.value = '';
+    if (isCurrentAvatarSession(session)) {
+      avatarModalState.busyAction = null;
+      if (dom.inputAvatarFile) dom.inputAvatarFile.value = '';
+      renderAvatarModal();
+      if (avatarModalState.errorState) {
+        restoreAvatarModalFocusOnError(dom.btnAvatarChooseFile);
+      } else if (!dom.modalAvatar.contains(document.activeElement)) {
+        // Disabling the file picker while decoding can move keyboard focus to the body.
+        dom.btnAvatarSave?.focus();
+      }
     }
   }
 }
 
-async function handleAvatarSubmit(event) {
+function handleAvatarSubmit(event) {
   event.preventDefault();
-  if (avatarModalState.busyAction || !avatarModalState.pendingUpload) return;
-
-  const targetKind = avatarModalState.targetKind;
-  const isSelf = targetKind === 'self';
-  const groupId = state.activeGroupId;
-  const targetId = avatarModalState.targetId;
-  const targetName = avatarModalState.name || resolveAvatarFallbackName(targetKind);
-  const uploadBlob = avatarModalState.pendingUpload.blob;
-
-  if (!isSelf && (!groupId || !targetId)) return;
-
-  avatarModalState.busyAction = 'save';
-  avatarModalState.errorState = null;
-  renderAvatarModal();
-
-  try {
-    if (isSelf) {
-      const res = await api.uploadMyAvatar(uploadBlob);
-      const updatedUser = res?.user || res;
-      if (updatedUser?.id) {
-        setUser(updatedUser);
-      }
-      renderUserProfile();
-      if (state.activeGroupId) {
-        await loadActiveGroupWorkspace();
-      }
-      const returnFocusTo = resolveAvatarModalReturnFocus('self', null);
-      closeModal(dom.modalAvatar, { returnFocusTo });
-      notify(t('avatar.saved_self'), 'success');
-      announce(t('sr.avatar_saved_self'));
-    } else if (targetKind === 'member') {
-      await api.uploadMemberAvatar(groupId, targetId, uploadBlob);
-      await loadActiveGroupWorkspace();
-      const returnFocusTo = resolveAvatarModalReturnFocus('member', targetId);
-      closeModal(dom.modalAvatar, { returnFocusTo });
-      notify(t('avatar.saved_group', { name: targetName }), 'success');
-      announce(t('sr.avatar_saved_group', { name: targetName }));
-    } else if (targetKind === 'pending_member') {
-      await api.uploadPendingMemberAvatar(groupId, targetId, uploadBlob);
-      await loadActiveGroupWorkspace();
-      const returnFocusTo = resolveAvatarModalReturnFocus('pending_member', targetId);
-      closeModal(dom.modalAvatar, { returnFocusTo });
-      notify(t('avatar.saved_group', { name: targetName }), 'success');
-      announce(t('sr.avatar_saved_group', { name: targetName }));
-    } else {
-      await api.uploadManagedPersonAvatar(groupId, targetId, uploadBlob);
-      await loadActiveGroupWorkspace();
-      const returnFocusTo = resolveAvatarModalReturnFocus('managed_person', targetId);
-      closeModal(dom.modalAvatar, { returnFocusTo });
-      notify(t('avatar.saved_person', { name: targetName }), 'success');
-      announce(t('sr.avatar_saved_person', { name: targetName }));
-    }
-  } catch (err) {
-    if (!isSelf && (await handlePossibleDeletedGroupError(err, groupId))) {
-      closeModal(dom.modalAvatar);
-      return;
-    }
-    avatarModalState.errorState = { type: 'api', err, fallbackKey: 'avatar.upload_error' };
-  } finally {
-    avatarModalState.busyAction = null;
-    renderAvatarModal();
-    restoreAvatarModalFocusOnError(dom.btnAvatarSave);
-  }
+  return applyAvatarChange('save');
 }
 
-async function handleAvatarRemove() {
-  if (avatarModalState.busyAction || !avatarModalState.hasCustomAvatar) return;
-
-  const targetKind = avatarModalState.targetKind;
+async function applyAvatarChange(action) {
+  const { session, targetKind, targetId, pendingUpload } = avatarModalState;
+  if (avatarModalState.busyAction || !isCurrentAvatarSession(session)) return;
   const isSelf = targetKind === 'self';
-  const groupId = state.activeGroupId;
-  const targetId = avatarModalState.targetId;
-  const targetName = avatarModalState.name || resolveAvatarFallbackName(targetKind);
-
+  const groupId = session.groupId;
+  const saving = action === 'save';
+  const removeOverride = action === 'remove-self-group';
   if (!isSelf && (!groupId || !targetId)) return;
-
-  avatarModalState.busyAction = 'remove';
-  avatarModalState.errorState = null;
-  renderAvatarModal();
-
-  try {
-    if (isSelf) {
-      const res = await api.deleteMyAvatar();
-      const updatedUser = res?.user || res;
-      if (updatedUser?.id) {
-        setUser(updatedUser);
-      }
-      renderUserProfile();
-      if (state.activeGroupId) {
-        await loadActiveGroupWorkspace();
-      }
-      const returnFocusTo = resolveAvatarModalReturnFocus('self', null);
-      closeModal(dom.modalAvatar, { returnFocusTo });
-      notify(t('avatar.removed_self'), 'success');
-      announce(t('sr.avatar_removed_self'));
-    } else if (targetKind === 'member') {
-      await api.deleteMemberAvatar(groupId, targetId);
-      await loadActiveGroupWorkspace();
-      const returnFocusTo = resolveAvatarModalReturnFocus('member', targetId);
-      closeModal(dom.modalAvatar, { returnFocusTo });
-      notify(t('avatar.removed_group', { name: targetName }), 'success');
-      announce(t('sr.avatar_removed_group', { name: targetName }));
-    } else if (targetKind === 'pending_member') {
-      await api.deletePendingMemberAvatar(groupId, targetId);
-      await loadActiveGroupWorkspace();
-      const returnFocusTo = resolveAvatarModalReturnFocus('pending_member', targetId);
-      closeModal(dom.modalAvatar, { returnFocusTo });
-      notify(t('avatar.removed_group', { name: targetName }), 'success');
-      announce(t('sr.avatar_removed_group', { name: targetName }));
-    } else {
-      await api.deleteManagedPersonAvatar(groupId, targetId);
-      await loadActiveGroupWorkspace();
-      const returnFocusTo = resolveAvatarModalReturnFocus('managed_person', targetId);
-      closeModal(dom.modalAvatar, { returnFocusTo });
-      notify(t('avatar.removed_person', { name: targetName }), 'success');
-      announce(t('sr.avatar_removed_person', { name: targetName }));
-    }
-  } catch (err) {
-    if (!isSelf && (await handlePossibleDeletedGroupError(err, groupId))) {
-      closeModal(dom.modalAvatar);
-      return;
-    }
-    avatarModalState.errorState = { type: 'api', err, fallbackKey: 'avatar.remove_error' };
-  } finally {
-    avatarModalState.busyAction = null;
-    renderAvatarModal();
-    restoreAvatarModalFocusOnError(dom.btnAvatarRemove);
-  }
-}
-
-async function handleAvatarRemoveSelfGroup() {
-  if (
-    avatarModalState.busyAction ||
-    avatarModalState.targetKind !== 'self' ||
-    !hasActiveSelfGroupAvatarOverride() ||
-    !state.activeGroupId ||
-    !state.user?.id
-  ) {
+  if (saving && !pendingUpload) return;
+  if (action === 'remove' && !avatarModalState.hasCustomAvatar) return;
+  if (removeOverride && (!isSelf || groupId !== state.activeGroupId || !hasActiveSelfGroupAvatarOverride())) {
     return;
   }
 
-  const groupId = state.activeGroupId;
-  const userId = String(state.user.id);
-  const targetName = avatarModalState.name || resolveAvatarFallbackName('self');
-
-  avatarModalState.busyAction = 'remove-self-group';
+  const name = avatarModalState.name || resolveAvatarFallbackName(targetKind);
+  avatarModalState.busyAction = action;
   avatarModalState.errorState = null;
   renderAvatarModal();
 
   try {
-    await api.deleteMemberAvatar(groupId, userId);
-    await loadActiveGroupWorkspace();
-    const returnFocusTo = resolveAvatarModalReturnFocus('self', null);
-    closeModal(dom.modalAvatar, { returnFocusTo });
-    notify(t('avatar.removed_group', { name: targetName }), 'success');
-    announce(t('sr.avatar_removed_group', { name: targetName }));
-  } catch (err) {
-    if (await handlePossibleDeletedGroupError(err, groupId)) {
-      closeModal(dom.modalAvatar);
-      return;
+    let updatedGroup = null;
+    if (removeOverride) {
+      await api.deleteMemberAvatar(groupId, state.user.id);
+    } else if (isSelf) {
+      const res = saving ? await api.uploadMyAvatar(pendingUpload.blob) : await api.deleteMyAvatar();
+      const updatedUser = res?.user || res;
+      if (updatedUser?.id && updatedUser.id === state.user?.id) {
+        setUser(updatedUser);
+        renderUserProfile();
+      }
+    } else {
+      const operations = {
+        member: [api.uploadMemberAvatar, api.deleteMemberAvatar],
+        pending_member: [api.uploadPendingMemberAvatar, api.deletePendingMemberAvatar],
+        managed_person: [api.uploadManagedPersonAvatar, api.deleteManagedPersonAvatar],
+        subgroup: [api.uploadSubgroupAvatar, api.deleteSubgroupAvatar],
+      };
+      const [upload, remove] = operations[targetKind];
+      const res = saving
+        ? await upload(groupId, targetId, pendingUpload.blob)
+        : await remove(groupId, targetId);
+      updatedGroup = res?.group;
     }
-    avatarModalState.errorState = { type: 'api', err, fallbackKey: 'avatar.remove_error' };
+
+    if (state.activeGroupId && (isSelf || state.activeGroupId === groupId)) {
+      await loadActiveGroupWorkspace(updatedGroup);
+    }
+    if (!isCurrentAvatarSession(session)) return;
+    const returnFocusTo = resolveAvatarModalReturnFocus(targetKind, targetId);
+    closeModal(dom.modalAvatar, { returnFocusTo });
+
+    if (targetKind === 'subgroup') {
+      const message = saving ? t('avatar.saved_family', { name }) : t('avatar.removed_family', { name });
+      notify(message, 'success');
+      announce(message);
+    } else if (isSelf && !removeOverride) {
+      notify(saving ? t('avatar.saved_self') : t('avatar.removed_self'), 'success');
+      announce(saving ? t('sr.avatar_saved_self') : t('sr.avatar_removed_self'));
+    } else if (targetKind === 'managed_person') {
+      notify(saving ? t('avatar.saved_person', { name }) : t('avatar.removed_person', { name }), 'success');
+      announce(saving ? t('sr.avatar_saved_person', { name }) : t('sr.avatar_removed_person', { name }));
+    } else {
+      notify(saving ? t('avatar.saved_group', { name }) : t('avatar.removed_group', { name }), 'success');
+      announce(saving ? t('sr.avatar_saved_group', { name }) : t('sr.avatar_removed_group', { name }));
+    }
+  } catch (err) {
+    if ((!isSelf || removeOverride) && (await handlePossibleDeletedGroupError(err, groupId))) return;
+    if (!isCurrentAvatarSession(session)) return;
+    const fallbackKey = saving ? 'avatar.upload_error' : 'avatar.remove_error';
+    avatarModalState.errorState = { type: 'api', err, fallbackKey };
   } finally {
-    avatarModalState.busyAction = null;
-    renderAvatarModal();
-    restoreAvatarModalFocusOnError(dom.btnAvatarRemoveSelfGroup);
+    if (isCurrentAvatarSession(session)) {
+      avatarModalState.busyAction = null;
+      renderAvatarModal();
+      restoreAvatarModalFocusOnError(
+        saving ? dom.btnAvatarSave : removeOverride ? dom.btnAvatarRemoveSelfGroup : dom.btnAvatarRemove
+      );
+    }
   }
 }
 
@@ -7513,6 +7472,8 @@ function bindEvents() {
   }
   if (dom.modalAvatar) {
     dom.modalAvatar.addEventListener('close', () => {
+      if (dom.modalAvatar.open) return;
+      avatarModalState.session = null;
       avatarModalState.pendingUpload = null;
       avatarModalState.errorState = null;
       if (dom.inputAvatarFile) dom.inputAvatarFile.value = '';
@@ -7560,10 +7521,10 @@ function bindEvents() {
     dom.formAvatar.addEventListener('submit', handleAvatarSubmit);
   }
   if (dom.btnAvatarRemove) {
-    dom.btnAvatarRemove.addEventListener('click', handleAvatarRemove);
+    dom.btnAvatarRemove.addEventListener('click', () => applyAvatarChange('remove'));
   }
   if (dom.btnAvatarRemoveSelfGroup) {
-    dom.btnAvatarRemoveSelfGroup.addEventListener('click', handleAvatarRemoveSelfGroup);
+    dom.btnAvatarRemoveSelfGroup.addEventListener('click', () => applyAvatarChange('remove-self-group'));
   }
   if (dom.btnPersonAvatarChoose && dom.inputPersonAvatarFile) {
     dom.btnPersonAvatarChoose.addEventListener('click', () => {
@@ -7600,7 +7561,7 @@ function bindEvents() {
     switch (action) {
       case 'open-avatar-modal': {
         const rawTarget = actionEl.dataset.avatarTarget || 'self';
-        const allowedTargets = new Set(['self', 'member', 'managed_person', 'pending_member']);
+        const allowedTargets = new Set(['self', 'member', 'managed_person', 'pending_member', 'subgroup']);
         openAvatarModal({
           targetKind: allowedTargets.has(rawTarget) ? rawTarget : 'self',
           targetId: actionEl.dataset.avatarId || actionEl.dataset.personId || null,
