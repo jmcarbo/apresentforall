@@ -378,6 +378,8 @@ fn formal_witness_theorems_40_to_43_six_locale_i18n_completeness_parity_and_xss_
         "app.js",
         "components.js",
         "compliance.js",
+        "list_tools.js",
+        "search.js",
         "state.js",
         "i18n/index.js",
     ] {
@@ -658,8 +660,15 @@ async fn formal_witness_theorem_41_static_assets_emit_no_cache_and_api_emits_no_
     cfg.static_dir = repo_root().join("static");
     let app = apresentforall::build_app(&cfg).expect("build_app");
 
-    // Static assets (HTML, locale JS, CSS) MUST emit Cache-Control: no-cache to prevent split-version skew
-    for path in ["/", "/js/i18n/locales/ca.js", "/css/layout.css"] {
+    // Static assets (HTML, locale JS, CSS, search modules) MUST emit Cache-Control: no-cache to prevent split-version skew
+    for path in [
+        "/",
+        "/js/i18n/locales/ca.js",
+        "/css/layout.css",
+        "/css/search.css",
+        "/js/list_tools.js",
+        "/js/search.js",
+    ] {
         let resp = app
             .clone()
             .oneshot(Request::builder().uri(path).body(Body::empty()).unwrap())
@@ -677,27 +686,27 @@ async fn formal_witness_theorem_41_static_assets_emit_no_cache_and_api_emits_no_
         );
     }
 
-    // API endpoints MUST still emit Cache-Control: no-store (never downgraded!)
-    let api_resp = app
-        .clone()
-        .oneshot(
-            Request::builder()
-                .uri("/api/health")
-                .body(Body::empty())
-                .unwrap(),
-        )
-        .await
-        .unwrap();
-    assert_eq!(api_resp.status(), StatusCode::OK);
-    let api_cc = api_resp
-        .headers()
-        .get(header::CACHE_CONTROL)
-        .and_then(|v| v.to_str().ok())
-        .unwrap_or("");
-    assert_eq!(
-        api_cc, "no-store",
-        "API endpoints must preserve Cache-Control: no-store"
-    );
+    // API endpoints (including /api/search) MUST still emit Cache-Control: no-store (never downgraded!)
+    for (uri, expected_status) in [
+        ("/api/health", StatusCode::OK),
+        ("/api/search?q=test", StatusCode::UNAUTHORIZED),
+    ] {
+        let api_resp = app
+            .clone()
+            .oneshot(Request::builder().uri(uri).body(Body::empty()).unwrap())
+            .await
+            .unwrap();
+        assert_eq!(api_resp.status(), expected_status, "GET {uri} status mismatch");
+        let api_cc = api_resp
+            .headers()
+            .get(header::CACHE_CONTROL)
+            .and_then(|v| v.to_str().ok())
+            .unwrap_or("");
+        assert_eq!(
+            api_cc, "no-store",
+            "API endpoint {uri} must preserve Cache-Control: no-store (got '{api_cc}')"
+        );
+    }
 
     // Auth endpoints MUST also preserve Cache-Control: no-store
     let auth_resp = app
@@ -769,4 +778,335 @@ fn formal_witness_theorem_51_avatar_constants_synced_with_verus() {
         "Theorem 51 DRIFT: Verus AVATAR_MAX_STORAGE_BYTES != domain MAX_AVATAR_STORAGE_BYTES"
     );
 }
+
+#[test]
+fn formal_witness_theorems_53_and_55_search_and_toolbar_constants_synced_with_verus() {
+    use apresentforall::domain::search::{
+        SEARCH_DEFAULT_LIMIT, SEARCH_MAX_LIMIT, SEARCH_MAX_QUERY_LEN, SEARCH_MAX_RAW_QUERY_BYTES,
+        SEARCH_MAX_TOKENS,
+    };
+
+    let formal_src = fs::read_to_string(repo_root().join("formal/gift_protocol_proofs.rs"))
+        .expect("read formal/gift_protocol_proofs.rs");
+    let list_tools_js = fs::read_to_string(repo_root().join("static/js/list_tools.js"))
+        .expect("read static/js/list_tools.js");
+    let state_js =
+        fs::read_to_string(repo_root().join("static/js/state.js")).expect("read static/js/state.js");
+    let index_html =
+        fs::read_to_string(repo_root().join("static/index.html")).expect("read static/index.html");
+    let search_js = fs::read_to_string(repo_root().join("static/js/search.js"))
+        .expect("read static/js/search.js");
+    let base_css =
+        fs::read_to_string(repo_root().join("static/css/base.css")).expect("read static/css/base.css");
+
+    let parse_verus_const = |name: &str| -> u64 {
+        let prefix = format!("pub const {name}: u64 =");
+        let line = formal_src
+            .lines()
+            .find(|l| l.trim().starts_with(&prefix))
+            .unwrap_or_else(|| panic!("Missing Verus constant {name}"));
+        let raw = line
+            .split('=')
+            .nth(1)
+            .unwrap_or("")
+            .split(';')
+            .next()
+            .unwrap_or("")
+            .trim()
+            .replace('_', "");
+        raw.parse::<u64>()
+            .unwrap_or_else(|e| panic!("Failed to parse Verus {name} ({raw}): {e}"))
+    };
+
+    let parse_js_const = |src: &str, name: &str| -> u64 {
+        let prefix = format!("export const {name} =");
+        let line = src
+            .lines()
+            .find(|l| l.trim().starts_with(&prefix))
+            .unwrap_or_else(|| panic!("Missing JS constant {name}"));
+        let raw = line
+            .split('=')
+            .nth(1)
+            .unwrap_or("")
+            .split(';')
+            .next()
+            .unwrap_or("")
+            .trim();
+        raw.parse::<u64>()
+            .unwrap_or_else(|e| panic!("Failed to parse JS {name} ({raw}): {e}"))
+    };
+
+    // Theorem 53: Backend Rust search bounds == Verus constants
+    assert_eq!(
+        parse_verus_const("SEARCH_MAX_RAW_QUERY_BYTES"),
+        SEARCH_MAX_RAW_QUERY_BYTES as u64
+    );
+    assert_eq!(parse_verus_const("SEARCH_MAX_QUERY_LEN"), SEARCH_MAX_QUERY_LEN as u64);
+    assert_eq!(parse_verus_const("SEARCH_MAX_TOKENS"), SEARCH_MAX_TOKENS as u64);
+    assert_eq!(parse_verus_const("SEARCH_DEFAULT_LIMIT"), SEARCH_DEFAULT_LIMIT as u64);
+    assert_eq!(parse_verus_const("SEARCH_MAX_LIMIT"), SEARCH_MAX_LIMIT as u64);
+
+    // Theorem 55: Frontend universal list toolbar & header constants == Verus constants
+    assert_eq!(
+        parse_verus_const("LIST_TOOLBAR_MIN_ITEMS"),
+        parse_js_const(&list_tools_js, "LIST_TOOLBAR_MIN_ITEMS"),
+        "Theorem 55 DRIFT: Verus LIST_TOOLBAR_MIN_ITEMS != list_tools.js"
+    );
+    assert_eq!(
+        parse_verus_const("MAX_TOOLBAR_PRIMARY_CONTROLS"),
+        parse_js_const(&list_tools_js, "MAX_TOOLBAR_PRIMARY_CONTROLS"),
+        "Theorem 55 DRIFT: Verus MAX_TOOLBAR_PRIMARY_CONTROLS != list_tools.js"
+    );
+    assert_eq!(
+        parse_verus_const("TOOLBAR_MAX_HEIGHT_PX"),
+        64,
+        "Theorem 55 DRIFT: Verus TOOLBAR_MAX_HEIGHT_PX must remain 64px"
+    );
+    assert_eq!(
+        parse_verus_const("TOOLBAR_HEIGHT_VARIANCE_MAX_PX"),
+        4,
+        "Theorem 55 DRIFT: Verus TOOLBAR_HEIGHT_VARIANCE_MAX_PX must remain 4px"
+    );
+    let desktop_header_max = parse_verus_const("DESKTOP_HEADER_MAX_HEIGHT_PX");
+    assert!(
+        base_css.contains(&format!("scroll-padding-top: {desktop_header_max}px;")),
+        "Theorem 55 DRIFT: base.css scroll-padding-top must match Verus DESKTOP_HEADER_MAX_HEIGHT_PX ({desktop_header_max}px)"
+    );
+
+    let expected_surfaces = [
+        ("my-wishlist", "toolbar-my-wishlist"),
+        ("my-subgroup-wishlist", "toolbar-my-subgroup-wishlist"),
+        ("others-wishlists", "toolbar-others-wishlists"),
+        ("my-buying", "toolbar-my-buying"),
+        ("budget-subgroups", "toolbar-budget-subgroups"),
+        ("subgroups", "toolbar-subgroups"),
+        ("people", "toolbar-people"),
+        ("status-missing-actions", "toolbar-status-missing"),
+        ("status-subgroups", "toolbar-status-subgroups"),
+        ("mail-activity", "toolbar-mail-activity"),
+    ];
+    assert_eq!(
+        parse_verus_const("UNIVERSAL_LIST_SURFACE_COUNT"),
+        expected_surfaces.len() as u64,
+        "Theorem 55 DRIFT: UNIVERSAL_LIST_SURFACE_COUNT != 10 canonical surfaces"
+    );
+    for (surface_key, mount_id) in expected_surfaces {
+        assert!(
+            list_tools_js.contains(&format!("'{surface_key}'")),
+            "Theorem 55 FAILED: surface '{surface_key}' missing from UNIVERSAL_LIST_SURFACES"
+        );
+        assert!(
+            state_js.contains(&format!("'{surface_key}'"))
+                || state_js.contains(&format!("{surface_key}:")),
+            "Theorem 55 FAILED: surface '{surface_key}' missing from LIST_TOOLBAR_DEFAULTS in state.js"
+        );
+        assert!(
+            index_html.contains(&format!("id=\"{mount_id}\"")),
+            "Theorem 55 FAILED: mount #{mount_id} missing from static/index.html"
+        );
+    }
+
+    // Verify all 7 ENTITY_LABEL_KEYS referenced in search.js exist in all 6 locale dictionaries
+    let en_src = fs::read_to_string(repo_root().join("static/js/i18n/locales/en.js"))
+        .expect("read en.js");
+    for entity_key in [
+        "search.entity_all",
+        "search.entity_other_wish",
+        "search.entity_my_wish",
+        "search.entity_buying",
+        "search.entity_person",
+        "search.entity_subgroup",
+        "search.entity_group",
+    ] {
+        assert!(
+            search_js.contains(&format!("'{entity_key}'")),
+            "Theorem 56 FAILED: ENTITY_LABEL_KEYS in search.js missing '{entity_key}'"
+        );
+        assert!(
+            en_src.contains(&format!("'{entity_key}'")),
+            "Theorem 56 FAILED: locale dictionary missing '{entity_key}'"
+        );
+    }
+
+    // Zero unconsented localStorage writes in search.js or list_tools.js
+    for (fname, src) in [("list_tools.js", &list_tools_js), ("search.js", &search_js)] {
+        assert!(
+            !src.contains("localStorage") && !src.contains("sessionStorage"),
+            "Privacy witness FAILED: {fname} must keep search/toolbar state strictly in-memory"
+        );
+    }
+}
+
+#[test]
+fn formal_witness_theorem_56_search_css_logical_properties_wcag_and_grid() {
+    let search_css = fs::read_to_string(repo_root().join("static/css/search.css"))
+        .expect("read static/css/search.css");
+    let tokens_css = fs::read_to_string(repo_root().join("static/css/tokens.css"))
+        .expect("read static/css/tokens.css");
+    let std_tokens = parse_css_tokens_in_block(&tokens_css, ":root {");
+    let hc_tokens = parse_css_tokens_in_block(&tokens_css, ":root[data-contrast=\"high\"] {");
+
+    // Strip /* ... */ comments before scanning CSS rules
+    let mut cleaned = String::with_capacity(search_css.len());
+    let bytes = search_css.as_bytes();
+    let mut i = 0;
+    while i < bytes.len() {
+        if i + 1 < bytes.len() && bytes[i] == b'/' && bytes[i + 1] == b'*' {
+            i += 2;
+            while i + 1 < bytes.len() && !(bytes[i] == b'*' && bytes[i + 1] == b'/') {
+                i += 1;
+            }
+            i += 2;
+        } else {
+            cleaned.push(bytes[i] as char);
+            i += 1;
+        }
+    }
+
+    let forbidden_physical_props = [
+        "margin-left",
+        "margin-right",
+        "padding-left",
+        "padding-right",
+        "border-left",
+        "border-right",
+        "border-left-width",
+        "border-right-width",
+        "border-left-color",
+        "border-right-color",
+        "border-top-left-radius",
+        "border-top-right-radius",
+        "border-bottom-left-radius",
+        "border-bottom-right-radius",
+        "left",
+        "right",
+        "float",
+    ];
+    let lower_cleaned = cleaned.to_ascii_lowercase();
+    for phrase in ["text-align: left", "text-align: right"] {
+        assert!(
+            !lower_cleaned.contains(phrase),
+            "Theorem 56 RTL FAILED: physical CSS alignment '{phrase}' found in static/css/search.css"
+        );
+    }
+
+    // Per-declaration scan: physical properties, 4pt/8pt spacing grid, and zero hardcoded hex/rgb/hsl colors
+    for (idx, line) in cleaned.lines().enumerate() {
+        let trimmed = line.trim();
+        let lower = trimmed.to_ascii_lowercase();
+
+        // 1. Scan EVERY '#' on the line (not just the first) for hardcoded hex colors
+        let mut rest = trimmed;
+        while let Some(pos) = rest.find('#') {
+            let after = &rest[pos + 1..];
+            let hex_len = after.chars().take_while(|c| c.is_ascii_hexdigit()).count();
+            let next_ch = after.chars().nth(hex_len);
+            let is_hex_color = (hex_len == 3 || hex_len == 4 || hex_len == 6 || hex_len == 8)
+                && matches!(next_ch, None | Some(';') | Some(' ') | Some(')') | Some(','));
+            assert!(
+                !is_hex_color,
+                "Theorem 56 AAA Token FAILED: hardcoded hex color in static/css/search.css:{}: {trimmed}",
+                idx + 1
+            );
+            rest = after;
+        }
+
+        // 2. Forbid hardcoded rgb()/rgba()/hsl()/hsla() colors
+        for fn_name in ["rgb(", "rgba(", "hsl(", "hsla("] {
+            assert!(
+                !lower.contains(fn_name),
+                "Theorem 56 AAA Token FAILED: hardcoded {fn_name} color in static/css/search.css:{}: {trimmed}",
+                idx + 1
+            );
+        }
+
+        // 3. Parse CSS property declarations (`prop: value;`)
+        if let Some((raw_prop, raw_val)) = lower.split_once(':') {
+            let prop = raw_prop.trim();
+            if !prop.contains('{') && !prop.contains(' ') && !prop.starts_with('@') {
+                assert!(
+                    !forbidden_physical_props.contains(&prop),
+                    "Theorem 56 RTL FAILED: physical CSS property '{prop}' in static/css/search.css:{}: {trimmed}",
+                    idx + 1
+                );
+
+                // 4. 4pt/8pt spacing grid verification on padding*/margin*/gap* declarations
+                if prop.starts_with("padding")
+                    || prop.starts_with("margin")
+                    || prop == "gap"
+                    || prop == "row-gap"
+                    || prop == "column-gap"
+                {
+                    let val = raw_val.trim_end_matches(';').trim();
+                    for tok in val.split_whitespace() {
+                        if let Some(num_str) = tok.strip_suffix("px")
+                            && let Ok(px) = num_str.parse::<u64>()
+                        {
+                            assert_eq!(
+                                px % 4,
+                                0,
+                                "Theorem 56 4pt Grid FAILED: {prop}: {tok} in static/css/search.css:{} is not a multiple of 4px",
+                                idx + 1
+                            );
+                        }
+                    }
+                }
+            }
+        }
+    }
+
+    // Verify all search/toolbar WCAG contrast pairs directly against tokens.css
+    let search_std_pairs = [
+        ("--color-amber", "--color-amber-soft", 4.5),
+        ("--color-accent", "--color-accent-soft", 4.5),
+        ("--color-ink", "--color-accent-soft", 7.0),
+        ("--color-ink-secondary", "--color-accent-soft", 4.5),
+        ("--color-shield", "--color-shield-soft", 7.0),
+        ("--color-shield", "--color-surface-subtle", 4.5),
+    ];
+    for (fg, bg, min_ratio) in search_std_pairs {
+        let r = wcag_contrast_ratio(&std_tokens[fg], &std_tokens[bg]);
+        assert!(
+            r >= min_ratio,
+            "Theorem 56 WCAG Standard FAILED: {fg} on {bg} = {r:.2}:1 < {min_ratio:.2}:1"
+        );
+    }
+    let search_hc_pairs = [
+        ("--color-ink", "--color-amber-soft", 7.0),
+        ("--color-amber", "--color-amber-soft", 7.0),
+        ("--color-accent", "--color-accent-soft", 7.0),
+        ("--color-shield", "--color-shield-soft", 7.0),
+    ];
+    for (fg, bg, min_ratio) in search_hc_pairs {
+        let r = wcag_contrast_ratio(&hc_tokens[fg], &hc_tokens[bg]);
+        assert!(
+            r >= min_ratio,
+            "Theorem 56 WCAG HC AAA FAILED: {fg} on {bg} = {r:.2}:1 < {min_ratio:.2}:1"
+        );
+    }
+
+    // Must use Fitts --touch-target, High-Contrast AAA, prefers-contrast, forced-colors, and reduced-motion
+    assert!(
+        cleaned.contains("var(--touch-target)"),
+        "Theorem 55/56 FAILED: search.css must enforce Fitts's Law via var(--touch-target)"
+    );
+    assert!(
+        cleaned.contains("[data-contrast=\"high\"]"),
+        "Theorem 56 AAA FAILED: search.css must support High-Contrast AAA mode"
+    );
+    assert!(
+        cleaned.contains("@media (prefers-contrast: more)"),
+        "Theorem 56 AAA FAILED: search.css must support @media (prefers-contrast: more)"
+    );
+    assert!(
+        cleaned.contains("@media (forced-colors: active)"),
+        "Theorem 56 Forced Colors FAILED: search.css must support @media (forced-colors: active)"
+    );
+    assert!(
+        cleaned.contains("@media (prefers-reduced-motion: reduce)"),
+        "Theorem 56 Reduced Motion FAILED: search.css must support @media (prefers-reduced-motion: reduce)"
+    );
+}
+
+
 

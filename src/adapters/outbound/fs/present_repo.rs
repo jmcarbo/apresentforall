@@ -57,6 +57,34 @@ impl PresentRepository for FilePresentRepository {
         .map_err(|e| DomainError::StorageError(format!("task join error: {e}")))?
     }
 
+    async fn list_by_groups(
+        &self,
+        group_ids: &std::collections::HashSet<GroupId>,
+    ) -> Result<Vec<Present>, DomainError> {
+        if group_ids.is_empty() {
+            return Ok(Vec::new());
+        }
+        let valid_ids: std::collections::HashSet<GroupId> = group_ids
+            .iter()
+            .filter(|id| id.is_valid())
+            .cloned()
+            .collect();
+        if valid_ids.is_empty() {
+            return Ok(Vec::new());
+        }
+        let _guard = self.lock.read().await;
+        let dir = self.dir.clone();
+        tokio::task::spawn_blocking(move || {
+            let all = list_json_files::<Present>(&dir)?;
+            Ok(all
+                .into_iter()
+                .filter(|p| valid_ids.contains(&p.group_id))
+                .collect())
+        })
+        .await
+        .map_err(|e| DomainError::StorageError(format!("task join error: {e}")))?
+    }
+
     async fn create(&self, present: &Present) -> Result<(), DomainError> {
         if !present.id.is_valid() {
             return Err(DomainError::ValidationError(

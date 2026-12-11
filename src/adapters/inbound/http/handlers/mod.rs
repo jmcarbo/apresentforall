@@ -7,3 +7,4 @@ pub mod groups;
 pub mod health;
 pub mod mail;
 pub mod presents;
+pub mod search;

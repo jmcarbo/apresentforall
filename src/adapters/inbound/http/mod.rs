@@ -20,7 +20,7 @@ use crate::adapters::inbound::http::csrf::{OriginTuple, csrf_protect};
 use crate::adapters::inbound::http::dto::FlyDeployInfoDto;
 use crate::adapters::inbound::http::error::ApiErrorBody;
 use crate::adapters::inbound::http::handlers::{
-    auth, avatars, budgets, compliance, deploy, groups, health, mail, presents,
+    auth, avatars, budgets, compliance, deploy, groups, health, mail, presents, search,
 };
 use crate::application::auth_service::AuthService;
 use crate::application::avatar_service::AvatarService;
@@ -31,6 +31,7 @@ use crate::application::group_status_service::GroupStatusService;
 use crate::application::mail_service::MailService;
 use crate::application::metadata_service::MetadataService;
 use crate::application::present_service::PresentService;
+use crate::application::search_service::SearchService;
 use crate::domain::avatar::MAX_AVATAR_BYTES;
 
 const CONTENT_SECURITY_POLICY_PROD: &str = "default-src 'self'; script-src 'self'; style-src 'self' 'unsafe-inline'; font-src 'self' data:; img-src 'self' data: https:; connect-src 'self'; object-src 'none'; frame-ancestors 'none'; base-uri 'self'; form-action 'self'";
@@ -49,6 +50,7 @@ pub struct AppState {
     pub metadata_service: Arc<MetadataService>,
     pub mail_service: Arc<MailService>,
     pub compliance_service: Arc<ComplianceService>,
+    pub search_service: Arc<SearchService>,
     pub cookie_secure: bool,
     pub allow_private_scrape_urls: bool,
     pub allowed_origin: Option<OriginTuple>,
@@ -77,6 +79,7 @@ pub fn build_router(state: AppState, static_dir: PathBuf) -> Router {
         .route("/health", get(health::health))
         .route("/deploy/fly-info", get(deploy::fly_info))
         .route("/me", get(auth::me))
+        .route("/search", get(search::global_search))
         .route("/me/avatar", delete(avatars::delete_my_avatar))
         .route("/avatars/{avatar_id}", get(avatars::get_avatar))
         .route("/groups", get(groups::list_groups).post(groups::create_group))

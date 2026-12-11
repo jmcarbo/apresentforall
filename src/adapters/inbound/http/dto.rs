@@ -26,6 +26,13 @@ use crate::domain::views::{
     SubgroupStatusView, SubgroupView, SubgroupWishlistView, UnassignedSpendView,
     UnassignedStatusView,
 };
+use crate::domain::search::{
+    GlobalSearchView, RawSearchQuery, SearchAppliedFiltersView, SearchClaimStatus,
+    SearchEntityFacetView, SearchEntityKind, SearchFacetsView, SearchGroupBy, SearchGroupFacetView,
+    SearchMatchedField, SearchNavigationTab, SearchNavigationView, SearchPriceBucket,
+    SearchPriceBucketFacetView, SearchQuery, SearchResultGroupView, SearchResultItemView,
+    SearchSort, SearchStatusFacetView, SearchStatusFilter, parse_search_query,
+};
 
 #[derive(Debug, Serialize)]
 pub struct HealthResponse {
@@ -2117,6 +2124,401 @@ impl From<GroupStatusView> for GroupStatusDto {
 #[derive(Debug, Serialize)]
 pub struct GroupStatusResponse {
     pub status: GroupStatusDto,
+}
+
+/* ==========================================================================
+   Global & Faceted Search DTOs (Wire-Level Surprise Shield Omission)
+   ========================================================================== */
+
+pub const SEARCH_MAX_RAW_QUERY_STRING_BYTES: usize = 4096;
+
+#[derive(Debug, Default)]
+pub struct GlobalSearchQueryParams {
+    pub q: Option<String>,
+    pub entity: Option<String>,
+    pub group_id: Option<String>,
+    pub status: Option<String>,
+    pub has_price: Option<String>,
+    pub min_price_cents: Option<String>,
+    pub max_price_cents: Option<String>,
+    pub group_by: Option<String>,
+    pub sort: Option<String>,
+    pub limit: Option<String>,
+}
+
+impl GlobalSearchQueryParams {
+    /// Parses a raw URL query string into `GlobalSearchQueryParams`, returning uniform
+    /// JSON `DomainError::ValidationError` instead of Axum plain-text `QueryRejection`.
+    /// Repeated `entity` keys are merged as CSV (`?entity=my_wish&entity=buying`), while
+    /// duplicate single-valued keys are rejected cleanly.
+    pub fn from_raw_query_string(raw_qs: Option<&str>) -> Result<Self, DomainError> {
+        let Some(qs) = raw_qs else {
+            return Ok(Self::default());
+        };
+        if qs.len() > SEARCH_MAX_RAW_QUERY_STRING_BYTES {
+            return Err(DomainError::ValidationError(
+                "search query string exceeds maximum allowed length".to_owned(),
+            ));
+        }
+
+        let mut params = Self::default();
+        let set_unique = |slot: &mut Option<String>, val: String, name: &str| -> Result<(), DomainError> {
+            if slot.is_some() {
+                return Err(DomainError::ValidationError(format!(
+                    "duplicate query parameter '{name}'"
+                )));
+            }
+            *slot = Some(val);
+            Ok(())
+        };
+
+        for (key, value) in url::form_urlencoded::parse(qs.as_bytes()) {
+            let val = value.into_owned();
+            match key.as_ref() {
+                "q" => set_unique(&mut params.q, val, "q")?,
+                "entity" => match params.entity {
+                    Some(ref mut existing) => {
+                        existing.push(',');
+                        existing.push_str(&val);
+                    }
+                    None => params.entity = Some(val),
+                },
+                "group_id" => set_unique(&mut params.group_id, val, "group_id")?,
+                "status" => set_unique(&mut params.status, val, "status")?,
+                "has_price" => set_unique(&mut params.has_price, val, "has_price")?,
+                "min_price_cents" => set_unique(&mut params.min_price_cents, val, "min_price_cents")?,
+                "max_price_cents" => set_unique(&mut params.max_price_cents, val, "max_price_cents")?,
+                "group_by" => set_unique(&mut params.group_by, val, "group_by")?,
+                "sort" => set_unique(&mut params.sort, val, "sort")?,
+                "limit" => set_unique(&mut params.limit, val, "limit")?,
+                _ => {}
+            }
+        }
+        Ok(params)
+    }
+
+    pub fn into_domain_query(self) -> Result<SearchQuery, DomainError> {
+        parse_search_query(RawSearchQuery {
+            q: self.q,
+            entity: self.entity,
+            group_id: self.group_id,
+            status: self.status,
+            has_price: self.has_price,
+            min_price_cents: self.min_price_cents,
+            max_price_cents: self.max_price_cents,
+            group_by: self.group_by,
+            sort: self.sort,
+            limit: self.limit,
+        })
+    }
+}
+
+#[derive(Debug, Serialize)]
+pub struct SearchNavigationDto {
+    pub group_id: String,
+    pub tab: SearchNavigationTab,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub target_kind: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub target_id: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub present_id: Option<String>,
+}
+
+impl From<SearchNavigationView> for SearchNavigationDto {
+    fn from(v: SearchNavigationView) -> Self {
+        Self {
+            group_id: v.group_id.into_string(),
+            tab: v.tab,
+            target_kind: v.target_kind,
+            target_id: v.target_id,
+            present_id: v.present_id,
+        }
+    }
+}
+
+#[derive(Debug, Serialize)]
+pub struct SearchResultItemDto {
+    pub result_key: String,
+    pub entity_kind: SearchEntityKind,
+    pub id: String,
+    pub group_id: String,
+    pub group_name: String,
+    pub currency: String,
+    pub title: String,
+    pub subtitle: String,
+    pub description: String,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub url: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub image_url: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub avatar_url: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub avatar_source: Option<AvatarSource>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub price_cents: Option<u64>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub target_kind: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub target_id: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub target_name: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub subgroup_id: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub subgroup_name: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub is_minor: Option<bool>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub is_admin: Option<bool>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub is_pending: Option<bool>,
+    /// Wire-level Surprise Shield: strictly omitted on `my_wish`, `group`, `person`, `subgroup`.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub claim_status: Option<SearchClaimStatus>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub claimed_by_id: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub claimed_by_name: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub claimed_by_me: Option<bool>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub purchased: Option<bool>,
+    pub score: u32,
+    pub matched_fields: Vec<SearchMatchedField>,
+    pub updated_at: DateTime<Utc>,
+    pub navigation: SearchNavigationDto,
+}
+
+impl From<SearchResultItemView> for SearchResultItemDto {
+    fn from(v: SearchResultItemView) -> Self {
+        Self {
+            result_key: v.result_key,
+            entity_kind: v.entity_kind,
+            id: v.id,
+            group_id: v.group_id.into_string(),
+            group_name: v.group_name,
+            currency: v.currency,
+            title: v.title,
+            subtitle: v.subtitle,
+            description: v.description,
+            url: v.url,
+            image_url: v.image_url,
+            avatar_url: v.avatar_url,
+            avatar_source: v.avatar_source,
+            price_cents: v.price_cents,
+            target_kind: v.target_kind,
+            target_id: v.target_id,
+            target_name: v.target_name,
+            subgroup_id: v.subgroup_id,
+            subgroup_name: v.subgroup_name,
+            is_minor: v.is_minor,
+            is_admin: v.is_admin,
+            is_pending: v.is_pending,
+            claim_status: v.claim_status,
+            claimed_by_id: v.claimed_by_id.map(IntoString::into_string),
+            claimed_by_name: v.claimed_by_name,
+            claimed_by_me: v.claimed_by_me,
+            purchased: v.purchased,
+            score: v.score,
+            matched_fields: v.matched_fields,
+            updated_at: v.updated_at,
+            navigation: SearchNavigationDto::from(v.navigation),
+        }
+    }
+}
+
+#[derive(Debug, Serialize)]
+pub struct SearchResultGroupDto {
+    pub key: String,
+    pub label: String,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub group_id: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub entity_kind: Option<SearchEntityKind>,
+    pub total_matches: usize,
+    pub returned_count: usize,
+    pub item_indices: Vec<usize>,
+}
+
+impl From<SearchResultGroupView> for SearchResultGroupDto {
+    fn from(v: SearchResultGroupView) -> Self {
+        Self {
+            key: v.key,
+            label: v.label,
+            group_id: v.group_id.map(IntoString::into_string),
+            entity_kind: v.entity_kind,
+            total_matches: v.total_matches,
+            returned_count: v.returned_count,
+            item_indices: v.item_indices,
+        }
+    }
+}
+
+#[derive(Debug, Serialize)]
+pub struct SearchEntityFacetDto {
+    pub entity_kind: SearchEntityKind,
+    pub count: usize,
+}
+
+impl From<SearchEntityFacetView> for SearchEntityFacetDto {
+    fn from(v: SearchEntityFacetView) -> Self {
+        Self {
+            entity_kind: v.entity_kind,
+            count: v.count,
+        }
+    }
+}
+
+#[derive(Debug, Serialize)]
+pub struct SearchGroupFacetDto {
+    pub group_id: String,
+    pub group_name: String,
+    pub currency: String,
+    pub count: usize,
+}
+
+impl From<SearchGroupFacetView> for SearchGroupFacetDto {
+    fn from(v: SearchGroupFacetView) -> Self {
+        Self {
+            group_id: v.group_id.into_string(),
+            group_name: v.group_name,
+            currency: v.currency,
+            count: v.count,
+        }
+    }
+}
+
+#[derive(Debug, Serialize)]
+pub struct SearchStatusFacetDto {
+    pub status: SearchClaimStatus,
+    pub count: usize,
+}
+
+impl From<SearchStatusFacetView> for SearchStatusFacetDto {
+    fn from(v: SearchStatusFacetView) -> Self {
+        Self {
+            status: v.status,
+            count: v.count,
+        }
+    }
+}
+
+#[derive(Debug, Serialize)]
+pub struct SearchPriceBucketFacetDto {
+    pub bucket: SearchPriceBucket,
+    pub min_cents: Option<u64>,
+    pub max_cents: Option<u64>,
+    pub count: usize,
+}
+
+impl From<SearchPriceBucketFacetView> for SearchPriceBucketFacetDto {
+    fn from(v: SearchPriceBucketFacetView) -> Self {
+        Self {
+            bucket: v.bucket,
+            min_cents: v.min_cents,
+            max_cents: v.max_cents,
+            count: v.count,
+        }
+    }
+}
+
+#[derive(Debug, Serialize)]
+pub struct SearchFacetsDto {
+    pub by_entity: Vec<SearchEntityFacetDto>,
+    pub by_group: Vec<SearchGroupFacetDto>,
+    pub by_status: Vec<SearchStatusFacetDto>,
+    pub price_buckets: Vec<SearchPriceBucketFacetDto>,
+}
+
+impl From<SearchFacetsView> for SearchFacetsDto {
+    fn from(v: SearchFacetsView) -> Self {
+        Self {
+            by_entity: v
+                .by_entity
+                .into_iter()
+                .map(SearchEntityFacetDto::from)
+                .collect(),
+            by_group: v
+                .by_group
+                .into_iter()
+                .map(SearchGroupFacetDto::from)
+                .collect(),
+            by_status: v
+                .by_status
+                .into_iter()
+                .map(SearchStatusFacetDto::from)
+                .collect(),
+            price_buckets: v
+                .price_buckets
+                .into_iter()
+                .map(SearchPriceBucketFacetDto::from)
+                .collect(),
+        }
+    }
+}
+
+#[derive(Debug, Serialize)]
+pub struct SearchAppliedFiltersDto {
+    pub entities: Vec<SearchEntityKind>,
+    pub group_id: Option<String>,
+    pub status: SearchStatusFilter,
+    pub has_price: Option<bool>,
+    pub min_price_cents: Option<u64>,
+    pub max_price_cents: Option<u64>,
+    pub group_by: SearchGroupBy,
+    pub sort: SearchSort,
+    pub limit: usize,
+}
+
+impl From<SearchAppliedFiltersView> for SearchAppliedFiltersDto {
+    fn from(v: SearchAppliedFiltersView) -> Self {
+        Self {
+            entities: v.entities,
+            group_id: v.group_id.map(IntoString::into_string),
+            status: v.status,
+            has_price: v.has_price,
+            min_price_cents: v.min_price_cents,
+            max_price_cents: v.max_price_cents,
+            group_by: v.group_by,
+            sort: v.sort,
+            limit: v.limit,
+        }
+    }
+}
+
+#[derive(Debug, Serialize)]
+pub struct GlobalSearchResponseDto {
+    pub query: String,
+    pub applied_filters: SearchAppliedFiltersDto,
+    pub total_matches: usize,
+    pub truncated: bool,
+    pub results: Vec<SearchResultItemDto>,
+    pub groups: Vec<SearchResultGroupDto>,
+    pub facets: SearchFacetsDto,
+}
+
+impl From<GlobalSearchView> for GlobalSearchResponseDto {
+    fn from(v: GlobalSearchView) -> Self {
+        Self {
+            query: v.query,
+            applied_filters: SearchAppliedFiltersDto::from(v.applied_filters),
+            total_matches: v.total_matches,
+            truncated: v.truncated,
+            results: v
+                .results
+                .into_iter()
+                .map(SearchResultItemDto::from)
+                .collect(),
+            groups: v
+                .groups
+                .into_iter()
+                .map(SearchResultGroupDto::from)
+                .collect(),
+            facets: SearchFacetsDto::from(v.facets),
+        }
+    }
 }
 
 trait IntoString {

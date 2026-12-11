@@ -673,3 +673,62 @@ export function eraseMyAccount(confirm = 'DELETE MY ACCOUNT') {
     json: { confirm },
   });
 }
+
+/* ==========================================================================
+   Global & Faceted Search (Surprise-Shield-Safe)
+   ========================================================================== */
+
+/**
+ * Execute a Surprise-Shield-safe global faceted search across authorized circles.
+ * @param {{
+ *   q?: string,
+ *   entity?: string,
+ *   group_id?: string | null,
+ *   status?: string,
+ *   has_price?: boolean | null,
+ *   min_price_cents?: number | null,
+ *   max_price_cents?: number | null,
+ *   group_by?: string,
+ *   sort?: string,
+ *   limit?: number,
+ * }} [params]
+ * @param {{ signal?: AbortSignal }} [options]
+ */
+export function globalSearch(params = {}, { signal } = {}) {
+  const qs = new URLSearchParams();
+  if (params.q && String(params.q).trim()) {
+    qs.set('q', String(params.q).trim());
+  }
+  if (params.entity && params.entity !== 'all') {
+    qs.set('entity', String(params.entity));
+  }
+  if (params.group_id) {
+    qs.set('group_id', String(params.group_id));
+  }
+  if (params.status && params.status !== 'all' && params.status !== 'any') {
+    qs.set('status', String(params.status));
+  }
+  if (typeof params.has_price === 'boolean') {
+    qs.set('has_price', params.has_price ? 'true' : 'false');
+  }
+  if (typeof params.min_price_cents === 'number' && Number.isFinite(params.min_price_cents)) {
+    qs.set('min_price_cents', String(Math.max(0, Math.floor(params.min_price_cents))));
+  }
+  if (typeof params.max_price_cents === 'number' && Number.isFinite(params.max_price_cents)) {
+    qs.set('max_price_cents', String(Math.max(0, Math.floor(params.max_price_cents))));
+  }
+  if (params.group_by && params.group_by !== 'none') {
+    qs.set('group_by', String(params.group_by));
+  }
+  if (params.sort && params.sort !== 'relevance') {
+    qs.set('sort', String(params.sort));
+  }
+  if (typeof params.limit === 'number' && Number.isFinite(params.limit)) {
+    qs.set('limit', String(Math.max(1, Math.min(100, Math.floor(params.limit)))));
+  }
+  const suffix = qs.toString();
+  return request(`/api/search${suffix ? `?${suffix}` : ''}`, {
+    method: 'GET',
+    ...(signal ? { signal } : {}),
+  });
+}

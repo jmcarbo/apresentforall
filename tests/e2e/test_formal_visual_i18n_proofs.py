@@ -74,7 +74,7 @@ RAW_KEY_LEAK_RE = re.compile(
     r"\b(?:tabs|status|group_bar|my_wishlist|others|buying|budget|people|admin|mail|modal|"
     r"onboarding|header|brand|boot|app|errors|cookie|legal|privacy_center|a11y|sr|toast|"
     r"composer|delete_group|auth|meta|skip|shield|present|footer|danger|role|media_gate|"
-    r"avatar|fly|self_host)\.[a-z0-9_]+(?:\.[a-z0-9_]+)*\b"
+    r"avatar|search|list_tools|fly|self_host)\.[a-z0-9_]+(?:\.[a-z0-9_]+)*\b"
 )
 UNRESOLVED_PLACEHOLDER_RE = re.compile(r"\{[A-Za-z][A-Za-z0-9_]*\}")
 
@@ -138,7 +138,7 @@ def verify_single_row_header(page: Page, locale: str, vp_label: str) -> dict[str
             const cRect = inner.getBoundingClientRect();
             const hRect = header.getBoundingClientRect();
             const controls = Array.from(inner.querySelectorAll(
-                '.brand, #group-select, #btn-new-group, #btn-join-group, #lang-select-app, #btn-a11y-app, #btn-mail-settings, .user-pill, #btn-logout'
+                '.brand, #group-select, #btn-new-group, #btn-join-group, #btn-global-search, #lang-select-app, #btn-a11y-app, #btn-mail-settings, .user-pill, #btn-logout'
             )).filter((el) => {
                 const s = window.getComputedStyle(el);
                 const r = el.getBoundingClientRect();
@@ -173,11 +173,17 @@ def verify_single_row_header(page: Page, locale: str, vp_label: str) -> dict[str
             const outOfBounds = rects.filter((r) => r.x < cRect.left - 1.5 || r.right > cRect.right + 1.5);
             const fittsFail = rects.filter((r) => r.h < 43.5 || r.w < 43.5);
             const overflowPx = Math.max(0, document.documentElement.scrollWidth - document.documentElement.clientWidth);
+            const workspaceVisible = Boolean(
+                document.querySelector('#workspace-view') && !document.querySelector('#workspace-view').hidden
+            );
+            const hasGlobalSearch = rects.some((r) => r.id === 'btn-global-search');
+            const searchTriggerOk = !workspaceVisible || hasGlobalSearch;
             return {
-                ok: cySpread <= 6.0 && hRect.height <= 88.0 && overlaps.length === 0 && outOfBounds.length === 0 && fittsFail.length === 0 && overflowPx === 0,
+                ok: cySpread <= 6.0 && hRect.height <= 88.0 && overlaps.length === 0 && outOfBounds.length === 0 && fittsFail.length === 0 && overflowPx === 0 && searchTriggerOk,
                 headerHeight: Math.round(hRect.height * 10) / 10,
                 cySpread,
                 controlCount: rects.length,
+                hasGlobalSearch,
                 overlaps,
                 outOfBounds,
                 fittsFail,

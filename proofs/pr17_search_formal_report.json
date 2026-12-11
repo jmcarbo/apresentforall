@@ -1,0 +1,781 @@
+{
+  "theorems": {
+    "thm55_live_3_to_2_deletion_auto_reset": true,
+    "thm55_progressive_disclosure_hidden_under_3": true,
+    "thm52_surprise_shield_blind_even_admin_reveal": true,
+    "thm53_cross_group_isolation_and_uniform_404": true,
+    "thm54_facet_conservation": {
+      "total_matches": 26,
+      "entity_sum": 26,
+      "group_sum": 26,
+      "status_sum": 5,
+      "non_recipient_wishes": 5,
+      "price_bucket_sum": 14,
+      "all_wishes": 14
+    },
+    "thm56_slash_shortcut_guard_and_open": true,
+    "thm56_escape_focus_restoration": true,
+    "thm56_entity_pill_focus_and_blind_status_hide": {
+      "focusedEntity": "my_wish",
+      "statusWrapHidden": true,
+      "otherWishDisjunctiveCount": "(2)"
+    },
+    "thm56_xss_canary_and_highlight_conservation": {
+      "xssFired": false,
+      "injectedImgs": 0,
+      "marks": 2,
+      "count": 2,
+      "exactCanaryMatch": true,
+      "titles": [
+        "Espresso Tamper",
+        "<img src=x onerror=window.__xss=1> Espresso Machine"
+      ]
+    },
+    "thm56_cross_circle_deeplink_and_zero_focus_theft": {
+      "activeTag": "ARTICLE",
+      "activeId": "",
+      "activePresentId": "prs_b8672bb247a44962b2d55818d44da612",
+      "focusOnCard": true,
+      "highlighted": true
+    },
+    "thm56_entity_deeplinks_subgroup_person_pending": true,
+    "thm55_no_double_toolbar_on_others": true,
+    "thm56_drawer_escape_and_chip_focus_retention": true,
+    "thm56_six_locale_open_search_modal": true,
+    "thm56_mobile_390_badges_and_fitts": {
+      "visibleBadgeContainers": 14,
+      "controlCount": 12,
+      "minControlH": 44
+    },
+    "thm52_logout_search_dom_wipe": {
+      "inputVal": "",
+      "resultsChildren": 0,
+      "facetsChildren": 0,
+      "countText": ""
+    }
+  },
+  "toolbars": [
+    {
+      "surface": "my-wishlist",
+      "found": true,
+      "visible": true,
+      "toolbarHeight": 64,
+      "rowHeight": 62,
+      "cySpread": 0,
+      "primaryControlCount": 3,
+      "interactiveCount": 3,
+      "fittsFail": [],
+      "overlaps": [],
+      "overflowPx": 0,
+      "minInteractiveH": 44,
+      "rects": [
+        {
+          "tag": "INPUT",
+          "cls": "list-toolbar__input",
+          "x": 182,
+          "y": 1185.5,
+          "w": 789,
+          "h": 44,
+          "right": 971,
+          "bottom": 1229.5
+        },
+        {
+          "tag": "SELECT",
+          "cls": "select list-toolbar__group-select",
+          "x": 980,
+          "y": 1185.5,
+          "w": 208,
+          "h": 44,
+          "right": 1188,
+          "bottom": 1229.5
+        },
+        {
+          "tag": "BUTTON",
+          "cls": "btn btn--secondary list-toolbar__filters-btn",
+          "x": 1196,
+          "y": 1185.5,
+          "w": 91,
+          "h": 44,
+          "right": 1287,
+          "bottom": 1229.5
+        }
+      ]
+    },
+    {
+      "surface": "my-subgroup-wishlist",
+      "found": true,
+      "visible": true,
+      "toolbarHeight": 64,
+      "rowHeight": 62,
+      "cySpread": 0,
+      "primaryControlCount": 3,
+      "interactiveCount": 3,
+      "fittsFail": [],
+      "overlaps": [],
+      "overflowPx": 0,
+      "minInteractiveH": 44,
+      "rects": [
+        {
+          "tag": "INPUT",
+          "cls": "list-toolbar__input",
+          "x": 182,
+          "y": 2388.7,
+          "w": 789,
+          "h": 44,
+          "right": 971,
+          "bottom": 2432.7
+        },
+        {
+          "tag": "SELECT",
+          "cls": "select list-toolbar__group-select",
+          "x": 980,
+          "y": 2388.7,
+          "w": 208,
+          "h": 44,
+          "right": 1188,
+          "bottom": 2432.7
+        },
+        {
+          "tag": "BUTTON",
+          "cls": "btn btn--secondary list-toolbar__filters-btn",
+          "x": 1196,
+          "y": 2388.7,
+          "w": 91,
+          "h": 44,
+          "right": 1287,
+          "bottom": 2432.7
+        }
+      ]
+    },
+    {
+      "surface": "others-wishlists",
+      "found": true,
+      "visible": true,
+      "toolbarHeight": 64,
+      "rowHeight": 62,
+      "cySpread": 0,
+      "primaryControlCount": 3,
+      "interactiveCount": 3,
+      "fittsFail": [],
+      "overlaps": [],
+      "overflowPx": 0,
+      "minInteractiveH": 44,
+      "rects": [
+        {
+          "tag": "INPUT",
+          "cls": "list-toolbar__input",
+          "x": 182,
+          "y": 263.2,
+          "w": 789,
+          "h": 44,
+          "right": 971,
+          "bottom": 307.2
+        },
+        {
+          "tag": "SELECT",
+          "cls": "select list-toolbar__group-select",
+          "x": 980,
+          "y": 263.2,
+          "w": 208,
+          "h": 44,
+          "right": 1188,
+          "bottom": 307.2
+        },
+        {
+          "tag": "BUTTON",
+          "cls": "btn btn--secondary list-toolbar__filters-btn",
+          "x": 1196,
+          "y": 263.2,
+          "w": 91,
+          "h": 44,
+          "right": 1287,
+          "bottom": 307.2
+        }
+      ]
+    },
+    {
+      "surface": "budget-subgroups",
+      "found": true,
+      "visible": true,
+      "toolbarHeight": 64,
+      "rowHeight": 62,
+      "cySpread": 0,
+      "primaryControlCount": 3,
+      "interactiveCount": 3,
+      "fittsFail": [],
+      "overlaps": [],
+      "overflowPx": 0,
+      "minInteractiveH": 44,
+      "rects": [
+        {
+          "tag": "INPUT",
+          "cls": "list-toolbar__input",
+          "x": 207,
+          "y": 473.3,
+          "w": 739,
+          "h": 44,
+          "right": 946,
+          "bottom": 517.3
+        },
+        {
+          "tag": "SELECT",
+          "cls": "select list-toolbar__group-select",
+          "x": 955,
+          "y": 473.3,
+          "w": 208,
+          "h": 44,
+          "right": 1163,
+          "bottom": 517.3
+        },
+        {
+          "tag": "BUTTON",
+          "cls": "btn btn--secondary list-toolbar__filters-btn",
+          "x": 1171,
+          "y": 473.3,
+          "w": 91,
+          "h": 44,
+          "right": 1262,
+          "bottom": 517.3
+        }
+      ]
+    },
+    {
+      "surface": "my-buying",
+      "found": true,
+      "visible": true,
+      "toolbarHeight": 64,
+      "rowHeight": 62,
+      "cySpread": 0,
+      "primaryControlCount": 3,
+      "interactiveCount": 3,
+      "fittsFail": [],
+      "overlaps": [],
+      "overflowPx": 0,
+      "minInteractiveH": 44,
+      "rects": [
+        {
+          "tag": "INPUT",
+          "cls": "list-toolbar__input",
+          "x": 182,
+          "y": 938.9,
+          "w": 789,
+          "h": 44,
+          "right": 971,
+          "bottom": 982.9
+        },
+        {
+          "tag": "SELECT",
+          "cls": "select list-toolbar__group-select",
+          "x": 980,
+          "y": 938.9,
+          "w": 208,
+          "h": 44,
+          "right": 1188,
+          "bottom": 982.9
+        },
+        {
+          "tag": "BUTTON",
+          "cls": "btn btn--secondary list-toolbar__filters-btn",
+          "x": 1196,
+          "y": 938.9,
+          "w": 91,
+          "h": 44,
+          "right": 1287,
+          "bottom": 982.9
+        }
+      ]
+    },
+    {
+      "surface": "subgroups",
+      "found": true,
+      "visible": true,
+      "toolbarHeight": 64,
+      "rowHeight": 62,
+      "cySpread": 0,
+      "primaryControlCount": 3,
+      "interactiveCount": 3,
+      "fittsFail": [],
+      "overlaps": [],
+      "overflowPx": 0,
+      "minInteractiveH": 44,
+      "rects": [
+        {
+          "tag": "INPUT",
+          "cls": "list-toolbar__input",
+          "x": 182,
+          "y": 386.4,
+          "w": 789,
+          "h": 44,
+          "right": 971,
+          "bottom": 430.4
+        },
+        {
+          "tag": "SELECT",
+          "cls": "select list-toolbar__group-select",
+          "x": 980,
+          "y": 386.4,
+          "w": 208,
+          "h": 44,
+          "right": 1188,
+          "bottom": 430.4
+        },
+        {
+          "tag": "BUTTON",
+          "cls": "btn btn--secondary list-toolbar__filters-btn",
+          "x": 1196,
+          "y": 386.4,
+          "w": 91,
+          "h": 44,
+          "right": 1287,
+          "bottom": 430.4
+        }
+      ]
+    },
+    {
+      "surface": "people",
+      "found": true,
+      "visible": true,
+      "toolbarHeight": 64,
+      "rowHeight": 62,
+      "cySpread": 0,
+      "primaryControlCount": 3,
+      "interactiveCount": 3,
+      "fittsFail": [],
+      "overlaps": [],
+      "overflowPx": 0,
+      "minInteractiveH": 44,
+      "rects": [
+        {
+          "tag": "INPUT",
+          "cls": "list-toolbar__input",
+          "x": 182,
+          "y": 837.5,
+          "w": 789,
+          "h": 44,
+          "right": 971,
+          "bottom": 881.5
+        },
+        {
+          "tag": "SELECT",
+          "cls": "select list-toolbar__group-select",
+          "x": 980,
+          "y": 837.5,
+          "w": 208,
+          "h": 44,
+          "right": 1188,
+          "bottom": 881.5
+        },
+        {
+          "tag": "BUTTON",
+          "cls": "btn btn--secondary list-toolbar__filters-btn",
+          "x": 1196,
+          "y": 837.5,
+          "w": 91,
+          "h": 44,
+          "right": 1287,
+          "bottom": 881.5
+        }
+      ]
+    },
+    {
+      "surface": "status-missing-actions",
+      "found": true,
+      "visible": true,
+      "toolbarHeight": 64,
+      "rowHeight": 62,
+      "cySpread": 0,
+      "primaryControlCount": 3,
+      "interactiveCount": 3,
+      "fittsFail": [],
+      "overlaps": [],
+      "overflowPx": 0,
+      "minInteractiveH": 44,
+      "rects": [
+        {
+          "tag": "INPUT",
+          "cls": "list-toolbar__input",
+          "x": 210,
+          "y": 421.9,
+          "w": 736,
+          "h": 44,
+          "right": 946,
+          "bottom": 465.9
+        },
+        {
+          "tag": "SELECT",
+          "cls": "select list-toolbar__group-select",
+          "x": 955,
+          "y": 421.9,
+          "w": 208,
+          "h": 44,
+          "right": 1163,
+          "bottom": 465.9
+        },
+        {
+          "tag": "BUTTON",
+          "cls": "btn btn--secondary list-toolbar__filters-btn",
+          "x": 1171,
+          "y": 421.9,
+          "w": 91,
+          "h": 44,
+          "right": 1262,
+          "bottom": 465.9
+        }
+      ]
+    },
+    {
+      "surface": "status-subgroups",
+      "found": true,
+      "visible": true,
+      "toolbarHeight": 64,
+      "rowHeight": 62,
+      "cySpread": 0,
+      "primaryControlCount": 3,
+      "interactiveCount": 3,
+      "fittsFail": [],
+      "overlaps": [],
+      "overflowPx": 0,
+      "minInteractiveH": 44,
+      "rects": [
+        {
+          "tag": "INPUT",
+          "cls": "list-toolbar__input",
+          "x": 182,
+          "y": 2125,
+          "w": 789,
+          "h": 44,
+          "right": 971,
+          "bottom": 2169
+        },
+        {
+          "tag": "SELECT",
+          "cls": "select list-toolbar__group-select",
+          "x": 980,
+          "y": 2125,
+          "w": 208,
+          "h": 44,
+          "right": 1188,
+          "bottom": 2169
+        },
+        {
+          "tag": "BUTTON",
+          "cls": "btn btn--secondary list-toolbar__filters-btn",
+          "x": 1196,
+          "y": 2125,
+          "w": 91,
+          "h": 44,
+          "right": 1287,
+          "bottom": 2169
+        }
+      ]
+    },
+    {
+      "surface": "mail-activity",
+      "found": true,
+      "visible": true,
+      "toolbarHeight": 64,
+      "rowHeight": 62,
+      "cySpread": 0,
+      "primaryControlCount": 3,
+      "interactiveCount": 3,
+      "fittsFail": [],
+      "overlaps": [],
+      "overflowPx": 0,
+      "minInteractiveH": 44,
+      "rects": [
+        {
+          "tag": "INPUT",
+          "cls": "list-toolbar__input",
+          "x": 463,
+          "y": 1009.8,
+          "w": 227,
+          "h": 44,
+          "right": 690,
+          "bottom": 1053.8
+        },
+        {
+          "tag": "SELECT",
+          "cls": "select list-toolbar__group-select",
+          "x": 699,
+          "y": 1009.8,
+          "w": 208,
+          "h": 44,
+          "right": 907,
+          "bottom": 1053.8
+        },
+        {
+          "tag": "BUTTON",
+          "cls": "btn btn--secondary list-toolbar__filters-btn",
+          "x": 915,
+          "y": 1009.8,
+          "w": 91,
+          "h": 44,
+          "right": 1006,
+          "bottom": 1053.8
+        }
+      ]
+    }
+  ],
+  "desktop_headers": [
+    {
+      "locale": "en",
+      "viewport": "1440x900",
+      "header_height_px": 73,
+      "cy_spread_px": 0,
+      "controls": 10,
+      "overlaps": 0,
+      "overflow_px": 0
+    },
+    {
+      "locale": "es",
+      "viewport": "1440x900",
+      "header_height_px": 73,
+      "cy_spread_px": 0,
+      "controls": 10,
+      "overlaps": 0,
+      "overflow_px": 0
+    },
+    {
+      "locale": "ca",
+      "viewport": "1440x900",
+      "header_height_px": 73,
+      "cy_spread_px": 0,
+      "controls": 10,
+      "overlaps": 0,
+      "overflow_px": 0
+    },
+    {
+      "locale": "fr",
+      "viewport": "1440x900",
+      "header_height_px": 73,
+      "cy_spread_px": 0,
+      "controls": 10,
+      "overlaps": 0,
+      "overflow_px": 0
+    },
+    {
+      "locale": "de",
+      "viewport": "1440x900",
+      "header_height_px": 73,
+      "cy_spread_px": 0,
+      "controls": 10,
+      "overlaps": 0,
+      "overflow_px": 0
+    },
+    {
+      "locale": "ar",
+      "viewport": "1440x900",
+      "header_height_px": 73,
+      "cy_spread_px": 0,
+      "controls": 10,
+      "overlaps": 0,
+      "overflow_px": 0
+    },
+    {
+      "locale": "en",
+      "viewport": "1280x800",
+      "header_height_px": 73,
+      "cy_spread_px": 0,
+      "controls": 10,
+      "overlaps": 0,
+      "overflow_px": 0
+    },
+    {
+      "locale": "es",
+      "viewport": "1280x800",
+      "header_height_px": 73,
+      "cy_spread_px": 0,
+      "controls": 10,
+      "overlaps": 0,
+      "overflow_px": 0
+    },
+    {
+      "locale": "ca",
+      "viewport": "1280x800",
+      "header_height_px": 73,
+      "cy_spread_px": 0,
+      "controls": 10,
+      "overlaps": 0,
+      "overflow_px": 0
+    },
+    {
+      "locale": "fr",
+      "viewport": "1280x800",
+      "header_height_px": 73,
+      "cy_spread_px": 0,
+      "controls": 10,
+      "overlaps": 0,
+      "overflow_px": 0
+    },
+    {
+      "locale": "de",
+      "viewport": "1280x800",
+      "header_height_px": 73,
+      "cy_spread_px": 0,
+      "controls": 10,
+      "overlaps": 0,
+      "overflow_px": 0
+    },
+    {
+      "locale": "ar",
+      "viewport": "1280x800",
+      "header_height_px": 73,
+      "cy_spread_px": 0,
+      "controls": 10,
+      "overlaps": 0,
+      "overflow_px": 0
+    },
+    {
+      "locale": "en",
+      "viewport": "1200x800",
+      "header_height_px": 73,
+      "cy_spread_px": 0,
+      "controls": 10,
+      "overlaps": 0,
+      "overflow_px": 0
+    },
+    {
+      "locale": "es",
+      "viewport": "1200x800",
+      "header_height_px": 73,
+      "cy_spread_px": 0,
+      "controls": 10,
+      "overlaps": 0,
+      "overflow_px": 0
+    },
+    {
+      "locale": "ca",
+      "viewport": "1200x800",
+      "header_height_px": 73,
+      "cy_spread_px": 0,
+      "controls": 10,
+      "overlaps": 0,
+      "overflow_px": 0
+    },
+    {
+      "locale": "fr",
+      "viewport": "1200x800",
+      "header_height_px": 73,
+      "cy_spread_px": 0,
+      "controls": 10,
+      "overlaps": 0,
+      "overflow_px": 0
+    },
+    {
+      "locale": "de",
+      "viewport": "1200x800",
+      "header_height_px": 73,
+      "cy_spread_px": 0,
+      "controls": 10,
+      "overlaps": 0,
+      "overflow_px": 0
+    },
+    {
+      "locale": "ar",
+      "viewport": "1200x800",
+      "header_height_px": 73,
+      "cy_spread_px": 0,
+      "controls": 10,
+      "overlaps": 0,
+      "overflow_px": 0
+    },
+    {
+      "locale": "en",
+      "viewport": "1024x768",
+      "header_height_px": 73,
+      "cy_spread_px": 0,
+      "controls": 10,
+      "overlaps": 0,
+      "overflow_px": 0
+    },
+    {
+      "locale": "es",
+      "viewport": "1024x768",
+      "header_height_px": 73,
+      "cy_spread_px": 0,
+      "controls": 10,
+      "overlaps": 0,
+      "overflow_px": 0
+    },
+    {
+      "locale": "ca",
+      "viewport": "1024x768",
+      "header_height_px": 73,
+      "cy_spread_px": 0,
+      "controls": 10,
+      "overlaps": 0,
+      "overflow_px": 0
+    },
+    {
+      "locale": "fr",
+      "viewport": "1024x768",
+      "header_height_px": 73,
+      "cy_spread_px": 0,
+      "controls": 10,
+      "overlaps": 0,
+      "overflow_px": 0
+    },
+    {
+      "locale": "de",
+      "viewport": "1024x768",
+      "header_height_px": 73,
+      "cy_spread_px": 0,
+      "controls": 10,
+      "overlaps": 0,
+      "overflow_px": 0
+    },
+    {
+      "locale": "ar",
+      "viewport": "1024x768",
+      "header_height_px": 73,
+      "cy_spread_px": 0,
+      "controls": 10,
+      "overlaps": 0,
+      "overflow_px": 0
+    }
+  ],
+  "mobile_envelopes": [
+    {
+      "locale": "en",
+      "rows": 2,
+      "bar_height_px": 122,
+      "min_tab_h_px": 48
+    },
+    {
+      "locale": "es",
+      "rows": 2,
+      "bar_height_px": 133.4,
+      "min_tab_h_px": 48
+    },
+    {
+      "locale": "ca",
+      "rows": 2,
+      "bar_height_px": 122,
+      "min_tab_h_px": 48
+    },
+    {
+      "locale": "fr",
+      "rows": 2,
+      "bar_height_px": 122,
+      "min_tab_h_px": 48
+    },
+    {
+      "locale": "de",
+      "rows": 2,
+      "bar_height_px": 122,
+      "min_tab_h_px": 48
+    },
+    {
+      "locale": "ar",
+      "rows": 2,
+      "bar_height_px": 122,
+      "min_tab_h_px": 48
+    }
+  ],
+  "console_errors": [],
+  "page_errors": [],
+  "http_errors": [],
+  "std_mark_contrast": 6.72,
+  "hc_mark_contrast": 19.88,
+  "toolbar_height_variance_px": 0
+}

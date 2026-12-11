@@ -111,6 +111,11 @@ pub trait GroupRepository: Send + Sync {
 pub trait PresentRepository: Send + Sync {
     async fn find_by_id(&self, id: &PresentId) -> Result<Option<Present>, DomainError>;
     async fn list_by_group(&self, group_id: &GroupId) -> Result<Vec<Present>, DomainError>;
+    /// Lists all presents belonging to any group in `group_ids` in a single batch read.
+    async fn list_by_groups(
+        &self,
+        group_ids: &std::collections::HashSet<GroupId>,
+    ) -> Result<Vec<Present>, DomainError>;
     async fn create(&self, present: &Present) -> Result<(), DomainError>;
     /// Atomically reads, applies a pure domain mutation under an exclusive lock,
     /// and persists the updated `Present` before releasing the lock.
