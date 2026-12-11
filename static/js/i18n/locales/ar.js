@@ -973,6 +973,70 @@ export default {
   'modal.fly.secret_app_public_url_desc':
     'الأصل العام عبر HTTPS المستخدم للروابط داخل رسائل البريد الصادرة.',
 
+  // URL Extraction, Currency Guard & Inline Wish Validation
+  'composer.required_hint': '* حقل مطلوب',
+  'composer.no_image': 'لا توجد صورة',
+  'composer.field_name': 'الاسم',
+  'composer.field_description': 'الوصف',
+  'composer.field_price': 'السعر',
+  'composer.field_photo': 'الصورة',
+  'composer.currency_mismatch':
+    'يعرض المتجر السعر {price} ({extractedCurrency})، بينما تستخدم هذه الدائرة {circleCurrency}. أدخل المبلغ بعملة {activeCurrency} أعلاه إذا كنت ترغب في تحديد سعر.',
+  'composer.currency_unverified':
+    'أظهر المتجر سعراً بدون رمز عملة. يرجى التحقق من أن المبلغ يطابق {circleCurrency}.',
+  'composer.url_no_details_with_site':
+    'تم الوصول إلى الرابط من {site}، لكن لم يتم العثور على تفاصيل المنتج. رابطك جاهز — أكمل التفاصيل أدناه.',
+  'composer.url_no_details_generic':
+    'تم الوصول إلى الرابط، لكن لم يتم العثور على تفاصيل المنتج. رابطك جاهز — أكمل التفاصيل أدناه.',
+  'composer.url_filled_ready_with_site':
+    'تمت تعبئة {fields} من {site}. راجع التفاصيل أو عدّلها قبل الحفظ.',
+  'composer.url_filled_ready_generic':
+    'تمت تعبئة {fields}. راجع التفاصيل أو عدّلها قبل الحفظ.',
+  'composer.url_filled_check_currency_with_site':
+    'تمت تعبئة {fields} من {site}. راجع ملاحظة العملة عند السعر قبل الحفظ.',
+  'composer.url_filled_check_currency_generic':
+    'تمت تعبئة {fields}. راجع ملاحظة العملة عند السعر قبل الحفظ.',
+  'composer.url_filled_missing_name_with_site':
+    'تمت تعبئة {fields} من {site} — أضف اسم الهدية أدناه قبل الحفظ.',
+  'composer.url_filled_missing_name_generic':
+    'تمت تعبئة {fields} — أضف اسم الهدية أدناه قبل الحفظ.',
+  'composer.url_filled_missing_desc_with_site':
+    'تمت تعبئة {fields} من {site} — أضف وصفاً قصيراً أدناه قبل الحفظ.',
+  'composer.url_filled_missing_desc_generic':
+    'تمت تعبئة {fields} — أضف وصفاً قصيراً أدناه قبل الحفظ.',
+  'composer.url_filled_missing_both_with_site':
+    'تمت تعبئة {fields} من {site} — أضف اسم الهدية ووصفاً قصيراً أدناه قبل الحفظ.',
+  'composer.url_filled_missing_both_generic':
+    'تمت تعبئة {fields} — أضف اسم الهدية ووصفاً قصيراً أدناه قبل الحفظ.',
+  'composer.url_currency_only_with_site':
+    'تم الوصول إلى الرابط من {site}. راجع ملاحظة العملة وأكمل تفاصيل الهدية أدناه.',
+  'composer.url_currency_only_generic':
+    'تم الوصول إلى الرابط. راجع ملاحظة العملة وأكمل تفاصيل الهدية أدناه.',
+  'composer.url_kept_edits_with_site':
+    'تم الوصول إلى الرابط من {site}. تم الاحتفاظ بتعديلاتك الحالية.',
+  'composer.url_kept_edits_generic':
+    'تم الوصول إلى الرابط. تم الاحتفاظ بتعديلاتك الحالية.',
+  'composer.scrape_error.captcha_required':
+    'طلب هذا المتجر تحققاً بشرياً للبحث التلقائي. رابطك جاهز — أدخل تفاصيل الهدية أدناه.',
+  'composer.scrape_error.not_found':
+    'لم يتم العثور على صفحة هذا المنتج (HTTP 404). تحقق من الرابط أو أدخل التفاصيل أدناه.',
+  'composer.scrape_error.rate_limited':
+    'حدّ هذا المتجر مؤقتاً من عمليات البحث التلقائي. رابطك جاهز — أدخل تفاصيل الهدية أدناه.',
+  'composer.scrape_error.timeout':
+    'استغرق هذا المتجر وقتاً طويلاً للاستجابة. رابطك جاهز — أدخل تفاصيل الهدية أدناه.',
+  'composer.scrape_error.too_many_redirects':
+    'أعاد هذا الرابط التوجيه مرات عديدة جداً. رابطك جاهز — أدخل تفاصيل الهدية أدناه.',
+  'composer.scrape_error.non_html':
+    'لا يشير هذا الرابط إلى صفحة منتج قابلة للقراءة. رابطك جاهز — أدخل تفاصيل الهدية أدناه.',
+  'composer.scrape_error.user_rate_limited':
+    'عمليات بحث كثيرة جداً عن الروابط في وقت قصير. انتظر لحظة أو أدخل التفاصيل أدناه.',
+  'composer.scrape_error.generic':
+    'لم يشارك هذا المتجر تفاصيل المنتج لهذا الرابط. رابطك جاهز — أدخل تفاصيل الهدية أدناه.',
+  'toast.present_url_max': 'يجب ألا يتجاوز رابط المنتج 2048 حرفاً.',
+  'toast.present_name_max': 'يجب ألا يتجاوز اسم الهدية 200 حرف.',
+  'toast.present_desc_max': 'يجب ألا يتجاوز الوصف 2000 حرف.',
+  'toast.image_url_max': 'يجب ألا يتجاوز رابط الصورة 2048 حرفاً.',
+
   // PR #9: Graphical Group Status Page & Missing Actions Spotlight
   'tabs.status.label': 'حالة الدائرة',
   'tabs.status.badge_aria': 'عدد الإجراءات المطلوبة',

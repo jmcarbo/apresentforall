@@ -46,9 +46,12 @@ import {
   svgIcon,
   currencySymbol,
   formatCents,
+  formatCurrencyCodeLabel,
   centsToInputValue,
   parsePriceToCents,
   sanitizeHttpUrl,
+  normalizePastedStoreUrl,
+  truncateWishText,
   canLoadImageUrl,
   buildExternalMediaPlaceholder,
   populateAvatar,
@@ -76,7 +79,7 @@ import {
   buildStatusSubgroupsGrid,
   buildStatusKpiGrid,
 } from './components.js';
-import { t, tp, isRtl, formatNumber, onLocaleChange } from './i18n/index.js';
+import { t, tp, isRtl, formatNumber, getLocaleMeta, onLocaleChange } from './i18n/index.js';
 import {
   announce,
   notify,
@@ -171,6 +174,7 @@ const dom = {
   composerMetaRow: document.getElementById('composer-meta-row'),
   composerCurrencyPrefix: document.getElementById('composer-currency-prefix'),
   inputPresentPrice: document.getElementById('input-present-price'),
+  presentPriceCurrencyNote: document.getElementById('present-price-currency-note'),
   fieldPresentTarget: document.getElementById('field-present-target'),
   selectPresentTarget: document.getElementById('select-present-target'),
   inputPresentImageUrl: document.getElementById('input-present-image-url'),
@@ -247,7 +251,10 @@ const dom = {
   editPresentDescription: document.getElementById('edit-present-description'),
   editCurrencyPrefix: document.getElementById('edit-currency-prefix'),
   inputEditPrice: document.getElementById('input-edit-price'),
+  editPriceCurrencyNote: document.getElementById('edit-price-currency-note'),
   editPresentImageUrl: document.getElementById('edit-present-image-url'),
+  editImagePreview: document.getElementById('edit-image-preview'),
+  previewEditImageBox: document.getElementById('preview-edit-image-box'),
   btnSavePresent: document.getElementById('btn-save-present'),
 
   modalAddTargetPresent: document.getElementById('modal-add-target-present'),
@@ -263,7 +270,10 @@ const dom = {
   inputTargetPresentDescription: document.getElementById('input-target-present-description'),
   targetCurrencyPrefix: document.getElementById('target-currency-prefix'),
   inputTargetPresentPrice: document.getElementById('input-target-present-price'),
+  targetPriceCurrencyNote: document.getElementById('target-price-currency-note'),
   inputTargetPresentImageUrl: document.getElementById('input-target-present-image-url'),
+  targetImagePreview: document.getElementById('target-image-preview'),
+  previewTargetImageBox: document.getElementById('preview-target-image-box'),
   btnSubmitTargetPresent: document.getElementById('btn-submit-target-present'),
 
   modalEditBudgets: document.getElementById('modal-edit-budgets'),
@@ -402,13 +412,62 @@ const dom = {
   toastContainer: document.getElementById('toast-container'),
 };
 
-let lastExtractSeq = 0;
-let lastEditExtractSeq = 0;
-let lastTargetExtractSeq = 0;
-let lastAutoFetchedUrl = '';
-let lastTargetAutoFetchedUrl = '';
+function createWishFormState() {
+  return {
+    seq: 0,
+    lastAutoUrls: new Set(),
+    sourceUrl: '',
+    dirty: new Set(),
+    autoFilled: new Set(),
+    controller: null,
+    pasteTimer: null,
+  };
+}
+
+const wishFormState = {
+  composer: createWishFormState(),
+  edit: createWishFormState(),
+  target: createWishFormState(),
+};
 let workspaceLoadSeq = 0;
 let groupStatusLoadSeq = 0;
+
+function setFetchButtonBusy(btn, busy) {
+  if (!btn) return;
+  if (busy) {
+    btn.setAttribute('aria-disabled', 'true');
+    btn.setAttribute('aria-busy', 'true');
+  } else {
+    btn.removeAttribute('aria-disabled');
+    btn.removeAttribute('aria-busy');
+    btn.disabled = false;
+  }
+}
+
+function abortWishFormExtraction(kind) {
+  const st = wishFormState[kind];
+  if (!st) return;
+  st.seq += 1;
+  if (st.pasteTimer) {
+    window.clearTimeout(st.pasteTimer);
+    st.pasteTimer = null;
+  }
+  if (st.controller) {
+    try {
+      st.controller.abort();
+    } catch {
+      // Ignore abort errors
+    }
+    st.controller = null;
+  }
+  const btn =
+    kind === 'edit'
+      ? dom.btnEditFetchUrl
+      : kind === 'target'
+        ? dom.btnTargetFetchUrl
+        : dom.btnFetchUrl;
+  setFetchButtonBusy(btn, false);
+}
 
 /* ==========================================================================
    Status & Auth Error Helpers
@@ -418,16 +477,55 @@ function setFetchStatus(container, mode, message) {
   if (!container) return;
   container.replaceChildren();
   container.className = 'fetch-status';
+  container.setAttribute('role', mode === 'error' ? 'alert' : 'status');
   if (!message) return;
 
   if (mode === 'loading') {
     container.appendChild(el('span', { className: 'spinner', 'aria-hidden': 'true' }));
     container.appendChild(el('span', { text: message }));
   } else {
-    if (mode === 'success') container.classList.add('fetch-status--success');
-    if (mode === 'error') container.classList.add('fetch-status--error');
+    container.classList.add('fetch-status--callout');
+    if (mode === 'success') {
+      container.classList.add('fetch-status--success');
+      container.appendChild(svgIcon('check-circle', 16));
+    } else if (mode === 'warning') {
+      container.classList.add('fetch-status--warning');
+      container.appendChild(svgIcon('alert-circle', 16));
+    } else if (mode === 'error') {
+      container.classList.add('fetch-status--error');
+      container.appendChild(svgIcon('alert-triangle', 16));
+    }
     container.appendChild(el('span', { text: message }));
   }
+}
+
+function syncAriaDescribedBy(inputEl, id, include) {
+  if (!inputEl || !id) return;
+  const current = (inputEl.getAttribute('aria-describedby') || '')
+    .split(/\s+/)
+    .filter(Boolean);
+  const next = include
+    ? Array.from(new Set([...current, id]))
+    : current.filter((token) => token !== id);
+  if (next.length > 0) {
+    inputEl.setAttribute('aria-describedby', next.join(' '));
+  } else {
+    inputEl.removeAttribute('aria-describedby');
+  }
+}
+
+function setPriceCurrencyNote(container, message, inputEl = null) {
+  if (!container) return;
+  container.replaceChildren();
+  if (!message) {
+    container.hidden = true;
+    syncAriaDescribedBy(inputEl, container.id, false);
+    return;
+  }
+  container.appendChild(svgIcon('alert-circle', 14));
+  container.appendChild(el('span', { text: message }));
+  container.hidden = false;
+  syncAriaDescribedBy(inputEl, container.id, true);
 }
 
 const AUTH_ERROR_KEY_MAP = Object.freeze({
@@ -453,45 +551,80 @@ function mapAuthError(rawCode) {
     : t('auth.error.generic');
 }
 
-function updateComposerImagePreview(rawUrl) {
-  const box = dom.previewPresentImageBox;
+function updateImagePreview(
+  wrapper,
+  box,
+  rawUrl,
+  emptyLabelKey = 'composer.preview_placeholder',
+  altTitle = ''
+) {
   if (!box) return;
   box.replaceChildren();
   box.className = 'composer-preview__box';
 
   const safeUrl = sanitizeHttpUrl(rawUrl);
   if (!safeUrl) {
-    if (dom.composerPreview) {
-      dom.composerPreview.classList.add('composer-preview--empty');
+    if (wrapper) {
+      wrapper.classList.add('composer-preview--empty');
+      wrapper.classList.remove('composer-preview--error');
     }
-    box.appendChild(el('span', { text: t('composer.preview_placeholder') }));
+    box.appendChild(el('span', { text: t(emptyLabelKey) }));
     return;
   }
 
-  if (dom.composerPreview) {
-    dom.composerPreview.classList.remove('composer-preview--empty');
+  if (wrapper) {
+    wrapper.classList.remove('composer-preview--empty', 'composer-preview--error');
   }
 
+  // Strictly enforce GDPR/ePrivacy/GPC external media consent before creating any remote <img>.
   if (!canLoadImageUrl(safeUrl)) {
-    box.appendChild(buildExternalMediaPlaceholder(safeUrl));
+    const compact = Boolean(wrapper && wrapper.classList.contains('modal-image-preview'));
+    if (!compact) {
+      box.classList.add('composer-preview__box--gated');
+    }
+    box.appendChild(buildExternalMediaPlaceholder(safeUrl, { compact }));
     return;
   }
 
   box.classList.add('composer-preview__box--filled');
+
   const img = el('img', {
     className: 'composer-preview__img',
     src: safeUrl,
-    alt: t('composer.preview_alt'),
+    alt: altTitle ? `${t('composer.preview_alt')}: ${altTitle}` : t('composer.preview_alt'),
     referrerpolicy: 'no-referrer',
   });
-  img.addEventListener('error', () => {
-    if (dom.composerPreview) {
-      dom.composerPreview.classList.add('composer-preview--empty');
+
+  const showLoadError = () => {
+    if (!img.isConnected) return;
+    if (wrapper) {
+      wrapper.classList.remove('composer-preview--empty');
+      wrapper.classList.add('composer-preview--error');
     }
-    box.replaceChildren(el('span', { text: t('composer.preview_error') }));
+    const errText = t('composer.preview_error');
+    box.replaceChildren(el('span', { text: errText }));
     box.className = 'composer-preview__box';
+    announce(errText);
+  };
+
+  img.addEventListener('error', showLoadError);
+  img.addEventListener('load', () => {
+    if (!img.isConnected) return;
+    if (img.naturalWidth <= 2 || img.naturalHeight <= 2) {
+      showLoadError();
+    }
   });
   box.appendChild(img);
+}
+
+function updateComposerImagePreview(rawUrl) {
+  updateImagePreview(
+    dom.composerPreview,
+    dom.previewPresentImageBox,
+    rawUrl,
+    'composer.preview_placeholder',
+    dom.inputPresentName?.value.trim() || ''
+  );
 }
 
 /* ==========================================================================
@@ -1644,6 +1777,7 @@ async function handlePossibleDeletedGroupError(err, failedGroupId) {
       closeAllGroupScopedModals();
       workspaceLoadSeq += 1;
       groupStatusLoadSeq += 1;
+      resetPresentComposer();
       clearActiveGroupWorkspace();
       setGroups(groups);
       renderWorkspace();
@@ -2823,6 +2957,7 @@ async function handleCreateGroupSubmit(event) {
     groupStatusLoadSeq += 1;
     setGroups(listRes?.groups || []);
     if (created?.id) {
+      resetPresentComposer();
       setActiveGroupId(created.id);
     }
     renderWorkspace();
@@ -2860,6 +2995,7 @@ async function handleJoinGroupSubmit(event) {
     groupStatusLoadSeq += 1;
     setGroups(listRes?.groups || []);
     if (joined?.id) {
+      resetPresentComposer();
       setActiveGroupId(joined.id);
     }
     renderWorkspace();
@@ -3058,227 +3194,497 @@ async function handleDeleteGroupSubmit(event) {
    User Actions: URL Metadata Extraction & My Wishlist CRUD
    ========================================================================== */
 
-async function handleExtractUrl(rawUrl, { isAuto = false } = {}) {
-  const safeUrl = sanitizeHttpUrl(rawUrl);
-  if (!safeUrl) {
-    if (!isAuto) {
-      setFetchStatus(dom.fetchStatus, 'error', t('toast.url_invalid'));
-      dom.inputPresentUrl.focus();
-    }
-    return;
+function getWishFormContext(kind) {
+  if (kind === 'edit') {
+    return {
+      kind: 'edit',
+      state: wishFormState.edit,
+      urlInput: dom.editPresentUrl,
+      fetchBtn: dom.btnEditFetchUrl,
+      statusBox: dom.editFetchStatus,
+      nameInput: dom.editPresentName,
+      descInput: dom.editPresentDescription,
+      priceInput: dom.inputEditPrice,
+      priceNoteBox: dom.editPriceCurrencyNote,
+      imageInput: dom.editPresentImageUrl,
+      previewWrapper: dom.editImagePreview,
+      previewBox: dom.previewEditImageBox,
+      emptyPreviewLabelKey: 'composer.no_image',
+      errors: {
+        url: document.getElementById('edit-present-url-error'),
+        name: document.getElementById('edit-present-name-error'),
+        description: document.getElementById('edit-present-description-error'),
+        price: document.getElementById('input-edit-price-error'),
+        image: document.getElementById('edit-present-image-url-error'),
+      },
+    };
   }
-
-  if (isAuto && safeUrl === lastAutoFetchedUrl) {
-    return;
+  if (kind === 'target') {
+    return {
+      kind: 'target',
+      state: wishFormState.target,
+      urlInput: dom.inputTargetPresentUrl,
+      fetchBtn: dom.btnTargetFetchUrl,
+      statusBox: dom.targetFetchStatus,
+      nameInput: dom.inputTargetPresentName,
+      descInput: dom.inputTargetPresentDescription,
+      priceInput: dom.inputTargetPresentPrice,
+      priceNoteBox: dom.targetPriceCurrencyNote,
+      imageInput: dom.inputTargetPresentImageUrl,
+      previewWrapper: dom.targetImagePreview,
+      previewBox: dom.previewTargetImageBox,
+      emptyPreviewLabelKey: 'composer.no_image',
+      errors: {
+        url: document.getElementById('input-target-present-url-error'),
+        name: document.getElementById('input-target-present-name-error'),
+        description: document.getElementById('input-target-present-description-error'),
+        price: document.getElementById('input-target-present-price-error'),
+        image: document.getElementById('input-target-present-image-url-error'),
+      },
+    };
   }
-  lastAutoFetchedUrl = safeUrl;
+  return {
+    kind: 'composer',
+    state: wishFormState.composer,
+    urlInput: dom.inputPresentUrl,
+    fetchBtn: dom.btnFetchUrl,
+    statusBox: dom.fetchStatus,
+    nameInput: dom.inputPresentName,
+    descInput: dom.inputPresentDescription,
+    priceInput: dom.inputPresentPrice,
+    priceNoteBox: dom.presentPriceCurrencyNote,
+    imageInput: dom.inputPresentImageUrl,
+    previewWrapper: dom.composerPreview,
+    previewBox: dom.previewPresentImageBox,
+    emptyPreviewLabelKey: 'composer.preview_placeholder',
+    errors: {
+      url: document.getElementById('input-present-url-error'),
+      name: document.getElementById('input-present-name-error'),
+      description: document.getElementById('input-present-description-error'),
+      price: document.getElementById('input-present-price-error'),
+      image: document.getElementById('input-present-image-url-error'),
+    },
+  };
+}
 
-  const seq = ++lastExtractSeq;
-  dom.btnFetchUrl.disabled = true;
-  setFetchStatus(dom.fetchStatus, 'loading', t('toast.url_fetching'));
-
-  try {
-    const meta = await api.extractUrlMetadata(safeUrl);
-    if (seq !== lastExtractSeq) return;
-
-    let filledAny = false;
-    if (meta?.name && (!isAuto || !dom.inputPresentName.value.trim())) {
-      dom.inputPresentName.value = meta.name;
-      filledAny = true;
-    }
-    if (meta?.description && (!isAuto || !dom.inputPresentDescription.value.trim())) {
-      dom.inputPresentDescription.value = meta.description;
-      filledAny = true;
-    }
-    if (
-      typeof meta?.price_cents === 'number' &&
-      Number.isFinite(meta.price_cents) &&
-      dom.inputPresentPrice &&
-      (!isAuto || !dom.inputPresentPrice.value.trim())
-    ) {
-      dom.inputPresentPrice.value = centsToInputValue(meta.price_cents);
-      filledAny = true;
-    }
-    if (meta?.image_url && sanitizeHttpUrl(meta.image_url)) {
-      dom.inputPresentImageUrl.value = meta.image_url;
-      updateComposerImagePreview(meta.image_url);
-      filledAny = true;
-    }
-
-    if (filledAny) {
-      const source = meta.site_name ? t('toast.url_filled_from', { site: meta.site_name }) : '';
-      setFetchStatus(dom.fetchStatus, 'success', t('toast.url_filled', { source }));
+function setWishFieldError(inputEl, errorEl, message) {
+  if (inputEl) {
+    if (message) {
+      inputEl.setAttribute('aria-invalid', 'true');
+      inputEl.classList.add('input--invalid');
+      syncAriaDescribedBy(inputEl, errorEl?.id, true);
     } else {
-      setFetchStatus(dom.fetchStatus, 'error', t('toast.url_no_details'));
+      inputEl.removeAttribute('aria-invalid');
+      inputEl.classList.remove('input--invalid');
+      syncAriaDescribedBy(inputEl, errorEl?.id, false);
     }
-  } catch (err) {
-    if (seq !== lastExtractSeq) return;
-    setFetchStatus(dom.fetchStatus, 'error', err.message || t('toast.url_fetch_error'));
-  } finally {
-    if (seq === lastExtractSeq) {
-      dom.btnFetchUrl.disabled = false;
-    }
+  }
+  if (errorEl) {
+    errorEl.textContent = message || '';
+    errorEl.hidden = !message;
   }
 }
 
-async function handleEditExtractUrl() {
-  const safeUrl = sanitizeHttpUrl(dom.editPresentUrl.value);
-  if (!safeUrl) {
-    setFetchStatus(dom.editFetchStatus, 'error', t('toast.url_invalid'));
-    dom.editPresentUrl.focus();
-    return;
-  }
+function clearWishFormErrors(ctx) {
+  setWishFieldError(ctx.urlInput, ctx.errors.url, '');
+  setWishFieldError(ctx.nameInput, ctx.errors.name, '');
+  setWishFieldError(ctx.descInput, ctx.errors.description, '');
+  setWishFieldError(ctx.priceInput, ctx.errors.price, '');
+  setWishFieldError(ctx.imageInput, ctx.errors.image, '');
+}
 
-  const seq = ++lastEditExtractSeq;
-  dom.btnEditFetchUrl.disabled = true;
-  setFetchStatus(dom.editFetchStatus, 'loading', t('toast.url_fetching_short'));
-
+function formatLocalizedFieldList(fieldKeys) {
+  const labels = fieldKeys.map((k) => t(k));
+  if (labels.length === 0) return '';
   try {
-    const meta = await api.extractUrlMetadata(safeUrl);
-    if (seq !== lastEditExtractSeq) return;
+    const meta = getLocaleMeta();
+    if (typeof Intl !== 'undefined' && typeof Intl.ListFormat === 'function') {
+      return new Intl.ListFormat(meta.intlTag, { style: 'long', type: 'conjunction' }).format(
+        labels
+      );
+    }
+  } catch {
+    // Fallback below
+  }
+  return labels.join(', ');
+}
 
-    if (meta?.name) dom.editPresentName.value = meta.name;
-    if (meta?.description) dom.editPresentDescription.value = meta.description;
-    if (typeof meta?.price_cents === 'number' && Number.isFinite(meta.price_cents) && dom.inputEditPrice) {
-      dom.inputEditPrice.value = centsToInputValue(meta.price_cents);
+function mapScrapeErrorToLocalizedMessage(err) {
+  const code = typeof err?.body?.error === 'string' ? err.body.error.trim().toLowerCase() : '';
+  if (err?.status === 429 || code === 'rate_limited') {
+    return t('composer.scrape_error.user_rate_limited');
+  }
+  const codeKeyMap = {
+    scrape_captcha_required: 'composer.scrape_error.captcha_required',
+    scrape_not_found: 'composer.scrape_error.not_found',
+    scrape_rate_limited: 'composer.scrape_error.rate_limited',
+    scrape_timeout: 'composer.scrape_error.timeout',
+    scrape_too_many_redirects: 'composer.scrape_error.too_many_redirects',
+    scrape_non_html: 'composer.scrape_error.non_html',
+  };
+  if (Object.hasOwn(codeKeyMap, code)) {
+    return t(codeKeyMap[code]);
+  }
+  if (code === 'validation_error') {
+    const msg = typeof err?.message === 'string' ? err.message.toLowerCase() : '';
+    if (msg.includes('html')) {
+      return t('composer.scrape_error.non_html');
     }
-    if (meta?.image_url && sanitizeHttpUrl(meta.image_url)) {
-      dom.editPresentImageUrl.value = meta.image_url;
+  }
+  return t('composer.scrape_error.generic');
+}
+
+function clearStaleWishFields(ctx, fieldsToClear) {
+  for (const field of fieldsToClear) {
+    if (ctx.state.dirty.has(field)) continue;
+    if (field === 'name' && ctx.nameInput) {
+      ctx.nameInput.value = '';
+    } else if (field === 'description' && ctx.descInput) {
+      ctx.descInput.value = '';
+    } else if (field === 'price' && ctx.priceInput) {
+      ctx.priceInput.value = '';
+    } else if (field === 'image' && ctx.imageInput) {
+      ctx.imageInput.value = '';
+      updateImagePreview(ctx.previewWrapper, ctx.previewBox, '', ctx.emptyPreviewLabelKey);
     }
-    setFetchStatus(dom.editFetchStatus, 'success', t('toast.url_updated'));
-  } catch (err) {
-    if (seq !== lastEditExtractSeq) return;
-    setFetchStatus(dom.editFetchStatus, 'error', err.message || t('toast.url_extract_error'));
-  } finally {
-    if (seq === lastEditExtractSeq) {
-      dom.btnEditFetchUrl.disabled = false;
-    }
+    ctx.state.autoFilled.delete(field);
   }
 }
 
-async function handleTargetExtractUrl(rawUrl, { isAuto = false } = {}) {
-  const safeUrl = sanitizeHttpUrl(rawUrl);
+async function extractIntoWishForm(kind, rawUrl, { isAuto = false } = {}) {
+  const ctx = getWishFormContext(kind);
+  const safeUrl = normalizePastedStoreUrl(rawUrl);
   if (!safeUrl) {
     if (!isAuto) {
-      setFetchStatus(dom.targetFetchStatus, 'error', t('toast.url_invalid'));
-      dom.inputTargetPresentUrl?.focus();
+      setFetchStatus(ctx.statusBox, 'error', t('toast.url_invalid'));
+      setWishFieldError(ctx.urlInput, ctx.errors.url, t('toast.present_url_invalid'));
+      ctx.urlInput?.focus();
     }
     return;
   }
 
-  if (isAuto && safeUrl === lastTargetAutoFetchedUrl) {
+  setWishFieldError(ctx.urlInput, ctx.errors.url, '');
+  if (ctx.urlInput && ctx.urlInput.value.trim() !== safeUrl) {
+    ctx.urlInput.value = safeUrl;
+  }
+
+  if (isAuto && ctx.state.lastAutoUrls.has(safeUrl)) {
     return;
   }
-  lastTargetAutoFetchedUrl = safeUrl;
 
-  const seq = ++lastTargetExtractSeq;
-  if (dom.btnTargetFetchUrl) dom.btnTargetFetchUrl.disabled = true;
-  setFetchStatus(dom.targetFetchStatus, 'loading', t('toast.url_fetching_short'));
+  // Abort any previous in-flight lookup for this form before starting a new one.
+  abortWishFormExtraction(kind);
+
+  const prevSourceUrl = ctx.state.sourceUrl;
+  const isUrlChanged = Boolean(prevSourceUrl && prevSourceUrl !== safeUrl);
+  ctx.state.lastAutoUrls.add(safeUrl);
+
+  const expectedGroupId = state.activeGroupId;
+  const seq = ctx.state.seq;
+  const controller = typeof AbortController === 'function' ? new AbortController() : null;
+  ctx.state.controller = controller;
+
+  setFetchButtonBusy(ctx.fetchBtn, true);
+  setPriceCurrencyNote(ctx.priceNoteBox, '', ctx.priceInput);
+  setFetchStatus(ctx.statusBox, 'loading', t('toast.url_fetching'));
+
+  const shouldClearMissing = (fieldName) =>
+    !ctx.state.dirty.has(fieldName) && (ctx.state.autoFilled.has(fieldName) || isUrlChanged);
 
   try {
-    const meta = await api.extractUrlMetadata(safeUrl);
-    if (seq !== lastTargetExtractSeq) return;
+    const meta = await api.extractUrlMetadata(safeUrl, {
+      signal: controller ? controller.signal : undefined,
+    });
+    if (seq !== ctx.state.seq || String(state.activeGroupId) !== String(expectedGroupId)) {
+      return;
+    }
 
-    let filledAny = false;
-    if (meta?.name && (!isAuto || !dom.inputTargetPresentName.value.trim())) {
-      dom.inputTargetPresentName.value = meta.name;
-      filledAny = true;
+    // Apply canonical resolved URL (cleans short links & long Amazon tracking params)
+    const canonicalUrl = sanitizeHttpUrl(meta?.url);
+    const effectiveUrl = canonicalUrl || safeUrl;
+    if (canonicalUrl && ctx.urlInput) {
+      ctx.urlInput.value = canonicalUrl;
+      ctx.state.lastAutoUrls.add(canonicalUrl);
     }
-    if (meta?.description && (!isAuto || !dom.inputTargetPresentDescription.value.trim())) {
-      dom.inputTargetPresentDescription.value = meta.description;
-      filledAny = true;
+    ctx.state.sourceUrl = effectiveUrl;
+
+    const canOverwrite = (fieldName, inputEl) => {
+      if (!inputEl) return false;
+      return !ctx.state.dirty.has(fieldName) || !inputEl.value.trim();
+    };
+
+    const filledFieldKeys = [];
+    let skippedDirtyCount = 0;
+
+    if (meta?.name) {
+      if (canOverwrite('name', ctx.nameInput)) {
+        ctx.nameInput.value = truncateWishText(meta.name, 200);
+        setWishFieldError(ctx.nameInput, ctx.errors.name, '');
+        ctx.state.dirty.delete('name');
+        ctx.state.autoFilled.add('name');
+        filledFieldKeys.push('composer.field_name');
+      } else {
+        skippedDirtyCount += 1;
+      }
+    } else if (shouldClearMissing('name')) {
+      clearStaleWishFields(ctx, ['name']);
     }
-    if (
+
+    if (meta?.description) {
+      if (canOverwrite('description', ctx.descInput)) {
+        ctx.descInput.value = truncateWishText(meta.description, 2000);
+        setWishFieldError(ctx.descInput, ctx.errors.description, '');
+        ctx.state.dirty.delete('description');
+        ctx.state.autoFilled.add('description');
+        filledFieldKeys.push('composer.field_description');
+      } else {
+        skippedDirtyCount += 1;
+      }
+    } else if (shouldClearMissing('description')) {
+      clearStaleWishFields(ctx, ['description']);
+    }
+
+    const activeCurrency = String(getActiveCurrency() || 'EUR').toUpperCase();
+    const extractedCurrency =
+      typeof meta?.currency === 'string' && meta.currency.trim()
+        ? meta.currency.trim().toUpperCase()
+        : null;
+    const hasPrice =
       typeof meta?.price_cents === 'number' &&
       Number.isFinite(meta.price_cents) &&
-      (!isAuto || !dom.inputTargetPresentPrice.value.trim())
-    ) {
-      dom.inputTargetPresentPrice.value = centsToInputValue(meta.price_cents);
-      filledAny = true;
-    }
-    if (meta?.image_url && sanitizeHttpUrl(meta.image_url)) {
-      dom.inputTargetPresentImageUrl.value = meta.image_url;
-      filledAny = true;
+      meta.price_cents >= 0;
+
+    let currencyMismatch = false;
+    if (hasPrice && ctx.priceInput) {
+      if (extractedCurrency && extractedCurrency !== activeCurrency) {
+        currencyMismatch = true;
+        if (shouldClearMissing('price')) {
+          clearStaleWishFields(ctx, ['price']);
+        }
+        const foreignFormatted = formatCents(meta.price_cents, extractedCurrency);
+        setPriceCurrencyNote(
+          ctx.priceNoteBox,
+          t('composer.currency_mismatch', {
+            price: foreignFormatted,
+            extractedCurrency,
+            circleCurrency: formatCurrencyCodeLabel(activeCurrency),
+            activeCurrency,
+          }),
+          ctx.priceInput
+        );
+      } else if (canOverwrite('price', ctx.priceInput)) {
+        ctx.priceInput.value = centsToInputValue(meta.price_cents);
+        setWishFieldError(ctx.priceInput, ctx.errors.price, '');
+        ctx.state.dirty.delete('price');
+        ctx.state.autoFilled.add('price');
+        filledFieldKeys.push('composer.field_price');
+        if (!extractedCurrency) {
+          setPriceCurrencyNote(
+            ctx.priceNoteBox,
+            t('composer.currency_unverified', {
+              circleCurrency: formatCurrencyCodeLabel(activeCurrency),
+            }),
+            ctx.priceInput
+          );
+        }
+      } else {
+        skippedDirtyCount += 1;
+      }
+    } else if (ctx.priceInput && shouldClearMissing('price')) {
+      clearStaleWishFields(ctx, ['price']);
     }
 
-    if (filledAny) {
-      setFetchStatus(dom.targetFetchStatus, 'success', t('toast.url_filled_short'));
+    const safeImg = sanitizeHttpUrl(meta?.image_url);
+    if (ctx.imageInput) {
+      if (safeImg) {
+        if (canOverwrite('image', ctx.imageInput)) {
+          ctx.imageInput.value = safeImg;
+          setWishFieldError(ctx.imageInput, ctx.errors.image, '');
+          ctx.state.dirty.delete('image');
+          ctx.state.autoFilled.add('image');
+          updateImagePreview(
+            ctx.previewWrapper,
+            ctx.previewBox,
+            safeImg,
+            ctx.emptyPreviewLabelKey,
+            ctx.nameInput?.value.trim() || ''
+          );
+          filledFieldKeys.push('composer.field_photo');
+        } else {
+          skippedDirtyCount += 1;
+        }
+      } else if (shouldClearMissing('image')) {
+        clearStaleWishFields(ctx, ['image']);
+      }
+    }
+
+    const site = typeof meta?.site_name === 'string' && meta.site_name.trim() ? meta.site_name.trim() : '';
+    const hasNameNow = Boolean(ctx.nameInput?.value.trim());
+    const hasDescNow = Boolean(ctx.descInput?.value.trim());
+    const fieldsFormatted = formatLocalizedFieldList(filledFieldKeys);
+
+    if (filledFieldKeys.length === 0) {
+      if (currencyMismatch) {
+        setFetchStatus(
+          ctx.statusBox,
+          'warning',
+          site
+            ? t('composer.url_currency_only_with_site', { site })
+            : t('composer.url_currency_only_generic')
+        );
+      } else if (skippedDirtyCount > 0) {
+        setFetchStatus(
+          ctx.statusBox,
+          'success',
+          site
+            ? t('composer.url_kept_edits_with_site', { site })
+            : t('composer.url_kept_edits_generic')
+        );
+      } else {
+        setFetchStatus(
+          ctx.statusBox,
+          'warning',
+          site
+            ? t('composer.url_no_details_with_site', { site })
+            : t('composer.url_no_details_generic')
+        );
+      }
+    } else if (!hasNameNow || !hasDescNow) {
+      const key =
+        !hasNameNow && !hasDescNow
+          ? site
+            ? 'composer.url_filled_missing_both_with_site'
+            : 'composer.url_filled_missing_both_generic'
+          : !hasNameNow
+            ? site
+              ? 'composer.url_filled_missing_name_with_site'
+              : 'composer.url_filled_missing_name_generic'
+            : site
+              ? 'composer.url_filled_missing_desc_with_site'
+              : 'composer.url_filled_missing_desc_generic';
+      setFetchStatus(ctx.statusBox, 'warning', t(key, { fields: fieldsFormatted, site }));
+    } else if (currencyMismatch) {
+      setFetchStatus(
+        ctx.statusBox,
+        'success',
+        site
+          ? t('composer.url_filled_check_currency_with_site', { fields: fieldsFormatted, site })
+          : t('composer.url_filled_check_currency_generic', { fields: fieldsFormatted })
+      );
     } else {
-      setFetchStatus(dom.targetFetchStatus, 'error', t('toast.url_no_details'));
+      setFetchStatus(
+        ctx.statusBox,
+        'success',
+        site
+          ? t('composer.url_filled_ready_with_site', { fields: fieldsFormatted, site })
+          : t('composer.url_filled_ready_generic', { fields: fieldsFormatted })
+      );
     }
   } catch (err) {
-    if (seq !== lastTargetExtractSeq) return;
-    setFetchStatus(dom.targetFetchStatus, 'error', err.message || t('toast.url_extract_error'));
+    if (err && err.name === 'AbortError') return;
+    if (seq !== ctx.state.seq || String(state.activeGroupId) !== String(expectedGroupId)) {
+      return;
+    }
+    ctx.state.lastAutoUrls.delete(safeUrl);
+    if (isUrlChanged) {
+      clearStaleWishFields(ctx, ['name', 'description', 'price', 'image']);
+      ctx.state.sourceUrl = safeUrl;
+    }
+    setFetchStatus(ctx.statusBox, 'error', mapScrapeErrorToLocalizedMessage(err));
   } finally {
-    if (seq === lastTargetExtractSeq && dom.btnTargetFetchUrl) {
-      dom.btnTargetFetchUrl.disabled = false;
+    if (seq === ctx.state.seq) {
+      ctx.state.controller = null;
+      setFetchButtonBusy(ctx.fetchBtn, false);
     }
   }
 }
 
 function resetPresentComposer() {
+  if (!dom.addPresentForm) return;
+  abortWishFormExtraction('composer');
   dom.addPresentForm.reset();
-  lastAutoFetchedUrl = '';
+  wishFormState.composer.lastAutoUrls.clear();
+  wishFormState.composer.sourceUrl = '';
+  wishFormState.composer.dirty.clear();
+  wishFormState.composer.autoFilled.clear();
+  const ctx = getWishFormContext('composer');
+  clearWishFormErrors(ctx);
   setFetchStatus(dom.fetchStatus, '', '');
+  setPriceCurrencyNote(dom.presentPriceCurrencyNote, '', dom.inputPresentPrice);
   updateComposerImagePreview('');
   renderComposerTargetSelector();
+}
+
+function validateWishFormFields(ctx) {
+  clearWishFormErrors(ctx);
+  const rawUrl = ctx.urlInput?.value.trim() || '';
+  const name = ctx.nameInput?.value.trim() || '';
+  const description = ctx.descInput?.value.trim() || '';
+  const rawImageUrl = ctx.imageInput?.value.trim() || '';
+  const priceParsed = parsePriceToCents(ctx.priceInput?.value, {
+    currency: getActiveCurrency(),
+  });
+
+  const fail = (inputEl, errorEl, message) => {
+    setWishFieldError(inputEl, errorEl, message);
+    inputEl?.focus();
+    notify(message, 'error');
+    return null;
+  };
+
+  if (!rawUrl) {
+    return fail(ctx.urlInput, ctx.errors.url, t('toast.present_url_required'));
+  }
+
+  const url = normalizePastedStoreUrl(rawUrl);
+  if (!url) {
+    return fail(ctx.urlInput, ctx.errors.url, t('toast.present_url_invalid'));
+  }
+  if (url.length > 2048) {
+    return fail(ctx.urlInput, ctx.errors.url, t('toast.present_url_max'));
+  }
+  if (ctx.urlInput && ctx.urlInput.value.trim() !== url) {
+    ctx.urlInput.value = url;
+  }
+
+  if (!name) {
+    return fail(ctx.nameInput, ctx.errors.name, t('toast.present_name_required'));
+  }
+  if (name.length > 200) {
+    return fail(ctx.nameInput, ctx.errors.name, t('toast.present_name_max'));
+  }
+
+  if (!description) {
+    return fail(ctx.descInput, ctx.errors.description, t('toast.present_desc_required'));
+  }
+  if (description.length > 2000) {
+    return fail(ctx.descInput, ctx.errors.description, t('toast.present_desc_max'));
+  }
+
+  if (!priceParsed.ok) {
+    return fail(ctx.priceInput, ctx.errors.price, priceParsed.error);
+  }
+
+  const image_url = rawImageUrl ? sanitizeHttpUrl(rawImageUrl) : '';
+  if (rawImageUrl && !image_url) {
+    return fail(ctx.imageInput, ctx.errors.image, t('toast.image_url_invalid'));
+  }
+  if (image_url && image_url.length > 2048) {
+    return fail(ctx.imageInput, ctx.errors.image, t('toast.image_url_max'));
+  }
+
+  return { name, description, url, image_url, price_cents: priceParsed.value };
 }
 
 async function handleAddPresentSubmit(event) {
   event.preventDefault();
   if (!state.activeGroupId) return;
 
-  const name = dom.inputPresentName.value.trim();
-  const description = dom.inputPresentDescription.value.trim();
-  const rawUrl = dom.inputPresentUrl.value.trim();
-  const rawImageUrl = dom.inputPresentImageUrl.value.trim();
-  const priceParsed = parsePriceToCents(dom.inputPresentPrice?.value);
+  abortWishFormExtraction('composer');
+  const validated = validateWishFormFields(getWishFormContext('composer'));
+  if (!validated) return;
 
-  if (!rawUrl) {
-    dom.inputPresentUrl.focus();
-    notify(t('toast.present_url_required'), 'error');
-    return;
-  }
-
-  const url = sanitizeHttpUrl(rawUrl);
-  if (!url) {
-    dom.inputPresentUrl.focus();
-    notify(t('toast.present_url_invalid'), 'error');
-    return;
-  }
-
-  if (!name) {
-    dom.inputPresentName.focus();
-    notify(t('toast.present_name_required'), 'error');
-    return;
-  }
-
-  if (!description) {
-    dom.inputPresentDescription.focus();
-    notify(t('toast.present_desc_required'), 'error');
-    return;
-  }
-
-  if (!priceParsed.ok) {
-    dom.inputPresentPrice?.focus();
-    notify(priceParsed.error, 'error');
-    return;
-  }
-
-  const image_url = rawImageUrl ? sanitizeHttpUrl(rawImageUrl) : '';
-  if (rawImageUrl && !image_url) {
-    dom.inputPresentImageUrl.focus();
-    notify(t('toast.image_url_invalid'), 'error');
-    return;
-  }
-
-  const payload = {
-    name,
-    description,
-    url,
-    image_url,
-    price_cents: priceParsed.value,
-  };
+  const payload = { ...validated };
 
   const targetVal = dom.selectPresentTarget?.value || 'self';
   let targetKind = 'self';
@@ -3312,15 +3718,21 @@ async function handleAddPresentSubmit(event) {
     resetPresentComposer();
     if (targetKind === 'self') {
       await refreshMyWishlistData();
-      notify(t('toast.present_added', { name }), 'success');
+      notify(t('toast.present_added', { name: validated.name }), 'success');
     } else {
       await loadActiveGroupWorkspace();
       if (targetKind === 'account_user') {
         notify(t('admin.added_member_wish_toast', { name: targetLabel }), 'success');
       } else if (targetKind === 'managed_person') {
-        notify(t('admin.added_person_wish_toast', { item: name, name: targetLabel }), 'success');
+        notify(
+          t('admin.added_person_wish_toast', { item: validated.name, name: targetLabel }),
+          'success'
+        );
       } else {
-        notify(t('admin.added_family_wish_toast', { item: name, name: targetLabel }), 'success');
+        notify(
+          t('admin.added_family_wish_toast', { item: validated.name, name: targetLabel }),
+          'success'
+        );
       }
     }
   } catch (err) {
@@ -3337,6 +3749,26 @@ function openEditPresentModal(presentId) {
   const present = found?.present || findMyPresentById(presentId);
   if (!present) return;
 
+  abortWishFormExtraction('edit');
+  wishFormState.edit.lastAutoUrls.clear();
+  if (present.url) wishFormState.edit.lastAutoUrls.add(present.url);
+  wishFormState.edit.sourceUrl = present.url || '';
+  wishFormState.edit.dirty.clear();
+  wishFormState.edit.autoFilled.clear();
+
+  // Seed dirty set with existing saved wish fields so pasting a new URL that fails,
+  // returns partial metadata, or mismatches currency NEVER wipes the user's saved content.
+  if (present.name && String(present.name).trim()) wishFormState.edit.dirty.add('name');
+  if (present.description && String(present.description).trim()) {
+    wishFormState.edit.dirty.add('description');
+  }
+  if (typeof present.price_cents === 'number' && Number.isFinite(present.price_cents)) {
+    wishFormState.edit.dirty.add('price');
+  }
+  if (present.image_url && String(present.image_url).trim()) {
+    wishFormState.edit.dirty.add('image');
+  }
+
   dom.editPresentId.value = String(present.id);
   dom.editPresentUrl.value = present.url || '';
   dom.editPresentName.value = present.name || '';
@@ -3345,8 +3777,17 @@ function openEditPresentModal(presentId) {
     dom.inputEditPrice.value = centsToInputValue(present.price_cents);
   }
   dom.editPresentImageUrl.value = present.image_url || '';
+  clearWishFormErrors(getWishFormContext('edit'));
   syncCurrencyUI();
   setFetchStatus(dom.editFetchStatus, '', '');
+  setPriceCurrencyNote(dom.editPriceCurrencyNote, '', dom.inputEditPrice);
+  updateImagePreview(
+    dom.editImagePreview,
+    dom.previewEditImageBox,
+    present.image_url || '',
+    'composer.no_image',
+    present.name || ''
+  );
   openModal(dom.modalEditPresent);
   dom.editPresentName.focus();
 }
@@ -3355,69 +3796,23 @@ async function handleEditPresentSubmit(event) {
   event.preventDefault();
   if (!state.activeGroupId) return;
 
+  abortWishFormExtraction('edit');
   const presentId = dom.editPresentId.value;
-  const name = dom.editPresentName.value.trim();
-  const description = dom.editPresentDescription.value.trim();
-  const rawUrl = dom.editPresentUrl.value.trim();
-  const rawImageUrl = dom.editPresentImageUrl.value.trim();
-  const priceParsed = parsePriceToCents(dom.inputEditPrice?.value);
-
-  if (!rawUrl) {
-    dom.editPresentUrl.focus();
-    notify(t('toast.present_url_required'), 'error');
-    return;
-  }
-
-  const url = sanitizeHttpUrl(rawUrl);
-  if (!url) {
-    dom.editPresentUrl.focus();
-    notify(t('toast.present_url_invalid'), 'error');
-    return;
-  }
-
-  if (!name) {
-    dom.editPresentName.focus();
-    notify(t('toast.present_name_required'), 'error');
-    return;
-  }
-
-  if (!description) {
-    dom.editPresentDescription.focus();
-    notify(t('toast.present_desc_required'), 'error');
-    return;
-  }
-
-  if (!priceParsed.ok) {
-    dom.inputEditPrice?.focus();
-    notify(priceParsed.error, 'error');
-    return;
-  }
-
-  const image_url = rawImageUrl ? sanitizeHttpUrl(rawImageUrl) : '';
-  if (rawImageUrl && !image_url) {
-    dom.editPresentImageUrl.focus();
-    notify(t('toast.image_url_invalid'), 'error');
-    return;
-  }
+  const validated = validateWishFormFields(getWishFormContext('edit'));
+  if (!validated) return;
 
   const groupId = state.activeGroupId;
   dom.btnSavePresent.disabled = true;
   dom.btnSavePresent.textContent = t('modal.saving');
 
   try {
-    await api.updatePresent(groupId, presentId, {
-      name,
-      description,
-      url,
-      image_url,
-      price_cents: priceParsed.value,
-    });
+    await api.updatePresent(groupId, presentId, validated);
     closeModal(dom.modalEditPresent);
     await Promise.all([
       refreshMyWishlistData(),
       refreshCoordinationData({ includeStatus: false }),
     ]);
-    notify(t('toast.present_updated', { name }), 'success');
+    notify(t('toast.present_updated', { name: validated.name }), 'success');
   } catch (err) {
     if (await handlePossibleDeletedGroupError(err, groupId)) return;
     notify(err.message || t('toast.present_save_error'), 'error');
@@ -3435,10 +3830,17 @@ let activeTargetPresentName = '';
 
 function openAddTargetPresentModal({ targetKind, targetId, targetName }) {
   if (!dom.modalAddTargetPresent) return;
+  abortWishFormExtraction('target');
   dom.formAddTargetPresent.reset();
-  lastTargetAutoFetchedUrl = '';
+  wishFormState.target.lastAutoUrls.clear();
+  wishFormState.target.sourceUrl = '';
+  wishFormState.target.dirty.clear();
+  wishFormState.target.autoFilled.clear();
   activeTargetPresentName = targetName || t('people.person_fallback');
+  clearWishFormErrors(getWishFormContext('target'));
   setFetchStatus(dom.targetFetchStatus, '', '');
+  setPriceCurrencyNote(dom.targetPriceCurrencyNote, '', dom.inputTargetPresentPrice);
+  updateImagePreview(dom.targetImagePreview, dom.previewTargetImageBox, '', 'composer.no_image');
   syncCurrencyUI();
 
   dom.targetPresentKind.value = targetKind;
@@ -3471,51 +3873,11 @@ async function handleAddTargetPresentSubmit(event) {
   event.preventDefault();
   if (!state.activeGroupId) return;
 
+  abortWishFormExtraction('target');
   const target_kind = dom.targetPresentKind.value;
   const target_id = dom.targetPresentId.value;
-  const name = dom.inputTargetPresentName.value.trim();
-  const description = dom.inputTargetPresentDescription.value.trim();
-  const rawUrl = dom.inputTargetPresentUrl.value.trim();
-  const rawImageUrl = dom.inputTargetPresentImageUrl.value.trim();
-  const priceParsed = parsePriceToCents(dom.inputTargetPresentPrice?.value);
-
-  if (!rawUrl) {
-    dom.inputTargetPresentUrl.focus();
-    notify(t('toast.present_url_required'), 'error');
-    return;
-  }
-
-  const url = sanitizeHttpUrl(rawUrl);
-  if (!url) {
-    dom.inputTargetPresentUrl.focus();
-    notify(t('toast.present_url_invalid'), 'error');
-    return;
-  }
-
-  if (!name) {
-    dom.inputTargetPresentName.focus();
-    notify(t('toast.present_name_required'), 'error');
-    return;
-  }
-
-  if (!description) {
-    dom.inputTargetPresentDescription.focus();
-    notify(t('toast.present_desc_required'), 'error');
-    return;
-  }
-
-  if (!priceParsed.ok) {
-    dom.inputTargetPresentPrice.focus();
-    notify(priceParsed.error, 'error');
-    return;
-  }
-
-  const image_url = rawImageUrl ? sanitizeHttpUrl(rawImageUrl) : '';
-  if (rawImageUrl && !image_url) {
-    dom.inputTargetPresentImageUrl.focus();
-    notify(t('toast.image_url_invalid'), 'error');
-    return;
-  }
+  const validated = validateWishFormFields(getWishFormContext('target'));
+  if (!validated) return;
 
   const groupId = state.activeGroupId;
   dom.btnSubmitTargetPresent.disabled = true;
@@ -3523,11 +3885,7 @@ async function handleAddTargetPresentSubmit(event) {
 
   try {
     await api.createPresent(groupId, {
-      name,
-      description,
-      url,
-      image_url,
-      price_cents: priceParsed.value,
+      ...validated,
       target: {
         kind: target_kind,
         id: target_id,
@@ -3538,7 +3896,7 @@ async function handleAddTargetPresentSubmit(event) {
     if (target_kind === 'account_user' && activeTargetPresentName) {
       notify(t('admin.added_member_wish_toast', { name: activeTargetPresentName }), 'success');
     } else {
-      notify(t('toast.target_added', { name }), 'success');
+      notify(t('toast.target_added', { name: validated.name }), 'success');
     }
   } catch (err) {
     if (await handlePossibleDeletedGroupError(err, groupId)) return;
@@ -3784,6 +4142,7 @@ async function handleEditGroupSubmit(event) {
     return;
   }
 
+  const prevCurrency = getActiveCurrency();
   dom.btnSubmitEditGroup.disabled = true;
   dom.btnSubmitEditGroup.textContent = t('modal.saving');
 
@@ -3791,6 +4150,13 @@ async function handleEditGroupSubmit(event) {
     const res = await api.updateGroup(groupId, { name, description, currency });
     if (res?.group) {
       setGroupWorkspaceData({ group: res.group });
+    }
+    const nextCurrency = res?.group?.currency || currency;
+    if (String(prevCurrency).toUpperCase() !== String(nextCurrency).toUpperCase()) {
+      setPriceCurrencyNote(dom.presentPriceCurrencyNote, '', dom.inputPresentPrice);
+      if (wishFormState.composer.autoFilled.has('price') && !wishFormState.composer.dirty.has('price')) {
+        clearStaleWishFields(getWishFormContext('composer'), ['price']);
+      }
     }
     closeModal(dom.modalEditGroup);
     await loadActiveGroupWorkspace();
@@ -3992,6 +4358,7 @@ function openEditBudgetsModal() {
             id: inputId,
             type: 'text',
             inputmode: 'decimal',
+            dir: 'ltr',
             className: 'input input-currency__field',
             placeholder: t('modal.budgets.family_placeholder'),
             autocomplete: 'off',
@@ -4012,7 +4379,8 @@ async function handleSaveBudgetsSubmit(event) {
   event.preventDefault();
   if (!state.activeGroupId) return;
 
-  const totalParsed = parsePriceToCents(dom.inputTotalBudget.value);
+  const activeCurrency = getActiveCurrency();
+  const totalParsed = parsePriceToCents(dom.inputTotalBudget.value, { currency: activeCurrency });
   if (!totalParsed.ok) {
     dom.inputTotalBudget.focus();
     notify(t('toast.budget_total_error', { error: totalParsed.error }), 'error');
@@ -4023,7 +4391,7 @@ async function handleSaveBudgetsSubmit(event) {
   const sgInputs = dom.editSubgroupBudgetsList.querySelectorAll('[data-subgroup-budget-id]');
   for (const input of sgInputs) {
     const sgId = input.dataset.subgroupBudgetId;
-    const parsed = parsePriceToCents(input.value);
+    const parsed = parsePriceToCents(input.value, { currency: activeCurrency });
     if (!parsed.ok) {
       input.focus();
       notify(t('toast.budget_family_error', { error: parsed.error }), 'error');
@@ -4459,6 +4827,7 @@ function bindEvents() {
     workspaceLoadSeq += 1;
     groupStatusLoadSeq += 1;
     closeAllGroupScopedModals();
+    resetPresentComposer();
     setActiveGroupId(nextId);
     renderWorkspace();
     await loadActiveGroupWorkspace();
@@ -4498,6 +4867,9 @@ function bindEvents() {
       closeAllGroupScopedModals();
       workspaceLoadSeq += 1;
       groupStatusLoadSeq += 1;
+      resetPresentComposer();
+      abortWishFormExtraction('edit');
+      abortWishFormExtraction('target');
       resetState();
       renderWorkspace();
       showAuthView();
@@ -4552,48 +4924,120 @@ function bindEvents() {
     });
   }
 
-  // URL-First Composer: Fetch Details button + gentle auto-fetch on paste
-  dom.btnFetchUrl.addEventListener('click', () => {
-    handleExtractUrl(dom.inputPresentUrl.value, { isAuto: false });
-  });
-
-  dom.inputPresentUrl.addEventListener('paste', (event) => {
-    const pasted = event.clipboardData?.getData('text') || '';
-    if (sanitizeHttpUrl(pasted)) {
-      window.setTimeout(() => {
-        handleExtractUrl(dom.inputPresentUrl.value || pasted, { isAuto: true });
-      }, 30);
+  const bindWishFormUX = (kind) => {
+    const ctx = getWishFormContext(kind);
+    if (ctx.fetchBtn) {
+      ctx.fetchBtn.addEventListener('click', () => {
+        if (ctx.fetchBtn.getAttribute('aria-disabled') === 'true') return;
+        extractIntoWishForm(kind, ctx.urlInput?.value || '', { isAuto: false });
+      });
     }
-  });
+    if (ctx.urlInput) {
+      ctx.urlInput.addEventListener('input', () => {
+        setWishFieldError(ctx.urlInput, ctx.errors.url, '');
+        if (!ctx.urlInput.value.trim()) {
+          abortWishFormExtraction(kind);
+          ctx.state.lastAutoUrls.clear();
+          setFetchStatus(ctx.statusBox, '', '');
+          setPriceCurrencyNote(ctx.priceNoteBox, '', ctx.priceInput);
+        }
+      });
+      ctx.urlInput.addEventListener('paste', (event) => {
+        const pasted = event.clipboardData?.getData('text') || '';
+        const normalized = normalizePastedStoreUrl(pasted);
+        if (!normalized) return;
 
-  dom.inputPresentImageUrl.addEventListener('input', () => {
-    updateComposerImagePreview(dom.inputPresentImageUrl.value);
+        if (ctx.state.pasteTimer) {
+          window.clearTimeout(ctx.state.pasteTimer);
+          ctx.state.pasteTimer = null;
+        }
+
+        // If pasting a complete URL while an existing non-empty URL is in the input without
+        // selecting all text, replace cleanly rather than concatenating two URLs together.
+        const existing = ctx.urlInput.value.trim();
+        const selStart = ctx.urlInput.selectionStart ?? 0;
+        const selEnd = ctx.urlInput.selectionEnd ?? 0;
+        const replacesWhole = !existing || (selStart === 0 && selEnd >= ctx.urlInput.value.length);
+
+        if (!replacesWhole || pasted.trim() !== normalized) {
+          event.preventDefault();
+          ctx.urlInput.value = normalized;
+          setWishFieldError(ctx.urlInput, ctx.errors.url, '');
+          extractIntoWishForm(kind, normalized, { isAuto: true });
+          return;
+        }
+
+        const pasteSeq = ctx.state.seq;
+        ctx.state.pasteTimer = window.setTimeout(() => {
+          ctx.state.pasteTimer = null;
+          if (pasteSeq !== ctx.state.seq) return;
+          const liveRaw = ctx.urlInput.value.trim();
+          if (!liveRaw) return;
+          const current = normalizePastedStoreUrl(liveRaw);
+          if (!current) return;
+          ctx.urlInput.value = current;
+          setWishFieldError(ctx.urlInput, ctx.errors.url, '');
+          extractIntoWishForm(kind, current, { isAuto: true });
+        }, 30);
+      });
+    }
+    if (ctx.nameInput) {
+      ctx.nameInput.addEventListener('input', () => {
+        ctx.state.dirty.add('name');
+        ctx.state.autoFilled.delete('name');
+        setWishFieldError(ctx.nameInput, ctx.errors.name, '');
+      });
+    }
+    if (ctx.descInput) {
+      ctx.descInput.addEventListener('input', () => {
+        ctx.state.dirty.add('description');
+        ctx.state.autoFilled.delete('description');
+        setWishFieldError(ctx.descInput, ctx.errors.description, '');
+      });
+    }
+    if (ctx.priceInput) {
+      ctx.priceInput.addEventListener('input', () => {
+        ctx.state.dirty.add('price');
+        ctx.state.autoFilled.delete('price');
+        setWishFieldError(ctx.priceInput, ctx.errors.price, '');
+        setPriceCurrencyNote(ctx.priceNoteBox, '', ctx.priceInput);
+      });
+    }
+    if (ctx.imageInput) {
+      ctx.imageInput.addEventListener('input', () => {
+        ctx.state.dirty.add('image');
+        ctx.state.autoFilled.delete('image');
+        setWishFieldError(ctx.imageInput, ctx.errors.image, '');
+        updateImagePreview(
+          ctx.previewWrapper,
+          ctx.previewBox,
+          ctx.imageInput.value,
+          ctx.emptyPreviewLabelKey,
+          ctx.nameInput?.value.trim() || ''
+        );
+      });
+    }
+  };
+
+  bindWishFormUX('composer');
+  bindWishFormUX('edit');
+  bindWishFormUX('target');
+
+  dom.modalEditPresent?.addEventListener('close', () => {
+    abortWishFormExtraction('edit');
+  });
+  dom.modalAddTargetPresent?.addEventListener('close', () => {
+    abortWishFormExtraction('target');
   });
 
   dom.btnResetPresentForm.addEventListener('click', resetPresentComposer);
   dom.addPresentForm.addEventListener('submit', handleAddPresentSubmit);
 
   // Edit Present & Delete Confirm modals
-  dom.btnEditFetchUrl.addEventListener('click', handleEditExtractUrl);
   dom.formEditPresent.addEventListener('submit', handleEditPresentSubmit);
   dom.btnConfirmDelete.addEventListener('click', handleConfirmDelete);
 
   // Add Gift for Specific Child / Family Modal
-  if (dom.btnTargetFetchUrl) {
-    dom.btnTargetFetchUrl.addEventListener('click', () => {
-      handleTargetExtractUrl(dom.inputTargetPresentUrl.value, { isAuto: false });
-    });
-  }
-  if (dom.inputTargetPresentUrl) {
-    dom.inputTargetPresentUrl.addEventListener('paste', (event) => {
-      const pasted = event.clipboardData?.getData('text') || '';
-      if (sanitizeHttpUrl(pasted)) {
-        window.setTimeout(() => {
-          handleTargetExtractUrl(dom.inputTargetPresentUrl.value || pasted, { isAuto: true });
-        }, 30);
-      }
-    });
-  }
   if (dom.formAddTargetPresent) {
     dom.formAddTargetPresent.addEventListener('submit', handleAddTargetPresentSubmit);
   }
@@ -4863,6 +5307,30 @@ function bindEvents() {
     handleAssignSubgroup(selectEl);
   });
 
+  const refreshAllWishPreviews = () => {
+    if (dom.inputPresentImageUrl) {
+      updateComposerImagePreview(dom.inputPresentImageUrl.value);
+    }
+    if (dom.modalEditPresent?.open && dom.editPresentImageUrl) {
+      updateImagePreview(
+        dom.editImagePreview,
+        dom.previewEditImageBox,
+        dom.editPresentImageUrl.value,
+        'composer.no_image',
+        dom.editPresentName?.value.trim() || ''
+      );
+    }
+    if (dom.modalAddTargetPresent?.open && dom.inputTargetPresentImageUrl) {
+      updateImagePreview(
+        dom.targetImagePreview,
+        dom.previewTargetImageBox,
+        dom.inputTargetPresentImageUrl.value,
+        'composer.no_image',
+        dom.inputTargetPresentName?.value.trim() || ''
+      );
+    }
+  };
+
   // Re-render dynamic views immediately whenever user switches language
   onLocaleChange(() => {
     renderAuthInviteBanner();
@@ -4876,9 +5344,7 @@ function bindEvents() {
     } else {
       updateFlyDeployPreviews();
     }
-    if (dom.inputPresentImageUrl) {
-      updateComposerImagePreview(dom.inputPresentImageUrl.value);
-    }
+    refreshAllWishPreviews();
     if (state.user) {
       renderUserProfile();
       renderWorkspace();
@@ -4891,15 +5357,14 @@ function bindEvents() {
       if (state.user) {
         renderUserProfile();
         renderWorkspace();
-        if (dom.inputPresentImageUrl) {
-          updateComposerImagePreview(dom.inputPresentImageUrl.value);
-        }
+        refreshAllWishPreviews();
       }
     },
     onAccountErased: () => {
       closeAllGroupScopedModals();
       workspaceLoadSeq += 1;
       groupStatusLoadSeq += 1;
+      resetPresentComposer();
       renderWorkspace();
       showAuthView();
     },
@@ -5153,6 +5618,9 @@ async function bootstrap() {
     closeAllGroupScopedModals();
     workspaceLoadSeq += 1;
     groupStatusLoadSeq += 1;
+    resetPresentComposer();
+    abortWishFormExtraction('edit');
+    abortWishFormExtraction('target');
     resetState();
     renderWorkspace();
     showAuthView();

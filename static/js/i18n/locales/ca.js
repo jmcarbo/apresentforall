@@ -973,6 +973,70 @@ export default {
   'modal.fly.secret_app_public_url_desc':
     'Origen HTTPS públic utilitzat per als enllaços dels correus sortints.',
 
+  // URL Extraction, Currency Guard & Inline Wish Validation
+  'composer.required_hint': '* Camp obligatori',
+  'composer.no_image': 'Sense imatge',
+  'composer.field_name': 'nom',
+  'composer.field_description': 'descripció',
+  'composer.field_price': 'preu',
+  'composer.field_photo': 'foto',
+  'composer.currency_mismatch':
+    'La botiga mostra {price} ({extractedCurrency}), mentre aquest cercle fa servir {circleCurrency}. Introdueix l’import en {activeCurrency} a dalt si vols fixar un preu.',
+  'composer.currency_unverified':
+    'La botiga ha mostrat un preu sense codi de moneda. Comprova que l’import coincideix amb {circleCurrency}.',
+  'composer.url_no_details_with_site':
+    'Enllaç assolit a {site}, però no s’han trobat detalls del producte. El teu enllaç és llest: completa els detalls a sota.',
+  'composer.url_no_details_generic':
+    'Enllaç assolit, però no s’han trobat detalls del producte. El teu enllaç és llest: completa els detalls a sota.',
+  'composer.url_filled_ready_with_site':
+    'S’ha emplenat {fields} des de {site}. Revisa-ho o edita-ho abans de desar.',
+  'composer.url_filled_ready_generic':
+    'S’ha emplenat {fields}. Revisa-ho o edita-ho abans de desar.',
+  'composer.url_filled_check_currency_with_site':
+    'S’ha emplenat {fields} des de {site}. Revisa la nota de moneda al preu abans de desar.',
+  'composer.url_filled_check_currency_generic':
+    'S’ha emplenat {fields}. Revisa la nota de moneda al preu abans de desar.',
+  'composer.url_filled_missing_name_with_site':
+    'S’ha emplenat {fields} des de {site}: afegeix un nom per al regal abans de desar.',
+  'composer.url_filled_missing_name_generic':
+    'S’ha emplenat {fields}: afegeix un nom per al regal abans de desar.',
+  'composer.url_filled_missing_desc_with_site':
+    'S’ha emplenat {fields} des de {site}: afegeix una breu descripció abans de desar.',
+  'composer.url_filled_missing_desc_generic':
+    'S’ha emplenat {fields}: afegeix una breu descripció abans de desar.',
+  'composer.url_filled_missing_both_with_site':
+    'S’ha emplenat {fields} des de {site}: afegeix un nom i una breu descripció abans de desar.',
+  'composer.url_filled_missing_both_generic':
+    'S’ha emplenat {fields}: afegeix un nom i una breu descripció abans de desar.',
+  'composer.url_currency_only_with_site':
+    'Enllaç assolit a {site}. Revisa la nota de moneda i completa els detalls del regal a sota.',
+  'composer.url_currency_only_generic':
+    'Enllaç assolit. Revisa la nota de moneda i completa els detalls del regal a sota.',
+  'composer.url_kept_edits_with_site':
+    'Enllaç assolit a {site}. S’han conservat els teus canvis existents.',
+  'composer.url_kept_edits_generic':
+    'Enllaç assolit. S’han conservat els teus canvis existents.',
+  'composer.scrape_error.captcha_required':
+    'Aquesta botiga ha demanat verificació humana per a consultes automàtiques. El teu enllaç és llest: completa els detalls a sota.',
+  'composer.scrape_error.not_found':
+    'No s’ha trobat aquesta pàgina de producte (HTTP 404). Comprova l’enllaç o introdueix els detalls a sota.',
+  'composer.scrape_error.rate_limited':
+    'Aquesta botiga ha limitat temporalment les consultes automàtiques. El teu enllaç és llest: completa els detalls a sota.',
+  'composer.scrape_error.timeout':
+    'Aquesta botiga ha trigat massa a respondre. El teu enllaç és llest: completa els detalls a sota.',
+  'composer.scrape_error.too_many_redirects':
+    'Aquest enllaç ha redirigit massa vegades. El teu enllaç és llest: completa els detalls a sota.',
+  'composer.scrape_error.non_html':
+    'Aquest enllaç no apunta a una pàgina de producte llegible. El teu enllaç és llest: completa els detalls a sota.',
+  'composer.scrape_error.user_rate_limited':
+    'Massa consultes d’enllaços en poc temps. Espera un moment o introdueix els detalls a sota.',
+  'composer.scrape_error.generic':
+    'Aquesta botiga no ha compartit les dades del producte per a aquest enllaç. El teu enllaç és llest: introdueix els detalls a sota.',
+  'toast.present_url_max': 'L’enllaç del producte ha de tenir com a màxim 2048 caràcters.',
+  'toast.present_name_max': 'El nom del regal ha de tenir com a màxim 200 caràcters.',
+  'toast.present_desc_max': 'La descripció ha de tenir com a màxim 2000 caràcters.',
+  'toast.image_url_max': 'L’URL de la imatge ha de tenir com a màxim 2048 caràcters.',
+
   // PR #9: Graphical Group Status Page & Missing Actions Spotlight
   'tabs.status.label': 'Estat',
   'tabs.status.badge_aria': 'Nombre d’accions pendents',

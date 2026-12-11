@@ -56,6 +56,9 @@ async function request(path, options = {}) {
   try {
     response = await fetch(path, fetchInit);
   } catch (err) {
+    if (err && err.name === 'AbortError') {
+      throw err;
+    }
     throw new ApiError(0, t('errors.network'), err);
   }
 
@@ -307,10 +310,11 @@ export function assignSubgroup(groupId, { target_kind, target_id, subgroup_id })
    URL Metadata Extraction
    ========================================================================== */
 
-export function extractUrlMetadata(url) {
+export function extractUrlMetadata(url, { signal } = {}) {
   return request('/api/presents/extract-url', {
     method: 'POST',
     json: { url },
+    ...(signal ? { signal } : {}),
   });
 }
 

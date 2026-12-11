@@ -973,6 +973,70 @@ export default {
   'modal.fly.secret_app_public_url_desc':
     'Origen HTTPS público usado para los enlaces dentro de los correos salientes.',
 
+  // URL Extraction, Currency Guard & Inline Wish Validation
+  'composer.required_hint': '* Campo obligatorio',
+  'composer.no_image': 'Sin imagen',
+  'composer.field_name': 'nombre',
+  'composer.field_description': 'descripción',
+  'composer.field_price': 'precio',
+  'composer.field_photo': 'foto',
+  'composer.currency_mismatch':
+    'La tienda muestra {price} ({extractedCurrency}), mientras este círculo usa {circleCurrency}. Introduce el importe en {activeCurrency} arriba si quieres fijar un precio.',
+  'composer.currency_unverified':
+    'La tienda mostró un precio sin código de moneda. Comprueba que el importe coincide con {circleCurrency}.',
+  'composer.url_no_details_with_site':
+    'Enlace alcanzado en {site}, pero no se encontraron datos del producto. Tu enlace está listo: completa los detalles abajo.',
+  'composer.url_no_details_generic':
+    'Enlace alcanzado, pero no se encontraron datos del producto. Tu enlace está listo: completa los detalles abajo.',
+  'composer.url_filled_ready_with_site':
+    'Se rellenó {fields} desde {site}. Revísalo o edítalo antes de guardar.',
+  'composer.url_filled_ready_generic':
+    'Se rellenó {fields}. Revísalo o edítalo antes de guardar.',
+  'composer.url_filled_check_currency_with_site':
+    'Se rellenó {fields} desde {site}. Revisa la nota de moneda en el precio antes de guardar.',
+  'composer.url_filled_check_currency_generic':
+    'Se rellenó {fields}. Revisa la nota de moneda en el precio antes de guardar.',
+  'composer.url_filled_missing_name_with_site':
+    'Se rellenó {fields} desde {site}: añade un nombre para el regalo antes de guardar.',
+  'composer.url_filled_missing_name_generic':
+    'Se rellenó {fields}: añade un nombre para el regalo antes de guardar.',
+  'composer.url_filled_missing_desc_with_site':
+    'Se rellenó {fields} desde {site}: añade una breve descripción antes de guardar.',
+  'composer.url_filled_missing_desc_generic':
+    'Se rellenó {fields}: añade una breve descripción antes de guardar.',
+  'composer.url_filled_missing_both_with_site':
+    'Se rellenó {fields} desde {site}: añade un nombre y una breve descripción antes de guardar.',
+  'composer.url_filled_missing_both_generic':
+    'Se rellenó {fields}: añade un nombre y una breve descripción antes de guardar.',
+  'composer.url_currency_only_with_site':
+    'Enlace alcanzado en {site}. Revisa la nota de moneda y completa los detalles del regalo abajo.',
+  'composer.url_currency_only_generic':
+    'Enlace alcanzado. Revisa la nota de moneda y completa los detalles del regalo abajo.',
+  'composer.url_kept_edits_with_site':
+    'Enlace alcanzado en {site}. Se han conservado tus cambios existentes.',
+  'composer.url_kept_edits_generic':
+    'Enlace alcanzado. Se han conservado tus cambios existentes.',
+  'composer.scrape_error.captcha_required':
+    'Esa tienda solicitó verificación humana para consultas automáticas. Tu enlace está listo: completa los detalles abajo.',
+  'composer.scrape_error.not_found':
+    'No se encontró esa página de producto (HTTP 404). Comprueba el enlace o introduce los detalles abajo.',
+  'composer.scrape_error.rate_limited':
+    'Esa tienda limitó temporalmente las consultas automáticas. Tu enlace está listo: completa los detalles abajo.',
+  'composer.scrape_error.timeout':
+    'Esa tienda tardó demasiado en responder. Tu enlace está listo: completa los detalles abajo.',
+  'composer.scrape_error.too_many_redirects':
+    'Ese enlace redirigió demasiadas veces. Tu enlace está listo: completa los detalles abajo.',
+  'composer.scrape_error.non_html':
+    'Ese enlace no apunta a una página de producto legible. Tu enlace está listo: completa los detalles abajo.',
+  'composer.scrape_error.user_rate_limited':
+    'Demasiadas consultas de enlaces en poco tiempo. Espera un momento o introduce los detalles abajo.',
+  'composer.scrape_error.generic':
+    'Esa tienda no compartió los datos del producto para este enlace. Tu enlace está listo: introduce los detalles abajo.',
+  'toast.present_url_max': 'El enlace del producto debe tener como máximo 2048 caracteres.',
+  'toast.present_name_max': 'El nombre del regalo debe tener como máximo 200 caracteres.',
+  'toast.present_desc_max': 'La descripción debe tener como máximo 2000 caracteres.',
+  'toast.image_url_max': 'La URL de la imagen debe tener como máximo 2048 caracteres.',
+
   // PR #9: Graphical Group Status Page & Missing Actions Spotlight
   'tabs.status.label': 'Estado',
   'tabs.status.badge_aria': 'Número de acciones pendientes',
