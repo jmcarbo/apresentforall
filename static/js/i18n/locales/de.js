@@ -929,6 +929,8 @@ export default {
     'Link erreicht, aber keine Produktdetails gefunden. Dein Link ist bereit — ergänze die Angaben unten.',
   'composer.url_filled_ready_with_site':
     '{fields} von {site} ausgefüllt. Vor dem Speichern prüfen oder anpassen.',
+  'composer.url_filled_link_only':
+    'Der Shop war nicht erreichbar. Die Vorschläge beruhen allein auf dem Link. Bitte prüfe deinen Wunsch vor dem Speichern.',
   'composer.url_filled_ready_generic':
     '{fields} ausgefüllt. Vor dem Speichern prüfen oder anpassen.',
   'composer.url_filled_check_currency_with_site':

@@ -929,6 +929,8 @@ export default {
     'تم الوصول إلى الرابط، لكن لم يتم العثور على تفاصيل المنتج. رابطك جاهز — أكمل التفاصيل أدناه.',
   'composer.url_filled_ready_with_site':
     'تمت تعبئة {fields} من {site}. راجع التفاصيل أو عدّلها قبل الحفظ.',
+  'composer.url_filled_link_only':
+    'تعذّر الوصول إلى المتجر. تستند أي اقتراحات إلى الرابط وحده. راجع أمنيتك قبل الحفظ.',
   'composer.url_filled_ready_generic':
     'تمت تعبئة {fields}. راجع التفاصيل أو عدّلها قبل الحفظ.',
   'composer.url_filled_check_currency_with_site':

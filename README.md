@@ -11,6 +11,12 @@ A warm, privacy-preserving gift coordination web app built in **Rust** with **He
 - **Group Coordination (No Double-Buying)**: Everyone else in the group sees exactly which presents are available and who has claimed each present, preventing duplicate purchases.
 - **Presents I'm Buying**: Each member gets a private shopping checklist of all gifts they have committed to buy for others, with one-click purchase tracking and claim release.
 
+## Origins EU product links
+
+Paste a mobile product link into a wish. The app keeps the selected SKU when Origins redirects to the same product on its desktop site. Check the [autofill and saved wish](proofs/origins_autofill.png) for an example.
+
+If the store times out, denies access or serves an empty page, the app can suggest a [draft from the link](proofs/origins_mocked_link_only.png) for recognized product paths with a numeric `#/sku/…` selector. The warning asks you to review the suggested name and SKU. The app never infers a price or photo from the link.
+
 ## Changing a wish recipient
 
 Choose **Edit** on a wish you manage and select a new recipient. Moving the wish releases any claim and clears its purchase status. Editing other details keeps the claim intact.
@@ -158,6 +164,8 @@ cargo test
 ### 3. Playwright End-to-End UI + API Tests, HD Videos & Visual UI/UX Proofs
 
 ```bash
+cargo build
+python3 tests/e2e/test_origins_extractor.py --proof  # Replay the Origins mobile redirect and simulate an outage
 python3 tests/e2e/test_e2e_full.py       # 10/10 E2E scenarios incl. OAuth2+PKCE, URL scraping, blindness, CSRF, restart persistence
 python3 tests/e2e/record_demo_videos.py  # Records proofs/demo_full_workflow.mp4, proofs/demo_mobile_responsive.mp4 & storyboard
 python3 tests/e2e/generate_ux_proofs.py  # Runs live WCAG/8pt/Fitts's Law/typography audit & builds proofs/ux_proof_1..4.png

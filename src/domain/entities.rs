@@ -389,6 +389,9 @@ pub struct OAuthUserProfile {
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct ExtractedPresentMetadata {
+    /// The store was unavailable. Only details inferred from the submitted URL are present.
+    #[serde(default)]
+    pub link_only: bool,
     pub url: String,
     pub name: Option<String>,
     pub description: Option<String>,

@@ -929,6 +929,8 @@ export default {
     'Enlace alcanzado, pero no se encontraron datos del producto. Tu enlace está listo: completa los detalles abajo.',
   'composer.url_filled_ready_with_site':
     'Se rellenó {fields} desde {site}. Revísalo o edítalo antes de guardar.',
+  'composer.url_filled_link_only':
+    'La tienda no estaba disponible. Las sugerencias se basan únicamente en el enlace. Revisa tu deseo antes de guardar.',
   'composer.url_filled_ready_generic':
     'Se rellenó {fields}. Revísalo o edítalo antes de guardar.',
   'composer.url_filled_check_currency_with_site':

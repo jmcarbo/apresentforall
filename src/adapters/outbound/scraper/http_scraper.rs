@@ -16,6 +16,7 @@ use crate::adapters::outbound::scraper::amazon::{
     is_amazon_shortener_url, parse_amazon_product_url,
 };
 use crate::adapters::outbound::scraper::generic::extract_generic_metadata;
+use crate::adapters::outbound::scraper::origins;
 use crate::adapters::outbound::scraper::ssrf::{
     MAX_REDIRECT_URL_LEN, SsrfBlockedError, SsrfSafeResolver, validate_url_precheck,
 };
@@ -246,6 +247,14 @@ impl HttpUrlMetadataFetcher {
             let has_waf_challenge = has_amzn_waf_challenge_header(response.headers());
             let market_opt = classify_amazon_host(&current_url);
 
+            // Do not retry access denials or transient store outages. Leave
+            // validation failures, missing products and SSRF errors untouched.
+            if matches!(status, 403 | 429 | 500..=599)
+                && let Some(draft) = origins::product_from_link(&current_url)
+            {
+                return Ok(draft);
+            }
+
             if status == 404 {
                 return Err(DomainError::MetadataUnavailable {
                     code: "scrape_not_found",
@@ -297,6 +306,7 @@ impl HttpUrlMetadataFetcher {
                     return Ok(meta);
                 }
                 return Ok(ExtractedPresentMetadata {
+                    link_only: false,
                     url: current_url.to_string(),
                     name: None,
                     description: None,
@@ -462,6 +472,7 @@ impl HttpUrlMetadataFetcher {
             }
             None if (200..300).contains(&fallback_page.status) => {
                 let fallback_meta = extracted_opt.unwrap_or(ExtractedPresentMetadata {
+                    link_only: false,
                     url: target
                         .canonical_dp_url()
                         .map(|u| u.to_string())
@@ -800,9 +811,21 @@ fn resolve_next_redirect(
         ));
     }
 
-    let joined = current_url
+    let mut joined = current_url
         .join(location)
         .map_err(|e| DomainError::ExternalServiceError(format!("invalid redirect URL: {e}")))?;
+
+    // Origins' mobile redirect omits the client-side variant. Apply RFC 9110
+    // fragment inheritance only to numeric SKU routes on the same origin or
+    // matching Origins store paths. Never forward unrelated private anchors.
+    if joined.fragment().is_none()
+        && origins::sku(current_url).is_some()
+        && current_url.path() == joined.path()
+        && (current_url.origin() == joined.origin()
+            || (origins::is_store(current_url) && origins::is_store(&joined)))
+    {
+        joined.set_fragment(current_url.fragment());
+    }
 
     if joined.as_str().len() > MAX_REDIRECT_URL_LEN {
         return Err(DomainError::ExternalServiceError(
@@ -884,9 +907,7 @@ async fn read_bounded_html(
     let mut empty_chunks = 0usize;
     let mut total_chunks = 0usize;
 
-    while let Some(chunk) = response.chunk().await.map_err(|e| {
-        DomainError::ExternalServiceError(format!("failed reading response body: {e}"))
-    })? {
+    while let Some(chunk) = response.chunk().await.map_err(map_reqwest_error)? {
         total_chunks += 1;
         if total_chunks > MAX_TOTAL_CHUNKS {
             break;
@@ -948,7 +969,17 @@ fn map_reqwest_error(err: reqwest::Error) -> DomainError {
         }
         source = cur.source();
     }
+    if err.is_timeout() {
+        return scrape_timeout();
+    }
     DomainError::ExternalServiceError(format!("failed to fetch URL: {err}"))
+}
+
+fn scrape_timeout() -> DomainError {
+    DomainError::MetadataUnavailable {
+        code: "scrape_timeout",
+        message: "Timed out while fetching product details from that store.".to_owned(),
+    }
 }
 
 #[async_trait]
@@ -969,15 +1000,24 @@ impl UrlMetadataFetcher for HttpUrlMetadataFetcher {
         })?;
 
         let mut permit_slot = Some(permit);
-        tokio::time::timeout(
+        let result = tokio::time::timeout(
             Duration::from_secs(OVERALL_FETCH_TIMEOUT_SECS),
             self.fetch_metadata_inner(url, &mut permit_slot),
         )
         .await
-        .map_err(|_| DomainError::MetadataUnavailable {
-            code: "scrape_timeout",
-            message: "Timed out while fetching product details from that store.".to_owned(),
-        })?
+        .unwrap_or_else(|_| Err(scrape_timeout()));
+
+        // Connect, body and overall timeouts all have the same recovery path.
+        // Only use the original user-provided link, never a partial response.
+        match result {
+            Err(
+                err @ DomainError::MetadataUnavailable {
+                    code: "scrape_timeout",
+                    ..
+                },
+            ) => origins::product_from_link(url).ok_or(err),
+            other => other,
+        }
     }
 }
 
@@ -995,6 +1035,118 @@ pub fn extract_metadata_from_html(html: &str, base_url: &Url) -> ExtractedPresen
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    const ORIGINS_LINK: &str = "https://m.origins.eu/es/en/product/15360/10484/bath-body/sensory/ginger-essence/sensuous-skin-scent#/sku/22426";
+
+    #[test]
+    fn origins_mobile_redirect_keeps_the_selected_sku_and_full_product_name() {
+        let mobile = Url::parse(ORIGINS_LINK).unwrap();
+        let desktop = format!("https://www.origins.eu{}", mobile.path());
+        let mut headers = reqwest::header::HeaderMap::new();
+        headers.insert(LOCATION, desktop.parse().unwrap());
+        let target = resolve_next_redirect(&mobile, &headers).unwrap();
+        let meta = extract_metadata_from_html(
+            include_str!("../../../../tests/fixtures/origins_product.html"),
+            &target,
+        );
+        assert_eq!(meta.url, format!("{desktop}#/sku/22426"));
+        assert!(!meta.link_only);
+        assert_eq!(
+            meta.name.as_deref(),
+            Some("Ginger Essence™ Sensuous Skin Scent")
+        );
+        assert_eq!(meta.site_name.as_deref(), Some("Origins"));
+        assert_eq!(meta.price_cents, Some(7600));
+        assert_eq!(meta.currency.as_deref(), Some("EUR"));
+        assert!(
+            meta.image_url
+                .unwrap()
+                .ends_with("origins_sku_03KK01_1000x1000_0.jpg")
+        );
+        assert!(meta.description.unwrap().contains("Bergamot"));
+    }
+
+    #[test]
+    fn redirects_respect_explicit_fragments_and_do_not_copy_private_anchors() {
+        let mobile = Url::parse(ORIGINS_LINK).unwrap();
+        let mut headers = reqwest::header::HeaderMap::new();
+        let desktop = format!("https://www.origins.eu{}", mobile.path());
+        for (destination, expected) in [
+            (format!("{desktop}#/sku/99"), Some("/sku/99")),
+            (format!("{desktop}#"), Some("")),
+            ("/other-product".to_owned(), None),
+            (
+                desktop.replace("origins.eu", "origins.eu.example.com"),
+                None,
+            ),
+            (desktop.replace("https:", "http:"), None),
+        ] {
+            headers.insert(LOCATION, destination.parse().unwrap());
+            assert_eq!(
+                resolve_next_redirect(&mobile, &headers).unwrap().fragment(),
+                expected
+            );
+        }
+        let private = Url::parse("https://m.origins.eu/item#token=private").unwrap();
+        headers.insert(LOCATION, "/item".parse().unwrap());
+        assert_eq!(
+            resolve_next_redirect(&private, &headers)
+                .unwrap()
+                .fragment(),
+            None
+        );
+    }
+
+    #[tokio::test]
+    async fn stalled_store_yields_a_saveable_draft_only_for_recognized_links() {
+        // Leave the TCP listener open without answering the TLS handshake.
+        let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let addr = listener.local_addr().unwrap();
+        let mut fetcher = HttpUrlMetadataFetcher::new(false).unwrap();
+        fetcher.http = reqwest::Client::builder()
+            .no_proxy()
+            .resolve("m.origins.eu", addr)
+            .timeout(Duration::from_millis(150))
+            .build()
+            .unwrap();
+        let url = Url::parse(ORIGINS_LINK).unwrap();
+        let draft = fetcher.fetch_metadata(&url).await.unwrap();
+        assert!(draft.link_only);
+        assert!(draft.price_cents.is_none() && draft.image_url.is_none());
+        let wish = crate::domain::rules::validate_present_input(
+            draft.name.as_deref().unwrap(),
+            draft.description.as_deref().unwrap(),
+            &draft.url,
+            None,
+            None,
+        )
+        .unwrap();
+        assert_eq!(wish.url, ORIGINS_LINK);
+
+        let other = Url::parse("https://m.origins.eu/help").unwrap();
+        assert!(matches!(
+            fetcher.fetch_metadata(&other).await,
+            Err(DomainError::MetadataUnavailable {
+                code: "scrape_timeout",
+                ..
+            })
+        ));
+    }
+
+    #[test]
+    fn empty_or_interstitial_origins_page_yields_only_a_link_draft() {
+        let url = Url::parse(ORIGINS_LINK).unwrap();
+        for html in [
+            "",
+            "<title>Access denied</title><p>Please verify that you are a human.</p>",
+        ] {
+            let meta = extract_metadata_from_html(html, &url);
+            assert!(meta.link_only);
+            assert_eq!(meta.url, ORIGINS_LINK);
+            assert_eq!(meta.description.as_deref(), Some("Origins · SKU 22426"));
+            assert!(meta.image_url.is_none() && meta.price_cents.is_none());
+        }
+    }
 
     #[test]
     fn extracts_json_ld_product_with_highest_priority() {
@@ -1179,6 +1331,7 @@ mod tests {
     fn sanitize_extracted_image_url_strips_private_and_imds_when_strict() {
         let strict = HttpUrlMetadataFetcher::new(false).unwrap();
         let mut meta = ExtractedPresentMetadata {
+            link_only: false,
             url: "https://shop.example.com/item".to_owned(),
             name: Some("Item".to_owned()),
             description: None,
@@ -1191,6 +1344,7 @@ mod tests {
         assert_eq!(meta.image_url, None);
 
         let mut public_meta = ExtractedPresentMetadata {
+            link_only: false,
             url: "https://www.amazon.es/dp/B00004RFRU".to_owned(),
             name: Some("Bialetti".to_owned()),
             description: None,

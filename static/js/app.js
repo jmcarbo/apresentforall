@@ -3600,7 +3600,9 @@ async function extractIntoWishForm(kind, rawUrl, { isAuto = false } = {}) {
     const hasDescNow = Boolean(ctx.descInput?.value.trim());
     const fieldsFormatted = formatLocalizedFieldList(filledFieldKeys);
 
-    if (filledFieldKeys.length === 0) {
+    if (meta?.link_only === true) {
+      setFetchStatus(ctx.statusBox, 'warning', t('composer.url_filled_link_only'));
+    } else if (filledFieldKeys.length === 0) {
       if (currencyMismatch) {
         setFetchStatus(
           ctx.statusBox,
