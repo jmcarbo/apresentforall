@@ -179,6 +179,7 @@ export default {
   'shared.open': 'Teilnahme möglich',
   'shared.in': 'Du bist dabei',
   'shared.changes': 'Dein Anteil ändert sich, wenn jemand ein- oder aussteigt. Aktualisiere die Liste, um den Betrag zu prüfen.',
+  'shared.budget_stale': 'Dein Budget konnte nicht aktualisiert werden. Versuche es erneut, um die aktuellen Beträge zu sehen.',
   'shared.refreshed': 'Wunschlisten und Einkaufsliste aktualisiert.',
   'shared.started': 'Gruppenkauf gestartet. Andere können jetzt mitmachen.',
   'shared.joined': 'Du bist beim Gruppenkauf dabei.',

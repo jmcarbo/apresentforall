@@ -4171,8 +4171,8 @@ async function refreshCoordinationData({ includeStatus = true } = {}) {
       othersSubgroups: othersRes?.subgroups || [],
       myBuying: buyingRes?.presents || [],
     };
-    // Keep a budget saved while this request was in flight.
-    if (state.myBudget === previousBudget) patch.myBudget = budgetRes?.budget || budgetRes || null;
+    // A failed read or concurrent save must never erase the current budget.
+    if (budgetRes && state.myBudget === previousBudget) patch.myBudget = budgetRes.budget || budgetRes;
     if (includeStatus && statusSeq === groupStatusLoadSeq && statusRes?.status) {
       patch.groupStatus = statusRes.status;
     }
@@ -4184,6 +4184,10 @@ async function refreshCoordinationData({ includeStatus = true } = {}) {
     renderMyBuying();
     if (includeStatus && statusSeq === groupStatusLoadSeq) {
       renderGroupStatus();
+    }
+    if (!budgetRes) {
+      notify(t('shared.budget_stale'), 'error');
+      return;
     }
     return true;
   } catch (err) {

@@ -179,6 +179,7 @@ export default {
   'shared.open': 'Open to join',
   'shared.in': 'You’re taking part',
   'shared.changes': 'Your share changes as people join or leave. Refresh to check the amount.',
+  'shared.budget_stale': 'Could not refresh your budget. Try again to see the latest amounts.',
   'shared.refreshed': 'Wishlists and shopping list refreshed.',
   'shared.started': 'Group buy started. Others can now join.',
   'shared.joined': 'You joined the group buy.',

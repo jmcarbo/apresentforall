@@ -179,6 +179,7 @@ export default {
   'shared.open': 'T’hi pots unir',
   'shared.in': 'Ja hi participes',
   'shared.changes': 'La teva part canvia si algú entra o surt. Actualitza per comprovar l’import.',
+  'shared.budget_stale': 'No s’ha pogut actualitzar el pressupost. Torna-ho a provar per veure els imports actuals.',
   'shared.refreshed': 'Llistes de desitjos i de compres actualitzades.',
   'shared.started': 'Compra en grup iniciada. Ja s’hi pot unir tothom.',
   'shared.joined': 'T’has unit a la compra en grup.',

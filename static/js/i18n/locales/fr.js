@@ -179,6 +179,7 @@ export default {
   'shared.open': 'Participation ouverte',
   'shared.in': 'Vous participez',
   'shared.changes': 'Votre part varie selon les participants. Actualisez pour vérifier le montant.',
+  'shared.budget_stale': 'Impossible d’actualiser votre budget. Réessayez pour voir les montants à jour.',
   'shared.refreshed': 'Listes de souhaits et d’achats mises à jour.',
   'shared.started': 'Achat groupé lancé. Les autres peuvent participer.',
   'shared.joined': 'Vous participez à l’achat groupé.',

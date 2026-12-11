@@ -3,6 +3,7 @@
 
 from __future__ import annotations
 
+import secrets
 import sys
 import tempfile
 from pathlib import Path
@@ -141,6 +142,8 @@ def exercise(alice: Page, bob: Page, carol: Page, server: RustAppServer, store: 
         assert_no_horizontal_overflow(carol, f"shared shopping in {locale}")
 
     # Both buyers can refresh their existing tab without losing their place.
+    record = server.data_dir / "presents" / f"{wish['id']}.json"
+    assert record.read_bytes().startswith(b"APFAPQ01")
     server.restart()
     bob.click('#panel-others-wishlists [data-action="refresh-coordination"]')
     expect(bob.locator("#panel-others-wishlists .shared-purchase__buyer")).to_have_count(2)
@@ -156,6 +159,12 @@ def exercise(alice: Page, bob: Page, carol: Page, server: RustAppServer, store: 
     expect(carol_item).to_contain_class("buying-item--purchased")
     expect(carol_item.locator('[data-action="unclaim"], [data-action="toggle-purchase"]')).to_have_count(0)
     expect(carol.locator("#my-buying-stats")).to_contain_text("1 purchased")
+
+    # A missing budget response must not erase the last known amounts or signal success.
+    carol.route("**/my-budget", lambda route: route.fulfill(status=204), times=1)
+    refresh.click()
+    expect(carol.locator("#toast-container")).to_contain_text("Could not refresh your budget")
+    expect(carol.locator("#budget-total-summary")).to_contain_text("€47.49")
 
     # The complete recipient projection, including timestamps, stays unchanged.
     status, purchased = api_fetch_json(alice, "GET", f"{group}/my-wishlist")
@@ -184,7 +193,13 @@ def run() -> None:
         browser = launch_chromium(pw)
         oauth = MockGoogleOAuthServer().start()
         store = MockStoreServer().start()
-        server = RustAppServer(Path(tmp), oauth.auth_url, oauth.token_url, oauth.userinfo_url)
+        server = RustAppServer(
+            Path(tmp), oauth.auth_url, oauth.token_url, oauth.userinfo_url,
+            extra_env={
+                "PQ_ENCRYPTION_MODE": "pq-hybrid-strict",
+                "PQ_MASTER_KEY": secrets.token_urlsafe(32),
+            },
+        )
         try:
             server.start()
             pages = [create_context(browser).new_page() for _ in range(3)]

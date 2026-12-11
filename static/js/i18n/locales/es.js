@@ -179,6 +179,7 @@ export default {
   'shared.open': 'Puedes unirte',
   'shared.in': 'Ya participas',
   'shared.changes': 'Tu parte cambia si alguien entra o sale. Actualiza para comprobar el importe.',
+  'shared.budget_stale': 'No se pudo actualizar tu presupuesto. Inténtalo de nuevo para ver los importes actuales.',
   'shared.refreshed': 'Listas de deseos y de compras actualizadas.',
   'shared.started': 'Compra en grupo iniciada. Ya pueden unirse los demás.',
   'shared.joined': 'Te has unido a la compra en grupo.',

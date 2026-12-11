@@ -17,7 +17,7 @@ In **Group Wishlists**, choose **Start group buy** on an available wish. Other m
 
 - The first buyer places the order. Everyone who joins sees the gift in **Shopping**, but only the lead buyer can mark it purchased or undo the purchase. Use **Refresh** in either tab to see changes made by others.
 - The app splits the listed price evenly. Any extra cents go to the earliest buyers in turn. For example, two people sharing €94.99 budget €47.50 and €47.49. Unpriced wishes can be shared too. Buyers arrange payment outside the app.
-- Before purchase, anyone can leave their own share. The next buyer takes over if the lead leaves. When the last buyer leaves, the wish becomes available. A purchased group buy stays closed until the lead undoes the purchase.
+- Before purchase, any participant can leave the group buy. The next buyer takes over if the lead leaves. When the last buyer leaves, the wish becomes available. A purchased group buy stays closed until the lead undoes the purchase.
 - Moving a wish to another recipient clears the reservation for everyone. Editing its price recalculates shares. Recipients never receive the buyer list. The existing admin reveal setting still shows only the lead and purchase status.
 
 [Start or join on desktop](proofs/shared_purchase_desktop.png) · [A contributor’s share on mobile](proofs/shared_purchase_mobile.png) · [The completed purchase](proofs/shared_purchase_purchased.png)
@@ -199,9 +199,9 @@ Formally proves in [`formal/gift_protocol_proofs.rs`](formal/gift_protocol_proof
 - Checked executable refinement (`ExecSystemState`)
 - CI success in the two-job model (Theorem 57). Both jobs must be nonempty and every step must succeed. [Workflow tests](tests/e2e/test_ci_workflow.py) check the job names, required commands and unconditional execution against the YAML. GitHub scheduling and branch protection are outside the model.
 - Family photo permissions, isolation and revocation, with an executable model of the photo, complete member stack and empty family states (Theorems 58–60)
-- Shared purchase model (Theorems 67–70) covering eligible and distinct buyers, lead succession, purchase authority, recipient blindness and exact division of cents. [HTTP tests](tests/shared_purchase_tests.rs) check the corresponding behavior on disk and through the real router.
 
 - The encryption model covers key validation, path binding, startup, group isolation, epoch transitions and export admission (Theorems 61–66). See [verification scope](docs/POST_QUANTUM_ENCRYPTION.md#verification-scope).
+- Shared purchase model (Theorems 67–70) covering eligible and distinct buyers, lead succession, purchase authority, recipient blindness and exact division of cents. [HTTP tests](tests/shared_purchase_tests.rs) check the corresponding behavior on disk and through the real router.
 
 ### 2. Rust Unit, Concurrency, SSRF, CSRF & API Integration Tests
 
