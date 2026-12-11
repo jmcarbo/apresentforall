@@ -2492,6 +2492,34 @@
                 <span class="mail-toggle-row__desc" data-i18n="mail.pref_lifecycle_desc">If an organizer permanently deletes a circle</span>
               </span>
             </label>
+
+            <fieldset id="pref-grouping" class="mail-grouping" aria-describedby="pref-grouping-hint">
+              <legend class="mail-toggle-row__title" data-i18n="mail.grouping_title">Email grouping</legend>
+              <p id="pref-grouping-hint" class="mail-toggle-row__desc" data-i18n="mail.grouping_hint">
+                We group updates of the same type from the same circle for up to 5 minutes. Circle closure notices and emails you request go out immediately.
+              </p>
+              <label for="pref-grouping-smart" class="mail-toggle-row">
+                <input id="pref-grouping-smart" name="grouping" value="smart" type="radio" class="mail-toggle-row__checkbox" checked>
+                <span class="mail-toggle-row__copy">
+                  <span class="mail-toggle-row__title" data-i18n="mail.grouping_smart">Frequent updates (default)</span>
+                  <span class="mail-toggle-row__desc" data-i18n="mail.grouping_smart_desc">Group new wishes, new members and wishes that become available again.</span>
+                </span>
+              </label>
+              <label for="pref-grouping-all" class="mail-toggle-row">
+                <input id="pref-grouping-all" name="grouping" value="all" type="radio" class="mail-toggle-row__checkbox">
+                <span class="mail-toggle-row__copy">
+                  <span class="mail-toggle-row__title" data-i18n="mail.grouping_all">All routine updates</span>
+                  <span class="mail-toggle-row__desc" data-i18n="mail.grouping_all_desc">Also group edits and removals of wishes you’ve claimed.</span>
+                </span>
+              </label>
+              <label for="pref-grouping-immediate" class="mail-toggle-row">
+                <input id="pref-grouping-immediate" name="grouping" value="immediate" type="radio" class="mail-toggle-row__checkbox">
+                <span class="mail-toggle-row__copy">
+                  <span class="mail-toggle-row__title" data-i18n="mail.grouping_immediate">Send separately</span>
+                  <span class="mail-toggle-row__desc" data-i18n="mail.grouping_immediate_desc">Send each notification as soon as it happens.</span>
+                </span>
+              </label>
+            </fieldset>
           </div>
 
           <div class="delete-group-shield-note" role="note">

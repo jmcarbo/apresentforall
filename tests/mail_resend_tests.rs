@@ -25,7 +25,7 @@ use apresentforall::adapters::outbound::fs::mail_activity_repo::{
 use apresentforall::adapters::outbound::fs::mail_prefs_repo::FileMailPreferencesRepository;
 use apresentforall::adapters::outbound::oauth::google::GoogleOAuthConfig;
 use apresentforall::application::ports::{MailActivityRepository, MailPreferencesRepository};
-use apresentforall::build_app;
+use apresentforall::{AppRuntime, build_app, build_app_runtime};
 use apresentforall::config::{
     AppConfig, DEFAULT_DEPLOY_REPO_URL, LegalConfig, MailConfig, MailProviderKind,
 };
@@ -183,18 +183,6 @@ impl MockResendState {
 
     async fn clear_requests(&self) {
         self.requests.lock().await.clear();
-    }
-
-    async fn wait_for_count(&self, min_count: usize) -> Vec<CapturedResendRequest> {
-        for _ in 0..80 {
-            let guard = self.requests.lock().await;
-            if guard.len() >= min_count {
-                return guard.clone();
-            }
-            drop(guard);
-            tokio::time::sleep(Duration::from_millis(25)).await;
-        }
-        self.requests.lock().await.clone()
     }
 }
 
@@ -387,17 +375,17 @@ async fn send_json_with_origin(
 // Comprehensive End-to-End Resend Integration Tests
 // -----------------------------------------------------------------------------
 
-#[tokio::test]
-async fn resend_all_nine_email_flows_retry_csrf_preferences_and_surprise_shield() {
-    let temp_data = TempDir::new().unwrap();
-    let temp_static = TempDir::new().unwrap();
+async fn mail_app(
+    temp_data: &TempDir,
+    temp_static: &TempDir,
+    resend_secret: &str,
+) -> (AppRuntime, MockIdpState, MockResendState) {
     std::fs::write(
         temp_static.path().join("index.html"),
         "<!doctype html><html><body>APFA SPA</body></html>",
     )
     .unwrap();
 
-    let resend_secret = "fake-test-resend-key-99999";
     let (idp_base, idp_state) = spawn_mock_google_idp().await;
     let (resend_base, resend_state) = spawn_mock_resend_server(resend_secret).await;
 
@@ -432,7 +420,28 @@ async fn resend_all_nine_email_flows_retry_csrf_preferences_and_surprise_shield(
         pqc: Default::default(),
     };
 
-    let app = build_app(&config).unwrap();
+    (build_app_runtime(&config).unwrap(), idp_state, resend_state)
+}
+
+fn mail_preferences(grouping: &str) -> Value {
+    json!({
+        "grouping": grouping,
+        "all_emails_enabled": true,
+        "notify_invites_and_membership": true,
+        "notify_wishlist_updates": true,
+        "notify_gift_coordination": true,
+        "notify_circle_lifecycle": true
+    })
+}
+
+#[tokio::test]
+async fn resend_all_nine_email_flows_retry_csrf_preferences_and_surprise_shield() {
+    let temp_data = TempDir::new().unwrap();
+    let temp_static = TempDir::new().unwrap();
+    let resend_secret = "fake-test-resend-key-99999";
+    let (runtime, idp_state, resend_state) = mail_app(&temp_data, &temp_static, resend_secret).await;
+    let app = runtime.router;
+    let mail = runtime.mail_service;
 
     // 0. Public /api/deploy/fly-info exposes mail status + optional secrets, NEVER the API key or mail_from!
     let (status, headers, fly_body) =
@@ -469,6 +478,19 @@ async fn resend_all_nine_email_flows_retry_csrf_preferences_and_surprise_shield(
     let bob_sess = login_user(&app, &idp_state, "bob").await;
     let carol_sess = login_user(&app, &idp_state, "carol").await;
     let dave_sess = login_user(&app, &idp_state, "dave").await;
+
+    // Exercise the individual templates. Legacy preference PUTs below must retain this choice.
+    for session in [&alice_sess, &bob_sess, &carol_sess, &dave_sess] {
+        let (status, _, _) = send_json(
+            &app,
+            Method::PUT,
+            "/api/mail/preferences",
+            Some(session),
+            Some(mail_preferences("immediate")),
+        )
+        .await;
+        assert_eq!(status, StatusCode::OK);
+    }
 
     let (_, _, alice_me) = send_json(&app, Method::GET, "/api/me", Some(&alice_sess), None).await;
     let alice_id = serde_json::from_str::<Value>(&alice_me).unwrap()["id"]
@@ -649,7 +671,8 @@ async fn resend_all_nine_email_flows_retry_csrf_preferences_and_surprise_shield(
     .await;
     assert_eq!(status, StatusCode::OK);
 
-    let joined_reqs = resend_state.wait_for_count(1).await;
+    mail.wait_for_notifications().await;
+    let joined_reqs = resend_state.requests.lock().await.clone();
     assert_eq!(joined_reqs.len(), 1);
     assert_eq!(joined_reqs[0].payload["to"], json!(["alice@example.com"]));
     assert!(
@@ -678,7 +701,8 @@ async fn resend_all_nine_email_flows_retry_csrf_preferences_and_surprise_shield(
     )
     .await;
     assert_eq!(status, StatusCode::OK);
-    let _ = resend_state.wait_for_count(3).await;
+    mail.wait_for_notifications().await;
+    assert_eq!(resend_state.requests.lock().await.len(), 3);
 
     // =========================================================================
     // FLOW 6: Auto WishAdded email + Preference opt-out verification
@@ -733,9 +757,7 @@ async fn resend_all_nine_email_flows_retry_csrf_preferences_and_surprise_shield(
         .unwrap()
         .to_owned();
 
-    let _ = resend_state.wait_for_count(2).await;
-    // Give a brief moment to verify no 3rd email is sent to Carol
-    tokio::time::sleep(Duration::from_millis(80)).await;
+    mail.wait_for_notifications().await;
     let wish_reqs = resend_state.requests.lock().await.clone();
     assert_eq!(wish_reqs.len(), 2, "only Bob and Dave should get WishAdded");
     let recipients: Vec<&str> = wish_reqs
@@ -837,8 +859,7 @@ async fn resend_all_nine_email_flows_retry_csrf_preferences_and_surprise_shield(
     .await;
     assert_eq!(status, StatusCode::OK);
 
-    let _ = resend_state.wait_for_count(1).await;
-    tokio::time::sleep(Duration::from_millis(80)).await;
+    mail.wait_for_notifications().await;
     let edit_reqs = resend_state.requests.lock().await.clone();
     assert_eq!(edit_reqs.len(), 1, "ONLY the buyer (Bob) may be notified");
     assert_eq!(
@@ -863,8 +884,7 @@ async fn resend_all_nine_email_flows_retry_csrf_preferences_and_surprise_shield(
     .await;
     assert_eq!(status, StatusCode::NO_CONTENT);
 
-    let _ = resend_state.wait_for_count(1).await;
-    tokio::time::sleep(Duration::from_millis(80)).await;
+    mail.wait_for_notifications().await;
     let del_reqs = resend_state.requests.lock().await.clone();
     assert_eq!(del_reqs.len(), 1, "ONLY the buyer (Bob) may be notified");
     assert_eq!(
@@ -957,8 +977,7 @@ async fn resend_all_nine_email_flows_retry_csrf_preferences_and_surprise_shield(
         .to_owned();
 
     // Wait for WishAdded to finish, then clear
-    let _ = resend_state.wait_for_count(2).await;
-    tokio::time::sleep(Duration::from_millis(80)).await;
+    mail.wait_for_notifications().await;
     resend_state.clear_requests().await;
 
     // Bob claims then unclaims the shared subgroup wish -> ONLY Carol gets ClaimReleased!
@@ -982,8 +1001,7 @@ async fn resend_all_nine_email_flows_retry_csrf_preferences_and_surprise_shield(
     .await;
     assert_eq!(status, StatusCode::OK);
 
-    let _ = resend_state.wait_for_count(1).await;
-    tokio::time::sleep(Duration::from_millis(80)).await;
+    mail.wait_for_notifications().await;
     let release_reqs = resend_state.requests.lock().await.clone();
     assert_eq!(release_reqs.len(), 1, "ONLY Carol may receive ClaimReleased");
     assert_eq!(release_reqs[0].payload["to"], json!(["carol@example.com"]));
@@ -1022,7 +1040,7 @@ async fn resend_all_nine_email_flows_retry_csrf_preferences_and_surprise_shield(
     )
     .await;
     assert_eq!(status, StatusCode::CREATED);
-    tokio::time::sleep(Duration::from_millis(80)).await;
+    mail.wait_for_notifications().await;
 
     // Dave disables ALL emails
     let (status, _, _) = send_json(
@@ -1171,8 +1189,7 @@ async fn resend_all_nine_email_flows_retry_csrf_preferences_and_surprise_shield(
     .await;
     assert_eq!(status, StatusCode::OK);
 
-    let _ = resend_state.wait_for_count(2).await;
-    tokio::time::sleep(Duration::from_millis(80)).await;
+    mail.wait_for_notifications().await;
     let del_grp_reqs = resend_state.requests.lock().await.clone();
     assert_eq!(del_grp_reqs.len(), 2, "Bob & Carol get closure email; Dave opted out");
     for req in &del_grp_reqs {
@@ -1191,6 +1208,317 @@ async fn resend_all_nine_email_flows_retry_csrf_preferences_and_surprise_shield(
         .join("mail_logs")
         .join(format!("{bob_id}.json"));
     assert!(bob_log_file.exists(), "mail_logs JSON file must exist on disk");
+}
+
+async fn request_ok(
+    app: &Router,
+    session: &str,
+    method: Method,
+    path: &str,
+    body: Option<Value>,
+) -> Value {
+    let (status, _, response) = send_json(app, method, path, Some(session), body).await;
+    assert!(status.is_success(), "{path} returned {status}: {response}");
+    if response.is_empty() {
+        Value::Null
+    } else {
+        serde_json::from_str(&response).unwrap()
+    }
+}
+
+async fn create_circle(app: &Router, owner: &str, name: &str, members: &[&str]) -> String {
+    let group = request_ok(
+        app,
+        owner,
+        Method::POST,
+        "/api/groups",
+        Some(json!({"name": name})),
+    )
+    .await;
+    for session in members {
+        request_ok(
+            app,
+            session,
+            Method::POST,
+            "/api/groups/join",
+            Some(json!({"invite_code": group["group"]["invite_code"]})),
+        )
+        .await;
+    }
+    format!("/api/groups/{}", group["group"]["id"].as_str().unwrap())
+}
+
+fn wish(name: &str) -> Value {
+    json!({"name": name, "description": "A surprise", "url": "https://shop.example.com/wish"})
+}
+
+async fn add_wish(app: &Router, session: &str, circle: &str, name: &str) -> String {
+    let path = format!("{circle}/presents");
+    let result = request_ok(app, session, Method::POST, &path, Some(wish(name))).await;
+    format!("{path}/{}", result["present"]["id"].as_str().unwrap())
+}
+
+#[tokio::test]
+async fn smart_groups_by_circle_recipient_and_kind_and_rechecks_eligibility() {
+    let data = TempDir::new().unwrap();
+    let assets = TempDir::new().unwrap();
+    let (runtime, idp, resend) = mail_app(&data, &assets, "fake-grouping-key").await;
+    let app = &runtime.router;
+    let mail = &runtime.mail_service;
+    let alice = login_user(app, &idp, "alice").await;
+    let bob = login_user(app, &idp, "bob").await;
+    let carol = login_user(app, &idp, "carol").await;
+    let prefs_path = "/api/mail/preferences";
+    let defaults = request_ok(app, &bob, Method::GET, prefs_path, None).await;
+    assert_eq!(defaults["preferences"]["grouping"], "smart");
+
+    let north = create_circle(app, &alice, "North", &[&bob, &carol]).await;
+    let south = create_circle(app, &alice, "South", &[&bob, &carol]).await;
+    for name in ["Hammock", "Coffee", "Telescope"] {
+        let path = add_wish(app, &alice, &north, name).await;
+        let claim = format!("{path}/claim");
+        request_ok(app, &bob, Method::POST, &claim, None).await;
+        request_ok(app, &bob, Method::DELETE, &claim, None).await;
+        // A re-claim invalidates the release but must not affect the public wish count.
+        if name == "Coffee" {
+            request_ok(app, &bob, Method::POST, &claim, None).await;
+        }
+    }
+    // A burst larger than the per-actor limit of 30 counts as one delivery.
+    for index in 1..=31 {
+        add_wish(app, &alice, &south, &format!("Puzzle {index}")).await;
+    }
+    let removed = add_wish(app, &alice, &south, "Removed").await;
+    request_ok(app, &alice, Method::DELETE, &removed, None).await;
+    mail.wait_for_notifications().await;
+    assert!(resend.requests.lock().await.is_empty());
+
+    // Re-enabling a category must not resurrect events discarded on opt-out.
+    let mut prefs = mail_preferences("smart");
+    prefs["notify_wishlist_updates"] = json!(false);
+    request_ok(app, &carol, Method::PUT, prefs_path, Some(prefs)).await;
+    request_ok(
+        app,
+        &carol,
+        Method::PUT,
+        prefs_path,
+        Some(mail_preferences("smart")),
+    )
+    .await;
+    tokio::join!(mail.flush_pending(), mail.flush_pending());
+    let sent = resend.requests.lock().await.clone();
+    assert_eq!(sent.len(), 5);
+    for (to, kind, summary, group) in [
+        ("alice", "member_joined", "2 new members", "North"),
+        ("alice", "member_joined", "2 new members", "South"),
+        ("bob", "wish_added", "3 new wishes", "North"),
+        ("bob", "wish_added", "31 new wishes", "South"),
+        ("carol", "claim_released", "2 claims released", "North"),
+    ] {
+        let subject = format!(r#"{summary} in "{group}""#);
+        let payload = &sent
+            .iter()
+            .find(|r| r.payload["subject"] == subject)
+            .unwrap_or_else(|| panic!("missing {subject}"))
+            .payload;
+        assert_eq!(payload["to"], json!([format!("{to}@example.com")]));
+        assert!(
+            payload["tags"]
+                .as_array()
+                .unwrap()
+                .iter()
+                .any(|t| t["name"] == "event" && t["value"] == kind)
+        );
+        for part in ["text", "html"] {
+            let body = payload[part].as_str().unwrap();
+            assert!(body.contains(summary));
+            assert!(!body.contains("Telescope"));
+            assert!(!body.contains("Bob Builder") || to == "bob");
+        }
+    }
+    for (session, expected) in [(&alice, 2), (&bob, 2), (&carol, 1)] {
+        let log = request_ok(app, session, Method::GET, "/api/mail/activity", None).await;
+        assert_eq!(log["activity"].as_array().unwrap().len(), expected);
+    }
+}
+
+#[tokio::test]
+async fn release_summary_excludes_peers_who_join_the_recipient_subgroup_before_delivery() {
+    let data = TempDir::new().unwrap();
+    let assets = TempDir::new().unwrap();
+    let (runtime, idp, resend) = mail_app(&data, &assets, "fake-grouping-key").await;
+    let app = &runtime.router;
+    let mail = &runtime.mail_service;
+    let alice = login_user(app, &idp, "alice").await;
+    let bob = login_user(app, &idp, "bob").await;
+    let carol = login_user(app, &idp, "carol").await;
+    let circle = create_circle(app, &alice, "Family", &[&bob, &carol]).await;
+    let subgroups = format!("{circle}/subgroups");
+    let response = request_ok(
+        app,
+        &alice,
+        Method::POST,
+        &subgroups,
+        Some(json!({"name":"Household", "description":"Shared home"})),
+    )
+    .await;
+    let household = &response["group"]["subgroups"][0]["id"];
+    let mut gift = wish("Table");
+    gift["target"] = json!({"kind":"subgroup", "id":household});
+    let created = request_ok(
+        app,
+        &alice,
+        Method::POST,
+        &format!("{circle}/presents"),
+        Some(gift),
+    )
+    .await;
+    let claim = format!(
+        "{circle}/presents/{}/claim",
+        created["present"]["id"].as_str().unwrap()
+    );
+    request_ok(app, &bob, Method::POST, &claim, None).await;
+    mail.flush_pending().await;
+    resend.clear_requests().await;
+
+    // Alice and Carol are initially eligible. Only Alice remains a peer at flush.
+    request_ok(app, &bob, Method::DELETE, &claim, None).await;
+    mail.wait_for_notifications().await;
+    let me = request_ok(app, &carol, Method::GET, "/api/me", None).await;
+    request_ok(
+        app,
+        &carol,
+        Method::PUT,
+        &format!("{subgroups}/assign"),
+        Some(json!({"target_kind":"account_user", "target_id":me["id"], "subgroup_id":household})),
+    )
+    .await;
+    // Advance the actual timer without requesting a shutdown flush. Resume the
+    // clock before waiting for file and mock-provider I/O.
+    assert!(resend.requests.lock().await.is_empty());
+    tokio::time::pause();
+    tokio::time::advance(Duration::from_secs(301)).await;
+    tokio::time::resume();
+    tokio::time::timeout(Duration::from_secs(5), mail.wait_for_grouped_delivery())
+        .await
+        .expect("release timer did not finish");
+    let sent = resend.requests.lock().await.clone();
+    assert_eq!(sent.len(), 1);
+    assert_eq!(sent[0].payload["to"], json!(["alice@example.com"]));
+    let log = request_ok(app, &carol, Method::GET, "/api/mail/activity", None).await;
+    assert!(!log.to_string().contains("claim_released"));
+}
+
+#[tokio::test]
+async fn shared_buyers_choose_independent_delivery_and_deleted_circles_cancel_pending_mail() {
+    let data = TempDir::new().unwrap();
+    let assets = TempDir::new().unwrap();
+    let (runtime, idp, resend) = mail_app(&data, &assets, "fake-grouping-key").await;
+    let app = &runtime.router;
+    let mail = &runtime.mail_service;
+    let alice = login_user(app, &idp, "alice").await;
+    let bob = login_user(app, &idp, "bob").await;
+    let carol = login_user(app, &idp, "carol").await;
+    let prefs_path = "/api/mail/preferences";
+    request_ok(
+        app,
+        &bob,
+        Method::PUT,
+        prefs_path,
+        Some(mail_preferences("all")),
+    )
+    .await;
+    let mut legacy = mail_preferences("smart");
+    legacy.as_object_mut().unwrap().remove("grouping");
+    let saved = request_ok(app, &bob, Method::PUT, prefs_path, Some(legacy)).await;
+    assert_eq!(saved["preferences"]["grouping"], "all");
+    let (status, _, _) = send_json(
+        app,
+        Method::PUT,
+        prefs_path,
+        Some(&bob),
+        Some(mail_preferences("unknown")),
+    )
+    .await;
+    assert!(status.is_client_error());
+
+    let circle = create_circle(app, &alice, "Family", &[&bob, &carol]).await;
+    let path = add_wish(app, &alice, &circle, "Book").await;
+    request_ok(app, &carol, Method::POST, &format!("{path}/share"), None).await;
+    request_ok(app, &bob, Method::POST, &format!("{path}/join"), None).await;
+    mail.flush_pending().await;
+    resend.clear_requests().await;
+
+    for name in ["Book II", "Book III"] {
+        request_ok(app, &alice, Method::PUT, &path, Some(wish(name))).await;
+    }
+    mail.wait_for_notifications().await;
+    let immediate = resend.requests.lock().await.clone();
+    assert_eq!(immediate.len(), 2);
+    assert!(
+        immediate
+            .iter()
+            .all(|r| r.payload["to"] == json!(["carol@example.com"]))
+    );
+    resend.clear_requests().await;
+    resend.queue_status(StatusCode::SERVICE_UNAVAILABLE).await;
+    mail.flush_pending().await;
+    let grouped = resend.requests.lock().await.clone();
+    assert_eq!(grouped.len(), 2, "one summary and one retry");
+    assert_eq!(grouped[0].idempotency_key, grouped[1].idempotency_key);
+    assert_eq!(grouped[0].payload["to"], json!(["bob@example.com"]));
+    assert!(
+        grouped[0].payload["subject"]
+            .as_str()
+            .unwrap()
+            .starts_with("2 edits")
+    );
+
+    // Bob claimed both, Carol only the first. A removal must survive deletion of its wish.
+    resend.clear_requests().await;
+    request_ok(app, &alice, Method::DELETE, &path, None).await;
+    let second = add_wish(app, &alice, &circle, "Poster").await;
+    request_ok(app, &bob, Method::POST, &format!("{second}/claim"), None).await;
+    request_ok(app, &alice, Method::DELETE, &second, None).await;
+    mail.wait_for_notifications().await;
+    let removals = resend.requests.lock().await.clone();
+    assert_eq!(removals.len(), 1);
+    assert_eq!(removals[0].payload["to"], json!(["carol@example.com"]));
+    resend.clear_requests().await;
+    mail.flush_pending().await;
+    let grouped = resend.requests.lock().await.clone();
+    assert_eq!(grouped.len(), 1);
+    assert_eq!(grouped[0].payload["to"], json!(["bob@example.com"]));
+    assert!(
+        grouped[0].payload["subject"]
+            .as_str()
+            .unwrap()
+            .starts_with("2 claimed wishes removed")
+    );
+
+    resend.clear_requests().await;
+    add_wish(app, &alice, &circle, "Cancelled").await;
+    mail.wait_for_notifications().await;
+    request_ok(
+        app,
+        &alice,
+        Method::DELETE,
+        &circle,
+        Some(json!({"confirm_name":"Family"})),
+    )
+    .await;
+    mail.wait_for_notifications().await;
+    assert_eq!(
+        resend.requests.lock().await.len(),
+        2,
+        "both closure notices are immediate"
+    );
+    mail.flush_pending().await;
+    assert_eq!(
+        resend.requests.lock().await.len(),
+        2,
+        "no stale wish after deletion"
+    );
 }
 
 #[tokio::test]
@@ -1301,8 +1629,17 @@ async fn mail_prefs_and_bounded_100_entry_activity_ring_buffer_persistence() {
     let mut prefs = MailPreferences::default_for(uid.clone(), now);
     prefs.notify_wishlist_updates = false;
     prefs_repo.save(&prefs).await.unwrap();
+    assert_eq!(prefs_repo.find(&uid).await.unwrap(), Some(prefs.clone()));
+
+    // Existing preference files predate grouping. Preserve every opt-out on read.
+    let path = temp.path().join("mail_prefs/usr_ring_test.json");
+    let mut legacy: Value = serde_json::from_slice(&std::fs::read(&path).unwrap()).unwrap();
+    assert_eq!(
+        legacy.as_object_mut().unwrap().remove("grouping"),
+        Some(json!("smart"))
+    );
+    std::fs::write(&path, serde_json::to_vec(&legacy).unwrap()).unwrap();
     assert_eq!(prefs_repo.find(&uid).await.unwrap(), Some(prefs));
-    assert!(temp.path().join("mail_prefs/usr_ring_test.json").exists());
 
     // Append 125 records and verify bounded ring buffer retains ONLY newest 100, newest first!
     for i in 1..=125usize {

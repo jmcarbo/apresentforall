@@ -37,6 +37,7 @@ class TestCIWorkflow(unittest.TestCase):
                 "python3 tests/e2e/test_origins_extractor.py",
                 "python3 tests/e2e/test_e2e_full.py",
                 "python3 tests/e2e/test_pqc_encryption.py",
+                "python3 tests/e2e/test_mail_grouping.py",
                 "$RUNNER_TEMP/dialogs/bin/python tests/e2e/test_webkit_dialogs.py",
             },
             "formal": {"./scripts/verify_formal.sh"},

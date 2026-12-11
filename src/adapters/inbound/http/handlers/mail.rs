@@ -53,6 +53,7 @@ pub async fn update_mail_preferences(
             payload.notify_wishlist_updates,
             payload.notify_gift_coordination,
             payload.notify_circle_lifecycle,
+            payload.grouping,
         )
         .await?;
     Ok(Json(MailPreferencesResponse {

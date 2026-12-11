@@ -74,6 +74,7 @@ pub struct StorageMaintenanceReport {
 
 pub struct AppRuntime {
     pub router: Router,
+    pub mail_service: Arc<MailService>,
     pub auth_service: Arc<AuthService>,
     pub compliance_service: Arc<ComplianceService>,
     pub avatar_service: Arc<AvatarService>,
@@ -240,6 +241,7 @@ pub fn build_app_runtime(config: &AppConfig) -> Result<AppRuntime, DomainError> 
         email_gateway.clone(),
         mail_prefs_repo.clone(),
         mail_activity_repo.clone(),
+        group_lock.clone(),
         group_repo.clone(),
         present_repo.clone(),
         budget_repo.clone(),
@@ -387,7 +389,7 @@ pub fn build_app_runtime(config: &AppConfig) -> Result<AppRuntime, DomainError> 
         present_service,
         budget_service,
         metadata_service,
-        mail_service,
+        mail_service: mail_service.clone(),
         compliance_service: compliance_service.clone(),
         search_service,
         cookie_secure: config.cookie_secure,
@@ -399,6 +401,7 @@ pub fn build_app_runtime(config: &AppConfig) -> Result<AppRuntime, DomainError> 
     let router = build_router(state, config.static_dir.clone());
     Ok(AppRuntime {
         router,
+        mail_service,
         auth_service,
         compliance_service,
         avatar_service,

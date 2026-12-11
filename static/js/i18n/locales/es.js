@@ -724,6 +724,17 @@ export default {
     'Si se edita o elimina un regalo que reservaste, o si queda libre el deseo de otro miembro — el Escudo Sorpresa protege siempre tus propios deseos',
   'mail.pref_lifecycle_title': 'Avisos de cierre del círculo',
   'mail.pref_lifecycle_desc': 'Si quien organiza elimina un círculo permanentemente',
+  'mail.grouping_title': 'Agrupación de correos',
+  'mail.grouping_hint':
+    'Agrupamos los avisos del mismo tipo y círculo durante un máximo de 5 minutos. Los avisos de cierre del círculo y los correos que solicites se envían de inmediato.',
+  'mail.grouping_smart': 'Avisos frecuentes (por defecto)',
+  'mail.grouping_smart_desc':
+    'Agrupar los deseos nuevos, los nuevos miembros y los deseos que vuelvan a estar disponibles.',
+  'mail.grouping_all': 'Todos los avisos habituales',
+  'mail.grouping_all_desc':
+    'Agrupar también los cambios y las eliminaciones de los deseos que reservaste.',
+  'mail.grouping_immediate': 'Enviar por separado',
+  'mail.grouping_immediate_desc': 'Enviar cada aviso en cuanto se produzca.',
   'mail.prefs_shield_note':
     'Los correos automáticos de coordinación nunca revelan quién reservó tus propios deseos ni los de tu familia.',
   'mail.prefs_save': 'Guardar preferencias',

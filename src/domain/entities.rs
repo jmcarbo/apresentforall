@@ -39,7 +39,7 @@ impl User {
     }
 }
 
-#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[derive(Debug, Clone, PartialEq, Eq, Hash, Serialize, Deserialize)]
 #[serde(tag = "kind", content = "id", rename_all = "snake_case")]
 pub enum RecipientTarget {
     AccountUser(UserId),
@@ -491,6 +491,27 @@ pub struct ValidatedPresentInput {
     pub price_cents: Option<u64>,
 }
 
+/// Delivery cadence is independent of the master switch and category opt-outs.
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum MailGrouping {
+    Immediate,
+    #[default]
+    Smart,
+    All,
+}
+
+impl MailGrouping {
+    pub fn groups(self, kind: MailEventKind) -> bool {
+        use MailEventKind::*;
+        match kind {
+            MemberJoined | WishAdded | ClaimReleased => self != Self::Immediate,
+            ClaimedWishEdited | ClaimedWishRemoved => self == Self::All,
+            CircleInvite | ShoppingListSummary | WishlistReminder | TestEmail | GroupDeleted => false,
+        }
+    }
+}
+
 /// Per-user email notification preferences.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct MailPreferences {
@@ -500,6 +521,8 @@ pub struct MailPreferences {
     pub notify_wishlist_updates: bool,
     pub notify_gift_coordination: bool,
     pub notify_circle_lifecycle: bool,
+    #[serde(default)]
+    pub grouping: MailGrouping,
     pub updated_at: DateTime<Utc>,
 }
 
@@ -513,6 +536,7 @@ impl MailPreferences {
             notify_wishlist_updates: true,
             notify_gift_coordination: true,
             notify_circle_lifecycle: true,
+            grouping: MailGrouping::default(),
             updated_at: now,
         }
     }

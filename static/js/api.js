@@ -681,6 +681,7 @@ export function updateMailPreferences({
   notify_wishlist_updates,
   notify_gift_coordination,
   notify_circle_lifecycle,
+  grouping,
 }) {
   return request('/api/mail/preferences', {
     method: 'PUT',
@@ -690,6 +691,7 @@ export function updateMailPreferences({
       notify_wishlist_updates: Boolean(notify_wishlist_updates),
       notify_gift_coordination: Boolean(notify_gift_coordination),
       notify_circle_lifecycle: Boolean(notify_circle_lifecycle),
+      grouping,
     },
   });
 }

@@ -791,6 +791,7 @@ def main() -> None:
 
             # Alice signs in via Google OAuth2 (cut OAuth boilerplate from final reel for crisp pacing)
             sign_in_via_google_oauth(page_alice, rust_server.base_url, "alice", "Alice Rivera")
+            rust_server.use_immediate_mail(page_alice)
             page_alice.wait_for_selector("#mail-status-dot.mail-status-dot--on", state="attached", timeout=10000)
 
             # Scene 2: Alice opens Email & Notifications modal -> sends Test Email (re_mock_0001)
@@ -952,11 +953,13 @@ def main() -> None:
             page_bob.wait_for_selector("#workspace-view", state="visible", timeout=10000)
             page_bob.wait_for_timeout(800)
             seg3b_end = time.monotonic() - bob_t0
+            rust_server.use_immediate_mail(page_bob)
 
             # Carol joins (0 wishes) in an unrecorded context so Organizer Reminder targets Carol cleanly!
             ctx_carol = create_context(browser, {"width": 1280, "height": 800})
             page_carol = ctx_carol.new_page()
             sign_in_via_google_oauth(page_carol, rust_server.base_url, "carol", "Carol Patel")
+            rust_server.use_immediate_mail(page_carol)
             page_carol.click("#btn-empty-join-group")
             page_carol.wait_for_selector("#modal-join-group[open]", state="visible", timeout=10000)
             page_carol.fill("#input-invite-code", winter_invite)

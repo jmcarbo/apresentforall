@@ -5,14 +5,17 @@ use std::sync::{Arc, Mutex as StdMutex};
 use chrono::{DateTime, Duration, Utc};
 use rand::RngCore;
 use sha2::{Digest, Sha256};
-use tokio::sync::Mutex;
+use tokio::sync::{Mutex, RwLock, watch};
+
+mod grouping;
+use grouping::MailQueue;
 
 use crate::application::ports::{
-    BudgetRepository, Clock, EmailGateway, GroupRepository, IdGenerator, MailActivityRepository,
+    BudgetRepository, Clock, EmailGateway, GroupLock, GroupRepository, IdGenerator, MailActivityRepository,
     MailPreferencesRepository, OutboundEmail, PresentRepository, UserRepository,
 };
 use crate::domain::entities::{
-    Group, MailActivityRecord, MailDeliveryStatus, MailDirection, MailEventKind, MailPreferences,
+    Group, MailActivityRecord, MailDeliveryStatus, MailDirection, MailEventKind, MailGrouping, MailPreferences,
     Present, RecipientTarget, ReminderScope, User,
 };
 use crate::domain::errors::DomainError;
@@ -247,6 +250,10 @@ pub struct MailService {
     email_gateway: Arc<dyn EmailGateway>,
     mail_prefs: Arc<dyn MailPreferencesRepository>,
     mail_activity: Arc<dyn MailActivityRepository>,
+    group_lock: Arc<dyn GroupLock>,
+    queue: MailQueue,
+    preference_updates: RwLock<()>,
+    notifications: watch::Sender<()>,
     groups: Arc<dyn GroupRepository>,
     presents: Arc<dyn PresentRepository>,
     budgets: Arc<dyn BudgetRepository>,
@@ -265,6 +272,7 @@ impl MailService {
         email_gateway: Arc<dyn EmailGateway>,
         mail_prefs: Arc<dyn MailPreferencesRepository>,
         mail_activity: Arc<dyn MailActivityRepository>,
+        group_lock: Arc<dyn GroupLock>,
         groups: Arc<dyn GroupRepository>,
         presents: Arc<dyn PresentRepository>,
         budgets: Arc<dyn BudgetRepository>,
@@ -277,6 +285,10 @@ impl MailService {
             email_gateway,
             mail_prefs,
             mail_activity,
+            group_lock,
+            queue: MailQueue::default(),
+            preference_updates: RwLock::new(()),
+            notifications: watch::Sender::new(()),
             groups,
             presents,
             budgets,
@@ -315,7 +327,14 @@ impl MailService {
         notify_wishlist_updates: bool,
         notify_gift_coordination: bool,
         notify_circle_lifecycle: bool,
+        grouping: Option<MailGrouping>,
     ) -> Result<MailPreferences, DomainError> {
+        let _guard = self.preference_updates.write().await;
+        // Older clients omit the field. Keep their saved choice on category changes.
+        let grouping = match grouping {
+            Some(value) => value,
+            None => self.get_preferences(actor).await?.grouping,
+        };
         let prefs = MailPreferences {
             user_id: actor.clone(),
             all_emails_enabled,
@@ -323,9 +342,11 @@ impl MailService {
             notify_wishlist_updates,
             notify_gift_coordination,
             notify_circle_lifecycle,
+            grouping,
             updated_at: self.clock.now(),
         };
         self.mail_prefs.save(&prefs).await?;
+        self.queue.discard_muted(&prefs);
         Ok(prefs)
     }
 
@@ -887,12 +908,28 @@ impl MailService {
     // timing or error oracle).
     // -------------------------------------------------------------------------
 
-    pub fn spawn_notify_member_joined(self: &Arc<Self>, group: Group, joined_user: User) {
-        if !self.email_gateway.is_configured() {
-            return;
+    /// Each worker owns a receiver until its last enqueue or immediate delivery.
+    /// No handle list or completed tasks accumulate between shutdowns.
+    fn spawn_notification<F>(self: &Arc<Self>, work: impl FnOnce(Arc<Self>) -> F + Send + 'static)
+    where
+        F: Future<Output = ()> + Send,
+    {
+        if self.email_gateway.is_configured() {
+            let svc = Arc::clone(self);
+            let worker = self.notifications.subscribe();
+            tokio::spawn(async move {
+                work(svc).await;
+                drop(worker);
+            });
         }
-        let svc = Arc::clone(self);
-        tokio::spawn(async move {
+    }
+
+    pub async fn wait_for_notifications(&self) {
+        self.notifications.closed().await;
+    }
+
+    pub fn spawn_notify_member_joined(self: &Arc<Self>, group: Group, joined_user: User) {
+        self.spawn_notification(|svc| async move {
             svc.notify_member_joined(&group, &joined_user).await;
         });
     }
@@ -903,11 +940,7 @@ impl MailService {
         actor_id: UserId,
         present: Present,
     ) {
-        if !self.email_gateway.is_configured() {
-            return;
-        }
-        let svc = Arc::clone(self);
-        tokio::spawn(async move {
+        self.spawn_notification(|svc| async move {
             svc.notify_wish_added(&group, &actor_id, &present).await;
         });
     }
@@ -919,11 +952,7 @@ impl MailService {
         previous_present: Present,
         updated_present: Present,
     ) {
-        if !self.email_gateway.is_configured() {
-            return;
-        }
-        let svc = Arc::clone(self);
-        tokio::spawn(async move {
+        self.spawn_notification(|svc| async move {
             svc.notify_claimed_wish_edited(&group, &actor_id, &previous_present, &updated_present)
                 .await;
         });
@@ -935,11 +964,7 @@ impl MailService {
         actor_id: UserId,
         removed_present: Present,
     ) {
-        if !self.email_gateway.is_configured() {
-            return;
-        }
-        let svc = Arc::clone(self);
-        tokio::spawn(async move {
+        self.spawn_notification(|svc| async move {
             svc.notify_claimed_wish_removed(&group, &actor_id, &removed_present)
                 .await;
         });
@@ -951,11 +976,7 @@ impl MailService {
         actor_id: UserId,
         present: Present,
     ) {
-        if !self.email_gateway.is_configured() {
-            return;
-        }
-        let svc = Arc::clone(self);
-        tokio::spawn(async move {
+        self.spawn_notification(|svc| async move {
             svc.notify_claim_released(&group, &actor_id, &present).await;
         });
     }
@@ -966,21 +987,20 @@ impl MailService {
         actor_id: UserId,
         members: Vec<User>,
     ) {
-        if !self.email_gateway.is_configured() {
-            return;
-        }
-        let svc = Arc::clone(self);
-        tokio::spawn(async move {
+        self.spawn_notification(|svc| async move {
             svc.notify_group_deleted(&group, &actor_id, &members).await;
         });
     }
 
-    pub async fn notify_member_joined(&self, group: &Group, joined_user: &User) {
+    pub async fn notify_member_joined(self: &Arc<Self>, group: &Group, joined_user: &User) {
         if !self.email_gateway.is_configured() {
             return;
         }
-        let recipient_ids =
-            select_mail_recipients_for_group_event(group, &joined_user.id, MailEventKind::MemberJoined);
+        let recipient_ids = select_mail_recipients_for_group_event(
+            group,
+            &joined_user.id,
+            MailEventKind::MemberJoined,
+        );
         for uid in recipient_ids {
             let Ok(Some(organizer)) = self.users.find_by_id(&uid).await else {
                 continue;
@@ -988,7 +1008,16 @@ impl MailService {
             let Some(email) = resolve_member_email(&organizer) else {
                 continue;
             };
-            if !self.is_auto_allowed(&uid, MailEventKind::MemberJoined).await {
+            if !self
+                .should_send_now(
+                    group,
+                    &uid,
+                    &joined_user.id,
+                    MailEventKind::MemberJoined,
+                    None,
+                )
+                .await
+            {
                 continue;
             }
             let rendered = render_member_joined_email(
@@ -1011,7 +1040,12 @@ impl MailService {
         }
     }
 
-    pub async fn notify_wish_added(&self, group: &Group, actor_id: &UserId, present: &Present) {
+    pub async fn notify_wish_added(
+        self: &Arc<Self>,
+        group: &Group,
+        actor_id: &UserId,
+        present: &Present,
+    ) {
         if !self.email_gateway.is_configured() {
             return;
         }
@@ -1040,7 +1074,16 @@ impl MailService {
             let Some(email) = resolve_member_email(recipient) else {
                 continue;
             };
-            if !self.is_auto_allowed(&uid, MailEventKind::WishAdded).await {
+            if !self
+                .should_send_now(
+                    group,
+                    &uid,
+                    actor_id,
+                    MailEventKind::WishAdded,
+                    Some(present),
+                )
+                .await
+            {
                 continue;
             }
             let rendered = render_wish_added_email(
@@ -1066,7 +1109,7 @@ impl MailService {
     }
 
     pub async fn notify_claimed_wish_edited(
-        &self,
+        self: &Arc<Self>,
         group: &Group,
         actor_id: &UserId,
         previous_present: &Present,
@@ -1098,7 +1141,13 @@ impl MailService {
                 continue;
             };
             if !self
-                .is_auto_allowed(&buyer_id, MailEventKind::ClaimedWishEdited)
+                .should_send_now(
+                    group,
+                    &buyer_id,
+                    actor_id,
+                    MailEventKind::ClaimedWishEdited,
+                    Some(previous_present),
+                )
                 .await
             {
                 continue;
@@ -1129,7 +1178,7 @@ impl MailService {
     }
 
     pub async fn notify_claimed_wish_removed(
-        &self,
+        self: &Arc<Self>,
         group: &Group,
         actor_id: &UserId,
         removed_present: &Present,
@@ -1159,7 +1208,13 @@ impl MailService {
                 continue;
             };
             if !self
-                .is_auto_allowed(&buyer_id, MailEventKind::ClaimedWishRemoved)
+                .should_send_now(
+                    group,
+                    &buyer_id,
+                    actor_id,
+                    MailEventKind::ClaimedWishRemoved,
+                    Some(removed_present),
+                )
                 .await
             {
                 continue;
@@ -1186,7 +1241,7 @@ impl MailService {
     }
 
     pub async fn notify_claim_released(
-        &self,
+        self: &Arc<Self>,
         group: &Group,
         actor_id: &UserId,
         present: &Present,
@@ -1216,7 +1271,13 @@ impl MailService {
                 continue;
             };
             if !self
-                .is_auto_allowed(&peer_id, MailEventKind::ClaimReleased)
+                .should_send_now(
+                    group,
+                    &peer_id,
+                    actor_id,
+                    MailEventKind::ClaimReleased,
+                    Some(present),
+                )
                 .await
             {
                 continue;
@@ -1243,7 +1304,7 @@ impl MailService {
     }
 
     pub async fn notify_group_deleted(
-        &self,
+        self: &Arc<Self>,
         group: &Group,
         actor_id: &UserId,
         members: &[User],
@@ -1256,8 +1317,7 @@ impl MailService {
         if recipient_ids.is_empty() {
             return;
         }
-        let users_map: HashMap<UserId, &User> =
-            members.iter().map(|u| (u.id.clone(), u)).collect();
+        let users_map: HashMap<UserId, &User> = members.iter().map(|u| (u.id.clone(), u)).collect();
         let organizer_name = users_map
             .get(actor_id)
             .map(|u| u.name.clone())
@@ -1270,7 +1330,10 @@ impl MailService {
             let Some(email) = resolve_member_email(member) else {
                 continue;
             };
-            if !self.is_auto_allowed(&uid, MailEventKind::GroupDeleted).await {
+            if !self
+                .should_send_now(group, &uid, actor_id, MailEventKind::GroupDeleted, None)
+                .await
+            {
                 continue;
             }
             let rendered = render_group_deleted_email(
@@ -1415,20 +1478,6 @@ impl MailService {
         }
     }
 
-    async fn is_auto_allowed(&self, user_id: &UserId, kind: MailEventKind) -> bool {
-        match self.get_preferences(user_id).await {
-            Ok(prefs) => should_deliver_auto_mail(&prefs, kind),
-            Err(err) => {
-                tracing::warn!(
-                    user_id = %user_id,
-                    error = %err,
-                    "failed to load mail preferences; skipping automatic email"
-                );
-                false
-            }
-        }
-    }
-
     /// Per-actor sliding-window rate limiter for background automatic notifications
     /// (max 30 auto-emails per 5 minutes per triggering actor). Silently returns `false`
     /// when exceeded to protect Resend quotas while preserving zero error oracle.
@@ -1473,6 +1522,26 @@ impl MailService {
             return;
         }
 
+        self.send_auto_email(
+            recipient_user_id,
+            group,
+            event_kind,
+            recipient_email,
+            recipient_name,
+            rendered,
+        )
+        .await;
+    }
+
+    async fn send_auto_email(
+        &self,
+        recipient_user_id: &UserId,
+        group: &Group,
+        event_kind: MailEventKind,
+        recipient_email: String,
+        recipient_name: String,
+        rendered: RenderedEmail,
+    ) {
         let activity_id = self.id_gen.next_mail_activity_id();
         let idempotency_key = format!("{}-{}", event_kind.as_str(), activity_id);
         let outbound = OutboundEmail {
@@ -1532,6 +1601,14 @@ impl MailService {
             }
         };
 
+        // Erasure removes circle membership before deleting activity. Recheck
+        // under the shared lock so a slow provider cannot recreate those logs.
+        let _guard = self.group_lock.read_lock(&group.id).await;
+        if event_kind != MailEventKind::GroupDeleted
+            && !matches!(self.groups.find_by_id(&group.id).await, Ok(Some(g)) if g.is_member(recipient_user_id))
+        {
+            return;
+        }
         if let Err(err) = self.mail_activity.append(&record).await {
             tracing::warn!(
                 user_id = %recipient_user_id,

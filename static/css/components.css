@@ -3073,6 +3073,25 @@ html[data-contrast="high"] .select {
   opacity: 0.56;
 }
 
+.mail-grouping {
+  display: grid;
+  gap: var(--space-2);
+  min-inline-size: 0;
+  margin: var(--space-2) 0 0;
+  padding: var(--space-1) 0 0;
+  border: 0;
+  overflow-wrap: anywhere;
+}
+
+.mail-grouping .mail-toggle-row:has(:checked) {
+  border-color: var(--color-accent);
+  background: var(--color-accent-soft);
+}
+
+.mail-grouping:disabled .mail-toggle-row {
+  cursor: not-allowed;
+}
+
 .mail-toggle-row {
   display: flex;
   align-items: flex-start;

@@ -13754,6 +13754,8 @@ impl ExecSystemState {
         res
     }
 
+    // Isolate this quantifier-heavy loop from the rest of the solver state.
+    #[verifier::spinoff_prover]
     fn filter_budgets_not_in_group(
         bs: &Vec<ExecBudgetRecord>,
         group_id: GroupId,
@@ -24028,6 +24030,181 @@ pub mod shared_purchase_proofs {
             assert(q + r <= p);
         }
         Some(q + if index < r { 1 } else { 0 })
+    }
+}
+
+// ============================================================================
+// GROUPED AUTOMATIC MAIL (Theorems 71–74)
+// ============================================================================
+pub mod grouped_mail_proofs {
+    use super::*;
+
+    #[derive(Debug, Copy, Clone, PartialEq, Eq)]
+    pub enum Grouping { Smart, All, Immediate }
+
+    /// Theorem 71. Executable policy refinement. Smart covers exactly the
+    /// fan-out and burst events. Explicit sends and deletion always bypass.
+    pub fn exec_group_mail(mode: Grouping, kind: MailEventKind) -> (grouped: bool)
+        ensures
+            grouped == ((mode != Grouping::Immediate && (
+                kind == MailEventKind::WishAdded || kind == MailEventKind::ClaimReleased
+                || kind == MailEventKind::MemberJoined))
+                || (mode == Grouping::All && (
+                    kind == MailEventKind::ClaimedWishEdited || kind == MailEventKind::ClaimedWishRemoved))),
+    {
+        match kind {
+            MailEventKind::WishAdded | MailEventKind::ClaimReleased | MailEventKind::MemberJoined =>
+                !matches!(mode, Grouping::Immediate),
+            MailEventKind::ClaimedWishEdited | MailEventKind::ClaimedWishRemoved =>
+                matches!(mode, Grouping::All),
+            _ => false,
+        }
+    }
+
+    pub ghost struct Key {
+        pub recipient: UserId,
+        pub circle: GroupId,
+        pub kind: MailEventKind,
+    }
+
+    // Expand each (event, count) into its individual occurrences. The sequence
+    // models multiplicity, not delivery order. No addresses or content are queued.
+    pub ghost struct Event {
+        pub actor: UserId,
+        pub wish: Option<(PresentId, RecipientTarget)>,
+    }
+
+    pub ghost struct Bucket {
+        pub opened: nat,
+        pub events: Seq<Event>,
+    }
+
+    // Only the open window for each key. Logical take occurs at the deadline
+    // (or shutdown), before any later append. A closed batch can still wait
+    // for a delivery slot in storage, identified by its original deadline.
+    pub type Queue = Map<Key, Bucket>;
+
+    pub open spec fn append(q: Queue, k: Key, e: Event, now: nat) -> Queue {
+        let b = if q.contains_key(k) { q[k] } else { Bucket { opened: now, events: Seq::empty() } };
+        q.insert(k, Bucket { events: b.events.push(e), ..b })
+    }
+
+    pub open spec fn due(q: Queue, k: Key, now: nat, shutdown: bool) -> bool {
+        q.contains_key(k) && (shutdown || now >= q[k].opened + 300)
+    }
+
+    pub open spec fn take(q: Queue, k: Key, now: nat, shutdown: bool) -> (Queue, Seq<Event>) {
+        if due(q, k, now, shutdown) { (q.remove(k), q[k].events) } else { (q, Seq::empty()) }
+    }
+
+    /// Theorem 72. Within capacity an accepted event extends only its own
+    /// bucket by one. Even a continuous burst cannot postpone the deadline.
+    pub proof fn theorem_72_fixed_window(q: Queue, k: Key, other: Key, e: Event, now: nat, t: nat)
+        ensures ({
+            let next = append(q, k, e, now);
+            let opened = if q.contains_key(k) { q[k].opened } else { now };
+            let old = if q.contains_key(k) { q[k].events } else { Seq::empty() };
+            &&& next.contains_key(k)
+            &&& next[k].events == old.push(e)
+            &&& next[k].events.len() == old.len() + 1
+            &&& due(next, k, t, false) == (t >= opened + 300)
+            &&& k != other ==> next.contains_key(other) == q.contains_key(other)
+            &&& k != other && q.contains_key(other) ==> next[other] == q[other]
+        }),
+    {}
+
+    /// Theorem 73. Atomic take is lossless before filtering and cannot
+    /// return the same batch twice, even if shutdown races an expired timer.
+    pub proof fn theorem_73_drain_once(q: Queue, k: Key, other: Key, now: nat, shutdown: bool)
+        ensures ({
+            let (next, batch) = take(q, k, now, shutdown);
+            &&& !due(q, k, now, shutdown) ==> next == q && batch.len() == 0
+            &&& due(q, k, now, shutdown) ==> batch == q[k].events && !next.contains_key(k)
+                && take(next, k, now, true).1.len() == 0
+            &&& k != other ==> next.contains_key(other) == q.contains_key(other)
+            &&& k != other && q.contains_key(other) ==> next[other] == q[other]
+        }),
+    {}
+
+    pub open spec fn target_recipient(s: SystemState, target: RecipientTarget, u: UserId) -> bool {
+        match target {
+            RecipientTarget::AccountUser(owner) => owner == u,
+            RecipientTarget::ManagedPerson(_) => false,
+            RecipientTarget::Subgroup(sg) =>
+                s.subgroups.contains_key(sg) && s.subgroups[sg].account_members.contains(u),
+        }
+    }
+
+    // The input is already selected for the recipient at event time (in
+    // particular, edits and removals went only to eligible previous buyers).
+    // Model the extra checks against a fresh snapshot at dispatch. Provider
+    // availability, valid addresses and quotas may suppress further sends.
+    pub open spec fn allowed(s: SystemState, k: Key, e: Event) -> bool {
+        let u = k.recipient;
+        let g = k.circle;
+        &&& s.groups.contains_key(g)
+        &&& s.groups[g].members.contains(u)
+        &&& s.groups[g].members.contains(e.actor)
+        &&& u != e.actor
+        &&& should_deliver_auto_mail(user_mail_prefs(s, u), k.kind)
+        &&& match e.wish {
+            None => k.kind == MailEventKind::MemberJoined && s.groups[g].created_by == u,
+            Some((id, target)) => {
+                let exists = s.presents.contains_key(id) && s.presents[id].group_id == g;
+                let current = s.presents[id];
+                match k.kind {
+                    MailEventKind::WishAdded => exists,
+                    MailEventKind::ClaimedWishRemoved => !target_recipient(s, target, u),
+                    MailEventKind::ClaimedWishEdited => exists && !target_recipient(s, target, u)
+                        && !is_recipient(s, current, u),
+                    MailEventKind::ClaimReleased => exists && !target_recipient(s, target, u)
+                        && current.target == target && current.claimed_by.is_none(),
+                    _ => false,
+                }
+            },
+        }
+    }
+
+    /// Theorem 74. Revalidation partitions every occurrence exactly once,
+    /// including duplicates. An ineligible event cannot change the count or
+    /// any retained entry. Claim information stays hidden from recipients.
+    pub proof fn theorem_74_digest_filter(s: SystemState, k: Key, batch: Seq<Event>, e: Event)
+        ensures ({
+            let keep = |x: Event| allowed(s, k, x);
+            let digest = batch.filter(keep);
+            &&& digest.len() + batch.filter(|x: Event| !allowed(s, k, x)).len() == batch.len()
+            &&& digest.contains(e) == (batch.contains(e) && allowed(s, k, e))
+            &&& !allowed(s, k, e) ==> batch.push(e).filter(keep) == digest
+            &&& digest.contains(e) ==> {
+                &&& s.groups.contains_key(k.circle) && s.groups[k.circle].members.contains(k.recipient)
+                &&& k.recipient != e.actor
+                &&& user_mail_prefs(s, k.recipient).all_emails_enabled
+                &&& mail_event_category_enabled(user_mail_prefs(s, k.recipient), k.kind)
+                &&& kind_reveals_claim_info(k.kind) ==> e.wish.is_some()
+                    && !target_recipient(s, e.wish.unwrap().1, k.recipient)
+                &&& k.kind == MailEventKind::ClaimReleased || k.kind == MailEventKind::ClaimedWishEdited
+                    ==> !is_recipient(s, s.presents[e.wish.unwrap().0], k.recipient)
+            }
+        }),
+        decreases batch.len(),
+    {
+        let keep = |x: Event| allowed(s, k, x);
+        let reject = |x: Event| !allowed(s, k, x);
+        if batch.len() > 0 {
+            let prefix = batch.drop_last();
+            theorem_74_digest_filter(s, k, prefix, e);
+            assert(batch =~= prefix.push(batch.last()));
+            prefix.lemma_filter_push(batch.last(), keep);
+            prefix.lemma_filter_push(batch.last(), reject);
+        }
+        batch.lemma_filter_push(e, keep);
+        if batch.filter(keep).contains(e) {
+            batch.lemma_filter_contains_rev(keep, e);
+            batch.lemma_filter_pred(keep, batch.filter(keep).index_of(e));
+        }
+        if batch.contains(e) && allowed(s, k, e) {
+            batch.lemma_filter_contains(keep, batch.index_of(e));
+        }
     }
 }
 

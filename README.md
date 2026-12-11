@@ -160,6 +160,8 @@ Read the [setup, migration and recovery guide](docs/POST_QUANTUM_ENCRYPTION.md) 
 
 Transactional email notifications (circle invites, shopping list summaries, wishlist reminders, and Surprise-Shield-protected wishlist/coordination/lifecycle updates with per-user preferences) are **100% opt-in** via [Resend](https://resend.com). Leave `RESEND_API_KEY` unset to run without email.
 
+By default, the app groups new wishes, member joins and released claims for five minutes per recipient, circle and event type. In **Mail**, you can also group buyer alerts or send every update separately. See [email grouping and delivery limits](docs/EMAIL_RESEND_SETUP.md#email-grouping).
+
 | Optional Environment Variable | Purpose |
 | --- | --- |
 | `RESEND_API_KEY` | Scoped Resend **Sending access** API key (enables email delivery when set) |
@@ -180,7 +182,7 @@ Both `./scripts/deploy_fly.sh` (via stdin `flyctl secrets import --stage` / `fly
 
 ## Verification & Proofs
 
-[CI](.github/workflows/ci.yml) runs on pull requests and every push to `main`, including merges. It runs two independent jobs with read-only repository access. One runs Clippy, Rust tests, workflow checks, mocked Fly deployment tests and the Origins, full application, encrypted export and mobile WebKit dialog suites. The other verifies the Verus proofs. Deployment remains manual.
+[CI](.github/workflows/ci.yml) runs on pull requests and every push to `main`, including merges. It runs two independent jobs with read-only repository access. One runs Clippy, Rust tests, workflow checks, mocked Fly deployment tests and the Origins, full application, encrypted export, grouped mail and mobile WebKit dialog suites. The other verifies the Verus proofs. Deployment remains manual.
 
 ### 1. Verus Formal Verification
 
@@ -202,6 +204,7 @@ Formally proves in [`formal/gift_protocol_proofs.rs`](formal/gift_protocol_proof
 
 - The encryption model covers key validation, path binding, startup, group isolation, epoch transitions and export admission (Theorems 61–66). See [verification scope](docs/POST_QUANTUM_ENCRYPTION.md#verification-scope).
 - Shared purchase model (Theorems 67–70) covering eligible and distinct buyers, lead succession, purchase authority, recipient blindness and exact division of cents. [HTTP tests](tests/shared_purchase_tests.rs) check the corresponding behavior on disk and through the real router.
+- Grouped mail model (Theorems 71–74) covering policy, window isolation, one-time drain and eligibility filtering. [Mail integration tests](tests/mail_resend_tests.rs) exercise the real timer, mock provider, preferences and recipient changes.
 
 ### 2. Rust Unit, Concurrency, SSRF, CSRF & API Integration Tests
 
@@ -221,6 +224,7 @@ python3 tests/e2e/test_ci_workflow.py
 python3 tests/e2e/test_fly_deploy_script.py
 python3 tests/e2e/test_origins_extractor.py --proof  # Replay the Origins mobile redirect and simulate an outage
 python3 tests/e2e/test_e2e_full.py       # 12 E2E scenarios incl. OAuth2+PKCE, URL scraping, blindness, CSRF, restart persistence
+python3 tests/e2e/test_mail_grouping.py --proofs  # Capture settings and a grouped email with mock Resend
 python3 tests/e2e/test_shared_purchase.py --proofs  # Regenerate the group buy screenshots
 python3 tests/e2e/test_family_photos.py --proofs  # Regenerate the desktop, editor and mobile screenshots
 python3 tests/e2e/record_demo_videos.py  # Records proofs/demo_full_workflow.mp4, proofs/demo_mobile_responsive.mp4 & storyboard

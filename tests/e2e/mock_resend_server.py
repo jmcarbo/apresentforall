@@ -29,6 +29,8 @@ from pathlib import Path
 from typing import Any, Callable
 from urllib.parse import urlparse
 
+from playwright.sync_api import Page
+
 from harness import REPO_ROOT, STATIC_DIR, RustAppServer
 
 
@@ -395,6 +397,14 @@ class MailRustAppServer(RustAppServer):
             port=port,
         )
         self.extra_env = dict(extra_env or {})
+
+    def use_immediate_mail(self, page: Page) -> None:
+        """Select individual notifications in scenarios that exercise single-event templates."""
+        url = f"{self.base_url}/api/mail/preferences"
+        prefs = page.request.get(url).json()["preferences"]
+        prefs["grouping"] = "immediate"
+        response = page.request.put(url, headers={"X-Requested-With": "fetch"}, data=prefs)
+        assert response.ok and response.json()["preferences"]["grouping"] == "immediate"
 
     def start(self) -> "MailRustAppServer":
         self.data_dir.mkdir(parents=True, exist_ok=True)

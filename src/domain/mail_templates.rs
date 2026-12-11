@@ -1,4 +1,4 @@
-use crate::domain::entities::Present;
+use crate::domain::entities::{MailEventKind, Present};
 use crate::domain::rules::{
     escape_html, format_price_cents_display, sanitize_header_text, validate_http_url,
 };
@@ -916,6 +916,75 @@ pub fn render_group_deleted_email(
     }
 }
 
+/// A count of eligible events for one member in one circle. Keep the payload
+/// independent of wish contents, shopping details and other members' identities.
+pub fn render_grouped_email(
+    recipient_name: &str,
+    group_name: &str,
+    kind: MailEventKind,
+    count: usize,
+    app_public_url: &str,
+) -> RenderedEmail {
+    let (singular, plural, action) = match kind {
+        MailEventKind::WishAdded => (
+            "new wish",
+            "new wishes",
+            "Browse the latest ideas on your circle’s wishlists.",
+        ),
+        MailEventKind::MemberJoined => (
+            "new member",
+            "new members",
+            "See who joined your circle and explore their wishlists.",
+        ),
+        MailEventKind::ClaimReleased => (
+            "claim released",
+            "claims released",
+            "Check the wishlists to see which gifts are still available.",
+        ),
+        MailEventKind::ClaimedWishEdited => (
+            "edit to a wish you claimed",
+            "edits to wishes you claimed",
+            "Review your shopping list and budget before buying.",
+        ),
+        MailEventKind::ClaimedWishRemoved => (
+            "claimed wish removed",
+            "claimed wishes removed",
+            "Review your shopping list before choosing another gift.",
+        ),
+        _ => ("update", "updates", "Open your circle to catch up."),
+    };
+    let heading = format!("{count} {}", if count == 1 { singular } else { plural });
+    let recipient = sanitize_header_text(recipient_name, 120);
+    let circle = sanitize_header_text(group_name, 120);
+    let subject = sanitize_header_text(&format!("{heading} in \"{circle}\""), MAX_SUBJECT_LEN);
+    let base = app_base_url(app_public_url);
+    let cta = render_cta_button("View Gift Circle", &base);
+    let body_html = format!(
+        r#"<p style="margin:0 0 14px 0;">Hi {},</p>
+<p style="margin:0;">{action}</p>
+{cta}"#,
+        escape_html(&recipient),
+    );
+    let footer = "Gift details stay in the app. This summary only includes updates visible to you.";
+    let html = wrap_editorial_html(
+        action,
+        "Circle summary",
+        &format!("{heading} in {circle}"),
+        &body_html,
+        footer,
+    );
+    let mut text = format!("Hi {recipient},\n\n{heading} in \"{circle}\". {action}\n");
+    if let Ok(url) = validate_http_url(&base, "url") {
+        text.push_str(&format!("\nView gift circle: {url}\n"));
+    }
+    text.push_str(&format!("\nSurprise Shield: {footer}\n"));
+    RenderedEmail {
+        subject,
+        html,
+        text,
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use chrono::Utc;
@@ -944,6 +1013,48 @@ mod tests {
             purchased: false,
             created_at: now,
             updated_at: now,
+        }
+    }
+
+    #[test]
+    fn grouped_email_counts_events_in_both_bodies_and_the_subject() {
+        for (kind, expected) in [
+            (MailEventKind::WishAdded, "3 new wishes"),
+            (MailEventKind::MemberJoined, "3 new members"),
+            (MailEventKind::ClaimReleased, "3 claims released"),
+            (
+                MailEventKind::ClaimedWishEdited,
+                "3 edits to wishes you claimed",
+            ),
+            (MailEventKind::ClaimedWishRemoved, "3 claimed wishes removed"),
+        ] {
+            let mail = render_grouped_email("Bob", "Winter", kind, 3, "https://gifts.example.com/");
+            for part in [&mail.subject, &mail.html, &mail.text] {
+                assert!(part.contains(expected));
+                assert!(part.contains("Winter"));
+            }
+            for part in [&mail.html, &mail.text] {
+                assert!(part.contains("https://gifts.example.com/"));
+                assert!(part.contains("Surprise Shield"));
+            }
+        }
+    }
+
+    #[test]
+    fn grouped_email_escapes_names_and_omits_invalid_links() {
+        let mail = render_grouped_email(
+            "Bob <script>",
+            "Winter\r\n\u{202E}<img>",
+            MailEventKind::WishAdded,
+            1,
+            "javascript:alert(1)",
+        );
+        assert_eq!(mail.subject, "1 new wish in \"Winter <img>\"");
+        assert!(mail.html.contains("Bob &lt;script&gt;"));
+        assert!(mail.html.contains("Winter &lt;img&gt;"));
+        for part in [&mail.html, &mail.text] {
+            assert!(!part.contains("javascript:"));
+            assert!(!part.contains(['\r', '\u{202E}']));
         }
     }
 

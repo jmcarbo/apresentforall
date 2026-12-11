@@ -724,6 +724,15 @@ export default {
     'If a gift you claimed is edited/removed, or another member’s wish opens up — Surprise Shield always protects your own wishes',
   'mail.pref_lifecycle_title': 'Circle closure notices',
   'mail.pref_lifecycle_desc': 'If an organizer permanently deletes a circle',
+  'mail.grouping_title': 'Email grouping',
+  'mail.grouping_hint':
+    'We group updates of the same type from the same circle for up to 5 minutes. Circle closure notices and emails you request go out immediately.',
+  'mail.grouping_smart': 'Frequent updates (default)',
+  'mail.grouping_smart_desc': 'Group new wishes, new members and wishes that become available again.',
+  'mail.grouping_all': 'All routine updates',
+  'mail.grouping_all_desc': 'Also group edits and removals of wishes you’ve claimed.',
+  'mail.grouping_immediate': 'Send separately',
+  'mail.grouping_immediate_desc': 'Send each notification as soon as it happens.',
   'mail.prefs_shield_note':
     'Automatic coordination emails never reveal who claimed your own or your family’s wishes.',
   'mail.prefs_save': 'Save Preferences',

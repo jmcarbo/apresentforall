@@ -1475,6 +1475,7 @@ async fn service_concurrency_lock_free_io_clock_cooldown_and_toctou_removal() {
         gateway.clone(),
         mail_prefs,
         mail_activity,
+        group_lock.clone(),
         groups.clone(),
         presents.clone(),
         budgets.clone(),

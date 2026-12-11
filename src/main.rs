@@ -67,6 +67,7 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
     let (shutdown_tx, mut shutdown_rx) = watch::channel(false);
 
     let maintenance_data_dir = config.data_dir.clone();
+    let maintenance_mail = runtime.mail_service.clone();
     let maintenance_auth = runtime.auth_service.clone();
     let maintenance_compliance = runtime.compliance_service.clone();
     let maintenance_avatars = runtime.avatar_service.clone();
@@ -84,6 +85,7 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
 
         let maint_runtime = apresentforall::AppRuntime {
             router: axum::Router::new(),
+            mail_service: maintenance_mail,
             auth_service: maintenance_auth,
             compliance_service: maintenance_compliance,
             avatar_service: maintenance_avatars,
@@ -131,6 +133,17 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
             let _ = shutdown_rx.changed().await;
         })
         .await?;
+
+    // Fly can stop an idle machine before a grouping window elapses.
+    if tokio::time::timeout(
+        std::time::Duration::from_secs(7),
+        runtime.mail_service.flush_pending(),
+    )
+    .await
+    .is_err()
+    {
+        tracing::warn!("timed out draining pending automatic email during shutdown");
+    }
 
     if let Err(err) = maintenance_task.await {
         tracing::warn!(error = %err, "storage maintenance task join failed during shutdown");

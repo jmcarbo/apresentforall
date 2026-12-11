@@ -508,6 +508,7 @@ const dom = {
   prefNotifyWishlist: document.getElementById('pref-notify-wishlist'),
   prefNotifyCoordination: document.getElementById('pref-notify-coordination'),
   prefNotifyLifecycle: document.getElementById('pref-notify-lifecycle'),
+  prefGrouping: document.getElementById('pref-grouping'),
   btnSaveMailPrefs: document.getElementById('btn-save-mail-prefs'),
   btnRefreshMailActivity: document.getElementById('btn-refresh-mail-activity'),
   mailActivityList: document.getElementById('mail-activity-list'),
@@ -4437,6 +4438,9 @@ function syncMailPrefSubtoggles() {
   if (dom.mailPrefCategories) {
     dom.mailPrefCategories.classList.toggle('mail-pref-categories--paused', !masterEnabled);
   }
+  if (dom.prefGrouping) {
+    dom.prefGrouping.disabled = !masterEnabled;
+  }
   for (const cb of subCheckboxes) {
     if (!cb) continue;
     cb.disabled = !masterEnabled;
@@ -4463,6 +4467,9 @@ function applyMailPreferencesToForm(prefs) {
   }
   if (dom.prefNotifyLifecycle) {
     dom.prefNotifyLifecycle.checked = Boolean(prefs.notify_circle_lifecycle);
+  }
+  if (dom.prefGrouping) {
+    dom.formMailPreferences.elements.grouping.value = prefs.grouping ?? 'smart';
   }
   syncMailPrefSubtoggles();
 }
@@ -4667,6 +4674,8 @@ async function openMailSettingsModal() {
   if (state.mailPreferences) {
     applyMailPreferencesToForm(state.mailPreferences);
   }
+  // Don't overwrite saved choices with form defaults while the request is pending.
+  dom.formMailPreferences.inert = true;
   renderMailActivity();
   openModal(dom.modalMailSettings);
 
@@ -4686,6 +4695,9 @@ async function openMailSettingsModal() {
     if (prefsRes?.preferences) {
       setMailPreferences(prefsRes.preferences);
       applyMailPreferencesToForm(prefsRes.preferences);
+      dom.formMailPreferences.inert = false;
+    } else {
+      notify(t('mail.load_error'), 'error');
     }
     if (activityRes?.activity) {
       setMailActivity(activityRes.activity);
@@ -4749,6 +4761,7 @@ async function handleSaveMailPreferences(event) {
     notify_wishlist_updates: Boolean(dom.prefNotifyWishlist?.checked),
     notify_gift_coordination: Boolean(dom.prefNotifyCoordination?.checked),
     notify_circle_lifecycle: Boolean(dom.prefNotifyLifecycle?.checked),
+    grouping: dom.formMailPreferences.elements.grouping.value,
   };
 
   dom.btnSaveMailPrefs.disabled = true;

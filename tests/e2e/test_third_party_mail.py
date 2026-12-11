@@ -35,7 +35,7 @@ import traceback
 from pathlib import Path
 from typing import Any
 
-from playwright.sync_api import Page, sync_playwright
+from playwright.sync_api import Page, expect, sync_playwright
 
 sys.path.insert(0, str(Path(__file__).resolve().parent))
 
@@ -363,6 +363,7 @@ def run_third_party_mail_suite() -> dict[str, Any]:
                 # 2. Sign-in (Alice) + Mail & Notifications Modal + Test Email
                 # ==============================================================
                 sign_in_via_google_oauth(page_alice, rust_server.base_url, "alice", "Alice Rivera")
+                rust_server.use_immediate_mail(page_alice)
                 page_alice.wait_for_selector("#mail-status-dot.mail-status-dot--on", state="attached", timeout=10000)
 
                 _, alice_me = api_get_json(page_alice, f"{rust_server.base_url}/api/me")
@@ -473,6 +474,7 @@ def run_third_party_mail_suite() -> dict[str, Any]:
                     timeout=10000,
                 )
 
+                rust_server.use_immediate_mail(page_bob)
                 _, bob_me = api_get_json(page_bob, f"{rust_server.base_url}/api/me")
                 bob_user_id = bob_me.get("user", bob_me)["id"]
 
@@ -625,6 +627,7 @@ def run_third_party_mail_suite() -> dict[str, Any]:
                 err_carol = PageErrorTracker(page_carol, "carol-desktop")
 
                 sign_in_via_google_oauth(page_carol, rust_server.base_url, "carol", "Carol Patel")
+                rust_server.use_immediate_mail(page_carol)
                 page_carol.click("#btn-empty-join-group")
                 page_carol.wait_for_selector("#modal-join-group[open]", state="visible", timeout=10000)
                 page_carol.fill("#input-invite-code", winter_invite)
@@ -859,10 +862,12 @@ def run_third_party_mail_suite() -> dict[str, Any]:
                 # ==============================================================
                 page_bob.click("#btn-mail-settings")
                 page_bob.wait_for_selector("#modal-mail-settings[open]", state="visible", timeout=10000)
+                expect(page_bob.locator("#pref-grouping-immediate")).to_be_checked()
                 assert page_bob.locator("#pref-notify-wishlist").is_checked()
                 page_bob.uncheck("#pref-notify-wishlist")
-                page_bob.click("#btn-save-mail-prefs")
-                page_bob.wait_for_timeout(350)
+                with page_bob.expect_response("**/api/mail/preferences") as saved:
+                    page_bob.click("#btn-save-mail-prefs")
+                assert saved.value.ok
                 page_bob.click('#modal-mail-settings [data-close-modal="modal-mail-settings"]')
                 page_bob.wait_for_selector("#modal-mail-settings[open]", state="hidden", timeout=10000)
 
@@ -885,9 +890,8 @@ def run_third_party_mail_suite() -> dict[str, Any]:
                 page_bob.reload(wait_until="networkidle")
                 page_bob.click("#btn-mail-settings")
                 page_bob.wait_for_selector("#modal-mail-settings[open]", state="visible", timeout=10000)
-                assert not page_bob.locator("#pref-notify-wishlist").is_checked(), (
-                    "Bob's notify_wishlist_updates=false did not persist across restart!"
-                )
+                expect(page_bob.locator("#pref-notify-wishlist")).not_to_be_checked()
+                expect(page_bob.locator("#pref-grouping-immediate")).to_be_checked()
                 assert page_bob.locator("#pref-all-emails-enabled").is_checked()
                 assert page_bob.locator("#mail-activity-list .mail-activity-item").count() >= 3
                 page_bob.click('#modal-mail-settings [data-close-modal="modal-mail-settings"]')

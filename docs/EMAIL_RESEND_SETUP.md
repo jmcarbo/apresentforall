@@ -188,7 +188,7 @@ Every email capability enforces **Recipient Blindness ("Surprise Shield")** at t
 
 ## Per-User Notification Preferences & Activity Privacy
 
-Each user controls their own email preferences (stored per user in plain JSON on disk, opted in by default):
+Each user controls their own notification categories. The app saves these preferences per account and encrypts them with the instance key when storage encryption is enabled.
 
 - **`all_emails_enabled`**: Master switch—turning this off pauses all automatic notifications immediately.
 - **`notify_invites_and_membership`**: Controls `member_joined` notifications.
@@ -196,11 +196,31 @@ Each user controls their own email preferences (stored per user in plain JSON on
 - **`notify_gift_coordination`**: Controls buyer-only `claimed_wish_edited`, `claimed_wish_removed`, and non-recipient `claim_released` notifications.
 - **`notify_circle_lifecycle`**: Controls `group_deleted` notifications.
 
+### Email grouping
+
+In **Mail → Email & Notifications**, choose a delivery option and save preferences. Three new wishes in the same circle within five minutes produce one summary by default. A fourth wish in another circle gets its own email.
+
+| Option | `grouping` | What waits for a summary |
+| --- | --- | --- |
+| Frequent updates (default) | `smart` | New wishes, member joins and released claims |
+| All routine updates | `all` | Frequent updates plus edits and removals of wishes you claimed |
+| Send separately | `immediate` | Nothing. Each enabled event uses its individual email. |
+
+Invitations, shopping lists, reminders, test emails and circle closure notices always bypass grouping. Existing permissions and category switches still apply. The first eligible event starts a five-minute window for one account, circle and event type. Later events do not reset it. Each summary shows the circle and event count, even for one event. Open the app for details. Each delivery generates one personal activity entry.
+
+`GET /api/mail/preferences` returns the selected `grouping`. Existing files without the field use `smart` and retain all opt-outs. A `PUT` that omits the field preserves the saved choice. Changing the option affects future events. Muting a category or pausing automatic mail clears matching queued events.
+
+The app checks eligibility when adding events and again before sending. It uses current circle membership, the verified account address and the latest preferences. Deleted circles and unavailable wishes cannot trigger stale wishlist summaries. A release must still be open for the same recipient. Only previous buyers can receive summaries about edits and removals. A grouped edit is excluded if the buyer has since become a recipient of the gift.
+
+**Delivery limits.** Like other automatic notifications, summaries are best effort. Each server process holds up to 65,536 pending event occurrences across 2,048 windows in memory. Only identifiers, counts and deadlines are queued. At capacity, the server logs a warning and drops the excess event. Each contributing actor uses one of their 30 automatic sends per five minutes for a summary. If one actor is over quota, other eligible contributions still go out. Graceful shutdown drains windows early for up to seven seconds. Crashes, forced stops and shutdown timeouts can lose pending mail.
+
+See the [desktop options](../proofs/mail_grouping_en.png), [Arabic mobile options](../proofs/mail_grouping_ar.png) and [rendered email](../proofs/mail_grouping_email.png).
+
 ### Isolated Per-User Email Activity Logs
 
 Delivery history (`MailActivityRecord`) is partitioned by `owner_user_id`. Each member can see their own manual sends and automatic delivery attempts addressed to them. Each buyer alert appears only in the receiving buyer’s log.
 
-If a wish moves to the former buyer or their subgroup, the former buyer can still receive and see the notice about their own released claim. The notice omits the suggestion to claim the gift again. Moving a wish never triggers a group-wide `claim_released` notification.
+With immediate buyer alerts (including the default setting), a former buyer whose wish moves to them or their subgroup can still receive the notice about their own released claim. The notice omits the suggestion to claim the gift again. Moving a wish never triggers a group-wide `claim_released` notification.
 
 ---
 
