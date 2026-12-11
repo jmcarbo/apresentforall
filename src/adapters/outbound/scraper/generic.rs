@@ -5,6 +5,7 @@ use scraper::{ElementRef, Html, Node, Selector};
 use serde_json::Value;
 use url::Url;
 
+use super::asics::ProductLink;
 use crate::domain::entities::ExtractedPresentMetadata;
 use crate::domain::rules::{MAX_PRICE_CENTS, MAX_URL_LEN};
 
@@ -80,7 +81,8 @@ fn collect_meta_tags(document: &Html) -> MetaTags {
 /// Pure generic HTML metadata extractor supporting JSON-LD Product/ProductGroup/Book,
 /// OpenGraph, Twitter Cards, Schema.org microdata, standard HTML tags, and URL slug fallback.
 pub fn extract_generic_metadata(document: &Html, base_url: &Url) -> ExtractedPresentMetadata {
-    let json_ld = extract_json_ld_product(document);
+    let asics = ProductLink::parse(base_url);
+    let json_ld = extract_json_ld_product(document, asics.as_ref());
     let meta = collect_meta_tags(document);
 
     let og_title = meta.get_prop_or_name("og:title");
@@ -120,7 +122,7 @@ pub fn extract_generic_metadata(document: &Html, base_url: &Url) -> ExtractedPre
     if json_ld.is_empty()
         && og_title.is_none()
         && tw_title.is_none()
-        && let Some(draft) = super::origins::product_from_link(base_url)
+        && let Some(draft) = super::product_from_link(base_url)
     {
         return draft;
     }
@@ -154,6 +156,10 @@ pub fn extract_generic_metadata(document: &Html, base_url: &Url) -> ExtractedPre
         .or(tw_desc)
         .or(meta_desc)
         .or(first_p);
+    let raw_description = match asics {
+        Some(link) => Some(link.description(json_ld.color.as_deref(), raw_description.as_deref())),
+        None => raw_description,
+    };
 
     // Resolve image candidates in priority order so an invalid data:/javascript: JSON-LD image
     // falls through to valid og:image / twitter:image candidates.
@@ -237,6 +243,7 @@ fn extract_microdata_price_and_currency(document: &Html) -> (Option<u64>, Option
 
 #[derive(Default)]
 struct JsonLdProduct {
+    color: Option<String>,
     name: Option<String>,
     description: Option<String>,
     image: Option<String>,
@@ -280,7 +287,7 @@ impl JsonLdProduct {
     }
 }
 
-fn extract_json_ld_product(document: &Html) -> JsonLdProduct {
+fn extract_json_ld_product(document: &Html, asics: Option<&ProductLink<'_>>) -> JsonLdProduct {
     let Some(selector) = SEL_JSON_LD.as_ref() else {
         return JsonLdProduct::default();
     };
@@ -296,11 +303,27 @@ fn extract_json_ld_product(document: &Html) -> JsonLdProduct {
         if trimmed.is_empty() {
             continue;
         }
-        if let Ok(value) = serde_json::from_str::<Value>(trimmed)
+        let Ok(mut value) = serde_json::from_str::<Value>(trimmed) else {
+            continue;
+        };
+        // ASICS publishes the selected size in a separate ProductGroup
+        // after an otherwise complete Product. Prefer the matching offer.
+        if let Some(link) = asics
+            && let Some(variant) = link.take_variant(&mut value)
+            && let Some(mut product) = find_product_in_json_ld(&variant, 0)
+        {
+            product.color = variant
+                .get("color")
+                .and_then(Value::as_str)
+                .and_then(clean_non_empty);
+            product.merge_missing(merged);
+            merged = product;
+        }
+        if !merged.is_complete()
             && let Some(product) = find_product_in_json_ld(&value, 0)
         {
             merged.merge_missing(product);
-            if merged.is_complete() {
+            if merged.is_complete() && asics.is_none() {
                 break;
             }
         }
@@ -338,8 +361,7 @@ fn find_product_in_json_ld(value: &Value, depth: usize) -> Option<JsonLdProduct>
                 let description = map
                     .get("description")
                     .and_then(Value::as_str)
-                    .map(decode_basic_html_entities)
-                    .and_then(|s| clean_non_empty(&s));
+                    .and_then(json_ld_description);
                 let image = map.get("image").and_then(extract_json_ld_image);
                 let (price_cents, currency) = map
                     .get("offers")
@@ -347,6 +369,7 @@ fn find_product_in_json_ld(value: &Value, depth: usize) -> Option<JsonLdProduct>
                     .unwrap_or((None, None));
 
                 merged.merge_missing(JsonLdProduct {
+                    color: None,
                     name,
                     description,
                     image,
@@ -809,6 +832,20 @@ fn extract_json_ld_image(val: &Value) -> Option<String> {
     }
 }
 
+fn json_ld_description(raw: &str) -> Option<String> {
+    // Product descriptions can be HTML fragments. Parse before decoding
+    // entities so escaped text stays literal and is decoded only once.
+    if raw.contains('<') && raw.contains('>') {
+        let fragment = Html::parse_fragment(raw);
+        clean_non_empty(&extract_visible_text_bounded(
+            fragment.root_element(),
+            MAX_NODE_TEXT_BYTES,
+        ))
+    } else {
+        clean_non_empty(&decode_basic_html_entities(raw))
+    }
+}
+
 fn decode_basic_html_entities(raw: &str) -> String {
     // JSON-LD script text is not entity-decoded by the HTML parser. Decode
     // once, keeping unknown and malformed references literal.
@@ -1061,6 +1098,16 @@ pub fn truncate_clean(s: &str, max_chars: usize) -> String {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn json_ld_html_descriptions_keep_visible_text_and_decode_once() {
+        let raw = "<p>A &amp; B</p><style>hidden</style><p>&lt;label&gt; &amp;amp;</p>";
+        assert_eq!(
+            json_ld_description(raw).as_deref(),
+            Some("A & B <label> &amp;")
+        );
+        assert_eq!(json_ld_description("<p></p><script>hidden</script>"), None);
+    }
 
     #[test]
     fn json_ld_decodes_numeric_entities_once_and_keeps_malformed_references() {

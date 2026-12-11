@@ -247,10 +247,16 @@ impl HttpUrlMetadataFetcher {
             let has_waf_challenge = has_amzn_waf_challenge_header(response.headers());
             let market_opt = classify_amazon_host(&current_url);
 
+            if hop > 0
+                && let Some(link) = super::asics::ProductLink::parse(initial_url)
+            {
+                link.restore_size(&mut current_url);
+            }
+
             // Do not retry access denials or transient store outages. Leave
             // validation failures, missing products and SSRF errors untouched.
             if matches!(status, 403 | 429 | 500..=599)
-                && let Some(draft) = origins::product_from_link(&current_url)
+                && let Some(draft) = super::product_from_link(&current_url)
             {
                 return Ok(draft);
             }
@@ -1015,7 +1021,7 @@ impl UrlMetadataFetcher for HttpUrlMetadataFetcher {
                     code: "scrape_timeout",
                     ..
                 },
-            ) => origins::product_from_link(url).ok_or(err),
+            ) => super::product_from_link(url).ok_or(err),
             other => other,
         }
     }
