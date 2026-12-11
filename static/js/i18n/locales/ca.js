@@ -1304,4 +1304,165 @@ export default {
     'S’acaba d’enviar una invitació a {name}. Espera {seconds} segons abans de reenviar-la.',
   'admin.pending_resend_cooldown_generic':
     'S’ha enviat una invitació fa poc a {name}. Espera un moment abans de reenviar-la.',
+
+  // Exportació i importació de grups (Còpia de seguretat i transferència)
+  'onboarding.import.title': 'Importa des d’una còpia',
+  'onboarding.import.text':
+    'Tens una còpia de seguretat (.json) d’un altre servidor o d’un altre any? Restaura famílies, persones i llistes de desitjos en un cercle nou.',
+  'onboarding.import.cta': 'Importa còpia (JSON)',
+
+  'transfer.bar_export_btn': 'Exporta',
+  'transfer.bar_export_aria': 'Exporta el cercle actiu com a còpia JSON',
+  'transfer.bar_import_btn': 'Importa',
+  'transfer.bar_import_aria': 'Importa un cercle de regals des d’una còpia JSON',
+  'transfer.section_title': 'Còpia de seguretat i transferència',
+  'transfer.shield_pill': 'Escut Sorpresa segur',
+  'transfer.section_desc':
+    'Descarrega una còpia portàtil en JSON amb les famílies, persones, invitacions pendents i llistes de desitjos d’aquest cercle — o importa una còpia per combinar, substituir o crear un cercle nou.',
+  'transfer.export_shield_note':
+    'Les reserves privades de regals, compres, llistes de compra i pressupostos personals queden estrictament exclosos dels fitxers exportats.',
+  'transfer.non_admin_export_note':
+    'Només les persones administradores del cercle poden exportar la còpia completa. Encara pots importar qualsevol còpia en un cercle nou.',
+  'transfer.export_btn': 'Exporta el cercle (JSON)',
+  'transfer.exporting': 'Exportant…',
+  'transfer.export_success': 'S’ha exportat «{name}» a {file}.',
+  'transfer.export_error': 'No s’ha pogut exportar aquest cercle de regals. Torna-ho a provar.',
+  'transfer.import_btn': 'Importa un cercle (JSON)',
+
+  'transfer.import_modal_title': 'Importa un cercle de regals',
+  'transfer.import_modal_subtitle':
+    'Puja una còpia del cercle (.json) per crear un cercle nou, combinar-la en un d’existent o substituir-ne les dades.',
+  'transfer.step1_title': '1. Tria el fitxer de còpia (.json)',
+  'transfer.dropzone_prompt':
+    'Arrossega i deixa anar aquí una còpia de cercle (.json), o tria-la des del dispositiu',
+  'transfer.choose_file': 'Tria un fitxer JSON',
+  'transfer.choose_other_file': 'Tria un altre fitxer',
+  'transfer.dropzone_specs':
+    'Còpia JSON exportada des d’A Present For All · Màx. {maxMb} MB',
+  'transfer.remove_file': 'Treu el fitxer',
+  'transfer.file_size_kb': '{size} KB',
+  'transfer.file_size_mb': '{size} MB',
+  'transfer.schema_badge': 'Esquema v{version}',
+  'transfer.exported_at_meta': 'Exportat el {date}',
+  'transfer.stat_families': 'Famílies',
+  'transfer.stat_members': 'Membres',
+  'transfer.stat_nologin': 'Persones sense compte',
+  'transfer.stat_pending': 'Invitacions pendents',
+  'transfer.stat_wishes': 'Desitjos',
+  'transfer.preview_minors_note_one': 'Inclou {count} perfil de menor',
+  'transfer.preview_minors_note_other': 'Inclou {count} perfils de menors',
+  'transfer.preview_shield_note':
+    'Els fitxers de còpia només contenen l’estructura del cercle i les llistes de desitjos. Les reserves privades, compres i pressupostos no s’hi inclouen mai.',
+  'transfer.error_not_json': 'Tria un fitxer de còpia .json vàlid.',
+  'transfer.error_file_too_large':
+    'El fitxer és massa gran. La mida màxima de la còpia és de {maxMb} MB.',
+  'transfer.error_invalid_json':
+    'No s’ha pogut llegir aquest fitxer com a JSON vàlid. Comprova’l i torna-ho a provar.',
+  'transfer.error_invalid_schema':
+    'Aquest fitxer JSON no és una còpia de cercle reconeguda d’A Present For All.',
+  'transfer.error_rate_limited':
+    'Massa importacions en poca estona. Espera uns minuts i torna-ho a provar.',
+  'transfer.error_forbidden':
+    'No tens permís per fer aquesta importació al cercle seleccionat.',
+
+  'transfer.step2_title': '2. Tria la destinació',
+  'transfer.dest_new_title': 'Crea un cercle de regals nou',
+  'transfer.dest_new_desc':
+    'Crea un cercle nou amb un codi d’invitació propi amb tu com a organitzador. Mantén el nom exportat o canvia’l.',
+  'transfer.dest_new_badge': 'Cercle nou',
+  'transfer.dest_existing_title': 'Importa en un cercle existent',
+  'transfer.dest_existing_desc':
+    'Combina o substitueix un cercle que administres — tant si té el mateix nom com si en té un de diferent.',
+  'transfer.dest_existing_badge': 'Cercle existent',
+  'transfer.dest_existing_no_admin_hint':
+    'Has d’administrar almenys un cercle existent per poder-hi importar dades.',
+  'transfer.new_name_label': 'Nom del cercle nou',
+  'transfer.new_name_hint':
+    'Omplert amb el nom del cercle exportat. Deixa’l així o edita’l per canviar-lo.',
+  'transfer.restore_exported_name': 'Usa el nom exportat',
+  'transfer.new_name_required': 'Introdueix un nom per al cercle nou.',
+  'transfer.target_group_label': 'Cercle de destinació',
+  'transfer.target_current_option': '{name} · {currency} (Actual)',
+  'transfer.target_other_option': '{name} · {currency}',
+  'transfer.name_strategy_label': 'Nom del cercle després d’importar',
+  'transfer.name_strategy_keep': 'Mantén el nom actual («{targetName}»)',
+  'transfer.name_strategy_exported': 'Canvia al nom exportat («{exportedName}»)',
+  'transfer.name_strategy_custom': 'Canvia a un nom personalitzat…',
+  'transfer.custom_name_label': 'Nom personalitzat del cercle',
+  'transfer.custom_name_placeholder': 'Escriu el nou nom del cercle',
+  'transfer.custom_name_required': 'Introdueix un nom personalitzat per al cercle de destinació.',
+  'transfer.unregistered_label': 'Membres que encara no han iniciat sessió en aquest servidor',
+  'transfer.unregistered_pending':
+    'Afegeix com a invitacions pendents (s’uniran automàticament en iniciar sessió)',
+  'transfer.unregistered_managed':
+    'Importa com a persones sense compte (conserva tots els seus desitjos a l’instant)',
+  'transfer.unregistered_hint':
+    'Les persones que ja comparteixen un cercle amb tu es vinculen directament amb tots els seus desitjos.',
+
+  'transfer.step3_title': '3. Tria el mode d’importació',
+  'transfer.mode_merge_title': 'Combina amb la informació existent',
+  'transfer.mode_merge_badge': 'Recomanat · Segur',
+  'transfer.mode_merge_desc':
+    'Emparella famílies i membres existents, afegeix persones i desitjos nous, i conserva intactes tots els desitjos, reserves de regals, compres i pressupostos privats actuals.',
+  'transfer.mode_replace_title': 'Esborra i substitueix la informació existent',
+  'transfer.mode_replace_badge': 'Destructiu',
+  'transfer.mode_replace_desc':
+    'Elimina de manera permanent les famílies, persones sense compte, invitacions pendents, desitjos i reserves actuals del cercle de destinació i els substitueix (juntament amb la moneda i la descripció) per la còpia. El teu accés com a organitzador es manté.',
+  'transfer.wipe_creator_only_hint':
+    'Només la persona creadora del cercle pot esborrar i substituir les dades existents. Com a coadministrador, pots combinar de manera segura o crear un cercle nou.',
+  'transfer.wipe_warning_title': 'Esborrat permanent de dades a «{targetName}»',
+  'transfer.wipe_impact_wishes':
+    'Tots els desitjos existents, reserves de regals actives i marques de compra d’aquest cercle',
+  'transfer.wipe_impact_families':
+    'Totes les famílies o subgrups existents i els pressupostos per família associats',
+  'transfer.wipe_impact_people':
+    'Totes les persones sense compte i les invitacions pendents actuals',
+  'transfer.wipe_impact_safe':
+    'El teu accés com a organitzador es conserva; els comptes d’usuari dels membres no s’eliminen mai.',
+  'transfer.wipe_confirm_label': 'Escriu el nom del cercle de destinació per confirmar l’esborrat:',
+  'transfer.wipe_confirm_placeholder': 'Escriu el nom exacte del cercle',
+  'transfer.wipe_ack_label':
+    'Entenc que això esborrarà permanentment els desitjos, famílies, persones sense compte i reserves actuals del cercle de destinació abans d’importar i no es pot desfer.',
+
+  'transfer.submit_create': 'Crea i importa el cercle',
+  'transfer.submit_merge': 'Combina la còpia al cercle',
+  'transfer.submit_replace': 'Esborra i substitueix el cercle',
+  'transfer.importing': 'Important…',
+  'transfer.import_error': 'No s’ha pogut completar la importació. Les teves dades no han canviat.',
+  'transfer.result_title_created': 'Cercle «{name}» creat des de la còpia',
+  'transfer.result_title_merged': 'Còpia combinada a «{name}»',
+  'transfer.result_title_replaced': 'Dades de «{name}» substituïdes des de la còpia',
+  'transfer.result_subtitle': 'El teu espai de treball s’ha actualitzat i obert en aquest cercle.',
+  'transfer.result_families_added': 'Famílies afegides',
+  'transfer.result_families_matched': 'Famílies emparellades',
+  'transfer.result_members_linked': 'Membres vinculats',
+  'transfer.result_pending_added': 'Invitacions pendents',
+  'transfer.result_nologin_added': 'Persones sense compte',
+  'transfer.result_nologin_matched': 'Sense compte emparellades',
+  'transfer.result_wishes_imported': 'Desitjos importats',
+  'transfer.result_wishes_skipped': 'Desitjos duplicats omesos',
+  'transfer.result_wishes_unregistered': 'Desitjos pendents d’accés',
+  'transfer.result_warnings_title': 'Notes de la importació',
+  'transfer.result_open_btn': 'Obre «{name}»',
+  'transfer.import_success_toast': 'Còpia importada a «{name}».',
+  'sr.import_preview_ready': 'Còpia carregada per a {name} amb {wishes} desitjos.',
+
+  'transfer.warning.unregistered_wishes_one':
+    'S’ha omès {count} desig de {email} perquè encara no ha iniciat sessió. Torna a importar en mode Combinar quan s’hi uneixi per restaurar-lo sense duplicats.',
+  'transfer.warning.unregistered_wishes_other':
+    'S’han omès {count} desitjos de {email} perquè encara no ha iniciat sessió. Torna a importar en mode Combinar quan s’hi uneixi per restaurar-los sense duplicats.',
+  'transfer.warning.member_as_nologin':
+    'S’ha importat {email} com a persona sense compte per conservar-ne els desitjos a l’instant.',
+  'transfer.warning.subgroup_shield':
+    'S’ha omès assignar {email} a la teva família/subgrup per preservar la privadesa de l’Escut Sorpresa.',
+  'transfer.warning.subgroup_claim_conflict':
+    'S’ha omès assignar {email} a una família/subgrup perquè té una reserva de regal activa per a aquesta família.',
+  'transfer.warning.pending_active':
+    'S’ha omès la invitació pendent de {email} perquè ja és membre actiu.',
+  'transfer.warning.group_limit':
+    'No s’ha pogut afegir automàticament {email} pel límit de cercles per compte.',
+  'transfer.warning.group_limit_with_wishes_one':
+    'No s’ha pogut afegir automàticament {email} pel límit de cercles per compte ({count} desig omès).',
+  'transfer.warning.group_limit_with_wishes_other':
+    'No s’ha pogut afegir automàticament {email} pel límit de cercles per compte ({count} desitjos omesos).',
 };

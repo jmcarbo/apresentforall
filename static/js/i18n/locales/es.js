@@ -1304,4 +1304,165 @@ export default {
     'Se acaba de enviar una invitación a {name}. Espera {seconds} segundos antes de reenviarla.',
   'admin.pending_resend_cooldown_generic':
     'Se envió una invitación recientemente a {name}. Espera un momento antes de reenviarla.',
+
+  // Exportación e importación de grupos (Copia de seguridad y transferencia)
+  'onboarding.import.title': 'Importar desde una copia',
+  'onboarding.import.text':
+    '¿Tienes una copia de seguridad (.json) de otro servidor o de otro año? Restaura familias, personas y listas de deseos en un círculo nuevo.',
+  'onboarding.import.cta': 'Importar copia (JSON)',
+
+  'transfer.bar_export_btn': 'Exportar',
+  'transfer.bar_export_aria': 'Exportar el círculo activo como copia JSON',
+  'transfer.bar_import_btn': 'Importar',
+  'transfer.bar_import_aria': 'Importar un círculo de regalos desde una copia JSON',
+  'transfer.section_title': 'Copia de seguridad y transferencia',
+  'transfer.shield_pill': 'Escudo Sorpresa seguro',
+  'transfer.section_desc':
+    'Descarga una copia portátil en JSON con las familias, personas, invitaciones pendientes y listas de deseos de este círculo — o importa una copia para combinar, reemplazar o crear un círculo nuevo.',
+  'transfer.export_shield_note':
+    'Las reservas privadas de regalos, compras, listas de compra y presupuestos personales quedan estrictamente excluidos de los archivos exportados.',
+  'transfer.non_admin_export_note':
+    'Solo las personas administradoras del círculo pueden exportar la copia completa. Aún puedes importar cualquier copia en un círculo nuevo.',
+  'transfer.export_btn': 'Exportar círculo (JSON)',
+  'transfer.exporting': 'Exportando…',
+  'transfer.export_success': 'Se ha exportado «{name}» a {file}.',
+  'transfer.export_error': 'No se pudo exportar este círculo de regalos. Inténtalo de nuevo.',
+  'transfer.import_btn': 'Importar círculo (JSON)',
+
+  'transfer.import_modal_title': 'Importar círculo de regalos',
+  'transfer.import_modal_subtitle':
+    'Sube una copia del círculo (.json) para crear un círculo nuevo, combinarla en uno existente o reemplazar sus datos.',
+  'transfer.step1_title': '1. Elegir archivo de copia (.json)',
+  'transfer.dropzone_prompt':
+    'Arrastra y suelta aquí una copia de círculo (.json), o elígela desde tu dispositivo',
+  'transfer.choose_file': 'Elegir archivo JSON',
+  'transfer.choose_other_file': 'Elegir otro archivo',
+  'transfer.dropzone_specs':
+    'Copia JSON exportada desde A Present For All · Máx. {maxMb} MB',
+  'transfer.remove_file': 'Quitar archivo',
+  'transfer.file_size_kb': '{size} KB',
+  'transfer.file_size_mb': '{size} MB',
+  'transfer.schema_badge': 'Esquema v{version}',
+  'transfer.exported_at_meta': 'Exportado el {date}',
+  'transfer.stat_families': 'Familias',
+  'transfer.stat_members': 'Miembros',
+  'transfer.stat_nologin': 'Personas sin cuenta',
+  'transfer.stat_pending': 'Invitaciones pendientes',
+  'transfer.stat_wishes': 'Deseos',
+  'transfer.preview_minors_note_one': 'Incluye {count} perfil de menor',
+  'transfer.preview_minors_note_other': 'Incluye {count} perfiles de menores',
+  'transfer.preview_shield_note':
+    'Los archivos de copia solo contienen la estructura del círculo y las listas de deseos. Las reservas privadas, compras y presupuestos nunca se incluyen.',
+  'transfer.error_not_json': 'Elige un archivo de copia .json válido.',
+  'transfer.error_file_too_large':
+    'El archivo es demasiado grande. El tamaño máximo de la copia es de {maxMb} MB.',
+  'transfer.error_invalid_json':
+    'No se pudo leer este archivo como JSON válido. Comprueba el archivo e inténtalo de nuevo.',
+  'transfer.error_invalid_schema':
+    'Este archivo JSON no es una copia de círculo reconocida de A Present For All.',
+  'transfer.error_rate_limited':
+    'Demasiadas importaciones en poco tiempo. Espera unos minutos e inténtalo de nuevo.',
+  'transfer.error_forbidden':
+    'No tienes permiso para realizar esta importación en el círculo seleccionado.',
+
+  'transfer.step2_title': '2. Elegir destino',
+  'transfer.dest_new_title': 'Crear un círculo de regalos nuevo',
+  'transfer.dest_new_desc':
+    'Crea un círculo nuevo con un código de invitación propio contigo como organizador. Mantén el nombre exportado o cámbialo.',
+  'transfer.dest_new_badge': 'Círculo nuevo',
+  'transfer.dest_existing_title': 'Importar en un círculo existente',
+  'transfer.dest_existing_desc':
+    'Combina o reemplaza un círculo que administras — tanto si tiene el mismo nombre como si tiene otro distinto.',
+  'transfer.dest_existing_badge': 'Círculo existente',
+  'transfer.dest_existing_no_admin_hint':
+    'Debes administrar al menos un círculo existente para poder importar en él.',
+  'transfer.new_name_label': 'Nombre del nuevo círculo',
+  'transfer.new_name_hint':
+    'Rellenado con el nombre del círculo exportado. Déjalo así o edítalo para renombrarlo.',
+  'transfer.restore_exported_name': 'Usar nombre exportado',
+  'transfer.new_name_required': 'Introduce un nombre para el nuevo círculo.',
+  'transfer.target_group_label': 'Círculo de destino',
+  'transfer.target_current_option': '{name} · {currency} (Actual)',
+  'transfer.target_other_option': '{name} · {currency}',
+  'transfer.name_strategy_label': 'Nombre del círculo tras importar',
+  'transfer.name_strategy_keep': 'Mantener el nombre actual («{targetName}»)',
+  'transfer.name_strategy_exported': 'Renombrar al nombre exportado («{exportedName}»)',
+  'transfer.name_strategy_custom': 'Renombrar a un nombre personalizado…',
+  'transfer.custom_name_label': 'Nombre personalizado del círculo',
+  'transfer.custom_name_placeholder': 'Escribe el nuevo nombre del círculo',
+  'transfer.custom_name_required': 'Introduce un nombre personalizado para el círculo de destino.',
+  'transfer.unregistered_label': 'Miembros que aún no han iniciado sesión en este servidor',
+  'transfer.unregistered_pending':
+    'Añadir como invitaciones pendientes (se unirán automáticamente al iniciar sesión)',
+  'transfer.unregistered_managed':
+    'Importar como personas sin cuenta (conservar todos sus deseos al instante)',
+  'transfer.unregistered_hint':
+    'Quienes ya comparten un círculo contigo se vinculan directamente con todos sus deseos.',
+
+  'transfer.step3_title': '3. Elegir modo de importación',
+  'transfer.mode_merge_title': 'Combinar con la información existente',
+  'transfer.mode_merge_badge': 'Recomendado · Seguro',
+  'transfer.mode_merge_desc':
+    'Empareja familias y miembros existentes, añade personas y deseos nuevos, y conserva intactos todos los deseos, reservas de regalos, compras y presupuestos privados actuales.',
+  'transfer.mode_replace_title': 'Borrar y reemplazar la información existente',
+  'transfer.mode_replace_badge': 'Destructivo',
+  'transfer.mode_replace_desc':
+    'Elimina de forma permanente las familias, personas sin cuenta, invitaciones pendientes, deseos y reservas actuales del círculo de destino y los sustituye (junto con la moneda y la descripción) por la copia. Tu acceso como organizador se mantiene.',
+  'transfer.wipe_creator_only_hint':
+    'Solo la persona creadora del círculo puede borrar y reemplazar los datos existentes. Como coadministrador, puedes combinar de forma segura o crear un círculo nuevo.',
+  'transfer.wipe_warning_title': 'Borrado permanente de datos en «{targetName}»',
+  'transfer.wipe_impact_wishes':
+    'Todos los deseos existentes, reservas de regalos activas y marcas de compra de este círculo',
+  'transfer.wipe_impact_families':
+    'Todas las familias o subgrupos existentes y los presupuestos por familia asociados',
+  'transfer.wipe_impact_people':
+    'Todas las personas sin cuenta y las invitaciones pendientes actuales',
+  'transfer.wipe_impact_safe':
+    'Tu acceso como organizador se conserva; las cuentas de usuario de los miembros nunca se eliminan.',
+  'transfer.wipe_confirm_label': 'Escribe el nombre del círculo de destino para confirmar el borrado:',
+  'transfer.wipe_confirm_placeholder': 'Escribe el nombre exacto del círculo',
+  'transfer.wipe_ack_label':
+    'Entiendo que esto borrará permanentemente los deseos, familias, personas sin cuenta y reservas actuales del círculo de destino antes de importar y no se puede deshacer.',
+
+  'transfer.submit_create': 'Crear e importar círculo',
+  'transfer.submit_merge': 'Combinar copia en el círculo',
+  'transfer.submit_replace': 'Borrar y reemplazar círculo',
+  'transfer.importing': 'Importando…',
+  'transfer.import_error': 'No se pudo completar la importación. Tus datos no han cambiado.',
+  'transfer.result_title_created': 'Círculo «{name}» creado desde la copia',
+  'transfer.result_title_merged': 'Copia combinada en «{name}»',
+  'transfer.result_title_replaced': 'Datos de «{name}» reemplazados desde la copia',
+  'transfer.result_subtitle': 'Tu espacio de trabajo se ha actualizado y abierto en este círculo.',
+  'transfer.result_families_added': 'Familias añadidas',
+  'transfer.result_families_matched': 'Familias emparejadas',
+  'transfer.result_members_linked': 'Miembros vinculados',
+  'transfer.result_pending_added': 'Invitaciones pendientes',
+  'transfer.result_nologin_added': 'Personas sin cuenta',
+  'transfer.result_nologin_matched': 'Sin cuenta emparejadas',
+  'transfer.result_wishes_imported': 'Deseos importados',
+  'transfer.result_wishes_skipped': 'Deseos duplicados omitidos',
+  'transfer.result_wishes_unregistered': 'Deseos en espera de acceso',
+  'transfer.result_warnings_title': 'Notas de la importación',
+  'transfer.result_open_btn': 'Abrir «{name}»',
+  'transfer.import_success_toast': 'Copia importada en «{name}».',
+  'sr.import_preview_ready': 'Copia cargada para {name} con {wishes} deseos.',
+
+  'transfer.warning.unregistered_wishes_one':
+    'Se omitió {count} deseo de {email} porque aún no ha iniciado sesión. Vuelve a importar en modo Combinar cuando se una para restaurarlo sin duplicados.',
+  'transfer.warning.unregistered_wishes_other':
+    'Se omitieron {count} deseos de {email} porque aún no ha iniciado sesión. Vuelve a importar en modo Combinar cuando se una para restaurarlos sin duplicados.',
+  'transfer.warning.member_as_nologin':
+    'Se importó a {email} como persona sin cuenta para conservar sus deseos al instante.',
+  'transfer.warning.subgroup_shield':
+    'Se omitió asignar a {email} a tu familia/subgrupo para preservar la privacidad del Escudo Sorpresa.',
+  'transfer.warning.subgroup_claim_conflict':
+    'Se omitió asignar a {email} a una familia/subgrupo porque tiene una reserva de regalo activa para esa familia.',
+  'transfer.warning.pending_active':
+    'Se omitió la invitación pendiente de {email} porque ya es miembro activo.',
+  'transfer.warning.group_limit':
+    'No se pudo añadir automáticamente a {email} debido al límite de círculos por cuenta.',
+  'transfer.warning.group_limit_with_wishes_one':
+    'No se pudo añadir automáticamente a {email} debido al límite de círculos por cuenta ({count} deseo omitido).',
+  'transfer.warning.group_limit_with_wishes_other':
+    'No se pudo añadir automáticamente a {email} debido al límite de círculos por cuenta ({count} deseos omitidos).',
 };

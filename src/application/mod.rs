@@ -4,6 +4,7 @@ pub mod budget_service;
 pub mod compliance_service;
 pub mod group_service;
 pub mod group_status_service;
+pub mod group_transfer_service;
 pub mod mail_service;
 pub mod metadata_service;
 pub mod ports;

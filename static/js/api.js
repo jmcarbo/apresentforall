@@ -270,6 +270,61 @@ export function deleteGroup(groupId, confirmName) {
   });
 }
 
+export function exportGroup(groupId) {
+  return request(`/api/groups/${encodeURIComponent(groupId)}/export`, {
+    method: 'GET',
+  });
+}
+
+export function importNewGroup(payload) {
+  const body = {
+    data: payload.data,
+    unregistered_member_strategy: payload.unregistered_member_strategy || 'pending_member',
+    dry_run: Boolean(payload.dry_run),
+  };
+  if (payload.group_name !== undefined && payload.group_name !== null) {
+    body.group_name = payload.group_name;
+  }
+  if (payload.group_description !== undefined && payload.group_description !== null) {
+    body.group_description = payload.group_description;
+  }
+  if (payload.group_currency !== undefined && payload.group_currency !== null) {
+    body.group_currency = payload.group_currency;
+  }
+  return request('/api/groups/import', {
+    method: 'POST',
+    json: body,
+  });
+}
+
+export function importIntoExistingGroup(groupId, payload) {
+  const body = {
+    strategy: payload.strategy,
+    data: payload.data,
+    unregistered_member_strategy: payload.unregistered_member_strategy || 'pending_member',
+    dry_run: Boolean(payload.dry_run),
+  };
+  if (payload.metadata_mode) {
+    body.metadata_mode = payload.metadata_mode;
+  }
+  if (payload.group_name !== undefined && payload.group_name !== null) {
+    body.group_name = payload.group_name;
+  }
+  if (payload.group_description !== undefined && payload.group_description !== null) {
+    body.group_description = payload.group_description;
+  }
+  if (payload.group_currency !== undefined && payload.group_currency !== null) {
+    body.group_currency = payload.group_currency;
+  }
+  if (payload.confirm_group_name !== undefined && payload.confirm_group_name !== null) {
+    body.confirm_group_name = payload.confirm_group_name;
+  }
+  return request(`/api/groups/${encodeURIComponent(groupId)}/import`, {
+    method: 'POST',
+    json: body,
+  });
+}
+
 /* ==========================================================================
    Members, Non-Login People (Children) & Subgroups (Families)
    ========================================================================== */

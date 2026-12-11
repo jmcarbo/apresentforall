@@ -112,6 +112,18 @@ pub trait PresentRepository: Send + Sync {
     async fn find_by_id(&self, id: &PresentId) -> Result<Option<Present>, DomainError>;
     async fn list_by_group(&self, group_id: &GroupId) -> Result<Vec<Present>, DomainError>;
     async fn create(&self, present: &Present) -> Result<(), DomainError>;
+    /// Persists multiple new presents under a single write lock, rolling back any
+    /// already-written files in the batch if a later write fails.
+    async fn create_many(&self, presents: &[Present]) -> Result<(), DomainError>;
+    /// Atomically replaces all presents belonging to `group_id` with `new_presents`
+    /// under a single write lock: writes all new files first (rolling them back on failure
+    /// so old presents remain intact), then deletes all previously existing presents for
+    /// `group_id` and returns the count removed.
+    async fn replace_group_presents(
+        &self,
+        group_id: &GroupId,
+        new_presents: &[Present],
+    ) -> Result<usize, DomainError>;
     /// Atomically reads, applies a pure domain mutation under an exclusive lock,
     /// and persists the updated `Present` before releasing the lock.
     async fn mutate_present(

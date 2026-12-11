@@ -1304,4 +1304,167 @@ export default {
     'Une invitation vient d’être envoyée à {name}. Veuillez patienter {seconds} secondes avant de renvoyer.',
   'admin.pending_resend_cooldown_generic':
     'Une invitation a été envoyée récemment à {name}. Veuillez patienter un instant avant de renvoyer.',
+
+  // Exportation et importation de groupes (Sauvegarde et transfert)
+  'onboarding.import.title': 'Importer une sauvegarde',
+  'onboarding.import.text':
+    'Vous avez une sauvegarde de cercle (.json) d’un autre serveur ou d’une année précédente ? Restaurez familles, personnes et listes de souhaits dans un nouveau cercle.',
+  'onboarding.import.cta': 'Importer une sauvegarde (JSON)',
+
+  'transfer.bar_export_btn': 'Exporter',
+  'transfer.bar_export_aria': 'Exporter le cercle actif en sauvegarde JSON',
+  'transfer.bar_import_btn': 'Importer',
+  'transfer.bar_import_aria': 'Importer un cercle de cadeaux depuis une sauvegarde JSON',
+  'transfer.section_title': 'Sauvegarde et transfert',
+  'transfer.shield_pill': 'Bouclier Surprise protégé',
+  'transfer.section_desc':
+    'Téléchargez une sauvegarde JSON portable des familles, personnes, invitations en attente et listes de souhaits de ce cercle — ou importez une sauvegarde pour fusionner, remplacer ou créer un nouveau cercle.',
+  'transfer.export_shield_note':
+    'Les réservations privées de cadeaux, achats, listes d’achats et budgets personnels sont strictement exclus des fichiers exportés.',
+  'transfer.non_admin_export_note':
+    'Seuls les administrateurs du cercle peuvent exporter la sauvegarde complète. Vous pouvez toutefois importer n’importe quelle sauvegarde dans un nouveau cercle.',
+  'transfer.export_btn': 'Exporter le cercle (JSON)',
+  'transfer.exporting': 'Exportation…',
+  'transfer.export_success': '« {name} » exporté vers {file}.',
+  'transfer.export_error': 'Impossible d’exporter ce cercle de cadeaux. Veuillez réessayer.',
+  'transfer.import_btn': 'Importer un cercle (JSON)',
+
+  'transfer.import_modal_title': 'Importer un cercle de cadeaux',
+  'transfer.import_modal_subtitle':
+    'Importez une sauvegarde de cercle (.json) pour créer un nouveau cercle, la fusionner dans un cercle existant ou remplacer ses données.',
+  'transfer.step1_title': '1. Choisir le fichier de sauvegarde (.json)',
+  'transfer.dropzone_prompt':
+    'Glissez-déposez une sauvegarde de cercle (.json) ici, ou sélectionnez-la sur votre appareil',
+  'transfer.choose_file': 'Choisir un fichier JSON',
+  'transfer.choose_other_file': 'Choisir un autre fichier',
+  'transfer.dropzone_specs':
+    'Sauvegarde JSON exportée depuis A Present For All · {maxMb} Mo max.',
+  'transfer.remove_file': 'Retirer le fichier',
+  'transfer.file_size_kb': '{size} Ko',
+  'transfer.file_size_mb': '{size} Mo',
+  'transfer.schema_badge': 'Schéma v{version}',
+  'transfer.exported_at_meta': 'Exporté le {date}',
+  'transfer.stat_families': 'Familles',
+  'transfer.stat_members': 'Membres',
+  'transfer.stat_nologin': 'Personnes sans compte',
+  'transfer.stat_pending': 'Invitations en attente',
+  'transfer.stat_wishes': 'Souhaits',
+  'transfer.preview_minors_note_one': 'Inclut {count} profil mineur',
+  'transfer.preview_minors_note_other': 'Inclut {count} profils mineurs',
+  'transfer.preview_shield_note':
+    'Les fichiers de sauvegarde contiennent uniquement la structure du cercle et les listes de souhaits. Les réservations privées, achats et budgets ne sont jamais inclus.',
+  'transfer.error_not_json': 'Veuillez choisir un fichier de sauvegarde .json valide.',
+  'transfer.error_file_too_large':
+    'Ce fichier est trop volumineux. La taille maximale de la sauvegarde est de {maxMb} Mo.',
+  'transfer.error_invalid_json':
+    'Impossible de lire ce fichier en tant que JSON valide. Vérifiez le fichier et réessayez.',
+  'transfer.error_invalid_schema':
+    'Ce fichier JSON n’est pas une sauvegarde de cercle reconnue par A Present For All.',
+  'transfer.error_rate_limited':
+    'Trop d’importations en peu de temps. Veuillez patienter quelques minutes avant de réessayer.',
+  'transfer.error_forbidden':
+    'Vous n’avez pas l’autorisation d’effectuer cette importation sur le cercle sélectionné.',
+
+  'transfer.step2_title': '2. Choisir la destination',
+  'transfer.dest_new_title': 'Créer un nouveau cercle de cadeaux',
+  'transfer.dest_new_desc':
+    'Crée un tout nouveau cercle avec un nouveau code d’invitation et vous comme organisateur. Conservez le nom exporté ou renommez-le.',
+  'transfer.dest_new_badge': 'Nouveau cercle',
+  'transfer.dest_existing_title': 'Importer dans un cercle existant',
+  'transfer.dest_existing_desc':
+    'Fusionnez ou remplacez un cercle que vous administrez — qu’il porte le même nom ou un nom différent.',
+  'transfer.dest_existing_badge': 'Cercle existant',
+  'transfer.dest_existing_no_admin_hint':
+    'Vous devez administrer au moins un cercle existant pour y importer des données.',
+  'transfer.new_name_label': 'Nom du nouveau cercle',
+  'transfer.new_name_hint':
+    'Prérempli avec le nom du cercle exporté. Conservez-le tel quel ou modifiez-le pour le renommer.',
+  'transfer.restore_exported_name': 'Utiliser le nom exporté',
+  'transfer.new_name_required': 'Veuillez saisir un nom pour le nouveau cercle.',
+  'transfer.target_group_label': 'Cercle cible',
+  'transfer.target_current_option': '{name} · {currency} (Actuel)',
+  'transfer.target_other_option': '{name} · {currency}',
+  'transfer.name_strategy_label': 'Nom du cercle après importation',
+  'transfer.name_strategy_keep': 'Conserver le nom actuel (« {targetName} »)',
+  'transfer.name_strategy_exported': 'Renommer avec le nom exporté (« {exportedName} »)',
+  'transfer.name_strategy_custom': 'Renommer avec un nom personnalisé…',
+  'transfer.custom_name_label': 'Nom personnalisé du cercle',
+  'transfer.custom_name_placeholder': 'Saisissez le nouveau nom du cercle',
+  'transfer.custom_name_required': 'Veuillez saisir un nom personnalisé pour le cercle cible.',
+  'transfer.unregistered_label': 'Membres pas encore connectés sur ce serveur',
+  'transfer.unregistered_pending':
+    'Ajouter comme invitations en attente (ils rejoindront automatiquement à la connexion)',
+  'transfer.unregistered_managed':
+    'Importer comme personnes sans compte (conserver immédiatement tous leurs souhaits)',
+  'transfer.unregistered_hint':
+    'Les co-membres partageant déjà un cercle avec vous sont liés directement avec tous leurs souhaits.',
+
+  'transfer.step3_title': '3. Choisir le mode d’importation',
+  'transfer.mode_merge_title': 'Fusionner avec les données existantes',
+  'transfer.mode_merge_badge': 'Recommandé · Sûr',
+  'transfer.mode_merge_desc':
+    'Associe les familles et membres existants, ajoute les personnes et souhaits manquants, et préserve intacts tous les souhaits, réservations, achats et budgets privés actuels.',
+  'transfer.mode_replace_title': 'Effacer et remplacer les données existantes',
+  'transfer.mode_replace_badge': 'Destructif',
+  'transfer.mode_replace_desc':
+    'Supprime définitivement les familles, personnes sans compte, invitations en attente, souhaits et réservations actuels du cercle cible, puis les remplace (ainsi que la devise et la description) par la sauvegarde. Votre accès d’organisateur reste intact.',
+  'transfer.wipe_creator_only_hint':
+    'Seul le créateur du cercle peut effacer et remplacer les données existantes. En tant que co-administrateur, vous pouvez fusionner en toute sécurité ou créer un nouveau cercle.',
+  'transfer.wipe_warning_title': 'Effacement définitif des données dans « {targetName} »',
+  'transfer.wipe_impact_wishes':
+    'Tous les souhaits existants, réservations actives de cadeaux et achats marqués dans ce cercle',
+  'transfer.wipe_impact_families':
+    'Toutes les familles / sous-groupes existants et les budgets familiaux associés',
+  'transfer.wipe_impact_people':
+    'Toutes les personnes sans compte et les invitations en attente actuelles',
+  'transfer.wipe_impact_safe':
+    'Votre statut d’organisateur est conservé ; les comptes utilisateurs des membres ne sont jamais supprimés.',
+  'transfer.wipe_confirm_label': 'Saisissez le nom du cercle cible pour confirmer l’effacement :',
+  'transfer.wipe_confirm_placeholder': 'Saisissez le nom exact du cercle cible',
+  'transfer.wipe_ack_label':
+    'Je comprends que cela efface définitivement les souhaits, familles, personnes sans compte et réservations existants du cercle cible avant l’importation et que cette action est irréversible.',
+
+  'transfer.submit_create': 'Créer et importer le cercle',
+  'transfer.submit_merge': 'Fusionner la sauvegarde dans le cercle',
+  'transfer.submit_replace': 'Effacer et remplacer le cercle',
+  'transfer.importing': 'Importation…',
+  'transfer.import_error':
+    'Impossible de terminer l’importation. Vos données n’ont pas été modifiées.',
+  'transfer.result_title_created': 'Cercle « {name} » créé depuis la sauvegarde',
+  'transfer.result_title_merged': 'Sauvegarde fusionnée dans « {name} »',
+  'transfer.result_title_replaced': 'Données de « {name} » remplacées depuis la sauvegarde',
+  'transfer.result_subtitle':
+    'Votre espace de travail a été mis à jour et basculé sur ce cercle.',
+  'transfer.result_families_added': 'Familles ajoutées',
+  'transfer.result_families_matched': 'Familles associées',
+  'transfer.result_members_linked': 'Membres liés',
+  'transfer.result_pending_added': 'Invitations en attente',
+  'transfer.result_nologin_added': 'Personnes sans compte',
+  'transfer.result_nologin_matched': 'Sans compte associées',
+  'transfer.result_wishes_imported': 'Souhaits importés',
+  'transfer.result_wishes_skipped': 'Doublons ignorés',
+  'transfer.result_wishes_unregistered': 'Souhaits en attente de connexion',
+  'transfer.result_warnings_title': 'Notes d’importation',
+  'transfer.result_open_btn': 'Ouvrir « {name} »',
+  'transfer.import_success_toast': 'Sauvegarde importée dans « {name} ».',
+  'sr.import_preview_ready': 'Sauvegarde chargée pour {name} avec {wishes} souhaits.',
+
+  'transfer.warning.unregistered_wishes_one':
+    '{count} souhait ignoré pour {email} car cette personne ne s’est pas encore connectée. Réimportez en mode Fusion après sa connexion pour le restaurer sans doublon.',
+  'transfer.warning.unregistered_wishes_other':
+    '{count} souhaits ignorés pour {email} car cette personne ne s’est pas encore connectée. Réimportez en mode Fusion après sa connexion pour les restaurer sans doublon.',
+  'transfer.warning.member_as_nologin':
+    '{email} importé en tant que personne sans compte afin de conserver ses souhaits immédiatement.',
+  'transfer.warning.subgroup_shield':
+    'Attribution de {email} à votre famille/sous-groupe ignorée pour préserver le Bouclier Surprise.',
+  'transfer.warning.subgroup_claim_conflict':
+    'Attribution de {email} à une famille/sous-groupe ignorée car cette personne a une réservation active pour cette famille.',
+  'transfer.warning.pending_active':
+    'Invitation en attente ignorée pour {email} car cette personne est déjà membre actif.',
+  'transfer.warning.group_limit':
+    'Impossible d’inscrire automatiquement {email} en raison de la limite de cercles par compte.',
+  'transfer.warning.group_limit_with_wishes_one':
+    'Impossible d’inscrire automatiquement {email} en raison de la limite de cercles par compte ({count} souhait ignoré).',
+  'transfer.warning.group_limit_with_wishes_other':
+    'Impossible d’inscrire automatiquement {email} en raison de la limite de cercles par compte ({count} souhaits ignorés).',
 };
