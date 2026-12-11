@@ -35,7 +35,7 @@
         <div class="auth-header__brand-group">
           <a href="/" class="brand" data-i18n-aria-label="brand.home_aria" aria-label="A Present For All home">
             <span class="brand__mark" aria-hidden="true">
-              <svg width="22" height="22" viewBox="0 0 24 24" fill="none" stroke="#B8421B" stroke-width="2" stroke-linecap="round" stroke-linejoin="round">
+              <svg width="22" height="22" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round">
                 <rect x="3" y="8" width="18" height="4" rx="1"/>
                 <path d="M12 8v13"/>
                 <path d="M19 12v7a2 2 0 0 1-2 2H7a2 2 0 0 1-2-2v-7"/>
@@ -237,7 +237,7 @@
       <div class="container app-header__inner">
         <a href="/" class="brand" data-i18n-aria-label="brand.name" aria-label="A Present For All">
           <span class="brand__mark" aria-hidden="true">
-            <svg width="20" height="20" viewBox="0 0 24 24" fill="none" stroke="#B8421B" stroke-width="2" stroke-linecap="round" stroke-linejoin="round">
+            <svg width="20" height="20" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round">
               <rect x="3" y="8" width="18" height="4" rx="1"/>
               <path d="M12 8v13"/>
               <path d="M19 12v7a2 2 0 0 1-2 2H7a2 2 0 0 1-2-2v-7"/>
@@ -280,7 +280,9 @@
               class="btn btn--secondary btn--a11y"
               data-action="open-a11y"
               data-i18n-aria-label="header.a11y_aria"
+              data-i18n-title="header.a11y_aria"
               aria-label="Accessibility settings (Alt+A)"
+              title="Accessibility settings (Alt+A)"
             >
               <svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
                 <circle cx="12" cy="4.5" r="2"/>
@@ -288,7 +290,7 @@
                 <path d="M12 9v6"/>
                 <path d="m9 21 3-6 3 6"/>
               </svg>
-              <span data-i18n="header.a11y_button">Accessibility</span>
+              <span class="btn--a11y__label" data-i18n="header.a11y_button">Accessibility</span>
             </button>
           </div>
           <button
@@ -296,7 +298,9 @@
             id="btn-mail-settings"
             class="btn btn--ghost btn-mail-trigger"
             data-i18n-aria-label="mail.header_aria"
+            data-i18n-title="mail.header_aria"
             aria-label="Email and notifications settings"
+            title="Email and notifications settings"
           >
             <svg width="17" height="17" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
               <rect x="2" y="4" width="20" height="16" rx="2"/>
@@ -309,7 +313,22 @@
             <span id="user-profile-avatar" class="avatar avatar--sm" aria-hidden="true"></span>
             <span id="user-profile-name" class="user-pill__name" data-i18n="app.signed_in">Signed in</span>
           </div>
-          <button type="button" id="btn-logout" class="btn btn--ghost" data-i18n="app.sign_out">Sign out</button>
+          <button
+            type="button"
+            id="btn-logout"
+            class="btn btn--ghost btn-logout"
+            data-i18n-aria-label="app.sign_out"
+            data-i18n-title="app.sign_out"
+            aria-label="Sign out"
+            title="Sign out"
+          >
+            <svg class="icon-directional" width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
+              <path d="M9 21H5a2 2 0 0 1-2-2V5a2 2 0 0 1 2-2h4"/>
+              <polyline points="16 17 21 12 16 7"/>
+              <line x1="21" y1="12" x2="9" y2="12"/>
+            </svg>
+            <span class="btn-logout__label" data-i18n="app.sign_out">Sign out</span>
+          </button>
         </div>
       </div>
     </header>
@@ -343,7 +362,7 @@
 
             <article class="onboarding-card">
               <div class="onboarding-card__icon onboarding-card__icon--sage" aria-hidden="true">
-                <svg width="24" height="24" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round">
+                <svg class="icon-directional" width="24" height="24" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round">
                   <path d="M15 3h4a2 2 0 0 1 2 2v14a2 2 0 0 1-2 2h-4"/>
                   <polyline points="10 17 15 12 10 7"/>
                   <line x1="15" y1="12" x2="3" y2="12"/>
@@ -362,11 +381,15 @@
         <div id="workspace-view" hidden>
           <!-- Active Group Bar -->
           <section id="active-group-bar" class="group-bar" data-i18n-aria-label="group_bar.aria" aria-label="Active gift circle details">
-            <div class="group-bar__info">
+            <div class="group-bar__header">
               <div class="group-bar__title-row">
                 <h1 id="active-group-name" data-i18n="group_bar.default_name">Gift Circle</h1>
-                <span id="active-group-currency" class="currency-pill" data-i18n-aria-label="group_bar.currency_aria" aria-label="Circle currency">EUR · €</span>
-                <span id="active-group-role-badge" class="role-badge" hidden></span>
+                <div class="group-bar__badges">
+                  <span id="active-group-currency" class="currency-pill" dir="ltr" data-i18n-aria-label="group_bar.currency_aria" aria-label="Circle currency">EUR · €</span>
+                  <span id="active-group-role-badge" class="role-badge" hidden></span>
+                </div>
+              </div>
+              <div class="group-bar__actions">
                 <button type="button" id="btn-edit-group" class="btn btn--secondary btn--group-edit" hidden>
                   <svg width="15" height="15" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
                     <path d="M11 4H4a2 2 0 0 0-2 2v14a2 2 0 0 0 2 2h14a2 2 0 0 0 2-2v-7"/>
@@ -375,25 +398,30 @@
                   <span data-i18n="admin.edit_circle_btn">Edit Circle</span>
                 </button>
               </div>
-              <p id="active-group-desc" class="group-bar__desc" hidden></p>
-              <div class="group-bar__meta">
-                <div id="group-members-list" class="members-strip" data-i18n-aria-label="group_bar.members_aria" aria-label="Group members"></div>
-              </div>
             </div>
 
-            <div class="group-bar__invite">
-              <span class="group-bar__invite-label" data-i18n="group_bar.invite_label">Invite Code</span>
-              <div class="invite-box">
-                <code id="group-invite-code" class="invite-box__code">------</code>
-                <div class="invite-box__actions">
-                  <button type="button" id="btn-copy-invite" class="btn btn--secondary" data-i18n="group_bar.copy_code">Copy code</button>
-                  <button type="button" id="btn-email-invite" class="btn btn--secondary">
-                    <svg width="15" height="15" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
-                      <rect x="2" y="4" width="20" height="16" rx="2"/>
-                      <polyline points="22,6 12,13 2,6"/>
-                    </svg>
-                    <span data-i18n="mail.invite_btn">Email Invite</span>
-                  </button>
+            <div class="group-bar__body">
+              <div class="group-bar__info">
+                <p id="active-group-desc" class="group-bar__desc" hidden></p>
+                <div class="group-bar__meta">
+                  <div id="group-members-list" class="members-strip" data-i18n-aria-label="group_bar.members_aria" aria-label="Group members"></div>
+                </div>
+              </div>
+
+              <div class="group-bar__invite">
+                <span class="group-bar__invite-label" data-i18n="group_bar.invite_label">Invite Code</span>
+                <div class="invite-box">
+                  <code id="group-invite-code" class="invite-box__code" dir="ltr">------</code>
+                  <div class="invite-box__actions">
+                    <button type="button" id="btn-copy-invite" class="btn btn--secondary" data-i18n="group_bar.copy_code">Copy code</button>
+                    <button type="button" id="btn-email-invite" class="btn btn--secondary">
+                      <svg width="15" height="15" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
+                        <rect x="2" y="4" width="20" height="16" rx="2"/>
+                        <polyline points="22,6 12,13 2,6"/>
+                      </svg>
+                      <span data-i18n="mail.invite_btn">Email Invite</span>
+                    </button>
+                  </div>
                 </div>
               </div>
             </div>
@@ -428,7 +456,7 @@
             >
               <span class="workspace-tab__top">
                 <span class="workspace-tab__label" data-i18n="tabs.others.label">Group Wishlists</span>
-                <span id="badge-others-available" class="tab-badge" data-i18n-aria-label="tabs.others.badge_aria" aria-label="Available gifts for others">0 open</span>
+                <span id="badge-others-available" class="tab-badge" data-i18n-aria-label="tabs.others.badge_aria" aria-label="Available gifts for others">0</span>
               </span>
               <span class="workspace-tab__sub" data-i18n="tabs.others.sub">Gifts for others, kids &amp; families</span>
             </button>
@@ -1221,8 +1249,8 @@
       <section class="privacy-section" aria-labelledby="privacy-consent-heading">
         <h3 id="privacy-consent-heading" class="legal-block__title" data-i18n="privacy_center.consent_heading">Current Consent Status</h3>
         <div class="privacy-status-chips">
-          <span id="privacy-status-prefs" class="status-badge status-badge--neutral">Functional preferences: Off</span>
-          <span id="privacy-status-media" class="status-badge status-badge--neutral">External store previews: Off</span>
+          <span id="privacy-status-prefs" class="status-badge status-badge--neutral" data-i18n="privacy_center.pref_status_off">Functional preferences: Off</span>
+          <span id="privacy-status-media" class="status-badge status-badge--neutral" data-i18n="privacy_center.media_status_off">External store previews: Off</span>
           <span id="privacy-data-gpc-badge" class="gpc-badge" hidden>
             <svg width="13" height="13" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
               <path d="M12 22s8-4 8-10V5l-8-3-8 3v7c0 6 8 10 8 10z"/>
@@ -1257,6 +1285,7 @@
             id="input-erase-account-confirm"
             name="confirm_erase"
             type="text"
+            dir="ltr"
             class="input"
             data-i18n-placeholder="privacy_center.delete_confirm_exact_placeholder"
             placeholder="DELETE MY ACCOUNT"
@@ -1421,6 +1450,7 @@
             id="input-invite-code"
             name="invite_code"
             type="text"
+            dir="ltr"
             class="input"
             data-i18n-placeholder="modal.join_group.code_placeholder"
             placeholder="Paste the circle invite code"
@@ -2020,6 +2050,7 @@
               id="input-fly-app-name"
               name="fly_app_name"
               type="text"
+              dir="ltr"
               class="input"
               value="apresentforall"
               placeholder="apresentforall"
@@ -2035,15 +2066,15 @@
           <div class="field">
             <label for="select-fly-region" class="field__label" data-i18n="modal.fly.region_label">Primary Region</label>
             <select id="select-fly-region" name="fly_region" class="select">
-              <option value="iad" selected>iad — Ashburn (US-East)</option>
-              <option value="ord">ord — Chicago</option>
-              <option value="sjc">sjc — San Jose</option>
-              <option value="mad">mad — Madrid</option>
-              <option value="lhr">lhr — London</option>
-              <option value="fra">fra — Frankfurt</option>
-              <option value="ams">ams — Amsterdam</option>
-              <option value="nrt">nrt — Tokyo</option>
-              <option value="syd">syd — Sydney</option>
+              <option value="iad" data-i18n="modal.fly.region_iad" selected>iad — Ashburn (US-East)</option>
+              <option value="ord" data-i18n="modal.fly.region_ord">ord — Chicago</option>
+              <option value="sjc" data-i18n="modal.fly.region_sjc">sjc — San Jose</option>
+              <option value="mad" data-i18n="modal.fly.region_mad">mad — Madrid</option>
+              <option value="lhr" data-i18n="modal.fly.region_lhr">lhr — London</option>
+              <option value="fra" data-i18n="modal.fly.region_fra">fra — Frankfurt</option>
+              <option value="ams" data-i18n="modal.fly.region_ams">ams — Amsterdam</option>
+              <option value="nrt" data-i18n="modal.fly.region_nrt">nrt — Tokyo</option>
+              <option value="syd" data-i18n="modal.fly.region_syd">syd — Sydney</option>
             </select>
           </div>
         </div>
@@ -2052,7 +2083,7 @@
           <div class="field">
             <span class="field__label" data-i18n="modal.fly.redirect_label">Google OAuth2 Redirect URI</span>
             <div class="fly-copy-row">
-              <code id="fly-redirect-uri-preview" class="fly-code-box">https://apresentforall.fly.dev/auth/google/callback</code>
+              <code id="fly-redirect-uri-preview" class="fly-code-box" dir="ltr">https://apresentforall.fly.dev/auth/google/callback</code>
               <button type="button" id="btn-copy-fly-redirect" class="btn btn--secondary fly-copy-btn" data-i18n-aria-label="modal.fly.redirect_aria" aria-label="Copy Google OAuth2 Redirect URI" data-i18n="modal.copy">Copy</button>
             </div>
             <span class="field__hint" data-i18n="modal.fly.redirect_hint">Add this Authorized redirect URI in your Google Cloud OAuth 2.0 Web Client.</span>
@@ -2061,7 +2092,7 @@
           <div class="field">
             <span class="field__label" data-i18n="modal.fly.cli_label">CLI Deploy Command</span>
             <div class="fly-copy-row">
-              <code id="fly-cli-preview" class="fly-code-box">./scripts/deploy_fly.sh --app apresentforall --region iad</code>
+              <code id="fly-cli-preview" class="fly-code-box" dir="ltr">./scripts/deploy_fly.sh --app apresentforall --region iad</code>
               <button type="button" id="btn-copy-fly-cli" class="btn btn--secondary fly-copy-btn" data-i18n-aria-label="modal.fly.cli_aria" aria-label="Copy CLI Deploy Command" data-i18n="modal.copy">Copy</button>
             </div>
           </div>
@@ -2283,12 +2314,12 @@
       <div class="modal__body">
         <div class="mail-invite-summary">
           <div class="mail-invite-summary__top">
-            <span id="email-invite-group-name" class="mail-invite-summary__group">Gift Circle</span>
-            <code id="email-invite-code-pill" class="invite-box__code mail-invite-summary__code">------</code>
+            <span id="email-invite-group-name" class="mail-invite-summary__group" data-i18n="group_bar.default_name">Gift Circle</span>
+            <code id="email-invite-code-pill" class="invite-box__code mail-invite-summary__code" dir="ltr">------</code>
           </div>
           <div class="mail-invite-summary__link-row">
             <span class="field__hint" data-i18n="mail.invite_link_label">Join link included in email:</span>
-            <code id="email-invite-link-preview" class="mail-invite-summary__link">https://example.com/?invite=------</code>
+            <code id="email-invite-link-preview" class="mail-invite-summary__link" dir="ltr">https://example.com/?invite=------</code>
           </div>
         </div>
 

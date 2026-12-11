@@ -353,7 +353,11 @@ export async function applyConsentUpdate({ preferences, external_media }) {
     serverConsent = res?.consent || null;
   } catch (err) {
     if (err.status && err.status >= 400 && err.status !== 404) {
-      notify(err.message || t('auth.connect_error'), 'error');
+      const msg =
+        getLocale() === 'en'
+          ? err.message || t('auth.connect_error')
+          : api.localizeApiError(err, 'auth.connect_error');
+      notify(msg, 'error');
       return;
     }
   }
@@ -662,7 +666,11 @@ async function handleExportMyData() {
     window.setTimeout(() => URL.revokeObjectURL(url), 1000);
     notify(t('privacy_center.export_success'), 'success');
   } catch (err) {
-    notify(err.message || t('privacy_center.export_error'), 'error');
+    const msg =
+      getLocale() === 'en'
+        ? err.message || t('privacy_center.export_error')
+        : api.localizeApiError(err, 'privacy_center.export_error');
+    notify(msg, 'error');
   } finally {
     cDom.btnExportMyData.disabled = false;
     cDom.btnExportMyData.textContent = t('privacy_center.export_btn');
@@ -694,7 +702,11 @@ async function handleEraseMyAccount() {
     }
     notify(t('privacy_center.delete_success'), 'info');
   } catch (err) {
-    notify(err.message || t('privacy_center.delete_error'), 'error');
+    const msg =
+      getLocale() === 'en'
+        ? err.message || t('privacy_center.delete_error')
+        : api.localizeApiError(err, 'privacy_center.delete_error');
+    notify(msg, 'error');
     syncEraseAccountButtonState();
   } finally {
     cDom.btnConfirmEraseAccount.textContent = t('privacy_center.delete_btn');

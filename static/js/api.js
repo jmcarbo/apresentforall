@@ -84,18 +84,55 @@ async function request(path, options = {}) {
   }
 
   if (!response.ok) {
-    const message =
+    const serverMessage =
       (data && (data.message || data.error)) ||
-      t('errors.request_failed', { status: response.status });
+      t('errors.request_failed', { status: String(response.status) });
 
     if (response.status === 401 && !suppressUnauthorized && typeof unauthorizedHandler === 'function') {
       unauthorizedHandler();
     }
 
-    throw new ApiError(response.status, message, data);
+    throw new ApiError(response.status, serverMessage, data);
   }
 
   return data;
+}
+
+const API_ERROR_CODE_KEYS = Object.freeze({
+  not_found: 'errors.code_not_found',
+  forbidden: 'errors.code_forbidden',
+  unauthorized: 'errors.code_unauthorized',
+  conflict: 'errors.code_conflict',
+  rate_limited: 'errors.code_rate_limited',
+  validation_error: 'errors.code_validation',
+  bad_request: 'errors.code_bad_request',
+  service_unavailable: 'errors.code_service_unavailable',
+});
+
+/**
+ * Resolve a localized user-facing message for an ApiError without leaking raw English backend prose
+ * when the active locale is non-English.
+ * @param {unknown} err
+ * @param {string} [fallbackKey]
+ * @returns {string}
+ */
+export function localizeApiError(err, fallbackKey = null) {
+  const code = typeof err?.body?.error === 'string' ? err.body.error.trim().toLowerCase() : '';
+  if (code && Object.hasOwn(API_ERROR_CODE_KEYS, code)) {
+    return t(API_ERROR_CODE_KEYS[code]);
+  }
+  const status = Number(err?.status) || 0;
+  if (status === 0 && !fallbackKey) return t('errors.network');
+  if (status === 400) return t('errors.code_bad_request');
+  if (status === 401) return t('errors.code_unauthorized');
+  if (status === 403) return t('errors.code_forbidden');
+  if (status === 404) return t('errors.code_not_found');
+  if (status === 409) return t('errors.code_conflict');
+  if (status === 429) return t('errors.code_rate_limited');
+  if (status === 503) return t('errors.code_service_unavailable');
+  if (fallbackKey) return t(fallbackKey);
+  if (typeof err?.message === 'string' && err.message.trim()) return err.message;
+  return t('errors.request_failed', { status: String(status || 500) });
 }
 
 /* ==========================================================================

@@ -1,0 +1,482 @@
+{
+  "suite": "Formal Visual Design & 6-Locale i18n/RTL Prover (Theorems 38-48)",
+  "locales_verified": [
+    "en",
+    "es",
+    "ca",
+    "fr",
+    "de",
+    "ar"
+  ],
+  "desktop_header_24_matrix": [
+    {
+      "locale": "en",
+      "viewport": "1440x900",
+      "header_height_px": 73,
+      "cy_spread_px": 0,
+      "controls": 9,
+      "overlaps": 0,
+      "overflow_px": 0
+    },
+    {
+      "locale": "es",
+      "viewport": "1440x900",
+      "header_height_px": 73,
+      "cy_spread_px": 0,
+      "controls": 9,
+      "overlaps": 0,
+      "overflow_px": 0
+    },
+    {
+      "locale": "ca",
+      "viewport": "1440x900",
+      "header_height_px": 73,
+      "cy_spread_px": 0,
+      "controls": 9,
+      "overlaps": 0,
+      "overflow_px": 0
+    },
+    {
+      "locale": "fr",
+      "viewport": "1440x900",
+      "header_height_px": 73,
+      "cy_spread_px": 0,
+      "controls": 9,
+      "overlaps": 0,
+      "overflow_px": 0
+    },
+    {
+      "locale": "de",
+      "viewport": "1440x900",
+      "header_height_px": 73,
+      "cy_spread_px": 0,
+      "controls": 9,
+      "overlaps": 0,
+      "overflow_px": 0
+    },
+    {
+      "locale": "ar",
+      "viewport": "1440x900",
+      "header_height_px": 73,
+      "cy_spread_px": 0,
+      "controls": 9,
+      "overlaps": 0,
+      "overflow_px": 0
+    },
+    {
+      "locale": "en",
+      "viewport": "1280x800",
+      "header_height_px": 73,
+      "cy_spread_px": 0,
+      "controls": 9,
+      "overlaps": 0,
+      "overflow_px": 0
+    },
+    {
+      "locale": "es",
+      "viewport": "1280x800",
+      "header_height_px": 73,
+      "cy_spread_px": 0,
+      "controls": 9,
+      "overlaps": 0,
+      "overflow_px": 0
+    },
+    {
+      "locale": "ca",
+      "viewport": "1280x800",
+      "header_height_px": 73,
+      "cy_spread_px": 0,
+      "controls": 9,
+      "overlaps": 0,
+      "overflow_px": 0
+    },
+    {
+      "locale": "fr",
+      "viewport": "1280x800",
+      "header_height_px": 73,
+      "cy_spread_px": 0,
+      "controls": 9,
+      "overlaps": 0,
+      "overflow_px": 0
+    },
+    {
+      "locale": "de",
+      "viewport": "1280x800",
+      "header_height_px": 73,
+      "cy_spread_px": 0,
+      "controls": 9,
+      "overlaps": 0,
+      "overflow_px": 0
+    },
+    {
+      "locale": "ar",
+      "viewport": "1280x800",
+      "header_height_px": 73,
+      "cy_spread_px": 0,
+      "controls": 9,
+      "overlaps": 0,
+      "overflow_px": 0
+    },
+    {
+      "locale": "en",
+      "viewport": "1200x800",
+      "header_height_px": 73,
+      "cy_spread_px": 0,
+      "controls": 9,
+      "overlaps": 0,
+      "overflow_px": 0
+    },
+    {
+      "locale": "es",
+      "viewport": "1200x800",
+      "header_height_px": 73,
+      "cy_spread_px": 0,
+      "controls": 9,
+      "overlaps": 0,
+      "overflow_px": 0
+    },
+    {
+      "locale": "ca",
+      "viewport": "1200x800",
+      "header_height_px": 73,
+      "cy_spread_px": 0,
+      "controls": 9,
+      "overlaps": 0,
+      "overflow_px": 0
+    },
+    {
+      "locale": "fr",
+      "viewport": "1200x800",
+      "header_height_px": 73,
+      "cy_spread_px": 0,
+      "controls": 9,
+      "overlaps": 0,
+      "overflow_px": 0
+    },
+    {
+      "locale": "de",
+      "viewport": "1200x800",
+      "header_height_px": 73,
+      "cy_spread_px": 0,
+      "controls": 9,
+      "overlaps": 0,
+      "overflow_px": 0
+    },
+    {
+      "locale": "ar",
+      "viewport": "1200x800",
+      "header_height_px": 73,
+      "cy_spread_px": 0,
+      "controls": 9,
+      "overlaps": 0,
+      "overflow_px": 0
+    },
+    {
+      "locale": "en",
+      "viewport": "1024x768",
+      "header_height_px": 73,
+      "cy_spread_px": 0,
+      "controls": 9,
+      "overlaps": 0,
+      "overflow_px": 0
+    },
+    {
+      "locale": "es",
+      "viewport": "1024x768",
+      "header_height_px": 73,
+      "cy_spread_px": 0,
+      "controls": 9,
+      "overlaps": 0,
+      "overflow_px": 0
+    },
+    {
+      "locale": "ca",
+      "viewport": "1024x768",
+      "header_height_px": 73,
+      "cy_spread_px": 0,
+      "controls": 9,
+      "overlaps": 0,
+      "overflow_px": 0
+    },
+    {
+      "locale": "fr",
+      "viewport": "1024x768",
+      "header_height_px": 73,
+      "cy_spread_px": 0,
+      "controls": 9,
+      "overlaps": 0,
+      "overflow_px": 0
+    },
+    {
+      "locale": "de",
+      "viewport": "1024x768",
+      "header_height_px": 73,
+      "cy_spread_px": 0,
+      "controls": 9,
+      "overlaps": 0,
+      "overflow_px": 0
+    },
+    {
+      "locale": "ar",
+      "viewport": "1024x768",
+      "header_height_px": 73,
+      "cy_spread_px": 0,
+      "controls": 9,
+      "overlaps": 0,
+      "overflow_px": 0
+    }
+  ],
+  "desktop_5tabs_24_matrix": [
+    {
+      "locale": "en",
+      "viewport": "1440x900",
+      "bar_height_px": 96.4,
+      "y_spread_px": 0
+    },
+    {
+      "locale": "es",
+      "viewport": "1440x900",
+      "bar_height_px": 96.4,
+      "y_spread_px": 0
+    },
+    {
+      "locale": "ca",
+      "viewport": "1440x900",
+      "bar_height_px": 96.4,
+      "y_spread_px": 0
+    },
+    {
+      "locale": "fr",
+      "viewport": "1440x900",
+      "bar_height_px": 96.4,
+      "y_spread_px": 0
+    },
+    {
+      "locale": "de",
+      "viewport": "1440x900",
+      "bar_height_px": 96.4,
+      "y_spread_px": 0
+    },
+    {
+      "locale": "ar",
+      "viewport": "1440x900",
+      "bar_height_px": 82,
+      "y_spread_px": 0
+    },
+    {
+      "locale": "en",
+      "viewport": "1280x800",
+      "bar_height_px": 96.4,
+      "y_spread_px": 0
+    },
+    {
+      "locale": "es",
+      "viewport": "1280x800",
+      "bar_height_px": 96.4,
+      "y_spread_px": 0
+    },
+    {
+      "locale": "ca",
+      "viewport": "1280x800",
+      "bar_height_px": 96.4,
+      "y_spread_px": 0
+    },
+    {
+      "locale": "fr",
+      "viewport": "1280x800",
+      "bar_height_px": 96.4,
+      "y_spread_px": 0
+    },
+    {
+      "locale": "de",
+      "viewport": "1280x800",
+      "bar_height_px": 96.4,
+      "y_spread_px": 0
+    },
+    {
+      "locale": "ar",
+      "viewport": "1280x800",
+      "bar_height_px": 82,
+      "y_spread_px": 0
+    },
+    {
+      "locale": "en",
+      "viewport": "1200x800",
+      "bar_height_px": 96.4,
+      "y_spread_px": 0
+    },
+    {
+      "locale": "es",
+      "viewport": "1200x800",
+      "bar_height_px": 96.4,
+      "y_spread_px": 0
+    },
+    {
+      "locale": "ca",
+      "viewport": "1200x800",
+      "bar_height_px": 96.4,
+      "y_spread_px": 0
+    },
+    {
+      "locale": "fr",
+      "viewport": "1200x800",
+      "bar_height_px": 96.4,
+      "y_spread_px": 0
+    },
+    {
+      "locale": "de",
+      "viewport": "1200x800",
+      "bar_height_px": 96.4,
+      "y_spread_px": 0
+    },
+    {
+      "locale": "ar",
+      "viewport": "1200x800",
+      "bar_height_px": 82,
+      "y_spread_px": 0
+    },
+    {
+      "locale": "en",
+      "viewport": "1024x768",
+      "bar_height_px": 96.4,
+      "y_spread_px": 0
+    },
+    {
+      "locale": "es",
+      "viewport": "1024x768",
+      "bar_height_px": 108.8,
+      "y_spread_px": 0
+    },
+    {
+      "locale": "ca",
+      "viewport": "1024x768",
+      "bar_height_px": 108.8,
+      "y_spread_px": 0
+    },
+    {
+      "locale": "fr",
+      "viewport": "1024x768",
+      "bar_height_px": 108.8,
+      "y_spread_px": 0
+    },
+    {
+      "locale": "de",
+      "viewport": "1024x768",
+      "bar_height_px": 108.8,
+      "y_spread_px": 0
+    },
+    {
+      "locale": "ar",
+      "viewport": "1024x768",
+      "bar_height_px": 96.4,
+      "y_spread_px": 0
+    }
+  ],
+  "mobile_390_6_matrix": [
+    {
+      "locale": "en",
+      "rows": 2,
+      "bar_height_px": 122,
+      "min_tab_h_px": 48
+    },
+    {
+      "locale": "es",
+      "rows": 2,
+      "bar_height_px": 133.4,
+      "min_tab_h_px": 48
+    },
+    {
+      "locale": "ca",
+      "rows": 2,
+      "bar_height_px": 122,
+      "min_tab_h_px": 48
+    },
+    {
+      "locale": "fr",
+      "rows": 2,
+      "bar_height_px": 122,
+      "min_tab_h_px": 48
+    },
+    {
+      "locale": "de",
+      "rows": 2,
+      "bar_height_px": 122,
+      "min_tab_h_px": 48
+    },
+    {
+      "locale": "ar",
+      "rows": 2,
+      "bar_height_px": 122,
+      "min_tab_h_px": 48
+    }
+  ],
+  "rtl_mirroring_proof": {
+    "en_brand_lt_logout": true,
+    "ar_brand_gt_logout": true,
+    "tabs_mirrored": true
+  },
+  "high_contrast_wcag_aaa": [
+    {
+      "label": "HC Circle Heading (21:1)",
+      "selector": "#active-group-name",
+      "sample_text": "Family Holidays 2026",
+      "fg_hex": "#000000",
+      "bg_hex": "#FFFFFF",
+      "contrast_ratio": 21.0,
+      "wcag_grade": "AAA",
+      "wcag_pass": true,
+      "font_size_px": 30
+    },
+    {
+      "label": "HC Active Tab Label",
+      "selector": "#tab-my-wishlist .workspace-tab__label",
+      "sample_text": "La Meva Llista",
+      "fg_hex": "#7A2104",
+      "bg_hex": "#FFFFFF",
+      "contrast_ratio": 10.26,
+      "wcag_grade": "AAA",
+      "wcag_pass": true,
+      "font_size_px": 14
+    },
+    {
+      "label": "HC Surprise Shield Title",
+      "selector": ".shield-banner__title",
+      "sample_text": "Escut de Sorpresa Actiu",
+      "fg_hex": "#003366",
+      "bg_hex": "#EDF4FC",
+      "contrast_ratio": 11.38,
+      "wcag_grade": "AAA",
+      "wcag_pass": true,
+      "font_size_px": 14
+    },
+    {
+      "label": "HC Primary CTA",
+      "selector": "#btn-new-group",
+      "sample_text": "+ Nou Grup",
+      "fg_hex": "#FFFFFF",
+      "bg_hex": "#7A2104",
+      "contrast_ratio": 10.26,
+      "wcag_grade": "AAA",
+      "wcag_pass": true,
+      "font_size_px": 14
+    },
+    {
+      "label": "HC Edit Circle CTA",
+      "selector": "#btn-edit-group",
+      "sample_text": "Edita el cercle",
+      "fg_hex": "#000000",
+      "bg_hex": "#FFFFFF",
+      "contrast_ratio": 21.0,
+      "wcag_grade": "AAA",
+      "wcag_pass": true,
+      "font_size_px": 14
+    }
+  ],
+  "raw_key_leaks": 0,
+  "unresolved_placeholders": 0,
+  "console_and_network_errors": 0,
+  "artifacts": [
+    "/home/antigravity/jmcarbo/apresentforall/proofs/pr11_proof_1_desktop_single_row_header_and_5_tabs_6locales.png",
+    "/home/antigravity/jmcarbo/apresentforall/proofs/pr11_proof_2_i18n_rtl_a11y_and_formal_theorem_matrix.png"
+  ]
+}

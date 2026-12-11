@@ -526,6 +526,9 @@ export function svgIcon(name, size = 16) {
   svg.setAttribute('stroke-linecap', 'round');
   svg.setAttribute('stroke-linejoin', 'round');
   svg.setAttribute('aria-hidden', 'true');
+  if (name === 'arrow-right' || name === 'external') {
+    svg.setAttribute('class', 'icon-directional');
+  }
 
   const add = (tag, attrs) => {
     const child = document.createElementNS(SVG_NS, tag);
@@ -1192,7 +1195,7 @@ export function buildMemberFilterPills({ subgroups = [], managedPersons = [], me
         dataset: { action: 'filter-member', memberId: 'all' },
       },
       el('span', { text: t('others.filter_all') }),
-      el('span', { className: 'filter-pill__count', text: `(${totalPresents})` })
+      el('span', { className: 'filter-pill__count', text: `(${formatNumber(totalPresents)})` })
     )
   );
 
@@ -1220,7 +1223,7 @@ export function buildMemberFilterPills({ subgroups = [], managedPersons = [], me
         },
         svgIcon('home', 14),
         el('span', { text: sg.name || t('people.family_fallback') }),
-        el('span', { className: 'filter-pill__count', text: `(${totalSg})` })
+        el('span', { className: 'filter-pill__count', text: `(${formatNumber(totalSg)})` })
       )
     );
   }
@@ -1240,7 +1243,7 @@ export function buildMemberFilterPills({ subgroups = [], managedPersons = [], me
           dataset: { action: 'filter-member', memberId: key },
         },
         el('span', { text: person.name || t('people.person_fallback') }),
-        el('span', { className: 'filter-pill__count', text: `(${count})` })
+        el('span', { className: 'filter-pill__count', text: `(${formatNumber(count)})` })
       )
     );
   }
@@ -1259,7 +1262,7 @@ export function buildMemberFilterPills({ subgroups = [], managedPersons = [], me
           dataset: { action: 'filter-member', memberId: uid },
         },
         el('span', { text: entry.user?.name || t('app.member_fallback') }),
-        el('span', { className: 'filter-pill__count', text: `(${count})` })
+        el('span', { className: 'filter-pill__count', text: `(${formatNumber(count)})` })
       )
     );
   }
@@ -1857,10 +1860,7 @@ export function buildBudgetTotalSummary(budget, currency = 'EUR') {
       frag.appendChild(
         el('p', {
           className: 'budget-unpriced-note',
-          text: t(
-            unpricedCount === 1 ? 'budget.unpriced_note_one' : 'budget.unpriced_note_other',
-            { count: unpricedCount }
-          ),
+          text: tp('budget.unpriced_note', unpricedCount),
         })
       );
     }
@@ -1935,12 +1935,7 @@ export function buildBudgetTotalSummary(budget, currency = 'EUR') {
     frag.appendChild(
       el('p', {
         className: 'budget-unpriced-note',
-        text: t(
-          unpricedCount === 1
-            ? 'budget.includes_unpriced_one'
-            : 'budget.includes_unpriced_other',
-          { count: unpricedCount }
-        ),
+        text: tp('budget.includes_unpriced', unpricedCount),
       })
     );
   }
@@ -2526,9 +2521,7 @@ export function buildPeopleList(
         el('h3', { className: 'people-group__title', text: t('people.signed_in_heading') }),
         el('span', {
           className: 'section-head__count',
-          text: t(members.length === 1 ? 'group_bar.member_one' : 'group_bar.member_other', {
-            count: members.length,
-          }),
+          text: tp('group_bar.member', members.length),
         })
       ),
       membersList
@@ -2678,10 +2671,7 @@ export function buildPeopleList(
         el('h3', { className: 'people-group__title', text: t('people.nologin_heading') }),
         el('span', {
           className: 'section-head__count',
-          text: t(
-            managedPersons.length === 1 ? 'people.people_count_one' : 'people.people_count_other',
-            { count: managedPersons.length }
-          ),
+          text: tp('people.people_count', managedPersons.length),
         })
       ),
       managedList
@@ -2850,7 +2840,7 @@ export function buildDeleteGroupImpactGrid(preview) {
       el(
         'div',
         { className: 'delete-group-stat' },
-        el('span', { className: 'delete-group-stat__value', text: String(metric.value) }),
+        el('span', { className: 'delete-group-stat__value', text: formatNumber(metric.value) }),
         el('span', { className: 'delete-group-stat__label', text: metric.label })
       )
     );
@@ -3881,7 +3871,8 @@ export function buildStatusSubgroupChart(status) {
         x: String(labelX),
         y: String(y + 18),
         'text-anchor': 'start',
-        text: truncateSvgLabel(row.name, 26),
+        'unicode-bidi': 'plaintext',
+        text: truncateSvgLabel(row.name, 24),
       }),
       svgEl('text', {
         className: isEmptyRow
@@ -3890,7 +3881,7 @@ export function buildStatusSubgroupChart(status) {
         x: String(labelX),
         y: String(y + 38),
         'text-anchor': 'start',
-        text: truncateSvgLabel(rowReadyText, 30),
+        text: truncateSvgLabel(rowReadyText, 28),
       })
     );
     svgChildren.push(labelGroup);
@@ -3983,7 +3974,7 @@ export function buildStatusSubgroupChart(status) {
     }
     const peopleSummary = truncateSvgLabel(
       peopleParts.length > 0 ? peopleParts.join(' · ') : t('status.chart.zero_people'),
-      36
+      32
     );
 
     const wishTotalText = tp('status.wish_count', row.totalWishes, {
@@ -3995,7 +3986,7 @@ export function buildStatusSubgroupChart(status) {
         : row.sharedWishes > 0
           ? `${wishTotalText} (${t('status.chart.shared_count', { count: formatNumber(row.sharedWishes) })})`
           : wishTotalText,
-      36
+      32
     );
 
     svgChildren.push(
