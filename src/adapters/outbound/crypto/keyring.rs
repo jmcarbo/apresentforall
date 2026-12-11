@@ -9,15 +9,18 @@
 //!   suite ID, scope, `kid_raw`, and `SHA-256(ek_M || pk_X)`.
 //! - The entire outer manifest (`schema_version`, `scope`, `epoch`, `active_kid`, and every sorted
 //!   key entry) is authenticated with `HMAC-SHA256` (constant-time verified BEFORE trusting
-//!   `active_kid` or any entry), preventing active-key rollback and cross-group file substitution.
+//!   `active_kid` or any entry), detecting active-key edits and cross-group file substitution. A complete valid snapshot
+//!   can still be replayed unless the operator has an independent freshness record.
 //! - On load, every unwrapped seed is re-expanded and its derived `SHA-256(ek_M || pk_X)` is
 //!   verified in constant time against the persisted fingerprint.
-//! - Rejects symlinks, bounds file reads (`<= 128 KiB`), enforces `0700` dirs / `0600` files,
+//! - Rejects symlinks, bounds file reads and writes (`<= 192 KiB`), enforces `0700` dirs / `0600` files,
 //!   and overwrites shredded group keyrings with zeros + `fsync` before unlinking.
 
 use std::collections::HashSet;
-use std::fs::{self, File, OpenOptions};
-use std::io::{Seek, SeekFrom, Write};
+#[cfg(unix)]
+use std::fs::File;
+use std::fs::{self, OpenOptions};
+use std::io::Write;
 use std::path::{Path, PathBuf};
 
 use base64::Engine;
@@ -36,7 +39,7 @@ use zeroize::{Zeroize, ZeroizeOnDrop, Zeroizing};
 use crate::adapters::outbound::crypto::xwing::XWingKeyPair;
 use crate::adapters::outbound::crypto::{hex_decode_exact, hex_encode_lower, os_random_bytes};
 use crate::adapters::outbound::fs::storage::{
-    atomic_write_json, ensure_dir, entity_file_path, read_regular_file_bounded,
+    atomic_write_bytes, directory_exists, ensure_dir, entity_file_path, read_regular_file_bounded,
 };
 use crate::domain::errors::DomainError;
 use crate::domain::ids::GroupId;
@@ -154,7 +157,10 @@ pub fn group_keyring_path(data_dir: &Path, group_id: &GroupId) -> Result<PathBuf
             "invalid group id for PQ keyring".to_owned(),
         ));
     }
-    entity_file_path(&group_keyrings_dir(data_dir), group_id.as_str())
+    directory_exists(&data_dir.join("pq_keys"))?;
+    let dir = group_keyrings_dir(data_dir);
+    directory_exists(&dir)?;
+    entity_file_path(&dir, group_id.as_str())
 }
 
 /// Generates a fresh 16-byte key ID (`pqc_<32-lower-hex>`), checking collision avoidance.
@@ -218,6 +224,11 @@ pub fn rotate_and_persist_keyring(
     master_key: &[u8; PQC_MASTER_KEY_BYTES],
     existing_kids: &HashSet<[u8; 16]>,
 ) -> Result<[u8; 16], DomainError> {
+    if target_epoch <= loaded.epoch {
+        return Err(DomainError::StorageError(
+            "keyring rotation must increase the epoch".to_owned(),
+        ));
+    }
     let max_keys = max_keys_for_scope(&loaded.scope);
     if loaded.keys.len() >= max_keys {
         return Err(DomainError::StorageError(format!(
@@ -229,6 +240,9 @@ pub fn rotate_and_persist_keyring(
     let keypair = XWingKeyPair::generate()?;
     let created_at = Utc::now().to_rfc3339();
 
+    let previous_epoch = loaded.epoch;
+    let previous_kid = loaded.active_kid.clone();
+    let previous_raw = loaded.active_kid_raw;
     for entry in &mut loaded.keys {
         entry.is_active = false;
     }
@@ -243,7 +257,16 @@ pub fn rotate_and_persist_keyring(
         keypair,
     });
 
-    persist_loaded_keyring(path, loaded, master_key)?;
+    if let Err(err) = persist_loaded_keyring(path, loaded, master_key) {
+        loaded.keys.pop();
+        loaded.active_kid = previous_kid;
+        loaded.active_kid_raw = previous_raw;
+        loaded.epoch = previous_epoch;
+        for entry in &mut loaded.keys {
+            entry.is_active = entry.kid_raw == previous_raw;
+        }
+        return Err(err);
+    }
     Ok(kid_raw)
 }
 
@@ -256,6 +279,11 @@ pub fn persist_loaded_keyring(
 ) -> Result<(), DomainError> {
     validate_scope(&loaded.scope)?;
     let max_keys = max_keys_for_scope(&loaded.scope);
+    if loaded.epoch == 0 {
+        return Err(DomainError::StorageError(
+            "keyring epoch must be >= 1".to_owned(),
+        ));
+    }
     if loaded.keys.is_empty() || loaded.keys.len() > max_keys {
         return Err(DomainError::StorageError(
             "invalid keyring key count".to_owned(),
@@ -328,7 +356,16 @@ pub fn persist_loaded_keyring(
     if let Some(parent) = path.parent() {
         ensure_dir(parent)?;
     }
-    atomic_write_json(path, &file)
+    // Never replace a readable manifest with one that the next boot cannot load.
+    let mut payload = serde_json::to_vec_pretty(&file)
+        .map_err(|e| DomainError::StorageError(format!("failed to serialize keyring: {e}")))?;
+    payload.push(b'\n');
+    if payload.len() > PQC_MAX_KEYRING_FILE_BYTES {
+        return Err(DomainError::StorageError(
+            "serialized keyring exceeds the read limit".to_owned(),
+        ));
+    }
+    atomic_write_bytes(path, &payload)
 }
 
 /// Loads, verifies HMAC-SHA256 manifest authenticity, unwraps all keys, and verifies
@@ -403,74 +440,74 @@ pub fn verify_manifest_and_extract_kids(
     }
 }
 
-/// Defense-in-depth crypto-shredding of a per-group keyring file:
-/// Rejects symlinks, overwrites the regular file contents with zeros + `fsync`, unlinks it,
-/// and `fsync`s the parent directory. Returns `Ok(true)` iff the file existed.
+/// Move the manifest out of the live namespace before overwriting it. A crash mid-write
+/// leaves a pending deletion for startup to finish, never a corrupt live keyring.
 pub fn shred_keyring_file(path: &Path) -> Result<bool, DomainError> {
-    let meta = match fs::symlink_metadata(path) {
-        Ok(m) => m,
-        Err(err) if err.kind() == std::io::ErrorKind::NotFound => return Ok(false),
-        Err(err) => {
-            return Err(DomainError::StorageError(format!(
-                "failed to stat keyring {} for shredding: {err}",
-                path.display()
-            )));
-        }
+    let pending = path.with_extension("shredding");
+    let io_error = |err| {
+        DomainError::StorageError(format!("failed to shred keyring {}: {err}", path.display()))
     };
-    if !meta.file_type().is_file() {
+    let (meta, resume) = match fs::symlink_metadata(path) {
+        Ok(m) => (m, false),
+        Err(e) if e.kind() == std::io::ErrorKind::NotFound => {
+            match fs::symlink_metadata(&pending) {
+                Ok(m) => (m, true),
+                Err(e) if e.kind() == std::io::ErrorKind::NotFound => return Ok(false),
+                Err(e) => return Err(io_error(e)),
+            }
+        }
+        Err(e) => return Err(io_error(e)),
+    };
+    if !meta.is_file() || meta.len() > PQC_MAX_KEYRING_FILE_BYTES as u64 {
         return Err(DomainError::StorageError(format!(
-            "refusing to shred non-regular keyring path {}",
+            "refusing to shred non-regular or oversized keyring {}",
             path.display()
         )));
     }
 
-    let len = meta.len().min(PQC_MAX_KEYRING_FILE_BYTES as u64) as usize;
-    if len > 0
-        && let Ok(mut file) = OpenOptions::new().write(true).open(path)
-        && let Ok(opened_meta) = file.metadata()
+    let mut file = OpenOptions::new()
+        .write(true)
+        .open(if resume { &pending } else { path })
+        .map_err(io_error)?;
+    let opened = file.metadata().map_err(io_error)?;
+    #[cfg(unix)]
     {
-        let same_regular_file = {
-            #[cfg(unix)]
-            {
-                use std::os::unix::fs::MetadataExt;
-                opened_meta.file_type().is_file()
-                    && opened_meta.dev() == meta.dev()
-                    && opened_meta.ino() == meta.ino()
-            }
-            #[cfg(not(unix))]
-            {
-                opened_meta.file_type().is_file()
-            }
-        };
-        if !same_regular_file {
+        use std::os::unix::fs::MetadataExt;
+        if opened.nlink() != 1 || opened.dev() != meta.dev() || opened.ino() != meta.ino() {
             return Err(DomainError::StorageError(format!(
-                "keyring {} changed or became non-regular during shredding",
-                path.display()
-            )));
-        }
-        let zeros = vec![0u8; len];
-        let _ = file.seek(SeekFrom::Start(0));
-        let _ = file.write_all(&zeros);
-        let _ = file.sync_all();
-    }
-
-    match fs::remove_file(path) {
-        Ok(()) => {}
-        Err(err) if err.kind() == std::io::ErrorKind::NotFound => return Ok(false),
-        Err(err) => {
-            return Err(DomainError::StorageError(format!(
-                "failed to unlink shredded keyring {}: {err}",
+                "refusing to shred linked or replaced keyring {}",
                 path.display()
             )));
         }
     }
-
-    if let Some(parent) = path.parent()
-        && let Ok(dir_file) = File::open(parent)
-    {
-        let _ = dir_file.sync_all();
+    if !opened.is_file() || opened.len() != meta.len() {
+        return Err(DomainError::StorageError(format!(
+            "keyring {} changed during shredding",
+            path.display()
+        )));
     }
 
+    #[cfg(unix)]
+    let dir = File::open(path.parent().unwrap_or(Path::new("."))).map_err(io_error)?;
+    if !resume {
+        if !matches!(fs::symlink_metadata(&pending), Err(e) if e.kind() == std::io::ErrorKind::NotFound)
+        {
+            return Err(DomainError::StorageError(format!(
+                "conflicting pending keyring deletion for {}",
+                path.display()
+            )));
+        }
+        fs::rename(path, &pending).map_err(io_error)?;
+    }
+    #[cfg(unix)]
+    dir.sync_all().map_err(io_error)?;
+    file.write_all(&vec![0; opened.len() as usize])
+        .map_err(io_error)?;
+    file.sync_all().map_err(io_error)?;
+    drop(file);
+    fs::remove_file(&pending).map_err(io_error)?;
+    #[cfg(unix)]
+    dir.sync_all().map_err(io_error)?;
     Ok(true)
 }
 
@@ -518,9 +555,9 @@ fn verify_persisted_manifest(
     let manifest_salt_vec = BASE64_STD
         .decode(persisted.manifest_salt_b64.as_bytes())
         .map_err(|_| DomainError::StorageError("invalid keyring manifest salt".to_owned()))?;
-    let manifest_salt: [u8; 32] = manifest_salt_vec
-        .try_into()
-        .map_err(|_| DomainError::StorageError("invalid keyring manifest salt length".to_owned()))?;
+    let manifest_salt: [u8; 32] = manifest_salt_vec.try_into().map_err(|_| {
+        DomainError::StorageError("invalid keyring manifest salt length".to_owned())
+    })?;
 
     let stored_mac_vec = BASE64_STD
         .decode(persisted.manifest_mac_b64.as_bytes())
@@ -600,9 +637,8 @@ fn extract_verified_kids(
             });
         }
     }
-    let active = active_info.ok_or_else(|| {
-        DomainError::StorageError("keyring missing active_kid entry".to_owned())
-    })?;
+    let active = active_info
+        .ok_or_else(|| DomainError::StorageError("keyring missing active_kid entry".to_owned()))?;
     Ok((kids, active))
 }
 
@@ -621,9 +657,9 @@ fn unwrap_persisted_keyring(
         let pk_vec = BASE64_STD
             .decode(entry.public_key_b64.as_bytes())
             .map_err(|_| DomainError::StorageError("invalid keyring public key b64".to_owned()))?;
-        let pk_arr: [u8; PQC_XWING_PK_BYTES] = pk_vec
-            .try_into()
-            .map_err(|_| DomainError::StorageError("invalid keyring public key length".to_owned()))?;
+        let pk_arr: [u8; PQC_XWING_PK_BYTES] = pk_vec.try_into().map_err(|_| {
+            DomainError::StorageError("invalid keyring public key length".to_owned())
+        })?;
         let expected_fp_raw = crate::adapters::outbound::crypto::xwing::sha256_public_key(&pk_arr);
         let expected_fp_str = format!("sha256:{}", hex_encode_lower(&expected_fp_raw));
         if !bool::from(
@@ -711,9 +747,8 @@ fn unwrap_persisted_keyring(
         });
     }
 
-    let active_kid_raw = active_kid_raw.ok_or_else(|| {
-        DomainError::StorageError("keyring missing active_kid entry".to_owned())
-    })?;
+    let active_kid_raw = active_kid_raw
+        .ok_or_else(|| DomainError::StorageError("keyring missing active_kid entry".to_owned()))?;
 
     Ok(LoadedKeyring {
         scope: expected_scope.clone(),
@@ -776,9 +811,8 @@ fn build_wrap_aad(
     fingerprint_raw: &[u8; 32],
 ) -> Result<Vec<u8>, DomainError> {
     let scope_bytes = encode_scope_bytes(scope)?;
-    let mut aad = Vec::with_capacity(
-        KEYRING_WRAP_AAD_LABEL.len() + 2 + scope_bytes.len() + 16 + 32,
-    );
+    let mut aad =
+        Vec::with_capacity(KEYRING_WRAP_AAD_LABEL.len() + 2 + scope_bytes.len() + 16 + 32);
     aad.extend_from_slice(KEYRING_WRAP_AAD_LABEL);
     aad.push(schema_version);
     aad.push(suite_id);
@@ -798,8 +832,9 @@ fn compute_manifest_mac(
     let hk = Hkdf::<Sha256>::new(Some(manifest_salt), master_key);
     let mut mac_key = Zeroizing::new([0u8; 32]);
     let info = [KEYRING_MAC_INFO_LABEL, &scope_bytes];
-    hk.expand_multi_info(&info, &mut mac_key[..])
-        .map_err(|_| DomainError::StorageError("HKDF manifest MAC key expansion failed".to_owned()))?;
+    hk.expand_multi_info(&info, &mut mac_key[..]).map_err(|_| {
+        DomainError::StorageError("HKDF manifest MAC key expansion failed".to_owned())
+    })?;
 
     let mut mac = <HmacSha256 as Mac>::new_from_slice(&mac_key[..])
         .map_err(|_| DomainError::StorageError("HMAC initialization failed".to_owned()))?;
@@ -844,4 +879,70 @@ fn update_lp(mac: &mut HmacSha256, field: &[u8]) -> Result<(), DomainError> {
     mac.update(&len.to_be_bytes());
     mac.update(field);
     Ok(())
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use tempfile::TempDir;
+
+    #[test]
+    fn full_instance_keyring_survives_reload_and_rewrap() {
+        let dir = TempDir::new().unwrap();
+        let path = instance_keyring_path(dir.path());
+        let scope = KeyScope::Instance;
+        let master = [1u8; 32];
+        let mut kids = HashSet::new();
+        let mut ring = create_and_persist_keyring(&path, scope.clone(), 1, &master, &kids).unwrap();
+        kids.insert(ring.active_kid_raw);
+        for epoch in 2..=PQC_MAX_INSTANCE_KEYRING_KEYS as u32 {
+            let kid = rotate_and_persist_keyring(&path, &mut ring, epoch, &master, &kids).unwrap();
+            assert!(kids.insert(kid));
+        }
+        let next_master = [2u8; 32];
+        let (_, rewrapped) =
+            load_and_verify_keyring(&path, &scope, &next_master, Some(&master)).unwrap();
+        assert!(rewrapped);
+        let (reloaded, _) = load_and_verify_keyring(&path, &scope, &next_master, None).unwrap();
+        assert_eq!(ring.active_kid, reloaded.active_kid);
+        assert_eq!(reloaded.keys.len(), PQC_MAX_INSTANCE_KEYRING_KEYS);
+        assert!(
+            kids.iter()
+                .all(|kid| reloaded.find_by_kid_raw(kid).is_some())
+        );
+    }
+
+    #[test]
+    fn rejected_rotations_keep_the_previous_key_active() {
+        let dir = TempDir::new().unwrap();
+        let path = instance_keyring_path(dir.path());
+        let master = [1u8; 32];
+        let kids = HashSet::new();
+        let mut ring =
+            create_and_persist_keyring(&path, KeyScope::Instance, 2, &master, &kids).unwrap();
+        let old_kid = ring.active_kid_raw;
+        let old_file = fs::read(&path).unwrap();
+        for epoch in [1, 2] {
+            assert!(rotate_and_persist_keyring(&path, &mut ring, epoch, &master, &kids).is_err());
+        }
+        ring.keys[0].created_at = "a".repeat(PQC_MAX_KEYRING_FILE_BYTES);
+        assert!(rotate_and_persist_keyring(&path, &mut ring, 3, &master, &kids).is_err());
+        assert_eq!(fs::read(path).unwrap(), old_file);
+        assert_eq!(ring.epoch, 2);
+        assert_eq!(ring.keys.len(), 1);
+        assert_eq!(ring.active_kid_raw, old_kid);
+        assert!(ring.active_entry().unwrap().is_active);
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn shredding_rejects_multiple_links_without_overwriting_other_files() {
+        let dir = TempDir::new().unwrap();
+        let target = dir.path().join("other.json");
+        let alias = dir.path().join("alias.json");
+        fs::write(&target, b"preserve").unwrap();
+        fs::hard_link(&target, &alias).unwrap();
+        assert!(shred_keyring_file(&alias).is_err());
+        assert_eq!(fs::read(target).unwrap(), b"preserve");
+    }
 }

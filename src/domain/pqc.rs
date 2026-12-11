@@ -8,7 +8,7 @@ use crate::domain::ids::GroupId;
 pub const PQC_ENVELOPE_MAGIC: &[u8; 8] = b"APFAPQ01";
 
 /// Current binary storage envelope wire version.
-pub const PQC_ENVELOPE_VERSION: u8 = 1;
+pub const PQC_ENVELOPE_VERSION: u8 = 2;
 
 /// Wire algorithm suite ID for `X-Wing(ML-KEM-768+X25519)+HKDF-SHA256+XChaCha20-Poly1305`.
 pub const PQC_SUITE_ID_XWING_XCHACHA20POLY1305: u8 = 1;
@@ -54,8 +54,8 @@ pub const PQC_MASTER_KEY_BYTES: usize = 32;
 /// Maximum storage envelope size accepted for JSON entity files (4 MiB) before decryption.
 pub const PQC_MAX_JSON_ENVELOPE_BYTES: usize = 4 * 1024 * 1024;
 
-/// Maximum keyring file size accepted from disk (128 KiB).
-pub const PQC_MAX_KEYRING_FILE_BYTES: usize = 128 * 1024;
+/// 192 KiB accommodates all 64 entries of a pretty-printed instance keyring.
+pub const PQC_MAX_KEYRING_FILE_BYTES: usize = 192 * 1024;
 
 /// Maximum number of retained key entries in the instance keyring.
 pub const PQC_MAX_INSTANCE_KEYRING_KEYS: usize = 64;
@@ -95,6 +95,9 @@ pub const PQC_EXPORT_ARGON2_MAX_ITERATIONS: u32 = 10;
 
 /// Upper bound on Argon2id parallelism accepted by the offline CLI.
 pub const PQC_EXPORT_ARGON2_MAX_PARALLELISM: u32 = 4;
+
+/// Maximum .pqc.json file accepted by the offline tool, including base64 and metadata.
+pub const PQC_MAX_EXPORT_BUNDLE_BYTES: usize = 32 * 1024 * 1024;
 
 /// Maximum concurrent Argon2id GDPR encrypted export operations allowed server-wide (<= 38 MiB RAM).
 pub const PQC_MAX_CONCURRENT_EXPORTS: usize = 2;

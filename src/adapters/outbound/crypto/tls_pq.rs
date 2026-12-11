@@ -197,6 +197,10 @@ impl SupportedKxGroup for X25519MlKem768KxGroup {
         NamedGroup::X25519MLKEM768
     }
 
+    fn usable_for_version(&self, version: rustls::ProtocolVersion) -> bool {
+        version == rustls::ProtocolVersion::TLSv1_3
+    }
+
     fn fips(&self) -> bool {
         false
     }
@@ -247,6 +251,9 @@ mod tests {
 
     #[test]
     fn x25519_mlkem768_kx_roundtrip_and_classical_hybrid_fallback() {
+        assert!(X25519_MLKEM768.usable_for_version(rustls::ProtocolVersion::TLSv1_3));
+        assert!(!X25519_MLKEM768.usable_for_version(rustls::ProtocolVersion::TLSv1_2));
+
         // 1. Full PQ hybrid key exchange round-trip (`0x11EC`)
         let client_kx = X25519_MLKEM768.start().expect("client start");
         assert_eq!(client_kx.group(), NamedGroup::X25519MLKEM768);
