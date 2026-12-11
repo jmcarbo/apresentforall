@@ -9,7 +9,7 @@ use std::sync::Arc;
 
 use axum::http::header::{HeaderName, HeaderValue};
 use axum::middleware;
-use axum::routing::{get, post, put};
+use axum::routing::{delete, get, post, put};
 use axum::{Json, Router};
 use tower_http::services::{ServeDir, ServeFile};
 use tower_http::set_header::SetResponseHeaderLayer;
@@ -52,11 +52,26 @@ pub fn build_router(state: AppState, static_dir: PathBuf) -> Router {
         .route("/groups/join", post(groups::join_group))
         .route(
             "/groups/{group_id}",
-            get(groups::get_group).delete(groups::delete_group),
+            get(groups::get_group)
+                .patch(groups::update_group)
+                .delete(groups::delete_group),
         )
         .route(
             "/groups/{group_id}/delete-preview",
             get(groups::preview_delete_group),
+        )
+        .route("/groups/{group_id}/members", post(groups::admin_add_member))
+        .route(
+            "/groups/{group_id}/members/{user_id}/admin",
+            put(groups::set_member_admin),
+        )
+        .route(
+            "/groups/{group_id}/pending-members/{pending_id}",
+            delete(groups::remove_pending_member),
+        )
+        .route(
+            "/groups/{group_id}/admin/surprise-shield",
+            put(groups::set_admin_reveal_own_claims),
         )
         .route(
             "/groups/{group_id}/members/{user_id}/email",

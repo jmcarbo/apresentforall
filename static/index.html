@@ -275,6 +275,14 @@
               <div class="group-bar__title-row">
                 <h1 id="active-group-name">Gift Circle</h1>
                 <span id="active-group-currency" class="currency-pill" aria-label="Circle currency">EUR · €</span>
+                <span id="active-group-role-badge" class="role-badge" hidden></span>
+                <button type="button" id="btn-edit-group" class="btn btn--secondary btn--group-edit" hidden>
+                  <svg width="15" height="15" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
+                    <path d="M11 4H4a2 2 0 0 0-2 2v14a2 2 0 0 0 2 2h14a2 2 0 0 0 2-2v-7"/>
+                    <path d="M18.5 2.5a2.121 2.121 0 0 1 3 3L12 15l-4 1 1-4 9.5-9.5z"/>
+                  </svg>
+                  <span>Edit Circle</span>
+                </button>
               </div>
               <p id="active-group-desc" class="group-bar__desc" hidden></p>
               <div class="group-bar__meta">
@@ -378,18 +386,20 @@
           >
             <!-- Surprise Shield Banner -->
             <div id="surprise-shield-banner" class="shield-banner" role="note">
-              <span class="shield-banner__icon" aria-hidden="true">
+              <span id="surprise-shield-icon" class="shield-banner__icon" aria-hidden="true">
                 <svg width="20" height="20" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round">
                   <path d="M12 22s8-4 8-10V5l-8-3-8 3v7c0 6 8 10 8 10z"/>
                   <path d="m9 12 2 2 4-4"/>
                 </svg>
               </span>
               <div class="shield-banner__body">
-                <p class="shield-banner__title">Surprise Shield Active</p>
-                <p class="shield-banner__text">
+                <p id="surprise-shield-title" class="shield-banner__title">Surprise Shield Active</p>
+                <p id="surprise-shield-text" class="shield-banner__text">
                   Others in this group can claim your gifts to avoid duplicates, but buyer status is strictly hidden from you on the server so every gift stays a surprise.
                 </p>
+                <p id="surprise-shield-summary" class="shield-banner__summary" hidden></p>
               </div>
+              <div id="surprise-shield-actions" class="shield-banner__actions" hidden></div>
             </div>
 
             <!-- URL-First Add Present Composer -->
@@ -510,7 +520,7 @@
               <div class="section-head">
                 <div class="section-head__title-group">
                   <h2 id="my-subgroup-wishlist-title">Shared wishes for your family</h2>
-                  <span class="shield-pill">
+                  <span id="my-subgroup-shield-pill" class="shield-pill">
                     <svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
                       <path d="M12 22s8-4 8-10V5l-8-3-8 3v7c0 6 8 10 8 10z"/>
                       <path d="m9 12 2 2 4-4"/>
@@ -641,6 +651,15 @@
                   <span id="people-count" class="section-head__count">0 people</span>
                 </div>
                 <div class="section-head__actions">
+                  <button type="button" id="btn-admin-add-member" class="btn btn--primary" hidden>
+                    <svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
+                      <path d="M16 21v-2a4 4 0 0 0-4-4H5a4 4 0 0 0-4 4v2"/>
+                      <circle cx="8.5" cy="7" r="4"/>
+                      <line x1="20" y1="8" x2="20" y2="14"/>
+                      <line x1="23" y1="11" x2="17" y2="11"/>
+                    </svg>
+                    <span>+ Add Member</span>
+                  </button>
                   <button type="button" id="btn-email-reminder" class="btn btn--secondary" hidden>
                     <svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
                       <rect x="2" y="4" width="20" height="16" rx="2"/>
@@ -652,9 +671,36 @@
                 </div>
               </div>
               <div id="people-list" class="people-groups" aria-live="polite"></div>
+
+              <!-- Pending Members Subsection (Pre-added by Admin, waiting for Google sign-in) -->
+              <div id="pending-members-section" class="people-group pending-members-section" hidden>
+                <div class="people-group__header">
+                  <div class="people-group__title-group">
+                    <h3 class="people-group__title">Pending Members</h3>
+                    <span class="recipient-badge recipient-badge--nologin">Waiting for sign-in</span>
+                  </div>
+                  <span id="pending-members-count" class="section-head__count">0 pending</span>
+                </div>
+                <div id="pending-members-list" class="people-group__list" aria-live="polite"></div>
+              </div>
             </section>
 
-            <!-- Section 3: Circle Danger Zone (Organizer-only deletion) -->
+            <!-- Section 2.5: Admin Surprise Shield Status Card (Admin-only) -->
+            <section id="admin-shield-control-card" class="management-section admin-shield-section" aria-labelledby="admin-shield-control-title" hidden>
+              <div id="admin-shield-card-inner" class="admin-shield-card">
+                <div class="admin-shield-card__copy">
+                  <div class="admin-shield-card__head">
+                    <span id="admin-shield-control-icon" class="admin-shield-card__icon" aria-hidden="true"></span>
+                    <h2 id="admin-shield-control-title" class="admin-shield-card__title">Admin Surprise Shield</h2>
+                    <span id="admin-shield-control-badge" class="status-badge status-badge--shield">Hidden (Default)</span>
+                  </div>
+                  <p id="admin-shield-control-desc" class="admin-shield-card__desc"></p>
+                </div>
+                <div id="admin-shield-control-actions" class="admin-shield-card__actions"></div>
+              </div>
+            </section>
+
+            <!-- Section 3: Circle Danger Zone (Creator-only deletion) -->
             <section id="danger-zone-section" class="management-section danger-zone-section" aria-labelledby="danger-zone-title">
               <div id="danger-zone-card" class="danger-zone-card">
                 <div class="danger-zone-card__copy">
@@ -1662,6 +1708,170 @@
       <div class="modal__footer">
         <button type="button" class="btn btn--secondary" data-close-modal="modal-email-reminder">Cancel</button>
         <button type="submit" id="btn-submit-email-reminder" class="btn btn--primary">Send Reminder</button>
+      </div>
+    </form>
+  </dialog>
+
+  <!-- Admin Unhide Bought Presents Confirmation Modal (#modal-admin-reveal-confirm) -->
+  <dialog id="modal-admin-reveal-confirm" class="modal" aria-labelledby="modal-admin-reveal-confirm-title" aria-describedby="modal-admin-reveal-confirm-desc">
+    <div class="modal__header modal__header--top">
+      <div class="modal__title-group">
+        <h2 id="modal-admin-reveal-confirm-title">Unhide your bought presents?</h2>
+      </div>
+      <button type="button" class="btn btn--ghost modal__close" data-close-modal="modal-admin-reveal-confirm" aria-label="Close dialog">✕</button>
+    </div>
+    <div class="modal__body">
+      <div class="admin-reveal-callout" role="note">
+        <span class="admin-reveal-callout__icon" aria-hidden="true">
+          <svg width="18" height="18" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round">
+            <path d="M1 12s4-8 11-8 11 8 11 8-4 8-11 8-11-8-11-8z"/>
+            <circle cx="12" cy="12" r="3"/>
+          </svg>
+        </span>
+        <p id="modal-admin-reveal-confirm-desc" class="admin-reveal-callout__text">
+          You will see who claimed or purchased wishes on your personal wishlist and shared family wishes in this circle. Only you will see this, and you can hide them again at any time.
+        </p>
+      </div>
+    </div>
+    <div class="modal__footer">
+      <button type="button" class="btn btn--secondary" data-close-modal="modal-admin-reveal-confirm">Cancel</button>
+      <button type="button" id="btn-confirm-admin-reveal" class="btn btn--primary">Yes, Unhide Bought Presents</button>
+    </div>
+  </dialog>
+
+  <!-- Admin Edit Circle Modal (#modal-edit-group) -->
+  <dialog id="modal-edit-group" class="modal" aria-labelledby="modal-edit-group-title">
+    <form id="form-edit-group" method="dialog" novalidate>
+      <div class="modal__header modal__header--top">
+        <div class="modal__title-group">
+          <h2 id="modal-edit-group-title">Edit gift circle</h2>
+          <p class="modal__subtitle">
+            Update the circle name, currency, or description for everyone in this group.
+          </p>
+        </div>
+        <button type="button" class="btn btn--ghost modal__close" data-close-modal="modal-edit-group" aria-label="Close dialog">✕</button>
+      </div>
+      <div class="modal__body">
+        <div class="field">
+          <label for="input-edit-group-name" class="field__label">Circle name <span aria-hidden="true">*</span></label>
+          <input
+            id="input-edit-group-name"
+            name="name"
+            type="text"
+            class="input"
+            placeholder="e.g. Family Holidays 2026"
+            required
+            maxlength="100"
+          >
+        </div>
+        <div class="field">
+          <label for="select-edit-group-currency" class="field__label">Currency</label>
+          <select id="select-edit-group-currency" name="currency" class="select">
+            <option value="EUR">EUR (€) — Euro</option>
+            <option value="USD">USD ($) — US Dollar</option>
+            <option value="GBP">GBP (£) — British Pound</option>
+          </select>
+          <span class="field__hint">Used for gift prices and private budgets in this circle.</span>
+        </div>
+        <div class="field">
+          <label for="input-edit-group-desc" class="field__label">Description (optional)</label>
+          <textarea
+            id="input-edit-group-desc"
+            name="description"
+            class="textarea"
+            placeholder="Occasion, exchange date, or gift note…"
+            maxlength="500"
+          ></textarea>
+        </div>
+      </div>
+      <div class="modal__footer">
+        <button type="button" class="btn btn--secondary" data-close-modal="modal-edit-group">Cancel</button>
+        <button type="submit" id="btn-submit-edit-group" class="btn btn--primary">Save Circle Changes</button>
+      </div>
+    </form>
+  </dialog>
+
+  <!-- Admin Add Member Modal (#modal-admin-add-member) -->
+  <dialog id="modal-admin-add-member" class="modal" aria-labelledby="modal-admin-add-member-title" aria-describedby="modal-admin-add-member-subtitle">
+    <form id="form-admin-add-member" method="dialog" novalidate>
+      <div class="modal__header modal__header--top">
+        <div class="modal__title-group">
+          <h2 id="modal-admin-add-member-title">Add circle member</h2>
+          <p id="modal-admin-add-member-subtitle" class="modal__subtitle">
+            If they already have an account, they join immediately. Otherwise, they are queued as a pending member until their first Google sign-in.
+          </p>
+        </div>
+        <button type="button" class="btn btn--ghost modal__close" data-close-modal="modal-admin-add-member" aria-label="Close dialog">✕</button>
+      </div>
+      <div class="modal__body">
+        <div class="field">
+          <label for="input-admin-member-email" class="field__label">Email address <span aria-hidden="true">*</span></label>
+          <input
+            id="input-admin-member-email"
+            name="email"
+            type="email"
+            class="input"
+            placeholder="e.g. alex@example.com"
+            required
+            maxlength="254"
+            autocomplete="email"
+          >
+        </div>
+
+        <div class="field">
+          <label for="input-admin-member-name" class="field__label">Name (optional)</label>
+          <input
+            id="input-admin-member-name"
+            name="name"
+            type="text"
+            class="input"
+            placeholder="e.g. Alex Rivera"
+            maxlength="100"
+            autocomplete="name"
+          >
+          <span class="field__hint">Displayed while waiting for their first Google sign-in.</span>
+        </div>
+
+        <div class="field">
+          <label for="select-admin-member-subgroup" class="field__label">Family / subgroup (optional)</label>
+          <select id="select-admin-member-subgroup" name="subgroup_id" class="select">
+            <option value="">No family / Individual</option>
+          </select>
+        </div>
+
+        <label for="input-admin-member-is-admin" class="mail-toggle-row">
+          <input
+            id="input-admin-member-is-admin"
+            name="is_admin"
+            type="checkbox"
+            class="mail-toggle-row__checkbox"
+          >
+          <span class="mail-toggle-row__copy">
+            <span class="mail-toggle-row__title">Grant Group Admin role</span>
+            <span class="mail-toggle-row__desc">
+              Admins can edit circle details, add members, help manage wishes for others, and send wishlist reminders.
+            </span>
+          </span>
+        </label>
+
+        <label for="input-admin-member-send-invite" id="row-admin-member-send-invite" class="mail-toggle-row">
+          <input
+            id="input-admin-member-send-invite"
+            name="send_invite_email"
+            type="checkbox"
+            class="mail-toggle-row__checkbox"
+          >
+          <span class="mail-toggle-row__copy">
+            <span class="mail-toggle-row__title">Send invitation email via Resend</span>
+            <span id="admin-member-send-invite-hint" class="mail-toggle-row__desc">
+              Email them a welcome invitation with the circle link right away.
+            </span>
+          </span>
+        </label>
+      </div>
+      <div class="modal__footer">
+        <button type="button" class="btn btn--secondary" data-close-modal="modal-admin-add-member">Cancel</button>
+        <button type="submit" id="btn-submit-admin-add-member" class="btn btn--primary">Add Member</button>
       </div>
     </form>
   </dialog>

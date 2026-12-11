@@ -21,7 +21,7 @@ use crate::domain::mail_templates::{
     render_wish_added_email, render_wishlist_reminder_email,
 };
 use crate::domain::rules::{
-    compute_budget_summary, ensure_group_organizer, is_present_recipient, project_for_buyer,
+    compute_budget_summary, ensure_group_admin, is_present_recipient, project_for_buyer,
     resolve_member_email, sanitize_header_text, select_mail_recipients_for_group_event,
     select_mail_recipients_for_present_event, should_deliver_auto_mail, validate_optional_email,
     validate_optional_note,
@@ -306,7 +306,7 @@ impl MailService {
         .await
     }
 
-    /// Sends spoiler-free wishlist reminder emails (strictly organizer-only!).
+    /// Sends spoiler-free wishlist reminder emails (group admins only).
     pub async fn send_wishlist_reminder(
         &self,
         actor: &UserId,
@@ -322,7 +322,7 @@ impl MailService {
             .find_by_id(group_id)
             .await?
             .ok_or(DomainError::NotFound)?;
-        ensure_group_organizer(&group, actor)?;
+        ensure_group_admin(&group, actor)?;
 
         let users_map = self.load_group_users_map(&group).await?;
         let organizer_name = users_map

@@ -758,6 +758,13 @@ fn legacy_group_and_present_json_deserialize_with_backward_compatible_defaults()
     let group: Group = serde_json::from_str(legacy_group_json).unwrap();
     assert_eq!(group.currency, "EUR");
     assert!(group.description.is_empty());
+    assert!(group.admin_ids.is_empty());
+    assert!(group.pending_members.is_empty());
+    assert!(group.admin_reveal_own_claims.is_empty());
+    assert!(group.is_creator(&UserId::new("usr_alice")));
+    assert!(group.is_admin(&UserId::new("usr_alice")));
+    assert!(!group.can_reveal_own_claims(&UserId::new("usr_alice")));
+    assert!(!group.is_admin(&UserId::new("usr_bob")));
     assert!(group.subgroups.is_empty());
     assert!(group.managed_persons.is_empty());
     assert!(group.member_subgroups.is_empty());

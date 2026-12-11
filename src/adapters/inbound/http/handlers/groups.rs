@@ -4,14 +4,16 @@ use axum::http::StatusCode;
 
 use crate::adapters::inbound::http::AppState;
 use crate::adapters::inbound::http::dto::{
+    AdminAddMemberRequest, AdminAddMemberResponse, AdminSurpriseShieldResponse,
     AssignSubgroupRequest, CreateGroupRequest, DeleteGroupRequest, GroupDeletePreviewDto,
     GroupDeletePreviewResponse, GroupDeleteResultDto, GroupDeleteResultResponse, GroupDetailDto,
-    GroupResponse, GroupSummaryDto, GroupsListResponse, JoinGroupRequest, UpdateMemberEmailRequest,
-    UpsertManagedPersonRequest, UpsertSubgroupRequest,
+    GroupResponse, GroupSummaryDto, GroupsListResponse, JoinGroupRequest,
+    SetAdminSurpriseShieldRequest, SetMemberAdminRequest, UpdateGroupRequest,
+    UpdateMemberEmailRequest, UpsertManagedPersonRequest, UpsertSubgroupRequest,
 };
 use crate::adapters::inbound::http::error::ApiError;
 use crate::adapters::inbound::http::extractors::AuthenticatedUser;
-use crate::domain::ids::{GroupId, ManagedPersonId, SubgroupId, UserId};
+use crate::domain::ids::{GroupId, ManagedPersonId, PendingMemberId, SubgroupId, UserId};
 
 pub async fn list_groups(
     State(state): State<AppState>,
@@ -70,6 +72,113 @@ pub async fn get_group(
         .await?;
     Ok(Json(GroupResponse {
         group: GroupDetailDto::from(group),
+    }))
+}
+
+pub async fn update_group(
+    State(state): State<AppState>,
+    AuthenticatedUser(user): AuthenticatedUser,
+    Path(group_id): Path<String>,
+    Json(payload): Json<UpdateGroupRequest>,
+) -> Result<Json<GroupResponse>, ApiError> {
+    let group = state
+        .group_service
+        .update_group(
+            &user.id,
+            &GroupId::new(group_id),
+            payload.name.as_deref(),
+            payload.description.as_deref(),
+            payload.currency.as_deref(),
+        )
+        .await?;
+    Ok(Json(GroupResponse {
+        group: GroupDetailDto::from(group),
+    }))
+}
+
+pub async fn admin_add_member(
+    State(state): State<AppState>,
+    AuthenticatedUser(user): AuthenticatedUser,
+    Path(group_id): Path<String>,
+    Json(payload): Json<AdminAddMemberRequest>,
+) -> Result<(StatusCode, Json<AdminAddMemberResponse>), ApiError> {
+    let sg_id = payload
+        .subgroup_id
+        .as_deref()
+        .map(str::trim)
+        .filter(|s| !s.is_empty())
+        .map(SubgroupId::new);
+
+    let result = state
+        .group_service
+        .admin_add_member(
+            &user.id,
+            &GroupId::new(group_id),
+            &payload.email,
+            payload.name.as_deref(),
+            sg_id.as_ref(),
+            payload.is_admin,
+            payload.send_invite_email,
+        )
+        .await?;
+
+    Ok((
+        StatusCode::CREATED,
+        Json(AdminAddMemberResponse::from(result)),
+    ))
+}
+
+pub async fn set_member_admin(
+    State(state): State<AppState>,
+    AuthenticatedUser(user): AuthenticatedUser,
+    Path((group_id, target_user_id)): Path<(String, String)>,
+    Json(payload): Json<SetMemberAdminRequest>,
+) -> Result<Json<GroupResponse>, ApiError> {
+    let group = state
+        .group_service
+        .set_member_admin(
+            &user.id,
+            &GroupId::new(group_id),
+            &UserId::new(target_user_id),
+            payload.is_admin,
+        )
+        .await?;
+    Ok(Json(GroupResponse {
+        group: GroupDetailDto::from(group),
+    }))
+}
+
+pub async fn remove_pending_member(
+    State(state): State<AppState>,
+    AuthenticatedUser(user): AuthenticatedUser,
+    Path((group_id, pending_id)): Path<(String, String)>,
+) -> Result<Json<GroupResponse>, ApiError> {
+    let group = state
+        .group_service
+        .remove_pending_member(
+            &user.id,
+            &GroupId::new(group_id),
+            &PendingMemberId::new(pending_id),
+        )
+        .await?;
+    Ok(Json(GroupResponse {
+        group: GroupDetailDto::from(group),
+    }))
+}
+
+pub async fn set_admin_reveal_own_claims(
+    State(state): State<AppState>,
+    AuthenticatedUser(user): AuthenticatedUser,
+    Path(group_id): Path<String>,
+    Json(payload): Json<SetAdminSurpriseShieldRequest>,
+) -> Result<Json<AdminSurpriseShieldResponse>, ApiError> {
+    let (group, reveal_own_claims) = state
+        .group_service
+        .set_admin_reveal_own_claims(&user.id, &GroupId::new(group_id), payload.reveal_own_claims)
+        .await?;
+    Ok(Json(AdminSurpriseShieldResponse {
+        group: GroupDetailDto::from(group),
+        reveal_own_claims,
     }))
 }
 

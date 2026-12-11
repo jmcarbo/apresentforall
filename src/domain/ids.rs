@@ -63,6 +63,7 @@ define_id!(SubgroupId);
 define_id!(SessionId);
 define_id!(InviteCode);
 define_id!(MailActivityId);
+define_id!(PendingMemberId);
 
 impl InviteCode {
     /// Normalizes an invite code for case-insensitive matching (trimmed + uppercase).

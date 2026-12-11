@@ -1,4 +1,4 @@
-use std::collections::BTreeMap;
+use std::collections::{BTreeMap, BTreeSet};
 use std::sync::Arc;
 use std::sync::atomic::{AtomicBool, Ordering};
 
@@ -8,21 +8,27 @@ use crate::application::ports::{
     UserRepository,
 };
 use crate::domain::entities::{
-    Group, ManagedPerson, RecipientTarget, Subgroup, SubgroupAssignmentTarget,
+    Group, MailDeliveryStatus, ManagedPerson, PendingMember, RecipientTarget, Subgroup,
+    SubgroupAssignmentTarget, User,
 };
 use crate::domain::errors::DomainError;
-use crate::domain::ids::{GroupId, InviteCode, ManagedPersonId, SubgroupId, UserId};
+use crate::domain::ids::{
+    GroupId, InviteCode, ManagedPersonId, PendingMemberId, SubgroupId, UserId,
+};
 use crate::domain::rules::{
-    build_managed_person_view, build_subgroup_view, can_assign_member_to_subgroup,
-    compute_delete_group_preview, ensure_assign_subgroup_oracle_safe, ensure_can_delete_group,
-    ensure_group_managed_person_limit, ensure_group_member_limit, ensure_group_subgroup_limit,
-    ensure_user_group_limit, validate_currency, validate_delete_group_confirmation,
-    validate_group_description, validate_group_name, validate_notes, validate_optional_email,
-    validate_person_name, validate_subgroup_name,
+    apply_set_admin_reveal_own_claims, apply_set_member_admin, build_managed_person_view,
+    build_pending_member_view, build_subgroup_view, can_assign_member_to_subgroup,
+    compute_delete_group_preview, derive_display_name_from_email,
+    ensure_assign_subgroup_oracle_safe, ensure_can_delete_group, ensure_group_admin,
+    ensure_group_managed_person_limit, ensure_group_member_limit,
+    ensure_group_pending_member_limit, ensure_group_subgroup_limit, ensure_user_group_limit,
+    validate_currency, validate_delete_group_confirmation, validate_group_description,
+    validate_group_name, validate_notes, validate_optional_email, validate_person_name,
+    validate_required_email, validate_subgroup_name,
 };
 use crate::domain::views::{
-    GroupDeletePreviewView, GroupDeleteResultView, GroupDetailView, GroupSummaryView,
-    MemberSummaryView,
+    AdminAddMemberResultView, GroupDeletePreviewView, GroupDeleteResultView, GroupDetailView,
+    GroupSummaryView, MemberSummaryView,
 };
 
 const MAX_INVITE_CODE_ATTEMPTS: usize = 10;
@@ -89,6 +95,9 @@ impl GroupService {
             invite_code,
             created_by: actor.clone(),
             member_ids: vec![actor.clone()],
+            admin_ids: vec![actor.clone()],
+            pending_members: Vec::new(),
+            admin_reveal_own_claims: BTreeSet::new(),
             subgroups: Vec::new(),
             managed_persons: Vec::new(),
             member_subgroups: BTreeMap::new(),
@@ -98,6 +107,490 @@ impl GroupService {
 
         self.groups.create(&group).await?;
         self.hydrate_group_detail(&group, actor).await
+    }
+
+    /// Updates a circle's name, description, and/or currency (group admins only).
+    pub async fn update_group(
+        &self,
+        actor: &UserId,
+        group_id: &GroupId,
+        name: Option<&str>,
+        description: Option<&str>,
+        currency: Option<&str>,
+    ) -> Result<GroupDetailView, DomainError> {
+        let _group_guard = self.group_lock.lock(group_id).await;
+        let actor_id = actor.clone();
+        let name_owned = name.map(str::to_owned);
+        let desc_owned = description.map(str::to_owned);
+        let currency_owned = currency.map(str::to_owned);
+
+        let updated = self
+            .groups
+            .mutate_group(
+                group_id,
+                Box::new(move |group| {
+                    ensure_group_admin(group, &actor_id)?;
+                    if let Some(ref raw_name) = name_owned {
+                        group.name = validate_group_name(raw_name)?;
+                    }
+                    if let Some(ref raw_desc) = desc_owned {
+                        group.description = validate_group_description(Some(raw_desc))?;
+                    }
+                    if let Some(ref raw_currency) = currency_owned {
+                        group.currency = validate_currency(Some(raw_currency))?;
+                    }
+                    Ok(())
+                }),
+            )
+            .await?;
+
+        self.hydrate_group_detail(&updated, actor).await
+    }
+
+    /// Promotes or demotes a group member's admin role (group admins only; creator cannot be demoted).
+    pub async fn set_member_admin(
+        &self,
+        actor: &UserId,
+        group_id: &GroupId,
+        target_user_id: &UserId,
+        make_admin: bool,
+    ) -> Result<GroupDetailView, DomainError> {
+        let _group_guard = self.group_lock.lock(group_id).await;
+        let actor_id = actor.clone();
+        let target_id = target_user_id.clone();
+
+        let updated = self
+            .groups
+            .mutate_group(
+                group_id,
+                Box::new(move |group| {
+                    apply_set_member_admin(group, &actor_id, &target_id, make_admin)
+                }),
+            )
+            .await?;
+
+        self.hydrate_group_detail(&updated, actor).await
+    }
+
+    /// Toggles the authenticated admin's own Surprise Shield override (`reveal_own_claims`).
+    /// Strictly per-admin: never affects any other member or co-admin.
+    pub async fn set_admin_reveal_own_claims(
+        &self,
+        actor: &UserId,
+        group_id: &GroupId,
+        reveal: bool,
+    ) -> Result<(GroupDetailView, bool), DomainError> {
+        let _group_guard = self.group_lock.lock(group_id).await;
+        let actor_id = actor.clone();
+
+        let updated = self
+            .groups
+            .mutate_group(
+                group_id,
+                Box::new(move |group| {
+                    let _ = apply_set_admin_reveal_own_claims(group, &actor_id, reveal)?;
+                    Ok(())
+                }),
+            )
+            .await?;
+
+        let effective = updated.can_reveal_own_claims(actor);
+        let detail = self.hydrate_group_detail(&updated, actor).await?;
+        Ok((detail, effective))
+    }
+
+    /// Directly adds an existing registered user to the circle by email, or creates a
+    /// pre-configured `PendingMember` invitation that auto-joins when they sign in with Google.
+    #[allow(clippy::too_many_arguments)]
+    pub async fn admin_add_member(
+        &self,
+        actor: &UserId,
+        group_id: &GroupId,
+        raw_email: &str,
+        name: Option<&str>,
+        subgroup_id: Option<&SubgroupId>,
+        make_admin: bool,
+        send_invite_email: bool,
+    ) -> Result<AdminAddMemberResultView, DomainError> {
+        let group_guard = self.group_lock.lock(group_id).await;
+
+        let existing_group = self
+            .groups
+            .find_by_id(group_id)
+            .await?
+            .ok_or(DomainError::NotFound)?;
+        ensure_group_admin(&existing_group, actor)?;
+
+        let valid_email = validate_required_email(raw_email)?;
+        let valid_name = match name.map(str::trim).filter(|s| !s.is_empty()) {
+            Some(explicit) => validate_person_name(explicit)?,
+            None => derive_display_name_from_email(&valid_email),
+        };
+        if let Some(sg_id) = subgroup_id
+            && existing_group.find_subgroup(sg_id).is_none()
+        {
+            return Err(DomainError::ValidationError(format!(
+                "subgroup '{sg_id}' does not exist in this group"
+            )));
+        }
+
+        if let Some(target_user) = self.users.find_by_email(&valid_email).await? {
+            if existing_group.is_member(&target_user.id) {
+                return Err(DomainError::Conflict(
+                    "This person is already a member of this circle.".to_owned(),
+                ));
+            }
+
+            let target_groups = self.groups.list_for_user(&target_user.id).await?;
+            ensure_user_group_limit(target_groups.len())?;
+
+            let actor_id = actor.clone();
+            let target_uid = target_user.id.clone();
+            let sg_opt = subgroup_id.cloned();
+            let email_cleanup = valid_email.clone();
+
+            let updated = self
+                .groups
+                .mutate_group(
+                    group_id,
+                    Box::new(move |group| {
+                        ensure_group_admin(group, &actor_id)?;
+                        if group.is_member(&target_uid) {
+                            return Err(DomainError::Conflict(
+                                "This person is already a member of this circle.".to_owned(),
+                            ));
+                        }
+                        ensure_group_member_limit(group, &target_uid)?;
+                        if let Some(ref sg_id) = sg_opt
+                            && group.find_subgroup(sg_id).is_none()
+                        {
+                            return Err(DomainError::ValidationError(format!(
+                                "subgroup '{sg_id}' does not exist in this group"
+                            )));
+                        }
+                        group.add_member(target_uid.clone());
+                        if let Some(sg_id) = sg_opt {
+                            group.member_subgroups.insert(target_uid.clone(), sg_id);
+                        }
+                        if make_admin
+                            && target_uid != group.created_by
+                            && !group.admin_ids.iter().any(|id| id == &target_uid)
+                        {
+                            group.admin_ids.push(target_uid.clone());
+                        }
+                        group
+                            .pending_members
+                            .retain(|pm| !pm.email.eq_ignore_ascii_case(&email_cleanup));
+                        Ok(())
+                    }),
+                )
+                .await?;
+
+            // Release the per-group lock BEFORE performing external network I/O (Resend email)
+            // and detail hydration so slow mail delivery never blocks concurrent circle operations.
+            drop(group_guard);
+
+            let invite_email_sent = self
+                .try_send_best_effort_invite(
+                    send_invite_email,
+                    actor,
+                    group_id,
+                    &valid_email,
+                    Some(&target_user.name),
+                )
+                .await;
+
+            let detail = self.hydrate_group_detail(&updated, actor).await?;
+            return Ok(AdminAddMemberResultView {
+                outcome: "member_added".to_owned(),
+                group: detail,
+                added_user_id: Some(target_user.id),
+                pending_member_id: None,
+                invite_email_sent,
+            });
+        }
+
+        if existing_group
+            .pending_members
+            .iter()
+            .any(|pm| pm.email.eq_ignore_ascii_case(&valid_email))
+        {
+            return Err(DomainError::Conflict(
+                "An invitation for this email is already pending.".to_owned(),
+            ));
+        }
+
+        let pending_id = self.id_gen.next_pending_member_id();
+        let now = self.clock.now();
+        let actor_id = actor.clone();
+        let sg_opt = subgroup_id.cloned();
+        let pending_email = valid_email.clone();
+        let pending_name = valid_name.clone();
+        let pending_id_for_closure = pending_id.clone();
+
+        let updated = self
+            .groups
+            .mutate_group(
+                group_id,
+                Box::new(move |group| {
+                    ensure_group_admin(group, &actor_id)?;
+                    if group
+                        .pending_members
+                        .iter()
+                        .any(|pm| pm.email.eq_ignore_ascii_case(&pending_email))
+                    {
+                        return Err(DomainError::Conflict(
+                            "An invitation for this email is already pending.".to_owned(),
+                        ));
+                    }
+                    ensure_group_pending_member_limit(group.pending_members.len())?;
+                    if let Some(ref sg_id) = sg_opt
+                        && group.find_subgroup(sg_id).is_none()
+                    {
+                        return Err(DomainError::ValidationError(format!(
+                            "subgroup '{sg_id}' does not exist in this group"
+                        )));
+                    }
+                    group.pending_members.push(PendingMember {
+                        id: pending_id_for_closure,
+                        email: pending_email,
+                        name: pending_name,
+                        subgroup_id: sg_opt,
+                        make_admin,
+                        added_by: actor_id,
+                        created_at: now,
+                    });
+                    Ok(())
+                }),
+            )
+            .await?;
+
+        // Release the per-group lock BEFORE performing external network I/O (Resend email)
+        // and detail hydration so slow mail delivery never blocks concurrent circle operations.
+        drop(group_guard);
+
+        let invite_email_sent = self
+            .try_send_best_effort_invite(
+                send_invite_email,
+                actor,
+                group_id,
+                &valid_email,
+                Some(&valid_name),
+            )
+            .await;
+
+        let detail = self.hydrate_group_detail(&updated, actor).await?;
+        Ok(AdminAddMemberResultView {
+            outcome: "pending_created".to_owned(),
+            group: detail,
+            added_user_id: None,
+            pending_member_id: Some(pending_id),
+            invite_email_sent,
+        })
+    }
+
+    /// Removes a pending member invitation from the circle (group admins only).
+    pub async fn remove_pending_member(
+        &self,
+        actor: &UserId,
+        group_id: &GroupId,
+        pending_id: &PendingMemberId,
+    ) -> Result<GroupDetailView, DomainError> {
+        let _group_guard = self.group_lock.lock(group_id).await;
+        let actor_id = actor.clone();
+        let pid = pending_id.clone();
+
+        let updated = self
+            .groups
+            .mutate_group(
+                group_id,
+                Box::new(move |group| {
+                    ensure_group_admin(group, &actor_id)?;
+                    let before = group.pending_members.len();
+                    group.pending_members.retain(|pm| pm.id != pid);
+                    if group.pending_members.len() == before {
+                        return Err(DomainError::NotFound);
+                    }
+                    Ok(())
+                }),
+            )
+            .await?;
+
+        self.hydrate_group_detail(&updated, actor).await
+    }
+
+    /// Auto-claims any pending circle invitations matching `user.email` right after Google OAuth2
+    /// sign-in, preserving pre-assigned subgroup and admin role while keeping `reveal_own_claims`
+    /// strictly hidden (`false`) by default.
+    pub async fn claim_pending_memberships_for_user(
+        &self,
+        user: &User,
+    ) -> Result<usize, DomainError> {
+        let Ok(Some(normalized_email)) = validate_optional_email(Some(&user.email)) else {
+            return Ok(0);
+        };
+
+        let all_groups = self.groups.list_all().await?;
+        let candidate_ids: Vec<GroupId> = all_groups
+            .into_iter()
+            .filter(|g| {
+                g.pending_members
+                    .iter()
+                    .any(|pm| pm.email.eq_ignore_ascii_case(&normalized_email))
+            })
+            .map(|g| g.id)
+            .collect();
+
+        if candidate_ids.is_empty() {
+            return Ok(0);
+        }
+
+        let mut claimed_count = 0usize;
+        for group_id in candidate_ids {
+            let _group_guard = self.group_lock.lock(&group_id).await;
+            let Some(fresh) = self.groups.find_by_id(&group_id).await? else {
+                continue;
+            };
+            if !fresh
+                .pending_members
+                .iter()
+                .any(|pm| pm.email.eq_ignore_ascii_case(&normalized_email))
+            {
+                continue;
+            }
+            if !fresh.is_member(&user.id) {
+                let current_groups = self.groups.list_for_user(&user.id).await?;
+                if ensure_user_group_limit(current_groups.len()).is_err() {
+                    tracing::warn!(
+                        user_id = %user.id,
+                        group_id = %group_id,
+                        "skipping pending membership claim because user reached MAX_GROUPS_PER_USER"
+                    );
+                    continue;
+                }
+            }
+
+            let has_pending_subgroup = fresh.pending_members.iter().any(|pm| {
+                pm.email.eq_ignore_ascii_case(&normalized_email) && pm.subgroup_id.is_some()
+            });
+            let group_presents = if has_pending_subgroup {
+                self.presents.list_by_group(&group_id).await?
+            } else {
+                Vec::new()
+            };
+
+            let uid = user.id.clone();
+            let email_match = normalized_email.clone();
+            let newly_added = Arc::new(AtomicBool::new(false));
+            let newly_added_flag = Arc::clone(&newly_added);
+
+            let mutate_res = self
+                .groups
+                .mutate_group(
+                    &group_id,
+                    Box::new(move |group| {
+                        let (matched, remaining): (Vec<PendingMember>, Vec<PendingMember>) =
+                            group
+                                .pending_members
+                                .drain(..)
+                                .partition(|pm| pm.email.eq_ignore_ascii_case(&email_match));
+                        if matched.is_empty() {
+                            group.pending_members = remaining;
+                            return Ok(());
+                        }
+
+                        if !group.is_member(&uid) {
+                            if let Err(err) = ensure_group_member_limit(group, &uid) {
+                                // Restore pending entries if the group is full
+                                group.pending_members = remaining;
+                                group.pending_members.extend(matched);
+                                return Err(err);
+                            }
+                            if group.add_member(uid.clone()) {
+                                newly_added_flag.store(true, Ordering::SeqCst);
+                            }
+                        }
+
+                        if !group.member_subgroups.contains_key(&uid)
+                            && let Some(sg_id) = matched
+                                .iter()
+                                .find_map(|pm| pm.subgroup_id.as_ref())
+                                .filter(|sg_id| group.find_subgroup(sg_id).is_some())
+                                .cloned()
+                            && can_assign_member_to_subgroup(&uid, Some(&sg_id), &group_presents)
+                                .is_ok()
+                        {
+                            group.member_subgroups.insert(uid.clone(), sg_id);
+                        }
+
+                        if matched.iter().any(|pm| pm.make_admin)
+                            && uid != group.created_by
+                            && !group.admin_ids.iter().any(|id| id == &uid)
+                        {
+                            group.admin_ids.push(uid.clone());
+                        }
+
+                        // Always leave group.admin_reveal_own_claims untouched (hidden by default)
+                        group.pending_members = remaining;
+                        Ok(())
+                    }),
+                )
+                .await;
+
+            match mutate_res {
+                Ok(updated) => {
+                    if newly_added.load(Ordering::SeqCst) {
+                        claimed_count += 1;
+                        if let Some(ref mail) = self.mail {
+                            mail.spawn_notify_member_joined(updated, user.clone());
+                        }
+                    }
+                }
+                Err(err) => {
+                    tracing::warn!(
+                        user_id = %user.id,
+                        group_id = %group_id,
+                        error = %err,
+                        "failed to claim pending membership during login"
+                    );
+                }
+            }
+        }
+
+        Ok(claimed_count)
+    }
+
+    async fn try_send_best_effort_invite(
+        &self,
+        send_invite_email: bool,
+        actor: &UserId,
+        group_id: &GroupId,
+        recipient_email: &str,
+        recipient_name: Option<&str>,
+    ) -> bool {
+        if !send_invite_email {
+            return false;
+        }
+        let Some(ref mail) = self.mail else {
+            return false;
+        };
+        if !mail.status().configured {
+            return false;
+        }
+        match mail
+            .send_group_invite(actor, group_id, recipient_email, recipient_name, None)
+            .await
+        {
+            Ok(delivery) => delivery.status == MailDeliveryStatus::Sent,
+            Err(err) => {
+                tracing::warn!(
+                    group_id = %group_id,
+                    error = %err,
+                    "best-effort invite email failed after admin member addition"
+                );
+                false
+            }
+        }
     }
 
     pub async fn join_group(
@@ -131,6 +624,11 @@ impl GroupService {
             ensure_user_group_limit(current_groups.len())?;
         }
 
+        let joining_user = self.users.find_by_id(actor).await.ok().flatten();
+        let joining_email = joining_user
+            .as_ref()
+            .and_then(|u| validate_optional_email(Some(&u.email)).ok().flatten());
+
         let actor_id = actor.clone();
         let newly_added = Arc::new(AtomicBool::new(false));
         let newly_added_flag = Arc::clone(&newly_added);
@@ -143,6 +641,11 @@ impl GroupService {
                     if group.add_member(actor_id) {
                         newly_added_flag.store(true, Ordering::SeqCst);
                     }
+                    if let Some(ref email) = joining_email {
+                        group
+                            .pending_members
+                            .retain(|pm| !pm.email.eq_ignore_ascii_case(email));
+                    }
                     Ok(())
                 }),
             )
@@ -150,7 +653,7 @@ impl GroupService {
 
         if newly_added.load(Ordering::SeqCst)
             && let Some(ref mail) = self.mail
-            && let Ok(Some(joined_user)) = self.users.find_by_id(actor).await
+            && let Some(joined_user) = joining_user
         {
             mail.spawn_notify_member_joined(updated.clone(), joined_user);
         }
@@ -168,9 +671,12 @@ impl GroupService {
         Ok(groups
             .into_iter()
             .map(|g| {
-                let is_creator = g.created_by == *actor;
+                let is_creator = g.is_creator(actor);
+                let is_admin = g.is_admin(actor);
+                let reveal_own_claims = g.can_reveal_own_claims(actor);
                 GroupSummaryView {
                     member_count: g.member_ids.len(),
+                    pending_member_count: g.pending_members.len(),
                     subgroup_count: g.subgroups.len(),
                     managed_person_count: g.managed_persons.len(),
                     id: g.id,
@@ -180,6 +686,8 @@ impl GroupService {
                     invite_code: g.invite_code,
                     created_by: g.created_by,
                     is_creator,
+                    is_admin,
+                    reveal_own_claims,
                     created_at: g.created_at,
                 }
             })
@@ -282,7 +790,7 @@ impl GroupService {
     }
 
     /// Updates or clears a member's optional contact email within `group_id`.
-    /// Restricted strictly to the member themselves OR the circle creator (`group.created_by`).
+    /// Restricted to the member themselves OR any group admin (`group.is_admin(actor)`).
     pub async fn update_member_contact_email(
         &self,
         actor: &UserId,
@@ -306,7 +814,7 @@ impl GroupService {
                     if !group.is_member(&target_id) {
                         return Err(DomainError::NotFound);
                     }
-                    if actor_id != target_id && actor_id != group.created_by {
+                    if actor_id != target_id && !group.is_admin(&actor_id) {
                         return Err(DomainError::Forbidden);
                     }
                     match valid_email {
@@ -609,6 +1117,11 @@ impl GroupService {
                             mp.subgroup_id = None;
                         }
                     }
+                    for pm in &mut group.pending_members {
+                        if pm.subgroup_id.as_ref() == Some(&sg_id) {
+                            pm.subgroup_id = None;
+                        }
+                    }
                     Ok(())
                 }),
             )
@@ -764,6 +1277,13 @@ impl GroupService {
             .collect::<Vec<_>>();
         managed_persons.sort_by_key(|mp| mp.name.to_lowercase());
 
+        let mut pending_members = group
+            .pending_members
+            .iter()
+            .map(|pm| build_pending_member_view(pm, group))
+            .collect::<Vec<_>>();
+        pending_members.sort_by_key(|pm| pm.name.to_lowercase());
+
         Ok(GroupDetailView {
             id: group.id.clone(),
             name: group.name.clone(),
@@ -772,9 +1292,12 @@ impl GroupService {
             invite_code: group.invite_code.clone(),
             created_by: group.created_by.clone(),
             creator_name,
-            is_creator: group.created_by == *actor,
+            is_creator: group.is_creator(actor),
+            is_admin: group.is_admin(actor),
+            reveal_own_claims: group.can_reveal_own_claims(actor),
             member_count: group.member_ids.len(),
             members,
+            pending_members,
             subgroups,
             managed_persons,
             created_at: group.created_at,

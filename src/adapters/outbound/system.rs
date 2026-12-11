@@ -6,7 +6,8 @@ use uuid::Uuid;
 
 use crate::application::ports::{Clock, IdGenerator};
 use crate::domain::ids::{
-    GroupId, InviteCode, MailActivityId, ManagedPersonId, PresentId, SessionId, SubgroupId, UserId,
+    GroupId, InviteCode, MailActivityId, ManagedPersonId, PendingMemberId, PresentId, SessionId,
+    SubgroupId, UserId,
 };
 
 /// Unambiguous uppercase alphanumeric alphabet (omits 0, O, 1, I) for human-friendly invite codes.
@@ -55,6 +56,10 @@ impl IdGenerator for UuidIdGenerator {
 
     fn next_mail_activity_id(&self) -> MailActivityId {
         MailActivityId::new(format!("mlog_{}", Uuid::new_v4().simple()))
+    }
+
+    fn next_pending_member_id(&self) -> PendingMemberId {
+        PendingMemberId::new(format!("pm_{}", Uuid::new_v4().simple()))
     }
 
     fn next_secret_token(&self) -> String {

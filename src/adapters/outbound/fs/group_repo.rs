@@ -66,6 +66,14 @@ impl GroupRepository for FileGroupRepository {
         .map_err(|e| DomainError::StorageError(format!("task join error: {e}")))?
     }
 
+    async fn list_all(&self) -> Result<Vec<Group>, DomainError> {
+        let _guard = self.lock.read().await;
+        let dir = self.dir.clone();
+        tokio::task::spawn_blocking(move || list_json_files::<Group>(&dir))
+            .await
+            .map_err(|e| DomainError::StorageError(format!("task join error: {e}")))?
+    }
+
     async fn create(&self, group: &Group) -> Result<(), DomainError> {
         if !group.id.is_valid() {
             return Err(DomainError::ValidationError("invalid group id".to_owned()));

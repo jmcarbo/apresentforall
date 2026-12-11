@@ -1,0 +1,244 @@
+{
+  "suite": "PR #7 Group Admins & Admin Hide/Unhide Own Bought Presents E2E",
+  "tests": [
+    {
+      "name": "1. Creator Auto-Admin & Initial Surprise Shield Hidden",
+      "status": "PASS",
+      "detail": "Creator badge='Creator', #btn-edit-group visible, toggle='Unhide Bought Presents', reveal_own_claims=false, 0 leaked keys"
+    },
+    {
+      "name": "2. Non-Admin Member Strict Guards (Bob before promotion)",
+      "status": "PASS",
+      "detail": "0 admin controls in DOM across all tabs; all 6 direct API mutations returned HTTP 403 Forbidden"
+    },
+    {
+      "name": "3. Creator Promotes Bob to Group Admin + Creator Demotion Rejected",
+      "status": "PASS",
+      "detail": "Bob promoted -> Admin pill; demoting creator Alice -> 400; Bob starts reveal_own_claims=false; non-creator DELETE -> 403"
+    },
+    {
+      "name": "4. Co-Admin Edits Circle, Subgroups, Direct Add & Pending Auto-Join (Dave)",
+      "status": "PASS",
+      "detail": "Renamed to 'Winter Holiday Circle 2026', added Carol directly (member_added), removed temp@example.com, Dave auto-joined The Chen Family as Admin with reveal_own_claims=false"
+    },
+    {
+      "name": "5. Co-Admin (Bob) Adds, Edits & Removes Wishes for ANY Member",
+      "status": "PASS",
+      "detail": "Added Ceramic Pour-Over Kettle (\u20ac68) via composer, Merino Wool Throw (edited \u20ac95->\u20ac89) & Fireside Board Game (\u20ac55) for Rivera Family, added & removed Temp Carol Wish"
+    },
+    {
+      "name": "6. Carol Claims & Purchases Alice's Wishes \u2014 Hidden Wire & DOM Proof",
+      "status": "PASS",
+      "detail": "Carol purchased Kettle & claimed Board Game; Alice GET /my-wishlist has reveal_own_claims=false and 0 claim/buyer/purchased keys; 0 buyer badges in DOM"
+    },
+    {
+      "name": "7. Admin Unhide -> Live Revealed Cards -> Isolation & Anti-Self-Claim -> Re-Hide",
+      "status": "PASS",
+      "detail": "Amber banner + '2 claimed \u00b7 1 purchased \u00b7 1 available', Purchased/Claimed/Available pills verified; Bob/Dave still hidden, Carol 403, self-claim 403; 1-click re-hide restores 0 wire keys"
+    },
+    {
+      "name": "8. Demotion Atomically Clears Admin Reveal",
+      "status": "PASS",
+      "detail": "Bob unhidden -> Alice clicked Remove Admin -> Bob is_admin=false, reveal_own_claims=false, 0 toggle buttons, 0 wire keys, PUT surprise-shield -> 403"
+    },
+    {
+      "name": "9. Plain-File Disk Persistence Across Hard Rust Server Restart",
+      "status": "PASS",
+      "detail": "Verified data/groups/grp_746a72fe41994940ab5f1232a6d20ebd.json pretty JSON (admin_ids, pending_members, admin_reveal_own_claims) survived hard server restart for Alice, Dave & Carol"
+    },
+    {
+      "name": "10. Responsive (1440x900 & 390x844) + Fitts (>= 44px) + WCAG AA/AAA + Zero Errors",
+      "status": "PASS",
+      "detail": "11 layouts 0px overflow; 14 WCAG checks PASS (min 6.18:1); 11 Fitts checks >= 44px (min 44.0px); 0 console/page errors"
+    }
+  ],
+  "passed": 10,
+  "failed": 0,
+  "metrics": {
+    "wcag_contrast_checks": [
+      {
+        "label": "Creator Role Badge",
+        "selector": "#active-group-role-badge",
+        "sample_text": "Creator",
+        "fg_hex": "#9A3412",
+        "bg_hex": "#FCEEE9",
+        "contrast_ratio": 6.45,
+        "wcag_grade": "AA",
+        "wcag_pass": true,
+        "font_size_px": 12
+      },
+      {
+        "label": "Revealed Shield Title",
+        "selector": "#surprise-shield-title",
+        "sample_text": "Bought Presents Visible (Admin View)",
+        "fg_hex": "#8A4B08",
+        "bg_hex": "#FDF3E3",
+        "contrast_ratio": 6.18,
+        "wcag_grade": "AA",
+        "wcag_pass": true,
+        "font_size_px": 14
+      },
+      {
+        "label": "Revealed Shield Summary",
+        "selector": "#surprise-shield-summary",
+        "sample_text": "2 claimed \u00b7 1 purchased \u00b7 1 available",
+        "fg_hex": "#8A4B08",
+        "bg_hex": "#FFFFFF",
+        "contrast_ratio": 6.79,
+        "wcag_grade": "AA",
+        "wcag_pass": true,
+        "font_size_px": 12
+      },
+      {
+        "label": "Hide Bought Presents Btn",
+        "selector": "#btn-toggle-admin-reveal",
+        "sample_text": "Hide Bought Presents",
+        "fg_hex": "#8A4B08",
+        "bg_hex": "#FFFFFF",
+        "contrast_ratio": 6.79,
+        "wcag_grade": "AA",
+        "wcag_pass": true,
+        "font_size_px": 14
+      },
+      {
+        "label": "Subgroup Revealed Pill",
+        "selector": "#my-subgroup-shield-pill",
+        "sample_text": "Bought Presents Visible (Admin)",
+        "fg_hex": "#8A4B08",
+        "bg_hex": "#FDF3E3",
+        "contrast_ratio": 6.18,
+        "wcag_grade": "AA",
+        "wcag_pass": true,
+        "font_size_px": 12
+      },
+      {
+        "label": "Purchased Status Pill",
+        "selector": "#my-wishlist-grid .status-badge--purchased",
+        "sample_text": "Purchased by Carol Patel",
+        "fg_hex": "#246342",
+        "bg_hex": "#EAF4EE",
+        "contrast_ratio": 6.35,
+        "wcag_grade": "AA",
+        "wcag_pass": true,
+        "font_size_px": 12
+      },
+      {
+        "label": "Claimed Status Pill",
+        "selector": "#my-subgroup-wishlist-grid .status-badge--other",
+        "sample_text": "Claimed by Carol Patel",
+        "fg_hex": "#8A4B08",
+        "bg_hex": "#FDF3E3",
+        "contrast_ratio": 6.18,
+        "wcag_grade": "AA",
+        "wcag_pass": true,
+        "font_size_px": 12
+      },
+      {
+        "label": "Available Status Pill",
+        "selector": "#my-wishlist-grid .status-badge--neutral",
+        "sample_text": "Available \u2014 not claimed yet",
+        "fg_hex": "#59524B",
+        "bg_hex": "#F3EDE3",
+        "contrast_ratio": 6.6,
+        "wcag_grade": "AA",
+        "wcag_pass": true,
+        "font_size_px": 12
+      },
+      {
+        "label": "Admin Role Badge",
+        "selector": "#people-list .role-badge--admin",
+        "sample_text": "Admin",
+        "fg_hex": "#2C436E",
+        "bg_hex": "#EEF2F8",
+        "contrast_ratio": 8.75,
+        "wcag_grade": "AAA",
+        "wcag_pass": true,
+        "font_size_px": 12
+      },
+      {
+        "label": "Admin Shield Card Title",
+        "selector": "#admin-shield-control-title",
+        "sample_text": "Admin Surprise Shield",
+        "fg_hex": "#8A4B08",
+        "bg_hex": "#FDF3E3",
+        "contrast_ratio": 6.18,
+        "wcag_grade": "AA",
+        "wcag_pass": true,
+        "font_size_px": 18
+      },
+      {
+        "label": "Admin Shield Card Badge",
+        "selector": "#admin-shield-control-badge",
+        "sample_text": "Bought Presents Visible",
+        "fg_hex": "#8A4B08",
+        "bg_hex": "#FDF3E3",
+        "contrast_ratio": 6.18,
+        "wcag_grade": "AA",
+        "wcag_pass": true,
+        "font_size_px": 12
+      },
+      {
+        "label": "Hidden Shield Title",
+        "selector": "#surprise-shield-title",
+        "sample_text": "Surprise Shield Active",
+        "fg_hex": "#2C436E",
+        "bg_hex": "#EEF2F8",
+        "contrast_ratio": 8.75,
+        "wcag_grade": "AAA",
+        "wcag_pass": true,
+        "font_size_px": 14
+      },
+      {
+        "label": "Unhide Bought Presents Btn",
+        "selector": "#btn-toggle-admin-reveal",
+        "sample_text": "Unhide Bought Presents",
+        "fg_hex": "#2C436E",
+        "bg_hex": "#FFFFFF",
+        "contrast_ratio": 9.84,
+        "wcag_grade": "AAA",
+        "wcag_pass": true,
+        "font_size_px": 14
+      },
+      {
+        "label": "Reveal Confirm Callout Text",
+        "selector": "#modal-admin-reveal-confirm-desc",
+        "sample_text": "You will see who claimed or purchased wishes on your personal wi",
+        "fg_hex": "#8A4B08",
+        "bg_hex": "#FDF3E3",
+        "contrast_ratio": 6.18,
+        "wcag_grade": "AA",
+        "wcag_pass": true,
+        "font_size_px": 14
+      }
+    ],
+    "fitts_target_heights_px": {
+      "btn_edit_group_desktop": 44.0,
+      "btn_toggle_admin_reveal_desktop": 44.0,
+      "btn_add_member_wish_desktop": 44.0,
+      "btn_admin_add_member_desktop": 44.0,
+      "btn_toggle_member_admin_desktop": 44.0,
+      "btn_remove_pending_desktop": 44.0,
+      "btn_admin_shield_card_toggle_desktop": 44.0,
+      "btn_confirm_admin_reveal": 44.0,
+      "btn_submit_edit_group": 44.0,
+      "btn_submit_admin_add_member": 44.0,
+      "btn_toggle_admin_reveal_mobile": 44.0
+    },
+    "responsive_overflow_checks": [
+      "desktop-1440-my-wishlist-revealed: 0px",
+      "desktop-1440-group-wishlists-admin: 0px",
+      "desktop-1440-people-admin: 0px",
+      "desktop-1440-my-wishlist-hidden: 0px",
+      "mobile-390-my-wishlist-hidden: 0px",
+      "mobile-390-modal-reveal-confirm: 0px",
+      "mobile-390-my-wishlist-revealed: 0px",
+      "mobile-390-group-wishlists-admin: 0px",
+      "mobile-390-people-admin: 0px",
+      "mobile-390-modal-admin-add-member: 0px",
+      "mobile-390-modal-edit-group: 0px"
+    ],
+    "console_errors": 0,
+    "page_errors": 0,
+    "failed_assets": 0
+  }
+}

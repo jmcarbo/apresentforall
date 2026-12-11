@@ -44,6 +44,7 @@ function createInitialState() {
     activeTab: VALID_TABS.has(savedTab) ? savedTab : 'my-wishlist',
     selectedMemberId: 'all',
     myWishlist: [],
+    myWishlistRevealOwnClaims: false,
     mySubgroupWishlist: [],
     mySubgroup: null,
     othersWishlists: [],      // [{ user: { id, name, avatar_url, subgroup_id, subgroup_name }, presents: [...] }]
@@ -91,6 +92,7 @@ export function clearActiveGroupWorkspace() {
   state.activeGroupDetail = null;
   state.selectedMemberId = 'all';
   state.myWishlist = [];
+  state.myWishlistRevealOwnClaims = false;
   state.mySubgroupWishlist = [];
   state.mySubgroup = null;
   state.othersWishlists = [];
@@ -153,9 +155,38 @@ function isValidFilterSelection(filterKey) {
   return state.othersWishlists.some((e) => String(e.user?.id) === String(filterKey));
 }
 
+function syncGroupSummaryFromDetail(group) {
+  if (!group || !group.id) return;
+  const idx = state.groups.findIndex((g) => String(g.id) === String(group.id));
+  if (idx === -1) return;
+  const existing = state.groups[idx];
+  state.groups[idx] = {
+    ...existing,
+    name: group.name ?? existing.name,
+    description: group.description ?? existing.description,
+    currency: group.currency ?? existing.currency,
+    is_creator: typeof group.is_creator === 'boolean' ? group.is_creator : existing.is_creator,
+    is_admin: typeof group.is_admin === 'boolean' ? group.is_admin : existing.is_admin,
+    reveal_own_claims:
+      typeof group.reveal_own_claims === 'boolean'
+        ? group.reveal_own_claims
+        : existing.reveal_own_claims,
+    member_count:
+      typeof group.member_count === 'number'
+        ? group.member_count
+        : Array.isArray(group.members)
+          ? group.members.length
+          : existing.member_count,
+    pending_member_count: Array.isArray(group.pending_members)
+      ? group.pending_members.length
+      : existing.pending_member_count,
+  };
+}
+
 export function setGroupWorkspaceData({
   group,
   myWishlist,
+  myWishlistRevealOwnClaims,
   mySubgroupWishlist,
   mySubgroup,
   othersWishlists,
@@ -166,9 +197,24 @@ export function setGroupWorkspaceData({
 }) {
   if (group !== undefined) {
     state.activeGroupDetail = group;
+    if (group && typeof group.reveal_own_claims === 'boolean') {
+      state.myWishlistRevealOwnClaims = group.reveal_own_claims;
+    }
+    syncGroupSummaryFromDetail(group);
   }
   if (myWishlist !== undefined) {
     state.myWishlist = Array.isArray(myWishlist) ? myWishlist : [];
+  }
+  if (myWishlistRevealOwnClaims !== undefined) {
+    const reveal = Boolean(myWishlistRevealOwnClaims);
+    state.myWishlistRevealOwnClaims = reveal;
+    if (state.activeGroupDetail) {
+      state.activeGroupDetail = {
+        ...state.activeGroupDetail,
+        reveal_own_claims: reveal,
+      };
+      syncGroupSummaryFromDetail(state.activeGroupDetail);
+    }
   }
   if (mySubgroupWishlist !== undefined) {
     state.mySubgroupWishlist = Array.isArray(mySubgroupWishlist) ? mySubgroupWishlist : [];
@@ -228,6 +274,12 @@ export function getManagedPersons() {
     : [];
 }
 
+export function getPendingMembers() {
+  return Array.isArray(state.activeGroupDetail?.pending_members)
+    ? state.activeGroupDetail.pending_members
+    : [];
+}
+
 export function getSubgroups() {
   return Array.isArray(state.activeGroupDetail?.subgroups) ? state.activeGroupDetail.subgroups : [];
 }
@@ -260,6 +312,29 @@ export function isActiveGroupCreator() {
     return String(createdBy) === String(state.user.id);
   }
   return false;
+}
+
+export function isActiveGroupAdmin() {
+  const detail = state.activeGroupDetail;
+  const summary = getActiveGroupSummary();
+  if (typeof detail?.is_admin === 'boolean') {
+    return detail.is_admin;
+  }
+  if (typeof summary?.is_admin === 'boolean') {
+    return summary.is_admin;
+  }
+  return isActiveGroupCreator();
+}
+
+export function canRevealOwnClaims() {
+  if (!isActiveGroupAdmin()) return false;
+  if (typeof state.activeGroupDetail?.reveal_own_claims === 'boolean') {
+    return state.activeGroupDetail.reveal_own_claims;
+  }
+  if (typeof state.myWishlistRevealOwnClaims === 'boolean') {
+    return state.myWishlistRevealOwnClaims;
+  }
+  return Boolean(getActiveGroupSummary()?.reveal_own_claims);
 }
 
 export function getActiveGroupCreatorName() {
@@ -366,6 +441,58 @@ export function findMyPresentById(presentId) {
     state.mySubgroupWishlist.find((p) => String(p.id) === idStr) ||
     null
   );
+}
+
+export function findAnyPresentById(presentId) {
+  const idStr = String(presentId);
+  const mine = state.myWishlist.find((p) => String(p.id) === idStr);
+  if (mine) {
+    return { present: mine, source: 'my', ownerName: state.user?.name || 'your' };
+  }
+  const mySg = state.mySubgroupWishlist.find((p) => String(p.id) === idStr);
+  if (mySg) {
+    return {
+      present: mySg,
+      source: 'my_subgroup',
+      ownerName: getMySubgroup()?.name || 'your family',
+    };
+  }
+  for (const entry of state.othersWishlists) {
+    const presents = Array.isArray(entry.presents) ? entry.presents : [];
+    const found = presents.find((p) => String(p.id) === idStr);
+    if (found) {
+      return {
+        present: found,
+        source: 'member',
+        ownerName: entry.user?.name || 'member',
+      };
+    }
+  }
+  for (const entry of state.othersManagedPersons) {
+    const presents = Array.isArray(entry.presents) ? entry.presents : [];
+    const found = presents.find((p) => String(p.id) === idStr);
+    if (found) {
+      const person = entry.person || entry;
+      return {
+        present: found,
+        source: 'managed_person',
+        ownerName: person?.name || 'person',
+      };
+    }
+  }
+  for (const entry of state.othersSubgroups) {
+    const presents = Array.isArray(entry.presents) ? entry.presents : [];
+    const found = presents.find((p) => String(p.id) === idStr);
+    if (found) {
+      const sg = entry.subgroup || entry;
+      return {
+        present: found,
+        source: 'subgroup',
+        ownerName: sg?.name || 'family',
+      };
+    }
+  }
+  return null;
 }
 
 export function findSubgroupBudget(subgroupId) {

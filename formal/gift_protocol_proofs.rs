@@ -72,13 +72,30 @@
 //!    - Best-effort mail dispatch on `edit_present` / `remove_present` proving zero
 //!      buyer-discovery oracle regardless of provider success/skip/failure
 //!      (`lemma_claimed_wish_edit_delete_zero_mail_oracle`).
-//! 10. **Inductive System Invariant Preservation & Verified Executable Refinement**:
+//! 10. **Group Admins & Per-Admin Hide/Unhide Bought Presents (Theorems 25–29)**:
+//!    - Every `Group` tracks `admins: Set<UserId>` and `admin_reveal_own_claims: Set<UserId>`
+//!      with global invariants `g.admins.contains(g.created_by)`,
+//!      `g.admins.subset_of(g.members)`, and `g.admin_reveal_own_claims.subset_of(g.admins)`.
+//!    - Creator protection, admin hierarchy enforcement, and atomic reveal revocation
+//!      on demotion (`lemma_admin_hierarchy_and_creator_protection`).
+//!    - Non-admins can never toggle reveal or see own claims
+//!      (`lemma_non_admin_never_reveals_own_claims`).
+//!    - Hidden admins (including newly created groups and newly promoted admins) enjoy
+//!      strict Surprise Shield non-interference across personal and subgroup wishes
+//!      (`lemma_hidden_admin_strict_surprise_shield`).
+//!    - Unhiding is strictly per-user and per-group, never permits self-claiming or
+//!      weakens private budget isolation, and is instantaneously reversible
+//!      (`lemma_unhidden_admin_isolation_reversibility_and_invariants`).
+//!    - Admin wish creation for another member preserves `wf` and recipient blindness
+//!      even after claim & purchase (`lemma_admin_add_wish_for_member_preserves_wf_and_blindness`).
+//! 11. **Inductive System Invariant Preservation & Verified Executable Refinement**:
 //!    - `wf` holds for `init_state()`, is preserved by every transition, and holds
 //!      for every reachable state along any finite sequence of actions.
 //!    - Concrete executable Rust state machine (`ExecSystemState`),
-//!      `exec_budget_status`, `exec_should_deliver_auto_mail`, and
-//!      `exec_select_mail_recipients_for_present_event` provably refine the abstract
-//!      specification with ZERO shortcuts (`admit`, `assume`, `external_body`, `unsafe`).
+//!      `exec_budget_status`, `exec_should_deliver_auto_mail`,
+//!      `exec_select_mail_recipients_for_present_event`, and all group-admin &
+//!      reveal-toggle operations provably refine the abstract specification with
+//!      ZERO shortcuts (`admit`, `assume`, `external_body`, `unsafe`).
 
 use vstd::prelude::*;
 
@@ -160,6 +177,8 @@ pub ghost struct Group {
     pub id: GroupId,
     pub created_by: UserId,
     pub members: Set<UserId>,
+    pub admins: Set<UserId>,
+    pub admin_reveal_own_claims: Set<UserId>,
 }
 
 /// Abstract specification model of a non-login managed person (e.g., a child).
@@ -256,6 +275,15 @@ pub ghost struct PresentView {
     pub purchased: bool,
 }
 
+/// My-Wishlist projection view for a recipient viewing their own present,
+/// with optional per-admin opt-in reveal of claim and purchase status.
+#[derive(Debug, PartialEq, Eq, Clone, Copy)]
+pub struct RecipientWishlistItemView {
+    pub present_id: PresentId,
+    pub revealed_claimed_by: Option<UserId>,
+    pub revealed_purchased: Option<bool>,
+}
+
 /// Surprise-Shield-safe delete impact preview (abstract specification model).
 pub ghost struct DeleteGroupPreview {
     pub member_count: nat,
@@ -319,6 +347,30 @@ pub ghost enum Action {
         limit_cents: nat,
     },
     SetMailPreferences { user: UserId, prefs: MailPreferences },
+    SetMemberAdmin {
+        actor: UserId,
+        group_id: GroupId,
+        target_user: UserId,
+        make_admin: bool,
+    },
+    SetAdminRevealOwnClaims {
+        actor: UserId,
+        group_id: GroupId,
+        reveal: bool,
+    },
+    AdminAddMember {
+        actor: UserId,
+        group_id: GroupId,
+        new_member: UserId,
+    },
+    AdminAddPresentForMember {
+        actor: UserId,
+        present_id: PresentId,
+        group_id: GroupId,
+        target_user: UserId,
+        content_id: ContentId,
+        price_cents: Option<nat>,
+    },
 }
 
 // ============================================================================
@@ -339,19 +391,37 @@ pub open spec fn is_recipient(s: SystemState, p: Present, actor: UserId) -> bool
     }
 }
 
+/// Group-admin membership predicate: `u` is both a member and an active admin of `g`.
+pub open spec fn is_group_admin(g: Group, u: UserId) -> bool {
+    g.members.contains(u) && g.admins.contains(u)
+}
+
+/// Per-admin opt-in reveal predicate: `u` is an active group admin of `g` AND has
+/// explicitly opted in to viewing claim/purchase status on their own wishlist in `g`.
+pub open spec fn can_reveal_own_claims(g: Group, u: UserId) -> bool {
+    is_group_admin(g, u) && g.admin_reveal_own_claims.contains(u)
+}
+
 /// Authorization predicate for editing or removing an existing present.
 /// Matches production `src/domain/rules.rs::can_manage_present`:
-/// - `AccountUser(u)` => only `actor == u`
+/// - `AccountUser(u)` => `actor == u` OR `is_group_admin(s.groups[p.group_id], actor)`
 /// - `ManagedPerson(_)` => ANY signed-in member of `p.group_id` (both parents/relatives)
 /// - `Subgroup(_)` => members of the target subgroup OR `p.created_by`
+///   OR `is_group_admin(s.groups[p.group_id], actor)`
 /// Does NOT inspect `claimed_by` or `purchased` (preventing oracle leaks).
 pub open spec fn can_manage_present(s: SystemState, p: Present, actor: UserId) -> bool {
     s.groups.contains_key(p.group_id)
         && s.groups[p.group_id].members.contains(actor)
         && match p.target {
-            RecipientTarget::AccountUser(u) => actor == u,
+            RecipientTarget::AccountUser(u) => {
+                actor == u || is_group_admin(s.groups[p.group_id], actor)
+            }
             RecipientTarget::ManagedPerson(_) => true,
-            RecipientTarget::Subgroup(_) => is_recipient(s, p, actor) || actor == p.created_by,
+            RecipientTarget::Subgroup(_) => {
+                is_recipient(s, p, actor)
+                    || actor == p.created_by
+                    || is_group_admin(s.groups[p.group_id], actor)
+            }
         }
 }
 
@@ -584,6 +654,9 @@ pub open spec fn wf_groups(s: SystemState) -> bool {
             let g = s.groups[g_id];
             &&& g.id == g_id
             &&& g.members.contains(g.created_by)
+            &&& g.admins.contains(g.created_by)
+            &&& g.admins.subset_of(g.members)
+            &&& g.admin_reveal_own_claims.subset_of(g.admins)
         }
 }
 
@@ -642,7 +715,7 @@ pub open spec fn wf_presents(s: SystemState) -> bool {
             &&& valid_price(p.price_cents)
             &&& match p.target {
                 RecipientTarget::AccountUser(u) => {
-                    s.groups[p.group_id].members.contains(u) && p.created_by == u
+                    s.groups[p.group_id].members.contains(u)
                 }
                 RecipientTarget::ManagedPerson(mp_id) => {
                     s.managed_persons.contains_key(mp_id)
@@ -755,6 +828,46 @@ pub open spec fn project_present(
                 claimed_by: p.claimed_by,
                 purchased: p.purchased,
             })
+        }
+    }
+}
+
+/// My-Wishlist projection with optional per-admin reveal of own claim/purchase status.
+/// - Returns `None` if the present/group does not exist, `viewer` is not a group member,
+///   or `!is_recipient(s, p, viewer)`.
+/// - When `viewer` IS a recipient (either personal `AccountUser(viewer)` OR member of
+///   target `Subgroup(sg)`):
+///   - If `can_reveal_own_claims(g, viewer)`, reveals `p.claimed_by` and `Some(p.purchased)`.
+///   - Otherwise (non-admin OR hidden admin), strictly returns `None, None` (Surprise Shield).
+pub open spec fn project_my_wishlist_item(
+    s: SystemState,
+    viewer: UserId,
+    present_id: PresentId,
+) -> Option<RecipientWishlistItemView> {
+    if !s.presents.contains_key(present_id) {
+        None
+    } else {
+        let p = s.presents[present_id];
+        if !s.groups.contains_key(p.group_id)
+            || !s.groups[p.group_id].members.contains(viewer)
+            || !is_recipient(s, p, viewer)
+        {
+            None
+        } else {
+            let g = s.groups[p.group_id];
+            if can_reveal_own_claims(g, viewer) {
+                Some(RecipientWishlistItemView {
+                    present_id,
+                    revealed_claimed_by: p.claimed_by,
+                    revealed_purchased: Some(p.purchased),
+                })
+            } else {
+                Some(RecipientWishlistItemView {
+                    present_id,
+                    revealed_claimed_by: None,
+                    revealed_purchased: None,
+                })
+            }
         }
     }
 }
@@ -1158,6 +1271,8 @@ pub open spec fn create_group(
             id: group_id,
             created_by: creator,
             members: Set::empty().insert(creator),
+            admins: Set::empty().insert(creator),
+            admin_reveal_own_claims: Set::empty(),
         };
         Ok(SystemState {
             groups: s.groups.insert(group_id, g),
@@ -1179,6 +1294,8 @@ pub open spec fn join_group(
             id: old_g.id,
             created_by: old_g.created_by,
             members: old_g.members.insert(user),
+            admins: old_g.admins,
+            admin_reveal_own_claims: old_g.admin_reveal_own_claims,
         };
         Ok(SystemState {
             groups: s.groups.insert(group_id, new_g),
@@ -1807,6 +1924,167 @@ pub open spec fn remove_present_with_best_effort_mail(
     (domain_result, outcome)
 }
 
+/// Promotes or demotes a group member's admin role.
+/// - Requires `actor` to be an active group admin (`GroupNotFound` / `NotGroupMember` / `Forbidden`).
+/// - Requires `target` to be a member of `group_id` (`NotGroupMember`).
+/// - Rejects demoting the group creator (`Forbidden`).
+/// - Promoting (`make_admin == true`) adds `target` to `admins` WITHOUT touching
+///   `admin_reveal_own_claims` (Surprise Shield stays hidden by default for newly promoted admins).
+/// - Demoting (`make_admin == false`) atomically removes `target` from BOTH `admins`
+///   AND `admin_reveal_own_claims`.
+pub open spec fn set_member_admin(
+    s: SystemState,
+    actor: UserId,
+    group_id: GroupId,
+    target: UserId,
+    make_admin: bool,
+) -> Result<SystemState, ProtocolError> {
+    if !s.groups.contains_key(group_id) {
+        Err(ProtocolError::GroupNotFound)
+    } else {
+        let g = s.groups[group_id];
+        if !g.members.contains(actor) {
+            Err(ProtocolError::NotGroupMember)
+        } else if !is_group_admin(g, actor) {
+            Err(ProtocolError::Forbidden)
+        } else if !g.members.contains(target) {
+            Err(ProtocolError::NotGroupMember)
+        } else if !make_admin && target == g.created_by {
+            Err(ProtocolError::Forbidden)
+        } else if make_admin {
+            let new_g = Group {
+                admins: g.admins.insert(target),
+                ..g
+            };
+            Ok(SystemState {
+                groups: s.groups.insert(group_id, new_g),
+                ..s
+            })
+        } else {
+            let new_g = Group {
+                admins: g.admins.remove(target),
+                admin_reveal_own_claims: g.admin_reveal_own_claims.remove(target),
+                ..g
+            };
+            Ok(SystemState {
+                groups: s.groups.insert(group_id, new_g),
+                ..s
+            })
+        }
+    }
+}
+
+/// Toggles an active group admin's personal Surprise Shield reveal setting in `group_id`.
+/// - Fails with `GroupNotFound` / `NotGroupMember` / `Forbidden` unless `is_group_admin(g, actor)`.
+/// - Mutates ONLY `actor`'s membership in `g.admin_reveal_own_claims` for `group_id`.
+pub open spec fn set_admin_reveal_own_claims(
+    s: SystemState,
+    actor: UserId,
+    group_id: GroupId,
+    reveal: bool,
+) -> Result<SystemState, ProtocolError> {
+    if !s.groups.contains_key(group_id) {
+        Err(ProtocolError::GroupNotFound)
+    } else {
+        let g = s.groups[group_id];
+        if !g.members.contains(actor) {
+            Err(ProtocolError::NotGroupMember)
+        } else if !is_group_admin(g, actor) {
+            Err(ProtocolError::Forbidden)
+        } else {
+            let new_reveal = if reveal {
+                g.admin_reveal_own_claims.insert(actor)
+            } else {
+                g.admin_reveal_own_claims.remove(actor)
+            };
+            let new_g = Group {
+                admin_reveal_own_claims: new_reveal,
+                ..g
+            };
+            Ok(SystemState {
+                groups: s.groups.insert(group_id, new_g),
+                ..s
+            })
+        }
+    }
+}
+
+/// Admin-authorized direct member addition to `group_id`.
+/// - Fails unless `is_group_admin(g, actor)`.
+/// - Adds `new_member` to `g.members` only (never auto-promotes to admin or enables reveal).
+pub open spec fn admin_add_member(
+    s: SystemState,
+    actor: UserId,
+    group_id: GroupId,
+    new_member: UserId,
+) -> Result<SystemState, ProtocolError> {
+    if !s.groups.contains_key(group_id) {
+        Err(ProtocolError::GroupNotFound)
+    } else {
+        let g = s.groups[group_id];
+        if !g.members.contains(actor) {
+            Err(ProtocolError::NotGroupMember)
+        } else if !is_group_admin(g, actor) {
+            Err(ProtocolError::Forbidden)
+        } else {
+            let new_g = Group {
+                members: g.members.insert(new_member),
+                ..g
+            };
+            Ok(SystemState {
+                groups: s.groups.insert(group_id, new_g),
+                ..s
+            })
+        }
+    }
+}
+
+/// Admin-authorized wishlist item creation on behalf of an existing group member `target_user`.
+/// - Fails unless `is_group_admin(g, actor)`, `g.members.contains(target_user)`,
+///   `!s.presents.contains_key(present_id)`, and `valid_price(price_cents)`.
+/// - Inserts an unclaimed, unpurchased present targeting `RecipientTarget::AccountUser(target_user)`.
+pub open spec fn admin_add_present_for_member(
+    s: SystemState,
+    actor: UserId,
+    present_id: PresentId,
+    group_id: GroupId,
+    target_user: UserId,
+    content_id: ContentId,
+    price_cents: Option<nat>,
+) -> Result<SystemState, ProtocolError> {
+    if !s.groups.contains_key(group_id) {
+        Err(ProtocolError::GroupNotFound)
+    } else {
+        let g = s.groups[group_id];
+        if !g.members.contains(actor) {
+            Err(ProtocolError::NotGroupMember)
+        } else if !is_group_admin(g, actor) {
+            Err(ProtocolError::Forbidden)
+        } else if !g.members.contains(target_user) {
+            Err(ProtocolError::TargetNotInGroup)
+        } else if s.presents.contains_key(present_id) {
+            Err(ProtocolError::PresentAlreadyExists)
+        } else if !valid_price(price_cents) {
+            Err(ProtocolError::PriceExceedsMax)
+        } else {
+            let p = Present {
+                id: present_id,
+                group_id,
+                target: RecipientTarget::AccountUser(target_user),
+                created_by: actor,
+                content_id,
+                price_cents,
+                claimed_by: None,
+                purchased: false,
+            };
+            Ok(SystemState {
+                presents: s.presents.insert(present_id, p),
+                ..s
+            })
+        }
+    }
+}
+
 pub open spec fn step(s: SystemState, action: Action) -> Result<SystemState, ProtocolError> {
     match action {
         Action::CreateGroup { group_id, creator } => create_group(s, group_id, creator),
@@ -1849,6 +2127,33 @@ pub open spec fn step(s: SystemState, action: Action) -> Result<SystemState, Pro
             set_subgroup_budget(s, actor, group_id, owner, sg_id, limit_cents)
         }
         Action::SetMailPreferences { user, prefs } => set_mail_preferences(s, user, prefs),
+        Action::SetMemberAdmin { actor, group_id, target_user, make_admin } => {
+            set_member_admin(s, actor, group_id, target_user, make_admin)
+        }
+        Action::SetAdminRevealOwnClaims { actor, group_id, reveal } => {
+            set_admin_reveal_own_claims(s, actor, group_id, reveal)
+        }
+        Action::AdminAddMember { actor, group_id, new_member } => {
+            admin_add_member(s, actor, group_id, new_member)
+        }
+        Action::AdminAddPresentForMember {
+            actor,
+            present_id,
+            group_id,
+            target_user,
+            content_id,
+            price_cents,
+        } => {
+            admin_add_present_for_member(
+                s,
+                actor,
+                present_id,
+                group_id,
+                target_user,
+                content_id,
+                price_cents,
+            )
+        }
     }
 }
 
@@ -2271,7 +2576,7 @@ pub proof fn lemma_claim_succeeds_only_when_unclaimed(
             &&& valid_price(q.price_cents)
             &&& match q.target {
                 RecipientTarget::AccountUser(u) => {
-                    s_next.groups[q.group_id].members.contains(u) && q.created_by == u
+                    s_next.groups[q.group_id].members.contains(u)
                 }
                 RecipientTarget::ManagedPerson(mp_id) => {
                     s_next.managed_persons.contains_key(mp_id)
@@ -2333,7 +2638,7 @@ pub proof fn lemma_unclaim_authorization(
                 &&& valid_price(q.price_cents)
                 &&& match q.target {
                     RecipientTarget::AccountUser(u) => {
-                        s_next.groups[q.group_id].members.contains(u) && q.created_by == u
+                        s_next.groups[q.group_id].members.contains(u)
                     }
                     RecipientTarget::ManagedPerson(mp_id) => {
                         s_next.managed_persons.contains_key(mp_id)
@@ -2397,7 +2702,7 @@ pub proof fn lemma_purchase_authorization(
                 &&& valid_price(q.price_cents)
                 &&& match q.target {
                     RecipientTarget::AccountUser(u) => {
-                        s_next.groups[q.group_id].members.contains(u) && q.created_by == u
+                        s_next.groups[q.group_id].members.contains(u)
                     }
                     RecipientTarget::ManagedPerson(mp_id) => {
                         s_next.managed_persons.contains_key(mp_id)
@@ -2427,9 +2732,13 @@ pub proof fn lemma_purchase_authorization(
 }
 
 /// Theorem 10 (Recipient Owns Individual Wishlist):
-/// For `AccountUser` presents, only the recipient can add, edit, or remove their
-/// wishlist item; `edit_present` preserves `claimed_by`/`purchased`, and all three
-/// preserve `wf`.
+/// For `AccountUser` presents:
+/// - `add_present` only succeeds when `actor == target_user` (admin-on-behalf creation
+///   uses `admin_add_present_for_member`).
+/// - Non-admin non-recipients (including non-members) can NEVER edit or remove another
+///   member's `AccountUser` wishlist item (only the recipient or an active group admin
+///   satisfies `can_manage_present`).
+/// - `edit_present` preserves `claimed_by`/`purchased`, and all three preserve `wf`.
 pub proof fn lemma_recipient_owns_wishlist(
     s: SystemState,
     actor: UserId,
@@ -2471,11 +2780,13 @@ pub proof fn lemma_recipient_owns_wishlist(
         }),
         (s.presents.contains_key(p_id)
             && s.presents[p_id].target == RecipientTarget::AccountUser(target_user)
-            && actor != target_user)
+            && actor != target_user
+            && !is_group_admin(s.groups[s.presents[p_id].group_id], actor))
             ==> edit_present(s, actor, p_id, content_id, price_cents).is_err(),
         (s.presents.contains_key(p_id)
             && s.presents[p_id].target == RecipientTarget::AccountUser(target_user)
-            && actor != target_user)
+            && actor != target_user
+            && !is_group_admin(s.groups[s.presents[p_id].group_id], actor))
             ==> remove_present(s, actor, p_id).is_err(),
         edit_present(s, actor, p_id, content_id, price_cents).is_ok() ==> ({
             let s_next = edit_present(s, actor, p_id, content_id, price_cents).unwrap();
@@ -2717,7 +3028,7 @@ pub proof fn lemma_subgroup_assignment_preserves_wf(
                 &&& valid_price(p.price_cents)
                 &&& match p.target {
                     RecipientTarget::AccountUser(u) => {
-                        s_next.groups[p.group_id].members.contains(u) && p.created_by == u
+                        s_next.groups[p.group_id].members.contains(u)
                     }
                     RecipientTarget::ManagedPerson(mp_id) => {
                         s_next.managed_persons.contains_key(mp_id)
@@ -3450,10 +3761,17 @@ pub proof fn lemma_create_group_preserves_wf(
             let g = s_next.groups[g_id];
             &&& g.id == g_id
             &&& g.members.contains(g.created_by)
+            &&& g.admins.contains(g.created_by)
+            &&& g.admins.subset_of(g.members)
+            &&& g.admin_reveal_own_claims.subset_of(g.admins)
         } by {
             if g_id != group_id {
                 assert(s.groups.contains_key(g_id));
                 assert(s_next.groups[g_id] == s.groups[g_id]);
+            } else {
+                let g = s_next.groups[group_id];
+                assert(g.admins.subset_of(g.members));
+                assert(g.admin_reveal_own_claims.subset_of(g.admins));
             }
         }
     }
@@ -3499,7 +3817,7 @@ pub proof fn lemma_create_group_preserves_wf(
             &&& valid_price(p.price_cents)
             &&& match p.target {
                 RecipientTarget::AccountUser(u) => {
-                    s_next.groups[p.group_id].members.contains(u) && p.created_by == u
+                    s_next.groups[p.group_id].members.contains(u)
                 }
                 RecipientTarget::ManagedPerson(mp_id) => {
                     s_next.managed_persons.contains_key(mp_id)
@@ -3560,9 +3878,23 @@ pub proof fn lemma_join_group_preserves_wf(
             let g = s_next.groups[g_id];
             &&& g.id == g_id
             &&& g.members.contains(g.created_by)
+            &&& g.admins.contains(g.created_by)
+            &&& g.admins.subset_of(g.members)
+            &&& g.admin_reveal_own_claims.subset_of(g.admins)
         } by {
             assert(s.groups.contains_key(g_id));
-            assert(s.groups[g_id].members.contains(s.groups[g_id].created_by));
+            let old_g = s.groups[g_id];
+            let g = s_next.groups[g_id];
+            assert(old_g.members.contains(old_g.created_by));
+            assert(old_g.admins.contains(old_g.created_by));
+            assert(old_g.admins.subset_of(old_g.members));
+            assert(old_g.admin_reveal_own_claims.subset_of(old_g.admins));
+            assert(g.admins.subset_of(g.members)) by {
+                assert forall|u: UserId| g.admins.contains(u) implies g.members.contains(u) by {
+                    assert(old_g.admins.contains(u));
+                    assert(old_g.members.contains(u));
+                }
+            }
         }
     }
     assert(wf_managed_persons(s_next)) by {
@@ -3609,7 +3941,7 @@ pub proof fn lemma_join_group_preserves_wf(
             &&& valid_price(p.price_cents)
             &&& match p.target {
                 RecipientTarget::AccountUser(u) => {
-                    s_next.groups[p.group_id].members.contains(u) && p.created_by == u
+                    s_next.groups[p.group_id].members.contains(u)
                 }
                 RecipientTarget::ManagedPerson(mp_id) => {
                     s_next.managed_persons.contains_key(mp_id)
@@ -3723,7 +4055,7 @@ pub proof fn lemma_create_managed_person_preserves_wf(
             &&& valid_price(p.price_cents)
             &&& match p.target {
                 RecipientTarget::AccountUser(u) => {
-                    s_next.groups[p.group_id].members.contains(u) && p.created_by == u
+                    s_next.groups[p.group_id].members.contains(u)
                 }
                 RecipientTarget::ManagedPerson(m) => {
                     s_next.managed_persons.contains_key(m)
@@ -3825,7 +4157,7 @@ pub proof fn lemma_create_subgroup_preserves_wf(
             &&& valid_price(p.price_cents)
             &&& match p.target {
                 RecipientTarget::AccountUser(u) => {
-                    s_next.groups[p.group_id].members.contains(u) && p.created_by == u
+                    s_next.groups[p.group_id].members.contains(u)
                 }
                 RecipientTarget::ManagedPerson(mp_id) => {
                     s_next.managed_persons.contains_key(mp_id)
@@ -3951,7 +4283,7 @@ pub proof fn lemma_unassign_member_preserves_wf(
             &&& valid_price(p.price_cents)
             &&& match p.target {
                 RecipientTarget::AccountUser(u) => {
-                    s_next.groups[p.group_id].members.contains(u) && p.created_by == u
+                    s_next.groups[p.group_id].members.contains(u)
                 }
                 RecipientTarget::ManagedPerson(mp_id) => {
                     s_next.managed_persons.contains_key(mp_id)
@@ -4113,7 +4445,7 @@ pub proof fn lemma_assign_managed_person_preserves_wf(
             &&& valid_price(p.price_cents)
             &&& match p.target {
                 RecipientTarget::AccountUser(u) => {
-                    s_next.groups[p.group_id].members.contains(u) && p.created_by == u
+                    s_next.groups[p.group_id].members.contains(u)
                 }
                 RecipientTarget::ManagedPerson(m) => {
                     s_next.managed_persons.contains_key(m)
@@ -4237,7 +4569,7 @@ pub proof fn lemma_unassign_managed_person_preserves_wf(
             &&& valid_price(p.price_cents)
             &&& match p.target {
                 RecipientTarget::AccountUser(u) => {
-                    s_next.groups[p.group_id].members.contains(u) && p.created_by == u
+                    s_next.groups[p.group_id].members.contains(u)
                 }
                 RecipientTarget::ManagedPerson(m) => {
                     s_next.managed_persons.contains_key(m)
@@ -4316,7 +4648,7 @@ pub proof fn lemma_add_present_preserves_wf(
             &&& valid_price(q.price_cents)
             &&& match q.target {
                 RecipientTarget::AccountUser(u) => {
-                    s_next.groups[q.group_id].members.contains(u) && q.created_by == u
+                    s_next.groups[q.group_id].members.contains(u)
                 }
                 RecipientTarget::ManagedPerson(mp_id) => {
                     s_next.managed_persons.contains_key(mp_id)
@@ -4367,7 +4699,7 @@ pub proof fn lemma_edit_present_preserves_wf(
             &&& valid_price(q.price_cents)
             &&& match q.target {
                 RecipientTarget::AccountUser(u) => {
-                    s_next.groups[q.group_id].members.contains(u) && q.created_by == u
+                    s_next.groups[q.group_id].members.contains(u)
                 }
                 RecipientTarget::ManagedPerson(mp_id) => {
                     s_next.managed_persons.contains_key(mp_id)
@@ -4416,7 +4748,7 @@ pub proof fn lemma_remove_present_preserves_wf(
             &&& valid_price(q.price_cents)
             &&& match q.target {
                 RecipientTarget::AccountUser(u) => {
-                    s_next.groups[q.group_id].members.contains(u) && q.created_by == u
+                    s_next.groups[q.group_id].members.contains(u)
                 }
                 RecipientTarget::ManagedPerson(mp_id) => {
                     s_next.managed_persons.contains_key(mp_id)
@@ -4655,6 +4987,9 @@ pub proof fn lemma_delete_group_preserves_wf_and_isolates_other_groups(
             let g = s_next.groups[g_id];
             &&& g.id == g_id
             &&& g.members.contains(g.created_by)
+            &&& g.admins.contains(g.created_by)
+            &&& g.admins.subset_of(g.members)
+            &&& g.admin_reveal_own_claims.subset_of(g.admins)
         } by {
             assert(g_id != group_id);
             assert(s.groups.contains_key(g_id));
@@ -4743,7 +5078,7 @@ pub proof fn lemma_delete_group_preserves_wf_and_isolates_other_groups(
             &&& valid_price(p.price_cents)
             &&& match p.target {
                 RecipientTarget::AccountUser(u) => {
-                    s_next.groups[p.group_id].members.contains(u) && p.created_by == u
+                    s_next.groups[p.group_id].members.contains(u)
                 }
                 RecipientTarget::ManagedPerson(mp_id) => {
                     s_next.managed_persons.contains_key(mp_id)
@@ -4868,7 +5203,388 @@ pub proof fn lemma_set_mail_preferences_preserves_wf(
 {
 }
 
-/// Single-step inductive preservation theorem over ALL 18 protocol actions.
+pub proof fn lemma_set_member_admin_preserves_wf(
+    s: SystemState,
+    actor: UserId,
+    group_id: GroupId,
+    target: UserId,
+    make_admin: bool,
+)
+    requires
+        wf(s),
+        set_member_admin(s, actor, group_id, target, make_admin).is_ok(),
+    ensures
+        wf(set_member_admin(s, actor, group_id, target, make_admin).unwrap()),
+{
+    let s_next = set_member_admin(s, actor, group_id, target, make_admin).unwrap();
+    let old_g = s.groups[group_id];
+    assert(wf_groups(s_next)) by {
+        assert forall|g_id: GroupId| #[trigger] s_next.groups.contains_key(g_id) implies {
+            let g = s_next.groups[g_id];
+            &&& g.id == g_id
+            &&& g.members.contains(g.created_by)
+            &&& g.admins.contains(g.created_by)
+            &&& g.admins.subset_of(g.members)
+            &&& g.admin_reveal_own_claims.subset_of(g.admins)
+        } by {
+            assert(s.groups.contains_key(g_id));
+            if g_id != group_id {
+                assert(s_next.groups[g_id] == s.groups[g_id]);
+            } else {
+                let g = s_next.groups[group_id];
+                assert(old_g.members.contains(old_g.created_by));
+                assert(old_g.admins.contains(old_g.created_by));
+                assert(old_g.admins.subset_of(old_g.members));
+                assert(old_g.admin_reveal_own_claims.subset_of(old_g.admins));
+                if make_admin {
+                    assert(g.admins.contains(g.created_by));
+                    assert(g.admins.subset_of(g.members)) by {
+                        assert forall|u: UserId| g.admins.contains(u) implies g.members.contains(u)
+                        by {
+                            if u != target {
+                                assert(old_g.admins.contains(u));
+                                assert(old_g.members.contains(u));
+                            }
+                        }
+                    }
+                    assert(g.admin_reveal_own_claims.subset_of(g.admins)) by {
+                        assert forall|u: UserId|
+                            g.admin_reveal_own_claims.contains(u) implies g.admins.contains(u)
+                        by {
+                            assert(old_g.admin_reveal_own_claims.contains(u));
+                            assert(old_g.admins.contains(u));
+                        }
+                    }
+                } else {
+                    assert(target != old_g.created_by);
+                    assert(g.admins.contains(g.created_by));
+                    assert(g.admins.subset_of(g.members)) by {
+                        assert forall|u: UserId| g.admins.contains(u) implies g.members.contains(u)
+                        by {
+                            assert(old_g.admins.contains(u));
+                            assert(old_g.members.contains(u));
+                        }
+                    }
+                    assert(g.admin_reveal_own_claims.subset_of(g.admins)) by {
+                        assert forall|u: UserId|
+                            g.admin_reveal_own_claims.contains(u) implies g.admins.contains(u)
+                        by {
+                            assert(u != target);
+                            assert(old_g.admin_reveal_own_claims.contains(u));
+                            assert(old_g.admins.contains(u));
+                        }
+                    }
+                }
+            }
+        }
+    }
+    assert(wf_managed_persons(s_next)) by {
+        assert forall|mp_id: ManagedPersonId|
+            #[trigger] s_next.managed_persons.contains_key(mp_id)
+        implies {
+            let mp = s_next.managed_persons[mp_id];
+            &&& mp.id == mp_id
+            &&& s_next.groups.contains_key(mp.group_id)
+            &&& s_next.groups[mp.group_id].members.contains(mp.created_by)
+        } by {
+            assert(s.managed_persons.contains_key(mp_id));
+            let mp = s.managed_persons[mp_id];
+            assert(s_next.groups[mp.group_id].members == s.groups[mp.group_id].members);
+        }
+    }
+    assert(wf_subgroups(s_next)) by {
+        assert forall|sg_id: SubgroupId| #[trigger] s_next.subgroups.contains_key(sg_id) implies {
+            let sg = s_next.subgroups[sg_id];
+            &&& sg.id == sg_id
+            &&& s_next.groups.contains_key(sg.group_id)
+            &&& (forall|u: UserId|
+                #[trigger] sg.account_members.contains(u)
+                    ==> s_next.groups[sg.group_id].members.contains(u))
+            &&& (forall|mp_id: ManagedPersonId|
+                #[trigger] sg.managed_members.contains(mp_id)
+                    ==> s_next.managed_persons.contains_key(mp_id)
+                        && s_next.managed_persons[mp_id].group_id == sg.group_id)
+        } by {
+            assert(s.subgroups.contains_key(sg_id));
+            let sg = s.subgroups[sg_id];
+            assert(s_next.groups[sg.group_id].members == s.groups[sg.group_id].members);
+        }
+    }
+    assert(wf_subgroup_partition(s_next));
+    assert(wf_presents(s_next)) by {
+        assert forall|p_id: PresentId| #[trigger] s_next.presents.contains_key(p_id) implies {
+            let p = s_next.presents[p_id];
+            &&& p.id == p_id
+            &&& s_next.groups.contains_key(p.group_id)
+            &&& s_next.groups[p.group_id].members.contains(p.created_by)
+            &&& valid_price(p.price_cents)
+            &&& match p.target {
+                RecipientTarget::AccountUser(u) => {
+                    s_next.groups[p.group_id].members.contains(u)
+                }
+                RecipientTarget::ManagedPerson(mp_id) => {
+                    s_next.managed_persons.contains_key(mp_id)
+                        && s_next.managed_persons[mp_id].group_id == p.group_id
+                }
+                RecipientTarget::Subgroup(sg_id) => {
+                    s_next.subgroups.contains_key(sg_id)
+                        && s_next.subgroups[sg_id].group_id == p.group_id
+                }
+            }
+            &&& match p.claimed_by {
+                Some(buyer) => {
+                    !is_recipient(s_next, p, buyer)
+                        && s_next.groups[p.group_id].members.contains(buyer)
+                }
+                None => true,
+            }
+            &&& (p.purchased ==> p.claimed_by.is_some())
+        } by {
+            assert(s.presents.contains_key(p_id));
+            let p = s.presents[p_id];
+            assert(s_next.groups[p.group_id].members == s.groups[p.group_id].members);
+        }
+    }
+    assert(wf_budgets(s_next)) by {
+        assert forall|key: (GroupId, UserId)| #[trigger] s_next.budgets.contains_key(key) implies {
+            let b = s_next.budgets[key];
+            &&& b.owner == key.1
+            &&& s_next.groups.contains_key(key.0)
+            &&& s_next.groups[key.0].members.contains(key.1)
+            &&& (forall|sg_id: SubgroupId|
+                #[trigger] b.subgroup_budgets.contains_key(sg_id)
+                    ==> s_next.subgroups.contains_key(sg_id)
+                        && s_next.subgroups[sg_id].group_id == key.0)
+        } by {
+            assert(s.budgets.contains_key(key));
+            assert(s_next.groups[key.0].members == s.groups[key.0].members);
+        }
+    }
+}
+
+pub proof fn lemma_set_admin_reveal_own_claims_preserves_wf(
+    s: SystemState,
+    actor: UserId,
+    group_id: GroupId,
+    reveal: bool,
+)
+    requires
+        wf(s),
+        set_admin_reveal_own_claims(s, actor, group_id, reveal).is_ok(),
+    ensures
+        wf(set_admin_reveal_own_claims(s, actor, group_id, reveal).unwrap()),
+{
+    let s_next = set_admin_reveal_own_claims(s, actor, group_id, reveal).unwrap();
+    let old_g = s.groups[group_id];
+    assert(wf_groups(s_next)) by {
+        assert forall|g_id: GroupId| #[trigger] s_next.groups.contains_key(g_id) implies {
+            let g = s_next.groups[g_id];
+            &&& g.id == g_id
+            &&& g.members.contains(g.created_by)
+            &&& g.admins.contains(g.created_by)
+            &&& g.admins.subset_of(g.members)
+            &&& g.admin_reveal_own_claims.subset_of(g.admins)
+        } by {
+            assert(s.groups.contains_key(g_id));
+            if g_id != group_id {
+                assert(s_next.groups[g_id] == s.groups[g_id]);
+            } else {
+                let g = s_next.groups[group_id];
+                assert(old_g.admins.contains(actor));
+                assert(old_g.admin_reveal_own_claims.subset_of(old_g.admins));
+                assert(g.admin_reveal_own_claims.subset_of(g.admins)) by {
+                    assert forall|u: UserId|
+                        g.admin_reveal_own_claims.contains(u) implies g.admins.contains(u)
+                    by {
+                        if u != actor {
+                            assert(old_g.admin_reveal_own_claims.contains(u));
+                            assert(old_g.admins.contains(u));
+                        }
+                    }
+                }
+            }
+        }
+    }
+    assert(wf_managed_persons(s_next)) by {
+        assert forall|mp_id: ManagedPersonId|
+            #[trigger] s_next.managed_persons.contains_key(mp_id)
+        implies {
+            let mp = s_next.managed_persons[mp_id];
+            &&& mp.id == mp_id
+            &&& s_next.groups.contains_key(mp.group_id)
+            &&& s_next.groups[mp.group_id].members.contains(mp.created_by)
+        } by {
+            assert(s.managed_persons.contains_key(mp_id));
+            let mp = s.managed_persons[mp_id];
+            assert(s_next.groups[mp.group_id].members == s.groups[mp.group_id].members);
+        }
+    }
+    assert(wf_subgroups(s_next)) by {
+        assert forall|sg_id: SubgroupId| #[trigger] s_next.subgroups.contains_key(sg_id) implies {
+            let sg = s_next.subgroups[sg_id];
+            &&& sg.id == sg_id
+            &&& s_next.groups.contains_key(sg.group_id)
+            &&& (forall|u: UserId|
+                #[trigger] sg.account_members.contains(u)
+                    ==> s_next.groups[sg.group_id].members.contains(u))
+            &&& (forall|mp_id: ManagedPersonId|
+                #[trigger] sg.managed_members.contains(mp_id)
+                    ==> s_next.managed_persons.contains_key(mp_id)
+                        && s_next.managed_persons[mp_id].group_id == sg.group_id)
+        } by {
+            assert(s.subgroups.contains_key(sg_id));
+            let sg = s.subgroups[sg_id];
+            assert(s_next.groups[sg.group_id].members == s.groups[sg.group_id].members);
+        }
+    }
+    assert(wf_subgroup_partition(s_next));
+    assert(wf_presents(s_next)) by {
+        assert forall|p_id: PresentId| #[trigger] s_next.presents.contains_key(p_id) implies {
+            let p = s_next.presents[p_id];
+            &&& p.id == p_id
+            &&& s_next.groups.contains_key(p.group_id)
+            &&& s_next.groups[p.group_id].members.contains(p.created_by)
+            &&& valid_price(p.price_cents)
+            &&& match p.target {
+                RecipientTarget::AccountUser(u) => {
+                    s_next.groups[p.group_id].members.contains(u)
+                }
+                RecipientTarget::ManagedPerson(mp_id) => {
+                    s_next.managed_persons.contains_key(mp_id)
+                        && s_next.managed_persons[mp_id].group_id == p.group_id
+                }
+                RecipientTarget::Subgroup(sg_id) => {
+                    s_next.subgroups.contains_key(sg_id)
+                        && s_next.subgroups[sg_id].group_id == p.group_id
+                }
+            }
+            &&& match p.claimed_by {
+                Some(buyer) => {
+                    !is_recipient(s_next, p, buyer)
+                        && s_next.groups[p.group_id].members.contains(buyer)
+                }
+                None => true,
+            }
+            &&& (p.purchased ==> p.claimed_by.is_some())
+        } by {
+            assert(s.presents.contains_key(p_id));
+            let p = s.presents[p_id];
+            assert(s_next.groups[p.group_id].members == s.groups[p.group_id].members);
+        }
+    }
+    assert(wf_budgets(s_next)) by {
+        assert forall|key: (GroupId, UserId)| #[trigger] s_next.budgets.contains_key(key) implies {
+            let b = s_next.budgets[key];
+            &&& b.owner == key.1
+            &&& s_next.groups.contains_key(key.0)
+            &&& s_next.groups[key.0].members.contains(key.1)
+            &&& (forall|sg_id: SubgroupId|
+                #[trigger] b.subgroup_budgets.contains_key(sg_id)
+                    ==> s_next.subgroups.contains_key(sg_id)
+                        && s_next.subgroups[sg_id].group_id == key.0)
+        } by {
+            assert(s.budgets.contains_key(key));
+            assert(s_next.groups[key.0].members == s.groups[key.0].members);
+        }
+    }
+}
+
+pub proof fn lemma_admin_add_member_preserves_wf(
+    s: SystemState,
+    actor: UserId,
+    group_id: GroupId,
+    new_member: UserId,
+)
+    requires
+        wf(s),
+        admin_add_member(s, actor, group_id, new_member).is_ok(),
+    ensures
+        wf(admin_add_member(s, actor, group_id, new_member).unwrap()),
+{
+    assert(join_group(s, group_id, new_member).is_ok());
+    assert(admin_add_member(s, actor, group_id, new_member).unwrap()
+        == join_group(s, group_id, new_member).unwrap());
+    lemma_join_group_preserves_wf(s, group_id, new_member);
+}
+
+pub proof fn lemma_admin_add_present_for_member_preserves_wf(
+    s: SystemState,
+    actor: UserId,
+    present_id: PresentId,
+    group_id: GroupId,
+    target_user: UserId,
+    content_id: ContentId,
+    price_cents: Option<nat>,
+)
+    requires
+        wf(s),
+        admin_add_present_for_member(
+            s,
+            actor,
+            present_id,
+            group_id,
+            target_user,
+            content_id,
+            price_cents,
+        ).is_ok(),
+    ensures
+        wf(admin_add_present_for_member(
+            s,
+            actor,
+            present_id,
+            group_id,
+            target_user,
+            content_id,
+            price_cents,
+        ).unwrap()),
+{
+    let s_next = admin_add_present_for_member(
+        s,
+        actor,
+        present_id,
+        group_id,
+        target_user,
+        content_id,
+        price_cents,
+    ).unwrap();
+    assert(wf_presents(s_next)) by {
+        assert forall|q_id: PresentId| #[trigger] s_next.presents.contains_key(q_id) implies {
+            let q = s_next.presents[q_id];
+            &&& q.id == q_id
+            &&& s_next.groups.contains_key(q.group_id)
+            &&& s_next.groups[q.group_id].members.contains(q.created_by)
+            &&& valid_price(q.price_cents)
+            &&& match q.target {
+                RecipientTarget::AccountUser(u) => {
+                    s_next.groups[q.group_id].members.contains(u)
+                }
+                RecipientTarget::ManagedPerson(mp_id) => {
+                    s_next.managed_persons.contains_key(mp_id)
+                        && s_next.managed_persons[mp_id].group_id == q.group_id
+                }
+                RecipientTarget::Subgroup(sg_id) => {
+                    s_next.subgroups.contains_key(sg_id)
+                        && s_next.subgroups[sg_id].group_id == q.group_id
+                }
+            }
+            &&& match q.claimed_by {
+                Some(buyer) => {
+                    !is_recipient(s_next, q, buyer)
+                        && s_next.groups[q.group_id].members.contains(buyer)
+                }
+                None => true,
+            }
+            &&& (q.purchased ==> q.claimed_by.is_some())
+        } by {
+            if q_id != present_id {
+                assert(s.presents.contains_key(q_id));
+                assert(s_next.presents[q_id] == s.presents[q_id]);
+            }
+        }
+    }
+}
+
+/// Single-step inductive preservation theorem over ALL 22 protocol actions.
 pub proof fn lemma_step_preserves_wf(s: SystemState, action: Action)
     requires
         wf(s),
@@ -4938,6 +5654,33 @@ pub proof fn lemma_step_preserves_wf(s: SystemState, action: Action)
         }
         Action::SetMailPreferences { user, prefs } => {
             lemma_set_mail_preferences_preserves_wf(s, user, prefs);
+        }
+        Action::SetMemberAdmin { actor, group_id, target_user, make_admin } => {
+            lemma_set_member_admin_preserves_wf(s, actor, group_id, target_user, make_admin);
+        }
+        Action::SetAdminRevealOwnClaims { actor, group_id, reveal } => {
+            lemma_set_admin_reveal_own_claims_preserves_wf(s, actor, group_id, reveal);
+        }
+        Action::AdminAddMember { actor, group_id, new_member } => {
+            lemma_admin_add_member_preserves_wf(s, actor, group_id, new_member);
+        }
+        Action::AdminAddPresentForMember {
+            actor,
+            present_id,
+            group_id,
+            target_user,
+            content_id,
+            price_cents,
+        } => {
+            lemma_admin_add_present_for_member_preserves_wf(
+                s,
+                actor,
+                present_id,
+                group_id,
+                target_user,
+                content_id,
+                price_cents,
+            );
         }
     }
 }
@@ -5732,6 +6475,620 @@ pub proof fn lemma_claimed_wish_edit_delete_zero_mail_oracle(
 }
 
 // ============================================================================
+// 8c. Formal Proofs of Group Admins & Per-Admin Hide/Unhide Bought Presents
+//     (Theorems 25–29)
+// ============================================================================
+
+/// Theorem 25 (Admin Hierarchy, Creator Protection & Atomic Reveal Revocation):
+/// In every well-formed state `s`:
+/// 1. Every group's creator `g.created_by` is permanently an active admin and can
+///    NEVER be demoted (`Err(Forbidden)` for admins, `.is_err()` for all actors).
+/// 2. Non-members (`Err(NotGroupMember)`) and non-admin members (`Err(Forbidden)`)
+///    can NEVER promote/demote admins or call `admin_add_member`.
+/// 3. Demoting an admin atomically removes them from BOTH `admins` AND
+///    `admin_reveal_own_claims`, preserves `wf(s_next)`, and immediately restores
+///    strict Surprise-Shield blindness on `project_my_wishlist_item`.
+pub proof fn lemma_admin_hierarchy_and_creator_protection(
+    s: SystemState,
+    actor: UserId,
+    group_id: GroupId,
+    target: UserId,
+    make_admin: bool,
+)
+    requires
+        wf(s),
+    ensures
+        // 1. Creator is always an active admin and can never be demoted.
+        s.groups.contains_key(group_id) ==> (
+            is_group_admin(s.groups[group_id], s.groups[group_id].created_by)
+                && set_member_admin(s, actor, group_id, s.groups[group_id].created_by, false).is_err()
+        ),
+        (s.groups.contains_key(group_id) && is_group_admin(s.groups[group_id], actor))
+            ==> set_member_admin(s, actor, group_id, s.groups[group_id].created_by, false)
+                == Err(ProtocolError::Forbidden),
+        // 2. Non-members and non-admin members cannot promote/demote or add members.
+        (s.groups.contains_key(group_id) && !s.groups[group_id].members.contains(actor)) ==> (
+            set_member_admin(s, actor, group_id, target, make_admin)
+                == Err(ProtocolError::NotGroupMember)
+                && admin_add_member(s, actor, group_id, target)
+                    == Err(ProtocolError::NotGroupMember)
+        ),
+        (s.groups.contains_key(group_id)
+            && s.groups[group_id].members.contains(actor)
+            && !is_group_admin(s.groups[group_id], actor)) ==> (
+            set_member_admin(s, actor, group_id, target, make_admin)
+                == Err(ProtocolError::Forbidden)
+                && admin_add_member(s, actor, group_id, target)
+                    == Err(ProtocolError::Forbidden)
+        ),
+        // 3. Demoting an admin atomically clears both `admins` and `admin_reveal_own_claims`,
+        //    preserves `wf`, and immediately restores blind `project_my_wishlist_item`.
+        set_member_admin(s, actor, group_id, target, false).is_ok() ==> ({
+            let s_next = set_member_admin(s, actor, group_id, target, false).unwrap();
+            let g_next = s_next.groups[group_id];
+            &&& wf(s_next)
+            &&& !g_next.admins.contains(target)
+            &&& !g_next.admin_reveal_own_claims.contains(target)
+            &&& !is_group_admin(g_next, target)
+            &&& !can_reveal_own_claims(g_next, target)
+            &&& (forall|p_id: PresentId|
+                #[trigger] s_next.presents.contains_key(p_id)
+                    && s_next.presents[p_id].group_id == group_id
+                    && is_recipient(s_next, s_next.presents[p_id], target)
+                    ==> project_my_wishlist_item(s_next, target, p_id)
+                        == Some(RecipientWishlistItemView {
+                            present_id: p_id,
+                            revealed_claimed_by: None,
+                            revealed_purchased: None,
+                        }))
+        }),
+{
+    if set_member_admin(s, actor, group_id, target, false).is_ok() {
+        lemma_set_member_admin_preserves_wf(s, actor, group_id, target, false);
+    }
+}
+
+/// Theorem 26 (Non-Admin Never Reveals Own Claims & Full Non-Interference):
+/// For ANY well-formed states `s1`, `s2` and ANY non-admin group member `u`:
+/// 1. Calling `set_admin_reveal_own_claims` ALWAYS fails with `Err(Forbidden)`.
+/// 2. `!can_reveal_own_claims(s1.groups[group_id], u)` ALWAYS holds (by `wf`).
+/// 3. For every personal or subgroup wish `p_id` of `u` in `group_id`,
+///    `project_my_wishlist_item(s1, u, p_id)` ALWAYS returns
+///    `revealed_claimed_by == None && revealed_purchased == None`.
+/// 4. Across any two states `s1, s2` differing only in claim/purchase status of `p_id`,
+///    `project_my_wishlist_item` is 100% observationally identical for `u` across the
+///    entire system (zero side-channel leakage).
+pub proof fn lemma_non_admin_never_reveals_own_claims(
+    s1: SystemState,
+    s2: SystemState,
+    group_id: GroupId,
+    u: UserId,
+    p_id: PresentId,
+    reveal: bool,
+)
+    requires
+        wf(s1),
+        s1.groups.contains_key(group_id),
+        s1.groups[group_id].members.contains(u),
+        !is_group_admin(s1.groups[group_id], u),
+    ensures
+        set_admin_reveal_own_claims(s1, u, group_id, reveal) == Err(ProtocolError::Forbidden),
+        !can_reveal_own_claims(s1.groups[group_id], u),
+        !s1.groups[group_id].admin_reveal_own_claims.contains(u),
+        (s1.presents.contains_key(p_id)
+            && s1.presents[p_id].group_id == group_id
+            && is_recipient(s1, s1.presents[p_id], u))
+            ==> project_my_wishlist_item(s1, u, p_id)
+                == Some(RecipientWishlistItemView {
+                    present_id: p_id,
+                    revealed_claimed_by: None,
+                    revealed_purchased: None,
+                }),
+        (wf(s2)
+            && states_differ_only_in_claim_status(s1, s2, p_id)
+            && s1.presents[p_id].group_id == group_id)
+            ==> (forall|q_id: PresentId|
+                project_my_wishlist_item(s1, u, q_id) == project_my_wishlist_item(s2, u, q_id)),
+{
+    let g = s1.groups[group_id];
+    assert(g.admin_reveal_own_claims.subset_of(g.admins));
+    assert(!g.admins.contains(u));
+    if wf(s2) && states_differ_only_in_claim_status(s1, s2, p_id)
+        && s1.presents[p_id].group_id == group_id
+    {
+        assert forall|q_id: PresentId|
+            project_my_wishlist_item(s1, u, q_id) == project_my_wishlist_item(s2, u, q_id)
+        by {
+            if s1.presents.contains_key(q_id) {
+                if q_id != p_id {
+                    assert(s1.presents[q_id] == s2.presents[q_id]);
+                } else {
+                    assert(s1.presents[p_id].group_id == s2.presents[p_id].group_id);
+                    assert(s1.presents[p_id].target == s2.presents[p_id].target);
+                    assert(is_recipient(s1, s1.presents[p_id], u)
+                        == is_recipient(s2, s2.presents[p_id], u));
+                    assert(!can_reveal_own_claims(s2.groups[group_id], u));
+                }
+            } else {
+                assert(!s2.presents.contains_key(q_id));
+            }
+        }
+    }
+}
+
+/// Theorem 27 (Hidden Admin Strict Surprise Shield & Default-Hidden Creation/Promotion):
+/// 1. Newly created groups ALWAYS start with `!can_reveal_own_claims(g, creator)`.
+/// 2. Newly promoted admins (`!old_g.admins.contains(target)`) ALWAYS start with
+///    `!can_reveal_own_claims(new_g, target)` (hidden by default!).
+/// 3. Immediately after an admin toggles `reveal = false`, `!can_reveal_own_claims(new_g, admin)`.
+/// 4. For ANY admin with `!can_reveal_own_claims(g, admin)` — covering BOTH personal
+///    `AccountUser(admin)` AND subgroup `Subgroup(sg)` wishes — `project_my_wishlist_item`
+///    ALWAYS returns `revealed_claimed_by == None && revealed_purchased == None` and
+///    satisfies full observational non-interference across `states_differ_only_in_claim_status`.
+pub proof fn lemma_hidden_admin_strict_surprise_shield(
+    s1: SystemState,
+    s2: SystemState,
+    actor: UserId,
+    group_id: GroupId,
+    admin: UserId,
+    target: UserId,
+    p_id: PresentId,
+)
+    requires
+        wf(s1),
+    ensures
+        // 1. Newly created group starts hidden (Surprise Shield ON).
+        create_group(s1, group_id, actor).is_ok() ==> (
+            !can_reveal_own_claims(create_group(s1, group_id, actor).unwrap().groups[group_id], actor)
+        ),
+        // 2. Newly promoted admin starts hidden (Surprise Shield ON).
+        (s1.groups.contains_key(group_id)
+            && !s1.groups[group_id].admins.contains(target)
+            && set_member_admin(s1, actor, group_id, target, true).is_ok()) ==> (
+            !can_reveal_own_claims(
+                set_member_admin(s1, actor, group_id, target, true).unwrap().groups[group_id],
+                target,
+            )
+        ),
+        // 3. Toggling reveal = false turns Surprise Shield back ON immediately.
+        set_admin_reveal_own_claims(s1, admin, group_id, false).is_ok() ==> (
+            !can_reveal_own_claims(
+                set_admin_reveal_own_claims(s1, admin, group_id, false).unwrap().groups[group_id],
+                admin,
+            )
+        ),
+        // 4. Hidden admin strict blindness + full observational non-interference
+        //    (covers both personal AccountUser AND Subgroup wishes via unified `is_recipient`).
+        (s1.groups.contains_key(group_id)
+            && is_group_admin(s1.groups[group_id], admin)
+            && !can_reveal_own_claims(s1.groups[group_id], admin)
+            && s1.presents.contains_key(p_id)
+            && s1.presents[p_id].group_id == group_id
+            && is_recipient(s1, s1.presents[p_id], admin)) ==> (
+            project_my_wishlist_item(s1, admin, p_id)
+                == Some(RecipientWishlistItemView {
+                    present_id: p_id,
+                    revealed_claimed_by: None,
+                    revealed_purchased: None,
+                })
+        ),
+        (s1.groups.contains_key(group_id)
+            && is_group_admin(s1.groups[group_id], admin)
+            && !can_reveal_own_claims(s1.groups[group_id], admin)
+            && wf(s2)
+            && states_differ_only_in_claim_status(s1, s2, p_id)
+            && s1.presents[p_id].group_id == group_id) ==> (
+            forall|q_id: PresentId|
+                project_my_wishlist_item(s1, admin, q_id) == project_my_wishlist_item(s2, admin, q_id)
+        ),
+{
+    if s1.groups.contains_key(group_id) && !s1.groups[group_id].admins.contains(target) {
+        let g = s1.groups[group_id];
+        assert(g.admin_reveal_own_claims.subset_of(g.admins));
+        assert(!g.admin_reveal_own_claims.contains(target));
+    }
+    if s1.groups.contains_key(group_id)
+        && is_group_admin(s1.groups[group_id], admin)
+        && !can_reveal_own_claims(s1.groups[group_id], admin)
+        && wf(s2)
+        && states_differ_only_in_claim_status(s1, s2, p_id)
+        && s1.presents[p_id].group_id == group_id
+    {
+        assert forall|q_id: PresentId|
+            project_my_wishlist_item(s1, admin, q_id) == project_my_wishlist_item(s2, admin, q_id)
+        by {
+            if s1.presents.contains_key(q_id) {
+                if q_id != p_id {
+                    assert(s1.presents[q_id] == s2.presents[q_id]);
+                } else {
+                    assert(s1.presents[p_id].group_id == s2.presents[p_id].group_id);
+                    assert(s1.presents[p_id].target == s2.presents[p_id].target);
+                    assert(is_recipient(s1, s1.presents[p_id], admin)
+                        == is_recipient(s2, s2.presents[p_id], admin));
+                    assert(!can_reveal_own_claims(s2.groups[group_id], admin));
+                }
+            } else {
+                assert(!s2.presents.contains_key(q_id));
+            }
+        }
+    }
+}
+
+/// Theorem 28 (Unhidden Admin Isolation, Reversibility & Preserved Domain Invariants):
+/// When active admin `admin_a` toggles `reveal = true` in `group1`:
+/// 1. Does NOT change `can_reveal_own_claims` for any other user `other_user != admin_a`
+///    in `group1`.
+/// 2. Does NOT change `can_reveal_own_claims` for `admin_a` (or any user) in any other
+///    group `group2 != group1`.
+/// 3. Does NOT permit `admin_a` to self-claim any personal or subgroup wish (`claim_present`
+///    still fails with `Err(SelfActionForbidden)`!).
+/// 4. Does NOT weaken private budget isolation (`view_budget` returns `None` and
+///    `set_total_budget` returns `Err(NotBudgetOwner)` for every `owner != admin_a`).
+/// 5. Toggling `reveal = false` succeeds immediately, preserves `wf`, and restores
+///    strict `project_my_wishlist_item` blindness (`None, None`) for all of `admin_a`'s
+///    personal and subgroup wishes in `group1`.
+pub proof fn lemma_unhidden_admin_isolation_reversibility_and_invariants(
+    s: SystemState,
+    admin_a: UserId,
+    group1: GroupId,
+)
+    requires
+        wf(s),
+        s.groups.contains_key(group1),
+        is_group_admin(s.groups[group1], admin_a),
+    ensures
+        set_admin_reveal_own_claims(s, admin_a, group1, true).is_ok(),
+        ({
+            let s_unhidden = set_admin_reveal_own_claims(s, admin_a, group1, true).unwrap();
+            &&& wf(s_unhidden)
+            &&& can_reveal_own_claims(s_unhidden.groups[group1], admin_a)
+            // While unhidden, `project_my_wishlist_item` accurately exposes claim/purchase status.
+            &&& (forall|p_id: PresentId|
+                #[trigger] s_unhidden.presents.contains_key(p_id)
+                    && s_unhidden.presents[p_id].group_id == group1
+                    && is_recipient(s_unhidden, s_unhidden.presents[p_id], admin_a)
+                    ==> project_my_wishlist_item(s_unhidden, admin_a, p_id)
+                        == Some(RecipientWishlistItemView {
+                            present_id: p_id,
+                            revealed_claimed_by: s_unhidden.presents[p_id].claimed_by,
+                            revealed_purchased: Some(s_unhidden.presents[p_id].purchased),
+                        }))
+            // 1. Per-user isolation within group1.
+            &&& (forall|other_user: UserId|
+                other_user != admin_a
+                    ==> can_reveal_own_claims(s_unhidden.groups[group1], other_user)
+                        == can_reveal_own_claims(s.groups[group1], other_user))
+            // 2. Per-group isolation across every other group2 != group1.
+            &&& (forall|group2: GroupId, u: UserId|
+                group2 != group1 && s.groups.contains_key(group2) ==> (
+                    s_unhidden.groups.contains_key(group2)
+                        && s_unhidden.groups[group2] == s.groups[group2]
+                        && can_reveal_own_claims(s_unhidden.groups[group2], u)
+                            == can_reveal_own_claims(s.groups[group2], u)
+                ))
+            // 3. No self-claiming (even while unhidden, for personal AND subgroup wishes!).
+            &&& (forall|p_id: PresentId|
+                #[trigger] s_unhidden.presents.contains_key(p_id)
+                    && is_recipient(s_unhidden, s_unhidden.presents[p_id], admin_a)
+                    ==> claim_present(s_unhidden, admin_a, p_id)
+                        == Err(ProtocolError::SelfActionForbidden))
+            // 4. Private budget isolation stays 100% intact.
+            &&& (forall|g_id: GroupId, owner: UserId|
+                owner != admin_a ==> view_budget(s_unhidden, g_id, owner, admin_a).is_none())
+            &&& (forall|g_id: GroupId, owner: UserId, total_budget: Option<nat>|
+                owner != admin_a
+                    && s_unhidden.groups.contains_key(g_id)
+                    && s_unhidden.groups[g_id].members.contains(admin_a)
+                    ==> set_total_budget(s_unhidden, admin_a, g_id, owner, total_budget)
+                        == Err(ProtocolError::NotBudgetOwner))
+            // 5. Instant reversibility: toggling reveal = false immediately restores blindness.
+            &&& set_admin_reveal_own_claims(s_unhidden, admin_a, group1, false).is_ok()
+            &&& ({
+                let s_rehidden =
+                    set_admin_reveal_own_claims(s_unhidden, admin_a, group1, false).unwrap();
+                &&& wf(s_rehidden)
+                &&& !can_reveal_own_claims(s_rehidden.groups[group1], admin_a)
+                &&& (forall|p_id: PresentId|
+                    #[trigger] s_rehidden.presents.contains_key(p_id)
+                        && s_rehidden.presents[p_id].group_id == group1
+                        && is_recipient(s_rehidden, s_rehidden.presents[p_id], admin_a)
+                        ==> project_my_wishlist_item(s_rehidden, admin_a, p_id)
+                            == Some(RecipientWishlistItemView {
+                                present_id: p_id,
+                                revealed_claimed_by: None,
+                                revealed_purchased: None,
+                            }))
+            })
+        }),
+{
+    lemma_set_admin_reveal_own_claims_preserves_wf(s, admin_a, group1, true);
+    let s_unhidden = set_admin_reveal_own_claims(s, admin_a, group1, true).unwrap();
+    lemma_set_admin_reveal_own_claims_preserves_wf(s_unhidden, admin_a, group1, false);
+    assert forall|p_id: PresentId|
+        #[trigger] s_unhidden.presents.contains_key(p_id)
+            && is_recipient(s_unhidden, s_unhidden.presents[p_id], admin_a)
+        implies claim_present(s_unhidden, admin_a, p_id) == Err(ProtocolError::SelfActionForbidden)
+    by {
+        lemma_recipient_is_group_member(s_unhidden, p_id, admin_a);
+    }
+}
+
+/// Theorem 29 (Admin Wish Creation For Member Preserves `wf` and Recipient Blindness):
+/// 1. Non-admin members calling `admin_add_present_for_member` fail with `Err(Forbidden)`
+///    (and non-members fail with `Err(NotGroupMember)`).
+/// 2. When an active admin adds a wish for member `target_user`, `wf(s1)` is preserved,
+///    `target_user` is the recipient (`AccountUser(target_user)`), and the present starts
+///    unclaimed & unpurchased.
+/// 3. If `!can_reveal_own_claims(g, target_user)`, `project_my_wishlist_item` for
+///    `target_user` remains strictly blind (`None, None`) immediately AND even after
+///    another group member `buyer` claims and marks the wish purchased!
+pub proof fn lemma_admin_add_wish_for_member_preserves_wf_and_blindness(
+    s: SystemState,
+    actor: UserId,
+    present_id: PresentId,
+    group_id: GroupId,
+    target_user: UserId,
+    buyer: UserId,
+    content_id: ContentId,
+    price_cents: Option<nat>,
+)
+    requires
+        wf(s),
+    ensures
+        // 1. Authorization: non-members get NotGroupMember, non-admin members get Forbidden.
+        (s.groups.contains_key(group_id) && !s.groups[group_id].members.contains(actor))
+            ==> admin_add_present_for_member(
+                s,
+                actor,
+                present_id,
+                group_id,
+                target_user,
+                content_id,
+                price_cents,
+            ) == Err(ProtocolError::NotGroupMember),
+        (s.groups.contains_key(group_id)
+            && s.groups[group_id].members.contains(actor)
+            && !is_group_admin(s.groups[group_id], actor))
+            ==> admin_add_present_for_member(
+                s,
+                actor,
+                present_id,
+                group_id,
+                target_user,
+                content_id,
+                price_cents,
+            ) == Err(ProtocolError::Forbidden),
+        // 2 & 3. Admin creation preserves wf and target_user's blindness across claim & purchase.
+        admin_add_present_for_member(
+            s,
+            actor,
+            present_id,
+            group_id,
+            target_user,
+            content_id,
+            price_cents,
+        ).is_ok() ==> ({
+            let s1 = admin_add_present_for_member(
+                s,
+                actor,
+                present_id,
+                group_id,
+                target_user,
+                content_id,
+                price_cents,
+            ).unwrap();
+            &&& wf(s1)
+            &&& s1.presents.contains_key(present_id)
+            &&& s1.presents[present_id].group_id == group_id
+            &&& s1.presents[present_id].target == RecipientTarget::AccountUser(target_user)
+            &&& is_recipient(s1, s1.presents[present_id], target_user)
+            &&& s1.presents[present_id].claimed_by.is_none()
+            &&& !s1.presents[present_id].purchased
+            &&& (!can_reveal_own_claims(s.groups[group_id], target_user) ==> (
+                project_my_wishlist_item(s1, target_user, present_id)
+                    == Some(RecipientWishlistItemView {
+                        present_id,
+                        revealed_claimed_by: None,
+                        revealed_purchased: None,
+                    })
+                    && (s.groups[group_id].members.contains(buyer) && buyer != target_user ==> ({
+                        &&& claim_present(s1, buyer, present_id).is_ok()
+                        &&& ({
+                            let s2 = claim_present(s1, buyer, present_id).unwrap();
+                            &&& wf(s2)
+                            &&& mark_purchased(s2, buyer, present_id, true).is_ok()
+                            &&& project_my_wishlist_item(s2, target_user, present_id)
+                                == Some(RecipientWishlistItemView {
+                                    present_id,
+                                    revealed_claimed_by: None,
+                                    revealed_purchased: None,
+                                })
+                            &&& ({
+                                let s3 = mark_purchased(s2, buyer, present_id, true).unwrap();
+                                &&& wf(s3)
+                                &&& s3.presents[present_id].claimed_by == Some(buyer)
+                                &&& s3.presents[present_id].purchased
+                                &&& project_my_wishlist_item(s3, target_user, present_id)
+                                    == Some(RecipientWishlistItemView {
+                                        present_id,
+                                        revealed_claimed_by: None,
+                                        revealed_purchased: None,
+                                    })
+                                &&& project_present(s3, present_id, target_user).is_some()
+                                &&& project_present(s3, present_id, target_user)
+                                    .unwrap()
+                                    .claimed_by
+                                    .is_none()
+                                &&& !project_present(s3, present_id, target_user).unwrap().purchased
+                                // Active admin can also edit/remove the member's wish while
+                                // preserving `wf`, claim/purchase state, and recipient blindness!
+                                &&& can_manage_present(s3, s3.presents[present_id], actor)
+                                &&& edit_present(s3, actor, present_id, content_id, price_cents).is_ok()
+                                &&& ({
+                                    let s4 = edit_present(
+                                        s3,
+                                        actor,
+                                        present_id,
+                                        content_id,
+                                        price_cents,
+                                    ).unwrap();
+                                    &&& wf(s4)
+                                    &&& s4.presents[present_id].claimed_by == Some(buyer)
+                                    &&& s4.presents[present_id].purchased
+                                    &&& project_my_wishlist_item(s4, target_user, present_id)
+                                        == Some(RecipientWishlistItemView {
+                                            present_id,
+                                            revealed_claimed_by: None,
+                                            revealed_purchased: None,
+                                        })
+                                })
+                                &&& remove_present(s3, actor, present_id).is_ok()
+                                &&& wf(remove_present(s3, actor, present_id).unwrap())
+                            })
+                        })
+                    }))
+            ))
+        }),
+{
+    if admin_add_present_for_member(
+        s,
+        actor,
+        present_id,
+        group_id,
+        target_user,
+        content_id,
+        price_cents,
+    ).is_ok() {
+        lemma_admin_add_present_for_member_preserves_wf(
+            s,
+            actor,
+            present_id,
+            group_id,
+            target_user,
+            content_id,
+            price_cents,
+        );
+        let s1 = admin_add_present_for_member(
+            s,
+            actor,
+            present_id,
+            group_id,
+            target_user,
+            content_id,
+            price_cents,
+        ).unwrap();
+        if !can_reveal_own_claims(s.groups[group_id], target_user)
+            && s.groups[group_id].members.contains(buyer)
+            && buyer != target_user
+        {
+            assert(!is_recipient(s1, s1.presents[present_id], buyer));
+            assert(claim_present(s1, buyer, present_id).is_ok());
+            lemma_claim_present_preserves_wf(s1, buyer, present_id);
+            let s2 = claim_present(s1, buyer, present_id).unwrap();
+            assert(mark_purchased(s2, buyer, present_id, true).is_ok());
+            lemma_mark_purchased_preserves_wf(s2, buyer, present_id, true);
+            let s3 = mark_purchased(s2, buyer, present_id, true).unwrap();
+            assert(can_manage_present(s3, s3.presents[present_id], actor));
+            lemma_edit_present_preserves_wf(s3, actor, present_id, content_id, price_cents);
+            lemma_remove_present_preserves_wf(s3, actor, present_id);
+        }
+    }
+}
+
+/// Theorem 29b (Admin Management of Member & Subgroup Wishes Preserves `wf` and Blindness):
+/// Matches production `src/domain/rules.rs::can_manage_present`:
+/// 1. Any active group admin `admin` in `p.group_id` satisfies `can_manage_present(s, p, admin)`
+///    for BOTH `AccountUser(u)` wishes AND `Subgroup(sg)` wishes (even when `admin` is neither
+///    the recipient nor `p.created_by`).
+/// 2. `edit_present` by `admin` (with a valid price) succeeds, preserves `wf`, preserves
+///    `claimed_by`/`purchased`, and preserves strict Surprise-Shield blindness on BOTH
+///    `project_my_wishlist_item` and `project_present` for every hidden/non-admin recipient `r`.
+/// 3. `remove_present` by `admin` succeeds, removes `p_id`, and preserves `wf`.
+/// 4. Non-admin members who are neither recipient nor subgroup creator are rejected with
+///    `Err(ProtocolError::NotRecipient)` on both `edit_present` and `remove_present`.
+pub proof fn lemma_admin_manage_member_and_subgroup_wishes_preserves_wf_and_blindness(
+    s: SystemState,
+    admin: UserId,
+    non_admin: UserId,
+    p_id: PresentId,
+    new_content_id: ContentId,
+    new_price_cents: Option<nat>,
+)
+    requires
+        wf(s),
+        s.presents.contains_key(p_id),
+        is_group_admin(s.groups[s.presents[p_id].group_id], admin),
+        valid_price(new_price_cents),
+    ensures
+        can_manage_present(s, s.presents[p_id], admin),
+        edit_present(s, admin, p_id, new_content_id, new_price_cents).is_ok(),
+        ({
+            let p = s.presents[p_id];
+            let s_edited = edit_present(s, admin, p_id, new_content_id, new_price_cents).unwrap();
+            &&& wf(s_edited)
+            &&& s_edited.presents[p_id].content_id == new_content_id
+            &&& s_edited.presents[p_id].price_cents == new_price_cents
+            &&& s_edited.presents[p_id].claimed_by == p.claimed_by
+            &&& s_edited.presents[p_id].purchased == p.purchased
+            &&& (forall|r: UserId|
+                is_recipient(s, p, r) && !can_reveal_own_claims(s.groups[p.group_id], r) ==> (
+                    project_my_wishlist_item(s_edited, r, p_id)
+                        == Some(RecipientWishlistItemView {
+                            present_id: p_id,
+                            revealed_claimed_by: None,
+                            revealed_purchased: None,
+                        })
+                        && project_present(s_edited, p_id, r).is_some()
+                        && project_present(s_edited, p_id, r).unwrap().claimed_by.is_none()
+                        && !project_present(s_edited, p_id, r).unwrap().purchased
+                ))
+        }),
+        remove_present(s, admin, p_id).is_ok(),
+        !remove_present(s, admin, p_id).unwrap().presents.contains_key(p_id),
+        wf(remove_present(s, admin, p_id).unwrap()),
+        // Non-admin non-recipient (and non-creator for subgroups) is strictly rejected!
+        ({
+            let p = s.presents[p_id];
+            let g = s.groups[p.group_id];
+            (g.members.contains(non_admin)
+                && !is_group_admin(g, non_admin)
+                && !is_recipient(s, p, non_admin)
+                && match p.target {
+                    RecipientTarget::AccountUser(_) => true,
+                    RecipientTarget::Subgroup(_) => non_admin != p.created_by,
+                    RecipientTarget::ManagedPerson(_) => false,
+                }) ==> (
+                !can_manage_present(s, p, non_admin)
+                    && edit_present(s, non_admin, p_id, new_content_id, new_price_cents)
+                        == Err(ProtocolError::NotRecipient)
+                    && remove_present(s, non_admin, p_id) == Err(ProtocolError::NotRecipient)
+            )
+        }),
+{
+    let p = s.presents[p_id];
+    lemma_edit_present_preserves_wf(s, admin, p_id, new_content_id, new_price_cents);
+    lemma_remove_present_preserves_wf(s, admin, p_id);
+    let s_edited = edit_present(s, admin, p_id, new_content_id, new_price_cents).unwrap();
+    assert forall|r: UserId|
+        is_recipient(s, p, r) && !can_reveal_own_claims(s.groups[p.group_id], r)
+        implies (
+            project_my_wishlist_item(s_edited, r, p_id)
+                == Some(RecipientWishlistItemView {
+                    present_id: p_id,
+                    revealed_claimed_by: None,
+                    revealed_purchased: None,
+                })
+                && project_present(s_edited, p_id, r).is_some()
+                && project_present(s_edited, p_id, r).unwrap().claimed_by.is_none()
+                && !project_present(s_edited, p_id, r).unwrap().purchased
+        )
+    by {
+        lemma_recipient_is_group_member(s, p_id, r);
+        assert(is_recipient(s_edited, s_edited.presents[p_id], r));
+    }
+}
+
+// ============================================================================
 // 9. Verified Executable Implementation (Refinement of Spec)
 // ============================================================================
 
@@ -5858,6 +7215,8 @@ pub struct ExecGroup {
     pub id: GroupId,
     pub created_by: UserId,
     pub members: Vec<UserId>,
+    pub admins: Vec<UserId>,
+    pub admin_reveal_own_claims: Vec<UserId>,
 }
 
 impl View for ExecGroup {
@@ -5868,6 +7227,8 @@ impl View for ExecGroup {
             id: self.id,
             created_by: self.created_by,
             members: self.members@.to_set(),
+            admins: self.admins@.to_set(),
+            admin_reveal_own_claims: self.admin_reveal_own_claims@.to_set(),
         }
     }
 }
@@ -7551,10 +8912,14 @@ impl ExecSystemState {
             return false;
         }
         match p.target {
-            RecipientTarget::AccountUser(u) => actor == u,
+            RecipientTarget::AccountUser(u) => {
+                actor == u || self.is_group_admin_exec(g_idx, actor)
+            }
             RecipientTarget::ManagedPerson(_) => true,
             RecipientTarget::Subgroup(_) => {
-                self.is_recipient_exec(p, actor) || actor == p.created_by
+                self.is_recipient_exec(p, actor)
+                    || actor == p.created_by
+                    || self.is_group_admin_exec(g_idx, actor)
             }
         }
     }
@@ -7682,18 +9047,31 @@ impl ExecSystemState {
         }
         let mut members: Vec<UserId> = Vec::new();
         members.push(creator);
-        let new_group = ExecGroup { id: group_id, created_by: creator, members };
+        let mut admins: Vec<UserId> = Vec::new();
+        admins.push(creator);
+        let admin_reveal_own_claims: Vec<UserId> = Vec::new();
+        let new_group = ExecGroup {
+            id: group_id,
+            created_by: creator,
+            members,
+            admins,
+            admin_reveal_own_claims,
+        };
         let ghost old_gs = self.groups@;
         self.groups.push(new_group);
         proof {
             lemma_seq_push_to_set(Seq::<UserId>::empty(), creator);
             assert(Seq::<UserId>::empty().to_set() =~= Set::<UserId>::empty());
             assert(self.groups@.last().members@ =~= Seq::<UserId>::empty().push(creator));
+            assert(self.groups@.last().admins@ =~= Seq::<UserId>::empty().push(creator));
+            assert(self.groups@.last().admin_reveal_own_claims@ =~= Seq::<UserId>::empty());
             assert(self.groups@.drop_last() =~= old_gs);
             assert(self.groups@.last()@ == Group {
                 id: group_id,
                 created_by: creator,
                 members: Set::empty().insert(creator),
+                admins: Set::empty().insert(creator),
+                admin_reveal_own_claims: Set::empty(),
             });
             assert(unique_group_ids(self.groups@)) by {
                 assert forall|i: int, j: int|
@@ -10623,6 +12001,464 @@ impl ExecSystemState {
         }
         res
     }
+
+    fn vec_remove_u64(v: &Vec<u64>, target: u64) -> (res: Vec<u64>)
+        ensures
+            res@.to_set() =~= v@.to_set().remove(target),
+    {
+        let mut res: Vec<u64> = Vec::new();
+        let mut i: usize = 0;
+        while i < v.len()
+            invariant
+                0 <= i <= v.len(),
+                res@.to_set() =~= v@.subrange(0, i as int).to_set().remove(target),
+            decreases v.len() - i,
+        {
+            let x = v[i];
+            let ghost prev_sub = v@.subrange(0, i as int);
+            let ghost next_sub = v@.subrange(0, (i + 1) as int);
+            assert(next_sub =~= prev_sub.push(x));
+            proof {
+                lemma_seq_push_to_set(prev_sub, x);
+            }
+            if x != target {
+                let ghost old_res = res@;
+                res.push(x);
+                proof {
+                    lemma_seq_push_to_set(old_res, x);
+                    assert(res@.to_set() =~= next_sub.to_set().remove(target));
+                }
+            } else {
+                proof {
+                    assert(res@.to_set() =~= next_sub.to_set().remove(target));
+                }
+            }
+            i += 1;
+        }
+        assert(v@.subrange(0, v.len() as int) =~= v@);
+        res
+    }
+
+    fn is_group_admin_exec(&self, g_idx: usize, user: UserId) -> (res: bool)
+        requires
+            (g_idx as int) < self.groups@.len(),
+        ensures
+            res == is_group_admin(self.groups@[g_idx as int]@, user),
+    {
+        Self::vec_contains_u64(&self.groups[g_idx].members, user)
+            && Self::vec_contains_u64(&self.groups[g_idx].admins, user)
+    }
+
+    fn can_reveal_own_claims_exec(&self, g_idx: usize, user: UserId) -> (res: bool)
+        requires
+            (g_idx as int) < self.groups@.len(),
+        ensures
+            res == can_reveal_own_claims(self.groups@[g_idx as int]@, user),
+    {
+        self.is_group_admin_exec(g_idx, user)
+            && Self::vec_contains_u64(&self.groups[g_idx].admin_reveal_own_claims, user)
+    }
+
+    /// Executable checked `set_member_admin` refined 1-to-1 against `set_member_admin`.
+    /// Promoting never auto-enables reveal; demoting atomically clears `admins` AND
+    /// `admin_reveal_own_claims` and never permits demoting `created_by`.
+    pub fn exec_set_member_admin(
+        &mut self,
+        actor: UserId,
+        group_id: GroupId,
+        target: UserId,
+        make_admin: bool,
+    ) -> (res: Result<(), ProtocolError>)
+        requires
+            old(self).exec_wf(),
+        ensures
+            final(self).exec_wf(),
+            match res {
+                Ok(()) => {
+                    Ok(final(self)@) == set_member_admin(old(self)@, actor, group_id, target, make_admin)
+                }
+                Err(e) => {
+                    &&& final(self)@ == old(self)@
+                    &&& Err(e) == set_member_admin(old(self)@, actor, group_id, target, make_admin)
+                }
+            },
+    {
+        let g_idx = match self.find_group_idx(group_id) {
+            Some(idx) => idx,
+            None => return Err(ProtocolError::GroupNotFound),
+        };
+        if !Self::vec_contains_u64(&self.groups[g_idx].members, actor) {
+            return Err(ProtocolError::NotGroupMember);
+        }
+        if !self.is_group_admin_exec(g_idx, actor) {
+            return Err(ProtocolError::Forbidden);
+        }
+        if !Self::vec_contains_u64(&self.groups[g_idx].members, target) {
+            return Err(ProtocolError::NotGroupMember);
+        }
+        if !make_admin && target == self.groups[g_idx].created_by {
+            return Err(ProtocolError::Forbidden);
+        }
+        let ghost old_gs = self.groups@;
+        let ghost old_admins = self.groups@[g_idx as int].admins@;
+        let mut g = self.groups[g_idx].clone();
+        if make_admin {
+            if !Self::vec_contains_u64(&g.admins, target) {
+                g.admins.push(target);
+                proof {
+                    lemma_seq_push_to_set(old_admins, target);
+                }
+            } else {
+                proof {
+                    assert(old_admins.to_set().insert(target) =~= old_admins.to_set());
+                }
+            }
+        } else {
+            g.admins = Self::vec_remove_u64(&g.admins, target);
+            g.admin_reveal_own_claims = Self::vec_remove_u64(&g.admin_reveal_own_claims, target);
+        }
+        self.groups.set(g_idx, g);
+        proof {
+            lemma_groups_to_map_update(old_gs, g_idx as int, self.groups@[g_idx as int]);
+            assert(unique_group_members(self.groups@)) by {
+                assert forall|i: int| 0 <= i < self.groups@.len()
+                    implies unique_u64(#[trigger] self.groups@[i].members@)
+                by {
+                    if i != g_idx as int {
+                        assert(self.groups@[i] == old_gs[i]);
+                    } else {
+                        assert(self.groups@[i].members@ == old_gs[i].members@);
+                    }
+                }
+            }
+            assert(self@.groups
+                =~= set_member_admin(old(self)@, actor, group_id, target, make_admin)
+                    .unwrap()
+                    .groups);
+            assert(self@
+                == set_member_admin(old(self)@, actor, group_id, target, make_admin).unwrap());
+            lemma_set_member_admin_preserves_wf(old(self)@, actor, group_id, target, make_admin);
+        }
+        Ok(())
+    }
+
+    /// Executable checked `set_admin_reveal_own_claims` refined 1-to-1 against spec.
+    pub fn exec_set_admin_reveal_own_claims(
+        &mut self,
+        actor: UserId,
+        group_id: GroupId,
+        reveal: bool,
+    ) -> (res: Result<(), ProtocolError>)
+        requires
+            old(self).exec_wf(),
+        ensures
+            final(self).exec_wf(),
+            match res {
+                Ok(()) => {
+                    Ok(final(self)@)
+                        == set_admin_reveal_own_claims(old(self)@, actor, group_id, reveal)
+                }
+                Err(e) => {
+                    &&& final(self)@ == old(self)@
+                    &&& Err(e) == set_admin_reveal_own_claims(old(self)@, actor, group_id, reveal)
+                }
+            },
+    {
+        let g_idx = match self.find_group_idx(group_id) {
+            Some(idx) => idx,
+            None => return Err(ProtocolError::GroupNotFound),
+        };
+        if !Self::vec_contains_u64(&self.groups[g_idx].members, actor) {
+            return Err(ProtocolError::NotGroupMember);
+        }
+        if !self.is_group_admin_exec(g_idx, actor) {
+            return Err(ProtocolError::Forbidden);
+        }
+        let ghost old_gs = self.groups@;
+        let ghost old_reveal = self.groups@[g_idx as int].admin_reveal_own_claims@;
+        let mut g = self.groups[g_idx].clone();
+        if reveal {
+            if !Self::vec_contains_u64(&g.admin_reveal_own_claims, actor) {
+                g.admin_reveal_own_claims.push(actor);
+                proof {
+                    lemma_seq_push_to_set(old_reveal, actor);
+                }
+            } else {
+                proof {
+                    assert(old_reveal.to_set().insert(actor) =~= old_reveal.to_set());
+                }
+            }
+        } else {
+            g.admin_reveal_own_claims = Self::vec_remove_u64(&g.admin_reveal_own_claims, actor);
+        }
+        self.groups.set(g_idx, g);
+        proof {
+            lemma_groups_to_map_update(old_gs, g_idx as int, self.groups@[g_idx as int]);
+            assert(unique_group_members(self.groups@)) by {
+                assert forall|i: int| 0 <= i < self.groups@.len()
+                    implies unique_u64(#[trigger] self.groups@[i].members@)
+                by {
+                    if i != g_idx as int {
+                        assert(self.groups@[i] == old_gs[i]);
+                    } else {
+                        assert(self.groups@[i].members@ == old_gs[i].members@);
+                    }
+                }
+            }
+            assert(self@.groups
+                =~= set_admin_reveal_own_claims(old(self)@, actor, group_id, reveal)
+                    .unwrap()
+                    .groups);
+            assert(self@
+                == set_admin_reveal_own_claims(old(self)@, actor, group_id, reveal).unwrap());
+            lemma_set_admin_reveal_own_claims_preserves_wf(old(self)@, actor, group_id, reveal);
+        }
+        Ok(())
+    }
+
+    /// Executable checked `admin_add_member` refined 1-to-1 against `admin_add_member`.
+    pub fn exec_admin_add_member(
+        &mut self,
+        actor: UserId,
+        group_id: GroupId,
+        new_member: UserId,
+    ) -> (res: Result<(), ProtocolError>)
+        requires
+            old(self).exec_wf(),
+        ensures
+            final(self).exec_wf(),
+            match res {
+                Ok(()) => {
+                    Ok(final(self)@) == admin_add_member(old(self)@, actor, group_id, new_member)
+                }
+                Err(e) => {
+                    &&& final(self)@ == old(self)@
+                    &&& Err(e) == admin_add_member(old(self)@, actor, group_id, new_member)
+                }
+            },
+    {
+        let g_idx = match self.find_group_idx(group_id) {
+            Some(idx) => idx,
+            None => return Err(ProtocolError::GroupNotFound),
+        };
+        if !Self::vec_contains_u64(&self.groups[g_idx].members, actor) {
+            return Err(ProtocolError::NotGroupMember);
+        }
+        if !self.is_group_admin_exec(g_idx, actor) {
+            return Err(ProtocolError::Forbidden);
+        }
+        if Self::vec_contains_u64(&self.groups[g_idx].members, new_member) {
+            proof {
+                let old_g = self@.groups[group_id];
+                assert(old_g.members.contains(new_member));
+                assert(old_g.members.insert(new_member) =~= old_g.members);
+                assert(self@.groups
+                    =~= admin_add_member(old(self)@, actor, group_id, new_member).unwrap().groups);
+                assert(self@ == admin_add_member(old(self)@, actor, group_id, new_member).unwrap());
+            }
+            return Ok(());
+        }
+        let ghost old_gs = self.groups@;
+        let ghost old_members = self.groups@[g_idx as int].members@;
+        let mut g = self.groups[g_idx].clone();
+        g.members.push(new_member);
+        self.groups.set(g_idx, g);
+        proof {
+            lemma_seq_push_to_set(old_members, new_member);
+            lemma_groups_to_map_update(old_gs, g_idx as int, self.groups@[g_idx as int]);
+            assert(unique_group_members(self.groups@)) by {
+                assert forall|i: int| 0 <= i < self.groups@.len()
+                    implies unique_u64(#[trigger] self.groups@[i].members@)
+                by {
+                    if i != g_idx as int {
+                        assert(self.groups@[i] == old_gs[i]);
+                    } else {
+                        let nm = self.groups@[g_idx as int].members@;
+                        assert(nm =~= old_members.push(new_member));
+                        assert(unique_u64(old_members));
+                        assert(!old_members.to_set().contains(new_member));
+                        assert forall|a: int, b: int|
+                            0 <= a < nm.len() && 0 <= b < nm.len() && a != b
+                            implies nm[a] != nm[b]
+                        by {
+                            if a < old_members.len() && b < old_members.len() {
+                                assert(nm[a] == old_members[a]);
+                                assert(nm[b] == old_members[b]);
+                            } else if a < old_members.len() {
+                                assert(nm[a] == old_members[a]);
+                                assert(old_members.to_set().contains(old_members[a]));
+                                assert(nm[b] == new_member);
+                            } else {
+                                assert(nm[b] == old_members[b]);
+                                assert(old_members.to_set().contains(old_members[b]));
+                                assert(nm[a] == new_member);
+                            }
+                        }
+                    }
+                }
+            }
+            assert(self@.groups
+                =~= admin_add_member(old(self)@, actor, group_id, new_member).unwrap().groups);
+            assert(self@ == admin_add_member(old(self)@, actor, group_id, new_member).unwrap());
+            lemma_admin_add_member_preserves_wf(old(self)@, actor, group_id, new_member);
+        }
+        Ok(())
+    }
+
+    /// Executable checked `admin_add_present_for_member` refined 1-to-1 against spec.
+    pub fn exec_admin_add_present_for_member(
+        &mut self,
+        actor: UserId,
+        present_id: PresentId,
+        group_id: GroupId,
+        target_user: UserId,
+        content_id: ContentId,
+        price_cents: Option<u64>,
+    ) -> (res: Result<(), ProtocolError>)
+        requires
+            old(self).exec_wf(),
+        ensures
+            final(self).exec_wf(),
+            match res {
+                Ok(()) => {
+                    Ok(final(self)@)
+                        == admin_add_present_for_member(
+                            old(self)@,
+                            actor,
+                            present_id,
+                            group_id,
+                            target_user,
+                            content_id,
+                            opt_u64_to_nat(price_cents),
+                        )
+                }
+                Err(e) => {
+                    &&& final(self)@ == old(self)@
+                    &&& Err(e)
+                        == admin_add_present_for_member(
+                            old(self)@,
+                            actor,
+                            present_id,
+                            group_id,
+                            target_user,
+                            content_id,
+                            opt_u64_to_nat(price_cents),
+                        )
+                }
+            },
+    {
+        let g_idx = match self.find_group_idx(group_id) {
+            Some(idx) => idx,
+            None => return Err(ProtocolError::GroupNotFound),
+        };
+        if !Self::vec_contains_u64(&self.groups[g_idx].members, actor) {
+            return Err(ProtocolError::NotGroupMember);
+        }
+        if !self.is_group_admin_exec(g_idx, actor) {
+            return Err(ProtocolError::Forbidden);
+        }
+        if !Self::vec_contains_u64(&self.groups[g_idx].members, target_user) {
+            return Err(ProtocolError::TargetNotInGroup);
+        }
+        if self.find_present_idx(present_id).is_some() {
+            return Err(ProtocolError::PresentAlreadyExists);
+        }
+        if !Self::valid_price_exec(price_cents) {
+            return Err(ProtocolError::PriceExceedsMax);
+        }
+        let new_present = ExecPresent {
+            id: present_id,
+            group_id,
+            target: RecipientTarget::AccountUser(target_user),
+            created_by: actor,
+            content_id,
+            price_cents,
+            claimed_by: None,
+            purchased: false,
+        };
+        let ghost old_ps = self.presents@;
+        self.presents.push(new_present);
+        proof {
+            assert(self.presents@.drop_last() =~= old_ps);
+            assert(unique_present_ids(self.presents@)) by {
+                assert forall|i: int, j: int|
+                    0 <= i < self.presents@.len() && 0 <= j < self.presents@.len() && i != j
+                    implies self.presents@[i].id != self.presents@[j].id
+                by {
+                    if i < old_ps.len() && j < old_ps.len() {
+                        assert(old_ps[i].id != old_ps[j].id);
+                    } else if i < old_ps.len() {
+                        lemma_presents_to_map_lookup(old_ps, present_id);
+                        assert(old_ps[i].id != present_id);
+                    } else {
+                        lemma_presents_to_map_lookup(old_ps, present_id);
+                        assert(old_ps[j].id != present_id);
+                    }
+                }
+            }
+            assert(self@
+                == admin_add_present_for_member(
+                    old(self)@,
+                    actor,
+                    present_id,
+                    group_id,
+                    target_user,
+                    content_id,
+                    opt_u64_to_nat(price_cents),
+                ).unwrap());
+            lemma_admin_add_present_for_member_preserves_wf(
+                old(self)@,
+                actor,
+                present_id,
+                group_id,
+                target_user,
+                content_id,
+                opt_u64_to_nat(price_cents),
+            );
+        }
+        Ok(())
+    }
+
+    /// Executable checked My-Wishlist projection refined 1-to-1 against `project_my_wishlist_item`.
+    pub fn exec_project_my_wishlist_item(
+        &self,
+        viewer: UserId,
+        present_id: PresentId,
+    ) -> (res: Option<RecipientWishlistItemView>)
+        requires
+            self.exec_wf(),
+        ensures
+            res == project_my_wishlist_item(self@, viewer, present_id),
+    {
+        let p_idx = match self.find_present_idx(present_id) {
+            Some(idx) => idx,
+            None => return None,
+        };
+        let p = self.presents[p_idx];
+        let g_idx = match self.find_group_idx(p.group_id) {
+            Some(idx) => idx,
+            None => return None,
+        };
+        if !Self::vec_contains_u64(&self.groups[g_idx].members, viewer) {
+            return None;
+        }
+        if !self.is_recipient_exec(p, viewer) {
+            return None;
+        }
+        if self.can_reveal_own_claims_exec(g_idx, viewer) {
+            Some(RecipientWishlistItemView {
+                present_id,
+                revealed_claimed_by: p.claimed_by,
+                revealed_purchased: Some(p.purchased),
+            })
+        } else {
+            Some(RecipientWishlistItemView {
+                present_id,
+                revealed_claimed_by: None,
+                revealed_purchased: None,
+            })
+        }
+    }
 }
 
 // ============================================================================
@@ -11379,6 +13215,221 @@ fn scenario_third_party_mail_surprise_shield() {
     assert(!muted_del);
 }
 
+fn setup_group_admins_scenario_state() -> (res: ExecSystemState)
+    ensures
+        res.exec_wf(),
+        res@.groups.contains_key(100),
+        res@.groups[100].created_by == 1,
+        res@.groups[100].members.contains(1),
+        res@.groups[100].members.contains(2),
+        res@.groups[100].members.contains(3),
+        is_group_admin(res@.groups[100], 1),
+        is_group_admin(res@.groups[100], 2),
+        !is_group_admin(res@.groups[100], 3),
+        !can_reveal_own_claims(res@.groups[100], 1),
+        !can_reveal_own_claims(res@.groups[100], 2),
+        !can_reveal_own_claims(res@.groups[100], 3),
+        res@.subgroups == Map::<SubgroupId, Subgroup>::empty(),
+        res@.presents.dom() =~= Set::empty().insert(1001u64),
+        res@.presents.contains_key(1001),
+        res@.presents[1001].group_id == 100,
+        res@.presents[1001].target == RecipientTarget::AccountUser(1),
+        res@.presents[1001].claimed_by == Some(3u64),
+        res@.presents[1001].purchased,
+{
+    let alice: UserId = 1;
+    let bob: UserId = 2;
+    let carol: UserId = 3;
+    let circle: GroupId = 100;
+    let alice_wish: PresentId = 1001;
+
+    let mut state = ExecSystemState::new();
+    let r = state.create_group(circle, alice);
+    assert(r.is_ok());
+    // Creator Alice starts as admin with Surprise Shield strictly ON (hidden by default).
+    assert(is_group_admin(state@.groups[circle], alice));
+    assert(!can_reveal_own_claims(state@.groups[circle], alice));
+
+    let r = state.join_group(circle, bob);
+    assert(r.is_ok());
+    // Alice promotes Bob to admin -> Bob starts with reveal == false (blind!).
+    let r = state.exec_set_member_admin(alice, circle, bob, true);
+    assert(r.is_ok());
+    assert(is_group_admin(state@.groups[circle], bob));
+    assert(!can_reveal_own_claims(state@.groups[circle], bob));
+
+    // Bob (now admin) directly adds Carol and adds a wish for Alice.
+    let r = state.exec_admin_add_member(bob, circle, carol);
+    assert(r.is_ok());
+    assert(!is_group_admin(state@.groups[circle], carol));
+    let r = state.exec_admin_add_present_for_member(bob, alice_wish, circle, alice, 42, Some(7_500));
+    assert(r.is_ok());
+
+    // Carol claims & purchases Alice's wish.
+    let r = state.claim_present(carol, alice_wish);
+    assert(r.is_ok());
+    let r = state.mark_purchased(carol, alice_wish, true);
+    assert(r.is_ok());
+    state
+}
+
+/// Concrete verified scenario demonstrating Group Admins & Per-Admin Hide/Unhide Toggle:
+/// - Alice (creator) promotes Bob to admin -> Bob starts hidden (`reveal == false`).
+/// - Bob directly adds Carol (`exec_admin_add_member`) and adds a wish for Alice
+///   (`exec_admin_add_present_for_member`).
+/// - Carol claims & purchases Alice's wish.
+/// - Alice (hidden) sees `None, None`; Alice unhides -> sees `Some(Carol), Some(true)`;
+///   Bob (still hidden) & Carol (non-admin) remain strictly unaffected; Alice still cannot
+///   self-claim; Alice re-hides -> sees `None, None` again.
+/// - Bob unhides, then Alice demotes Bob -> Bob's `reveal` is atomically cleared and Bob
+///   can no longer toggle reveal (`Err(Forbidden)`). Creator Alice can never be demoted.
+fn scenario_group_admins_and_reveal_toggle() {
+    let alice: UserId = 1;
+    let bob: UserId = 2;
+    let carol: UserId = 3;
+    let circle: GroupId = 100;
+    let alice_wish: PresentId = 1001;
+
+    let mut state = setup_group_admins_scenario_state();
+
+    // 1. Alice (hidden) sees None, None on her own wishlist item.
+    let alice_hidden_view = state.exec_project_my_wishlist_item(alice, alice_wish);
+    assert(alice_hidden_view == Some(RecipientWishlistItemView {
+        present_id: alice_wish,
+        revealed_claimed_by: None,
+        revealed_purchased: None,
+    }));
+
+    // 2. Non-admin Carol can NEVER toggle reveal (Forbidden).
+    let r_carol_toggle = state.exec_set_admin_reveal_own_claims(carol, circle, true);
+    assert(r_carol_toggle == Err(ProtocolError::Forbidden));
+
+    // 3. Alice unhides -> sees Some(Carol), Some(true); Bob & Carol remain strictly unaffected.
+    let r_unhide = state.exec_set_admin_reveal_own_claims(alice, circle, true);
+    assert(r_unhide.is_ok());
+    assert(can_reveal_own_claims(state@.groups[circle], alice));
+    assert(!can_reveal_own_claims(state@.groups[circle], bob));
+    assert(!can_reveal_own_claims(state@.groups[circle], carol));
+    let alice_revealed_view = state.exec_project_my_wishlist_item(alice, alice_wish);
+    assert(alice_revealed_view == Some(RecipientWishlistItemView {
+        present_id: alice_wish,
+        revealed_claimed_by: Some(carol),
+        revealed_purchased: Some(true),
+    }));
+    // Even while unhidden, Alice still cannot self-claim her own wish!
+    let r_self_claim = state.claim_present(alice, alice_wish);
+    assert(r_self_claim == Err(ProtocolError::SelfActionForbidden));
+
+    // 4. Alice re-hides -> sees None, None again!
+    let r_rehide = state.exec_set_admin_reveal_own_claims(alice, circle, false);
+    assert(r_rehide.is_ok());
+    let alice_rehidden_view = state.exec_project_my_wishlist_item(alice, alice_wish);
+    assert(alice_rehidden_view == Some(RecipientWishlistItemView {
+        present_id: alice_wish,
+        revealed_claimed_by: None,
+        revealed_purchased: None,
+    }));
+
+    // 5. Bob cannot demote creator Alice (Forbidden).
+    let r_demote_creator = state.exec_set_member_admin(bob, circle, alice, false);
+    assert(r_demote_creator == Err(ProtocolError::Forbidden));
+
+    // 6. Bob unhides, then Alice demotes Bob -> Bob's reveal is atomically cleared and
+    //    Bob can no longer toggle reveal (Forbidden)!
+    let r_bob_unhide = state.exec_set_admin_reveal_own_claims(bob, circle, true);
+    assert(r_bob_unhide.is_ok());
+    assert(can_reveal_own_claims(state@.groups[circle], bob));
+
+    let r_demote_bob = state.exec_set_member_admin(alice, circle, bob, false);
+    assert(r_demote_bob.is_ok());
+    assert(!is_group_admin(state@.groups[circle], bob));
+    assert(!state@.groups[circle].admin_reveal_own_claims.contains(bob));
+    assert(!can_reveal_own_claims(state@.groups[circle], bob));
+
+    let r_bob_toggle_after = state.exec_set_admin_reveal_own_claims(bob, circle, true);
+    assert(r_bob_toggle_after == Err(ProtocolError::Forbidden));
+
+    scenario_admin_manage_member_and_subgroup_wishes();
+}
+
+/// Concrete verified scenario demonstrating admin management of both `AccountUser`
+/// and `Subgroup` wishes while preserving `wf` and recipient Surprise-Shield blindness:
+/// - Active admin Bob edits & deletes Alice's `AccountUser(alice)` wish AND a
+///   `Subgroup(smith_sg)` wish created by Alice (even though Bob is neither recipient
+///   nor creator), preserving Carol's claim and Alice's hidden blindness.
+/// - Non-admin Carol (and demoted Bob) are rejected with `Err(NotRecipient)`.
+fn scenario_admin_manage_member_and_subgroup_wishes() {
+    let alice: UserId = 1;
+    let bob: UserId = 2;
+    let carol: UserId = 3;
+    let circle: GroupId = 100;
+    let smith_sg: SubgroupId = 300;
+    let alice_wish: PresentId = 1001;
+    let sg_wish: PresentId = 1002;
+
+    let mut state = setup_group_admins_scenario_state();
+    let r = state.create_subgroup(alice, circle, smith_sg);
+    assert(r.is_ok());
+    let r = state.assign_member_to_subgroup(alice, circle, smith_sg, alice);
+    assert(r.is_ok());
+    let r = state.add_present(
+        alice,
+        sg_wish,
+        circle,
+        RecipientTarget::Subgroup(smith_sg),
+        88,
+        Some(12_000),
+    );
+    assert(r.is_ok());
+    let r = state.claim_present(carol, sg_wish);
+    assert(r.is_ok());
+
+    // Non-admin Carol cannot edit or delete Alice's AccountUser wish OR Smith Subgroup wish.
+    let r_c1 = state.edit_present(carol, alice_wish, 99, Some(1_000));
+    assert(r_c1 == Err(ProtocolError::NotRecipient));
+    let r_c2 = state.remove_present(carol, alice_wish);
+    assert(r_c2 == Err(ProtocolError::NotRecipient));
+    let r_c3 = state.edit_present(carol, sg_wish, 99, Some(1_000));
+    assert(r_c3 == Err(ProtocolError::NotRecipient));
+    let r_c4 = state.remove_present(carol, sg_wish);
+    assert(r_c4 == Err(ProtocolError::NotRecipient));
+
+    // Active admin Bob CAN edit Alice's claimed AccountUser wish AND Smith Subgroup wish,
+    // preserving Carol's claim/purchase AND Alice's strict Surprise-Shield blindness!
+    let r_edit_acct = state.edit_present(bob, alice_wish, 43, Some(7_900));
+    assert(r_edit_acct.is_ok());
+    assert(state@.presents[alice_wish].claimed_by == Some(carol));
+    assert(state@.presents[alice_wish].purchased);
+    let alice_acct_view = state.exec_project_my_wishlist_item(alice, alice_wish);
+    assert(alice_acct_view == Some(RecipientWishlistItemView {
+        present_id: alice_wish,
+        revealed_claimed_by: None,
+        revealed_purchased: None,
+    }));
+
+    let r_edit_sg = state.edit_present(bob, sg_wish, 89, Some(12_500));
+    assert(r_edit_sg.is_ok());
+    assert(state@.presents[sg_wish].claimed_by == Some(carol));
+    let alice_sg_view = state.exec_project_my_wishlist_item(alice, sg_wish);
+    assert(alice_sg_view == Some(RecipientWishlistItemView {
+        present_id: sg_wish,
+        revealed_claimed_by: None,
+        revealed_purchased: None,
+    }));
+
+    // Active admin Bob CAN delete the Subgroup wish while preserving wf.
+    let r_del_sg = state.remove_present(bob, sg_wish);
+    assert(r_del_sg.is_ok());
+
+    // After Alice demotes Bob, Bob can NO LONGER edit or delete Alice's AccountUser wish!
+    let r_demote = state.exec_set_member_admin(alice, circle, bob, false);
+    assert(r_demote.is_ok());
+    let r_b1 = state.edit_present(bob, alice_wish, 44, Some(8_000));
+    assert(r_b1 == Err(ProtocolError::NotRecipient));
+    let r_b2 = state.remove_present(bob, alice_wish);
+    assert(r_b2 == Err(ProtocolError::NotRecipient));
+}
+
 fn main() {
     scenario_individual_privacy();
     scenario_managed_person_visibility();
@@ -11386,6 +13437,7 @@ fn main() {
     scenario_private_budgets();
     scenario_safe_group_deletion();
     scenario_third_party_mail_surprise_shield();
+    scenario_group_admins_and_reveal_toggle();
 }
 
 } // verus!

@@ -97,6 +97,7 @@ async fn spawn_mock_google_idp() -> (String, MockIdpState) {
                             Json(json!({
                                 "sub": "google-sub-alice",
                                 "email": "alice@example.com",
+                                "email_verified": true,
                                 "name": "Alice Wonderland",
                                 "picture": "https://img.example.com/alice.png"
                             })),
@@ -106,6 +107,7 @@ async fn spawn_mock_google_idp() -> (String, MockIdpState) {
                             Json(json!({
                                 "sub": "google-sub-bob",
                                 "email": "bob@example.com",
+                                "email_verified": true,
                                 "name": "Bob Builder",
                                 "picture": "https://img.example.com/bob.png"
                             })),
@@ -115,6 +117,7 @@ async fn spawn_mock_google_idp() -> (String, MockIdpState) {
                             Json(json!({
                                 "sub": "google-sub-carol",
                                 "email": "carol@example.com",
+                                "email_verified": true,
                                 "name": "Carol Danvers",
                                 "picture": "https://img.example.com/carol.png"
                             })),
@@ -124,6 +127,7 @@ async fn spawn_mock_google_idp() -> (String, MockIdpState) {
                             Json(json!({
                                 "sub": "google-sub-dave",
                                 "email": "dave@example.com",
+                                "email_verified": true,
                                 "name": "Dave Partner",
                                 "picture": null
                             })),
