@@ -370,18 +370,19 @@ pub fn build_subgroup_view(subgroup: &Subgroup, group: &Group) -> SubgroupView {
     }
 }
 
-/// Resolves the effective avatar URL for any present's recipient target (custom uploaded
-/// same-origin avatar for signed-in users or managed persons, falling back to Google OAuth
-/// picture for signed-in users; `None` for shared subgroup wishes).
+/// Resolves the effective avatar URL for any present's recipient target (group-scoped admin
+/// override > user's custom uploaded avatar > Google OAuth picture for signed-in users;
+/// custom uploaded avatar for managed persons; `None` for shared subgroup wishes).
 pub fn resolve_target_avatar_url(
     present: &Present,
     group: &Group,
     users_map: &HashMap<UserId, User>,
 ) -> Option<String> {
     match present.effective_target() {
-        RecipientTarget::AccountUser(uid) => {
-            users_map.get(&uid).and_then(User::effective_avatar_url)
-        }
+        RecipientTarget::AccountUser(uid) => group
+            .member_group_avatar_id(&uid)
+            .map(crate::domain::ids::AvatarId::public_url)
+            .or_else(|| users_map.get(&uid).and_then(User::effective_avatar_url)),
         RecipientTarget::ManagedPerson(mp_id) => group
             .find_managed_person(&mp_id)
             .and_then(ManagedPerson::effective_avatar_url),
@@ -428,6 +429,8 @@ pub fn build_pending_member_view(pending: &PendingMember, group: &Group) -> Pend
         subgroup_id: pending.subgroup_id.clone(),
         subgroup_name,
         make_admin: pending.make_admin,
+        avatar_url: pending.effective_avatar_url(),
+        has_custom_avatar: pending.has_custom_avatar(),
         added_by: pending.added_by.clone(),
         created_at: pending.created_at,
     }
@@ -1820,8 +1823,15 @@ pub fn compute_group_status(
         }
         let (name, avatar_url) = users_map
             .get(uid)
-            .map(|u| (u.name.clone(), u.effective_avatar_url()))
-            .unwrap_or_else(|| ("Group Member".to_owned(), None));
+            .map(|u| (u.name.clone(), group.effective_member_avatar_url(u)))
+            .unwrap_or_else(|| {
+                (
+                    "Group Member".to_owned(),
+                    group
+                        .member_group_avatar_id(uid)
+                        .map(crate::domain::ids::AvatarId::public_url),
+                )
+            });
         let effective_sg = group
             .member_subgroups
             .get(uid)
@@ -1898,6 +1908,7 @@ pub fn compute_group_status(
         let row = PendingMemberStatusView {
             id: pm.id.clone(),
             name: pm.name.clone(),
+            avatar_url: pm.effective_avatar_url(),
             subgroup_id: effective_sg.clone(),
             make_admin: pm.make_admin,
         };
@@ -2607,19 +2618,24 @@ pub fn validate_account_erasure_confirmation(confirm: &str) -> Result<(), Domain
 /// Outcome of removing an erased user from a `Group`.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum GroupErasureOutcome {
-    /// No members remain; caller must delete all group presents, budgets, and the group itself.
+    /// No members remain; caller must delete all group presents, budgets, avatars, and the group itself.
     DeletedEmptyGroup,
     /// At least one member remains; creator ownership and dangling creator references were
-    /// reassigned to `new_creator` (preferring an existing co-admin).
-    RetainedWithTransfer { new_creator: UserId },
+    /// reassigned to `new_creator` (preferring an existing co-admin), and `removed_avatar_ids`
+    /// lists all group-owned avatar blobs removed for the erased user (member override + matched pending invites).
+    RetainedWithTransfer {
+        new_creator: UserId,
+        removed_avatar_ids: Vec<crate::domain::ids::AvatarId>,
+    },
 }
 
 /// Pure domain transition for GDPR Art. 17 erasure of `actor` from `group`.
 ///
 /// INVARIANTS:
 /// - Removes `actor` from `member_ids`, `member_subgroups`, `member_contact_emails`,
-///   `admin_ids`, and `admin_reveal_own_claims`.
-/// - Removes any `PendingMember` whose email matches `actor_email` (case-insensitively).
+///   `member_avatars`, `admin_ids`, and `admin_reveal_own_claims`.
+/// - Removes any `PendingMember` whose email matches `actor_email` (case-insensitively)
+///   and collects any attached `avatar_id`s into `removed_avatar_ids`.
 /// - If `member_ids` becomes empty, returns `DeletedEmptyGroup`.
 /// - Otherwise, if `group.created_by == *actor`, transfers `created_by` to the FIRST remaining
 ///   admin in `admin_ids` who is still in `member_ids` (or else `member_ids[0]`), and ensures
@@ -2631,17 +2647,30 @@ pub fn apply_erase_user_from_group(
     actor: &UserId,
     actor_email: &str,
 ) -> GroupErasureOutcome {
+    let mut removed_avatar_set: BTreeSet<crate::domain::ids::AvatarId> = BTreeSet::new();
+
     group.member_ids.retain(|id| id != actor);
     group.member_subgroups.remove(actor);
     group.member_contact_emails.remove(actor);
+    if let Some(aid) = group.member_avatars.remove(actor) {
+        removed_avatar_set.insert(aid);
+    }
     group.admin_ids.retain(|id| id != actor);
     group.admin_reveal_own_claims.remove(actor);
 
     let trimmed_email = actor_email.trim();
     if !trimmed_email.is_empty() {
-        group
-            .pending_members
-            .retain(|pm| !pm.email.eq_ignore_ascii_case(trimmed_email));
+        let mut retained = Vec::with_capacity(group.pending_members.len());
+        for pm in group.pending_members.drain(..) {
+            if pm.email.eq_ignore_ascii_case(trimmed_email) {
+                if let Some(aid) = pm.avatar_id {
+                    removed_avatar_set.insert(aid);
+                }
+            } else {
+                retained.push(pm);
+            }
+        }
+        group.pending_members = retained;
     }
 
     if group.member_ids.is_empty() {
@@ -2680,6 +2709,7 @@ pub fn apply_erase_user_from_group(
 
     GroupErasureOutcome::RetainedWithTransfer {
         new_creator: replacement,
+        removed_avatar_ids: removed_avatar_set.into_iter().collect(),
     }
 }
 
@@ -2704,6 +2734,7 @@ mod tests {
             managed_persons: Vec::new(),
             member_subgroups: BTreeMap::new(),
             member_contact_emails: BTreeMap::new(),
+            member_avatars: BTreeMap::new(),
             created_at: Utc::now(),
         }
     }
@@ -3267,6 +3298,7 @@ mod tests {
             managed_persons: Vec::new(),
             member_subgroups: BTreeMap::new(),
             member_contact_emails: BTreeMap::new(),
+            member_avatars: BTreeMap::new(),
             created_at: Utc::now(),
         };
 
@@ -4162,6 +4194,7 @@ mod tests {
             name: "Dave".to_owned(),
             subgroup_id: Some(sg_ready.clone()),
             make_admin: false,
+            avatar_id: None,
             added_by: UserId::new("alice"),
             created_at: now,
         });
@@ -4496,12 +4529,19 @@ mod tests {
             created_by: alice.clone(),
             created_at: now,
         });
+        let alice_group_avatar = crate::domain::ids::AvatarId::new("avt_00000000000000000000000000000001");
+        let alice_pending_avatar = crate::domain::ids::AvatarId::new("avt_00000000000000000000000000000002");
+        let dave_pending_avatar = crate::domain::ids::AvatarId::new("avt_00000000000000000000000000000003");
+        group
+            .member_avatars
+            .insert(alice.clone(), alice_group_avatar.clone());
         group.pending_members.push(PendingMember {
             id: PendingMemberId::new("pm-1"),
             email: "alice@example.com".to_owned(),
             name: "Alice Pending".to_owned(),
             subgroup_id: None,
             make_admin: false,
+            avatar_id: Some(alice_pending_avatar.clone()),
             added_by: bob.clone(),
             created_at: now,
         });
@@ -4511,6 +4551,7 @@ mod tests {
             name: "Dave".to_owned(),
             subgroup_id: None,
             make_admin: false,
+            avatar_id: Some(dave_pending_avatar.clone()),
             added_by: alice.clone(),
             created_at: now,
         });
@@ -4519,7 +4560,8 @@ mod tests {
         assert_eq!(
             outcome,
             GroupErasureOutcome::RetainedWithTransfer {
-                new_creator: carol.clone()
+                new_creator: carol.clone(),
+                removed_avatar_ids: vec![alice_group_avatar, alice_pending_avatar],
             }
         );
         assert!(!group.is_member(&alice));
@@ -4527,6 +4569,7 @@ mod tests {
         assert!(!group.admin_reveal_own_claims.contains(&alice));
         assert!(!group.member_subgroups.contains_key(&alice));
         assert!(!group.member_contact_emails.contains_key(&alice));
+        assert!(!group.member_avatars.contains_key(&alice));
         assert_eq!(group.created_by, carol);
         assert!(group.is_creator(&carol));
         assert!(group.is_admin(&carol));
@@ -4535,6 +4578,7 @@ mod tests {
         assert_eq!(group.pending_members.len(), 1);
         assert_eq!(group.pending_members[0].email, "dave@example.com");
         assert_eq!(group.pending_members[0].added_by, carol);
+        assert_eq!(group.pending_members[0].avatar_id, Some(dave_pending_avatar));
 
         // Solo-member group returns DeletedEmptyGroup
         let mut solo = sample_group(&["alice"]);

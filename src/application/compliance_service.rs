@@ -374,6 +374,13 @@ impl ComplianceService {
                 .and_then(|sg_id| group.find_subgroup(sg_id))
                 .map(|sg| sg.name.clone());
 
+            let group_avatar_id = group.member_group_avatar_id(actor).cloned();
+            let group_avatar_meta = match (&self.avatars, &group_avatar_id) {
+                (Some(avatars), Some(aid)) => avatars.metadata(aid).await?,
+                _ => None,
+            };
+            let group_avatar_url = group_avatar_id.as_ref().map(AvatarId::public_url);
+
             groups.push(DsarGroupMembershipView {
                 group_id: group.id.clone(),
                 group_name: group.name.clone(),
@@ -384,6 +391,12 @@ impl ComplianceService {
                 subgroup_id,
                 subgroup_name,
                 contact_email: group.member_contact_emails.get(actor).cloned(),
+                group_avatar_id,
+                group_avatar_url,
+                group_avatar_content_type: group_avatar_meta
+                    .as_ref()
+                    .map(|m| m.format.mime_type().to_owned()),
+                group_avatar_size_bytes: group_avatar_meta.as_ref().map(|m| m.size_bytes),
                 group_created_at: group.created_at,
             });
 
@@ -462,13 +475,15 @@ impl ComplianceService {
     /// 1. Validates exact confirmation `"DELETE MY ACCOUNT"` BEFORE mutating any state.
     /// 2. Revokes ALL active sessions for `actor` FIRST so concurrent tabs/devices are immediately
     ///    logged out and cannot mutate state mid-erasure.
-    /// 3. Under per-group `GroupLock`, for every group where `actor` is a member or pending invitee:
+    /// 3. Under per-group `GroupLock`, for every group where `actor` is a member, has a group avatar,
+    ///    or is a pending invitee:
     ///    - Releases active claims held by `actor` (preserving `updated_at`).
     ///    - Deletes all `AccountUser(actor)` presents.
     ///    - Applies `apply_erase_user_from_group`:
-    ///      - If empty, deletes remaining presents, budgets & managed-person avatars FIRST, then deletes the empty group.
+    ///      - If empty, deletes remaining presents, budgets & ALL group-owned avatars FIRST, then deletes the empty group.
     ///      - If other members remain, scrubs `created_by` on surviving presents to `new_creator`
-    ///        (preferring a remaining co-admin) and commits the group mutation atomically.
+    ///        (preferring a remaining co-admin), commits the group mutation atomically, and wipes
+    ///        any erased member/pending avatars for `actor` on disk.
     /// 4. Deletes remaining private budgets, mail preferences, mail activity, consent records,
     ///    custom user avatar file, and finally `users/<actor>.json`.
     pub async fn erase_my_account(
@@ -488,14 +503,17 @@ impl ComplianceService {
         // Step 1: Invalidate ALL sessions FIRST to block concurrent requests mid-erasure.
         let sessions_revoked = self.sessions.delete_all_for_user(actor).await?;
 
+        let trimmed_email = user.email.trim();
         let all_groups = self.groups.list_all().await?;
         let candidate_groups: Vec<Group> = all_groups
             .into_iter()
             .filter(|g| {
                 g.is_member(actor)
-                    || g.pending_members
-                        .iter()
-                        .any(|pm| pm.email.eq_ignore_ascii_case(&user.email))
+                    || g.member_avatars.contains_key(actor)
+                    || (!trimmed_email.is_empty()
+                        && g.pending_members
+                            .iter()
+                            .any(|pm| pm.email.eq_ignore_ascii_case(trimmed_email)))
             })
             .collect();
 
@@ -532,35 +550,51 @@ impl ComplianceService {
                     presents_deleted += self.presents.delete_by_group(&candidate.id).await?;
                     budgets_deleted += self.budgets.delete_by_group(&candidate.id).await?;
                     if let Some(ref avatars) = self.avatars {
-                        let mp_avatar_ids: Vec<AvatarId> = fresh_group
-                            .managed_persons
-                            .iter()
-                            .filter_map(|mp| mp.avatar_id.clone())
-                            .collect();
-                        avatars_deleted += avatars.delete_many(&mp_avatar_ids).await?;
+                        let group_avatar_ids = fresh_group.all_group_avatar_ids();
+                        avatars_deleted += avatars.delete_many(&group_avatar_ids).await?;
                     }
                     self.groups.delete(&candidate.id).await?;
                     groups_deleted += 1;
                 }
-                GroupErasureOutcome::RetainedWithTransfer { new_creator } => {
+                GroupErasureOutcome::RetainedWithTransfer { new_creator, .. } => {
                     self.presents
                         .scrub_creator_in_group(&candidate.id, actor, &new_creator)
                         .await?;
 
                     let actor_id = actor.clone();
                     let actor_email = user.email.clone();
+                    let erased_group_avatars: Arc<std::sync::Mutex<Vec<AvatarId>>> =
+                        Arc::new(std::sync::Mutex::new(Vec::new()));
+                    let erased_capture = Arc::clone(&erased_group_avatars);
                     match self
                         .groups
                         .mutate_group(
                             &candidate.id,
                             Box::new(move |g| {
-                                let _ = apply_erase_user_from_group(g, &actor_id, &actor_email);
+                                if let GroupErasureOutcome::RetainedWithTransfer {
+                                    removed_avatar_ids,
+                                    ..
+                                } = apply_erase_user_from_group(g, &actor_id, &actor_email)
+                                    && let Ok(mut slot) = erased_capture.lock()
+                                {
+                                    *slot = removed_avatar_ids;
+                                }
                                 Ok(())
                             }),
                         )
                         .await
                     {
                         Ok(_) => {
+                            if let Some(ref avatars) = self.avatars {
+                                let ids = erased_group_avatars
+                                    .lock()
+                                    .ok()
+                                    .map(|mut s| std::mem::take(&mut *s))
+                                    .unwrap_or_default();
+                                if !ids.is_empty() {
+                                    avatars_deleted += avatars.delete_many(&ids).await?;
+                                }
+                            }
                             if was_member {
                                 groups_left += 1;
                             }

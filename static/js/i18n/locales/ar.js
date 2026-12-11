@@ -1261,4 +1261,22 @@ export default {
   'sr.avatar_saved_person': 'تم تحديث الصورة الشخصية لـ {name}.',
   'sr.avatar_removed_self': 'تمت إزالة صورتك الشخصية المخصصة.',
   'sr.avatar_removed_person': 'تمت إزالة الصورة الشخصية لـ {name}.',
+  'avatar.photo_btn_aria': 'صورة — {name}',
+  'avatar.change_member_aria': 'تغيير صورة الدائرة لـ {name}',
+  'avatar.modal_title_member': 'صورة الدائرة لـ {name}',
+  'avatar.modal_subtitle_member':
+    'عيّن صورة لـ {name} داخل هذه الدائرة فقط. ستبقى صورته الشخصية دون تغيير في الدوائر الأخرى.',
+  'avatar.modal_subtitle_pending':
+    'ارفع صورة لـ {name} في هذه الدائرة. ستبقى محفوظة عند تسجيل دخوله عبر Google.',
+  'avatar.source_group_custom': 'صورة الدائرة (عيّنها المشرف)',
+  'avatar.source_member_personal': 'الصورة الشخصية للعضو',
+  'avatar.remove_group': 'إزالة صورة الدائرة',
+  'avatar.member_remove_reverts_note':
+    'تؤدي إزالة صورة الدائرة إلى استعادة الصورة الشخصية للعضو أو الأحرف الأولى.',
+  'avatar.self_group_override_note':
+    'عيّن أحد المشرفين صورة مخصصة لك داخل هذه الدائرة. تبقى صورتك الشخصية ظاهرة في الشريط العلوي وفي الدوائر الأخرى.',
+  'avatar.saved_group': 'تم تحديث صورة الدائرة لـ {name}.',
+  'avatar.removed_group': 'تمت إزالة صورة الدائرة لـ {name}.',
+  'sr.avatar_saved_group': 'تم تحديث صورة الدائرة لـ {name}.',
+  'sr.avatar_removed_group': 'تمت إزالة صورة الدائرة لـ {name}.',
 };

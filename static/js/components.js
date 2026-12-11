@@ -982,7 +982,7 @@ export function buildAvatar(user, size = '', variant = '') {
  * @param {{
  *   entity: { name?: string, avatar_url?: string, has_custom_avatar?: boolean },
  *   variant?: string,
- *   targetKind: 'self' | 'managed_person',
+ *   targetKind: 'self' | 'member' | 'managed_person' | 'pending_member',
  *   targetId?: string,
  *   ariaLabel: string,
  * }} opts
@@ -994,7 +994,10 @@ function buildEditableAvatarTrigger({ entity, variant = '', targetKind, targetId
     avatarTarget: targetKind,
   };
   if (targetId) {
-    dataset.personId = String(targetId);
+    dataset.avatarId = String(targetId);
+    if (targetKind === 'managed_person') {
+      dataset.personId = String(targetId);
+    }
   }
   return el(
     'button',
@@ -2762,13 +2765,28 @@ export function buildPeopleList(
       ? t('people.google_account', { email: member.email })
       : t('people.signed_in_member');
 
-    const avatarEl = isMe
+    const canEditPhoto = isMe || actorIsAdmin;
+    const memberName = member.name || t('app.member_fallback');
+    const memberHasGroupAvatar = Boolean(member.has_group_avatar);
+    const photoTargetKind = isMe && !(memberHasGroupAvatar && actorIsAdmin) ? 'self' : 'member';
+    const photoTargetId = photoTargetKind === 'member' ? String(member.id) : '';
+    const photoDataset = photoTargetId
+      ? {
+          action: 'open-avatar-modal',
+          avatarTarget: photoTargetKind,
+          avatarId: photoTargetId,
+        }
+      : { action: 'open-avatar-modal', avatarTarget: 'self' };
+
+    const avatarEl = canEditPhoto
       ? buildEditableAvatarTrigger({
           entity: member,
-          targetKind: 'self',
-          ariaLabel: t('avatar.change_self_aria', {
-            name: member.name || t('app.member_fallback'),
-          }),
+          targetKind: photoTargetKind,
+          targetId: photoTargetId,
+          ariaLabel:
+            photoTargetKind === 'self'
+              ? t('avatar.change_self_aria', { name: memberName })
+              : t('avatar.change_member_aria', { name: memberName }),
         })
       : buildAvatar(member, 'md');
 
@@ -2779,24 +2797,15 @@ export function buildPeopleList(
       el('div', { className: 'person-row__info' }, nameRow, el('p', { className: 'person-row__sub', text: subText }))
     );
 
-    const controls = el(
-      'div',
-      { className: 'person-row__controls' },
-      buildSubgroupSelect({
-        targetKind: 'account_user',
-        targetId: member.id,
-        currentSubgroupId: member.subgroup_id,
-        subgroups,
-        personName: member.name || t('app.member_fallback'),
-        disabledSubgroupId: isMe ? null : mySubgroupId,
-      }),
-      isMe
+    const memberActionButtons = [
+      canEditPhoto
         ? el(
             'button',
             {
               type: 'button',
               className: 'btn btn--secondary',
-              dataset: { action: 'open-avatar-modal', avatarTarget: 'self' },
+              'aria-label': t('avatar.photo_btn_aria', { name: memberName }),
+              dataset: photoDataset,
             },
             svgIcon('camera', 15),
             el('span', { text: t('avatar.photo_btn') })
@@ -2829,6 +2838,22 @@ export function buildPeopleList(
             svgIcon('shield', 15),
             el('span', { text: memberIsAdmin ? t('admin.remove_admin_btn') : t('admin.make_admin_btn') })
           )
+        : null,
+    ].filter(Boolean);
+
+    const controls = el(
+      'div',
+      { className: 'person-row__controls' },
+      buildSubgroupSelect({
+        targetKind: 'account_user',
+        targetId: member.id,
+        currentSubgroupId: member.subgroup_id,
+        subgroups,
+        personName: memberName,
+        disabledSubgroupId: isMe ? null : mySubgroupId,
+      }),
+      memberActionButtons.length > 0
+        ? el('div', { className: 'person-row__actions' }, ...memberActionButtons)
         : null
     );
 
@@ -2868,10 +2893,11 @@ export function buildPeopleList(
   } else {
     for (const person of managedPersons) {
       const isMinor = Boolean(person.is_minor);
+      const personName = person.name || t('people.person_fallback');
       const nameRow = el(
         'div',
         { className: 'person-row__name-row' },
-        el('span', { className: 'person-row__name', text: person.name || t('people.person_fallback') }),
+        el('span', { className: 'person-row__name', text: personName }),
         el('span', { className: 'recipient-badge recipient-badge--nologin', text: t('people.badge_nologin') })
       );
 
@@ -2913,7 +2939,7 @@ export function buildPeopleList(
           targetKind: 'managed_person',
           targetId: person.id,
           ariaLabel: t('avatar.change_person_aria', {
-            name: person.name || t('people.person_fallback'),
+            name: personName,
           }),
         }),
         info
@@ -2936,6 +2962,22 @@ export function buildPeopleList(
           },
           svgIcon('plus', 15),
           el('span', { text: t('people.add_gift') })
+        ),
+        el(
+          'button',
+          {
+            type: 'button',
+            className: 'btn btn--secondary',
+            'aria-label': t('avatar.photo_btn_aria', { name: personName }),
+            dataset: {
+              action: 'open-avatar-modal',
+              avatarTarget: 'managed_person',
+              avatarId: String(person.id),
+              personId: String(person.id),
+            },
+          },
+          svgIcon('camera', 15),
+          el('span', { text: t('avatar.photo_btn') })
         ),
         person.email && !isMinor
           ? el(
@@ -2984,7 +3026,7 @@ export function buildPeopleList(
           targetId: person.id,
           currentSubgroupId: person.subgroup_id,
           subgroups,
-          personName: person.name || t('people.person_fallback'),
+          personName,
         }),
         actions
       );
@@ -3023,6 +3065,11 @@ export function buildPendingMembersList(pendingMembers = [], { isAdmin = false }
   const frag = document.createDocumentFragment();
   for (const pm of pendingMembers) {
     const displayName = (pm.name && pm.name.trim()) || pm.email || t('admin.pending_fallback');
+    const pendingEntity = {
+      name: displayName,
+      avatar_url: pm.avatar_url || null,
+      has_custom_avatar: Boolean(pm.has_custom_avatar || pm.avatar_url),
+    };
     const nameRow = el(
       'div',
       { className: 'person-row__name-row' },
@@ -3052,10 +3099,20 @@ export function buildPendingMembersList(pendingMembers = [], { isAdmin = false }
       );
     }
 
+    const avatarEl = isAdmin
+      ? buildEditableAvatarTrigger({
+          entity: pendingEntity,
+          variant: 'pending',
+          targetKind: 'pending_member',
+          targetId: pm.id,
+          ariaLabel: t('avatar.change_person_aria', { name: displayName }),
+        })
+      : buildAvatar(pendingEntity, 'md', 'pending');
+
     const identity = el(
       'div',
       { className: 'person-row__identity' },
-      buildAvatar({ name: displayName }, 'md', 'pending'),
+      avatarEl,
       el(
         'div',
         { className: 'person-row__info' },
@@ -3069,18 +3126,37 @@ export function buildPendingMembersList(pendingMembers = [], { isAdmin = false }
           'div',
           { className: 'person-row__controls' },
           el(
-            'button',
-            {
-              type: 'button',
-              className: 'btn btn--danger-outline',
-              dataset: {
-                action: 'remove-pending-member',
-                pendingId: pm.id,
-                pendingLabel: displayName,
+            'div',
+            { className: 'person-row__actions' },
+            el(
+              'button',
+              {
+                type: 'button',
+                className: 'btn btn--secondary',
+                'aria-label': t('avatar.photo_btn_aria', { name: displayName }),
+                dataset: {
+                  action: 'open-avatar-modal',
+                  avatarTarget: 'pending_member',
+                  avatarId: String(pm.id),
+                },
               },
-            },
-            svgIcon('trash', 15),
-            el('span', { text: t('admin.remove_btn') })
+              svgIcon('camera', 15),
+              el('span', { text: t('avatar.photo_btn') })
+            ),
+            el(
+              'button',
+              {
+                type: 'button',
+                className: 'btn btn--danger-outline',
+                dataset: {
+                  action: 'remove-pending-member',
+                  pendingId: pm.id,
+                  pendingLabel: displayName,
+                },
+              },
+              svgIcon('trash', 15),
+              el('span', { text: t('admin.remove_btn') })
+            )
           )
         )
       : null;
@@ -4623,7 +4699,7 @@ function buildStatusPendingRow(pending) {
     el(
       'div',
       { className: 'status-member-row__person' },
-      buildAvatar(pending, 'sm', 'nologin'),
+      buildAvatar(pending, 'sm', 'pending'),
       el(
         'div',
         { className: 'status-member-row__info' },

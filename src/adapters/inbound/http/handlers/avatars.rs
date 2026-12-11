@@ -11,7 +11,7 @@ use crate::adapters::inbound::http::dto::{GroupDetailDto, GroupResponse, UserDto
 use crate::adapters::inbound::http::error::{ApiError, ApiErrorBody};
 use crate::adapters::inbound::http::extractors::AuthenticatedUser;
 use crate::domain::avatar::validate_avatar_content_type_header;
-use crate::domain::ids::{AvatarId, GroupId, ManagedPersonId};
+use crate::domain::ids::{AvatarId, GroupId, ManagedPersonId, PendingMemberId, UserId};
 
 fn map_bytes_rejection(err: BytesRejection) -> Response {
     let status = err.status();
@@ -36,21 +36,29 @@ fn map_bytes_rejection(err: BytesRejection) -> Response {
     }
 }
 
+#[allow(clippy::result_large_err)]
+fn extract_avatar_upload(
+    headers: &HeaderMap,
+    body: Result<Bytes, BytesRejection>,
+) -> Result<Bytes, Response> {
+    let content_type = headers
+        .get(header::CONTENT_TYPE)
+        .and_then(|v| v.to_str().ok());
+    if let Err(err) = validate_avatar_content_type_header(content_type) {
+        return Err(ApiError(err).into_response());
+    }
+    body.map_err(map_bytes_rejection)
+}
+
 pub async fn upload_my_avatar(
     State(state): State<AppState>,
     AuthenticatedUser(user): AuthenticatedUser,
     headers: HeaderMap,
     body: Result<Bytes, BytesRejection>,
 ) -> Response {
-    let content_type = headers
-        .get(header::CONTENT_TYPE)
-        .and_then(|v| v.to_str().ok());
-    if let Err(err) = validate_avatar_content_type_header(content_type) {
-        return ApiError(err).into_response();
-    }
-    let bytes = match body {
+    let bytes = match extract_avatar_upload(&headers, body) {
         Ok(b) => b,
-        Err(rej) => return map_bytes_rejection(rej),
+        Err(resp) => return resp,
     };
 
     match state.avatar_service.upload_my_avatar(&user.id, &bytes).await {
@@ -67,6 +75,108 @@ pub async fn delete_my_avatar(
     Ok(Json(UserDto::from(updated)))
 }
 
+pub async fn upload_member_avatar(
+    State(state): State<AppState>,
+    AuthenticatedUser(user): AuthenticatedUser,
+    Path((group_id, target_user_id)): Path<(String, String)>,
+    headers: HeaderMap,
+    body: Result<Bytes, BytesRejection>,
+) -> Response {
+    let bytes = match extract_avatar_upload(&headers, body) {
+        Ok(b) => b,
+        Err(resp) => return resp,
+    };
+
+    match state
+        .avatar_service
+        .upload_member_avatar(
+            &user.id,
+            &GroupId::new(group_id),
+            &UserId::new(target_user_id),
+            &bytes,
+        )
+        .await
+    {
+        Ok(group) => (
+            StatusCode::OK,
+            Json(GroupResponse {
+                group: GroupDetailDto::from(group),
+            }),
+        )
+            .into_response(),
+        Err(err) => ApiError(err).into_response(),
+    }
+}
+
+pub async fn delete_member_avatar(
+    State(state): State<AppState>,
+    AuthenticatedUser(user): AuthenticatedUser,
+    Path((group_id, target_user_id)): Path<(String, String)>,
+) -> Result<Json<GroupResponse>, ApiError> {
+    let group = state
+        .avatar_service
+        .delete_member_avatar(
+            &user.id,
+            &GroupId::new(group_id),
+            &UserId::new(target_user_id),
+        )
+        .await?;
+    Ok(Json(GroupResponse {
+        group: GroupDetailDto::from(group),
+    }))
+}
+
+pub async fn upload_pending_member_avatar(
+    State(state): State<AppState>,
+    AuthenticatedUser(user): AuthenticatedUser,
+    Path((group_id, pending_id)): Path<(String, String)>,
+    headers: HeaderMap,
+    body: Result<Bytes, BytesRejection>,
+) -> Response {
+    let bytes = match extract_avatar_upload(&headers, body) {
+        Ok(b) => b,
+        Err(resp) => return resp,
+    };
+
+    match state
+        .avatar_service
+        .upload_pending_member_avatar(
+            &user.id,
+            &GroupId::new(group_id),
+            &PendingMemberId::new(pending_id),
+            &bytes,
+        )
+        .await
+    {
+        Ok(group) => (
+            StatusCode::OK,
+            Json(GroupResponse {
+                group: GroupDetailDto::from(group),
+            }),
+        )
+            .into_response(),
+        Err(err) => ApiError(err).into_response(),
+    }
+}
+
+pub async fn delete_pending_member_avatar(
+    State(state): State<AppState>,
+    AuthenticatedUser(user): AuthenticatedUser,
+    Path((group_id, pending_id)): Path<(String, String)>,
+) -> Result<Json<GroupResponse>, ApiError> {
+    let group = state
+        .avatar_service
+        .delete_pending_member_avatar(
+            &user.id,
+            &GroupId::new(group_id),
+            &PendingMemberId::new(pending_id),
+        )
+        .await?;
+    Ok(Json(GroupResponse {
+        group: GroupDetailDto::from(group),
+    }))
+}
+
 pub async fn upload_managed_person_avatar(
     State(state): State<AppState>,
     AuthenticatedUser(user): AuthenticatedUser,
@@ -74,15 +184,9 @@ pub async fn upload_managed_person_avatar(
     headers: HeaderMap,
     body: Result<Bytes, BytesRejection>,
 ) -> Response {
-    let content_type = headers
-        .get(header::CONTENT_TYPE)
-        .and_then(|v| v.to_str().ok());
-    if let Err(err) = validate_avatar_content_type_header(content_type) {
-        return ApiError(err).into_response();
-    }
-    let bytes = match body {
+    let bytes = match extract_avatar_upload(&headers, body) {
         Ok(b) => b,
-        Err(rej) => return map_bytes_rejection(rej),
+        Err(resp) => return resp,
     };
 
     match state

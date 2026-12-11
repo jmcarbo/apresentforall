@@ -112,6 +112,21 @@ pub struct Subgroup {
     pub created_at: DateTime<Utc>,
 }
 
+/// Indicates which layer supplies a member's effective displayed avatar in a group.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum AvatarSource {
+    /// Group-scoped photo set by a group admin (takes precedence inside this group only).
+    Group,
+    /// User's own uploaded profile photo (`/api/me/avatar`).
+    Custom,
+    /// Fallback photo URL from Google OAuth.
+    Oauth,
+    /// No photo set; renders initials fallback.
+    #[default]
+    None,
+}
+
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct PendingMember {
     pub id: PendingMemberId,
@@ -121,8 +136,20 @@ pub struct PendingMember {
     pub subgroup_id: Option<SubgroupId>,
     #[serde(default)]
     pub make_admin: bool,
+    #[serde(default)]
+    pub avatar_id: Option<AvatarId>,
     pub added_by: UserId,
     pub created_at: DateTime<Utc>,
+}
+
+impl PendingMember {
+    pub fn effective_avatar_url(&self) -> Option<String> {
+        self.avatar_id.as_ref().map(AvatarId::public_url)
+    }
+
+    pub fn has_custom_avatar(&self) -> bool {
+        self.avatar_id.is_some()
+    }
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
@@ -150,6 +177,8 @@ pub struct Group {
     pub member_subgroups: BTreeMap<UserId, SubgroupId>,
     #[serde(default)]
     pub member_contact_emails: BTreeMap<UserId, String>,
+    #[serde(default)]
+    pub member_avatars: BTreeMap<UserId, AvatarId>,
     pub created_at: DateTime<Utc>,
 }
 
@@ -195,6 +224,75 @@ impl Group {
 
     pub fn user_subgroup_id(&self, user_id: &UserId) -> Option<&SubgroupId> {
         self.member_subgroups.get(user_id)
+    }
+
+    pub fn member_group_avatar_id(&self, user_id: &UserId) -> Option<&AvatarId> {
+        if self.is_member(user_id) {
+            self.member_avatars.get(user_id)
+        } else {
+            None
+        }
+    }
+
+    pub fn has_member_group_avatar(&self, user_id: &UserId) -> bool {
+        self.member_group_avatar_id(user_id).is_some()
+    }
+
+    /// Resolves the effective avatar URL for a signed-in member inside this circle:
+    /// group-scoped admin override > user's own uploaded custom avatar > Google OAuth picture.
+    pub fn effective_member_avatar_url(&self, user: &User) -> Option<String> {
+        self.member_group_avatar_id(&user.id)
+            .map(AvatarId::public_url)
+            .or_else(|| user.effective_avatar_url())
+    }
+
+    /// Resolves the active avatar source layer for a signed-in member inside this circle.
+    pub fn effective_member_avatar_source(&self, user: &User) -> AvatarSource {
+        if self.has_member_group_avatar(&user.id) {
+            AvatarSource::Group
+        } else if user.has_custom_avatar() {
+            AvatarSource::Custom
+        } else if user.avatar_url.is_some() {
+            AvatarSource::Oauth
+        } else {
+            AvatarSource::None
+        }
+    }
+
+    /// Returns `true` if `avatar_id` is actively referenced by this group (any managed person,
+    /// active member's group-scoped override, or pending member invitation).
+    pub fn contains_avatar_id(&self, avatar_id: &AvatarId) -> bool {
+        self.managed_persons
+            .iter()
+            .any(|mp| mp.avatar_id.as_ref() == Some(avatar_id))
+            || self
+                .member_avatars
+                .iter()
+                .any(|(uid, aid)| aid == avatar_id && self.is_member(uid))
+            || self
+                .pending_members
+                .iter()
+                .any(|pm| pm.avatar_id.as_ref() == Some(avatar_id))
+    }
+
+    /// Returns the deduplicated list of ALL avatar IDs owned by this group (managed persons,
+    /// group-scoped member overrides, and pending member invitations) for cleanup & orphan GC.
+    pub fn all_group_avatar_ids(&self) -> Vec<AvatarId> {
+        let mut ids: BTreeSet<AvatarId> = BTreeSet::new();
+        for mp in &self.managed_persons {
+            if let Some(ref aid) = mp.avatar_id {
+                ids.insert(aid.clone());
+            }
+        }
+        for aid in self.member_avatars.values() {
+            ids.insert(aid.clone());
+        }
+        for pm in &self.pending_members {
+            if let Some(ref aid) = pm.avatar_id {
+                ids.insert(aid.clone());
+            }
+        }
+        ids.into_iter().collect()
     }
 }
 

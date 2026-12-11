@@ -59,6 +59,14 @@ pub fn build_router(state: AppState, static_dir: PathBuf) -> Router {
     let avatar_upload_routes = Router::new()
         .route("/me/avatar", put(avatars::upload_my_avatar))
         .route(
+            "/groups/{group_id}/members/{user_id}/avatar",
+            put(avatars::upload_member_avatar),
+        )
+        .route(
+            "/groups/{group_id}/pending-members/{pending_id}/avatar",
+            put(avatars::upload_pending_member_avatar),
+        )
+        .route(
             "/groups/{group_id}/managed-persons/{person_id}/avatar",
             put(avatars::upload_managed_person_avatar),
         )
@@ -93,8 +101,16 @@ pub fn build_router(state: AppState, static_dir: PathBuf) -> Router {
             put(groups::set_member_admin),
         )
         .route(
+            "/groups/{group_id}/members/{user_id}/avatar",
+            delete(avatars::delete_member_avatar),
+        )
+        .route(
             "/groups/{group_id}/pending-members/{pending_id}",
             delete(groups::remove_pending_member),
+        )
+        .route(
+            "/groups/{group_id}/pending-members/{pending_id}/avatar",
+            delete(avatars::delete_pending_member_avatar),
         )
         .route(
             "/groups/{group_id}/admin/surprise-shield",

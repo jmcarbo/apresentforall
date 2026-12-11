@@ -1261,4 +1261,22 @@ export default {
   'sr.avatar_saved_person': 'Profilfoto für {name} aktualisiert.',
   'sr.avatar_removed_self': 'Dein eigenes Profilfoto wurde entfernt.',
   'sr.avatar_removed_person': 'Profilfoto für {name} entfernt.',
+  'avatar.photo_btn_aria': 'Foto — {name}',
+  'avatar.change_member_aria': 'Kreisfoto für {name} ändern',
+  'avatar.modal_title_member': 'Kreisfoto für {name}',
+  'avatar.modal_subtitle_member':
+    'Lege ein Foto für {name} nur in diesem Kreis fest. Das persönliche Profilfoto bleibt in anderen Kreisen unverändert.',
+  'avatar.modal_subtitle_pending':
+    'Lade ein Foto für {name} in diesem Kreis hoch. Es bleibt nach der ersten Google-Anmeldung erhalten.',
+  'avatar.source_group_custom': 'Kreisfoto (vom Admin festgelegt)',
+  'avatar.source_member_personal': 'Persönliches Foto des Mitglieds',
+  'avatar.remove_group': 'Kreisfoto entfernen',
+  'avatar.member_remove_reverts_note':
+    'Wenn du das Kreisfoto entfernst, wird wieder das persönliche Foto oder die Initialen angezeigt.',
+  'avatar.self_group_override_note':
+    'Ein Admin hat für dich ein eigenes Kreisfoto in dieser Gruppe festgelegt. Dein persönliches Foto bleibt in der Kopfzeile und in anderen Kreisen sichtbar.',
+  'avatar.saved_group': 'Kreisfoto für {name} aktualisiert.',
+  'avatar.removed_group': 'Kreisfoto für {name} entfernt.',
+  'sr.avatar_saved_group': 'Kreisfoto für {name} wurde aktualisiert.',
+  'sr.avatar_removed_group': 'Kreisfoto für {name} wurde entfernt.',
 };
