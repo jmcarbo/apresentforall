@@ -82,7 +82,7 @@ Need to create your Google Cloud project and OAuth 2.0 credentials from scratch?
 
 Deploy **A Present For All** to Fly.io as an HTTPS-enforced, single-machine (`--ha=false`) container backed by a persistent Fly Volume (`apfa_data` mounted at `/data`) for plain-file JSON storage:
 
-- **1-Click GitHub Actions Deploy**: Add `FLY_API_TOKEN`, `GOOGLE_CLIENT_ID`, and `GOOGLE_CLIENT_SECRET` to your repository's **Actions secrets** (and optionally configure persistent **Repository Variables** for `FLY_*`, `LEGAL_*`, `MAIL_*`, `RUST_LOG`, and custom domains), then click the **Deploy to Fly.io** button above (or trigger **Actions → Deploy to Fly.io**) to customize `app_name`, `region`, `volume_size_gb`, VM sizing, auto-stop policy, OAuth redirect URI, logging, and `dry_run`.
+- **1-Click GitHub Actions Deploy**: Add `FLY_API_TOKEN`, `GOOGLE_CLIENT_ID`, and `GOOGLE_CLIENT_SECRET` to your repository's **Actions secrets**, then click the **Deploy to Fly.io** button above (or trigger **Actions → Deploy to Fly.io**) to choose your `app_name`, `region`, and `volume_size_gb` (supports a safe `dry_run` preview).
 - **Local CLI Deploy**: Run the idempotent deployment script directly (prefer `IFS= read -rs` or a `chmod 600` env file to keep secrets out of shell history):
   ```bash
   export GOOGLE_CLIENT_ID="your-client-id.apps.googleusercontent.com"
@@ -102,7 +102,7 @@ Deploy **A Present For All** to Fly.io as an HTTPS-enforced, single-machine (`--
 - **Tiny actual disk usage (< 1 MB for typical circles)**: ~500 bytes per plain JSON file, product images are linked by URL (never stored on disk), expired sessions and stale temp files are pruned automatically on startup and every 6 hours, and built-in domain quotas bound growth (`500` presents/group, `100` members/group, `50` groups/user).
 - **Lean runtime**: Runs on a `256mb` `shared-cpu-1x` Fly Machine (~15 MB RSS for the stripped `7.7 MB` Rust binary, `153 MB` container image) with `auto_stop_machines = "stop"` so idle compute scales to zero.
 
-See the complete guides in [`docs/GOOGLE_CLOUD_SETUP.md`](docs/GOOGLE_CLOUD_SETUP.md) (step-by-step Google Cloud & OAuth 2.0 setup), [`docs/DEPLOY_FLY.md`](docs/DEPLOY_FLY.md) (Fly.io token setup, all GitHub Actions inputs & Repository Variables, persistent volume architecture, `LEGAL_*` operator config, and backup/restore commands), [`docs/EMAIL_RESEND_SETUP.md`](docs/EMAIL_RESEND_SETUP.md) (optional Resend email notifications), and [`docs/COMPLIANCE_AND_ACCESSIBILITY.md`](docs/COMPLIANCE_AND_ACCESSIBILITY.md) (multi-country privacy compliance, 6-locale i18n/RTL, WCAG 2.2 AA / EAA accessibility, and Verus Theorems 30–37).
+See the complete guides in [`docs/GOOGLE_CLOUD_SETUP.md`](docs/GOOGLE_CLOUD_SETUP.md) (step-by-step Google Cloud & OAuth 2.0 setup), [`docs/DEPLOY_FLY.md`](docs/DEPLOY_FLY.md) (Fly.io token setup, persistent volume architecture, `LEGAL_*` operator config, and backup/restore commands), [`docs/EMAIL_RESEND_SETUP.md`](docs/EMAIL_RESEND_SETUP.md) (optional Resend email notifications), and [`docs/COMPLIANCE_AND_ACCESSIBILITY.md`](docs/COMPLIANCE_AND_ACCESSIBILITY.md) (multi-country privacy compliance, 6-locale i18n/RTL, WCAG 2.2 AA / EAA accessibility, and Verus Theorems 30–37).
 
 ## Third-Party Email (Resend — Optional)
 
@@ -117,7 +117,7 @@ Transactional email notifications (circle invites, shopping list summaries, wish
 | `APP_PUBLIC_URL` | Optional public base URL for email links (omitted unless set so the app derives it from `GOOGLE_REDIRECT_URI` with fallback to `FLY_APP_NAME`) |
 | `RESEND_API_BASE_URL` | Optional HTTPS Resend API endpoint override (e.g., regional Resend endpoint) |
 
-Both `./scripts/deploy_fly.sh` (via stdin `flyctl secrets import --stage` / `fly.toml [env]`) and `.github/workflows/fly-deploy.yml` (via `secrets.RESEND_API_KEY` + Repository Variables `vars.*`, with legacy `secrets.*` fallback for `MAIL_FROM`/`MAIL_REPLY_TO`/`APP_PUBLIC_URL`) forward these variables automatically when set and omit them cleanly when unset. Follow the complete setup walkthrough—including SPF/DKIM domain verification, least-privilege API keys, and all 9 Surprise-Shield email capabilities—in [`docs/EMAIL_RESEND_SETUP.md`](docs/EMAIL_RESEND_SETUP.md).
+Both `./scripts/deploy_fly.sh` (via stdin `flyctl secrets import --stage` / `fly.toml [env]`) and `.github/workflows/fly-deploy.yml` (via optional repository **Actions secrets**) forward email configuration automatically when set and omit unset values cleanly. Follow the complete setup walkthrough—including SPF/DKIM domain verification, least-privilege API keys, and all 9 Surprise-Shield email capabilities—in [`docs/EMAIL_RESEND_SETUP.md`](docs/EMAIL_RESEND_SETUP.md).
 
 ## Internationalization (6 Locales + Arabic RTL), Multi-Country Compliance & Accessibility
 

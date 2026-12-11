@@ -863,26 +863,23 @@ class TestFlyDeployScript(unittest.TestCase):
 
     def test_workflow_passes_optional_resend_secrets_without_echoing(self) -> None:
         workflow = WORKFLOW_FILE.read_text(encoding="utf-8")
-        # Sensitive secrets MUST come strictly from secrets.* (never vars.*)
-        for strict_secret in ("FLY_API_TOKEN", "GOOGLE_CLIENT_ID", "GOOGLE_CLIENT_SECRET", "RESEND_API_KEY"):
+        for secret_var in (
+            "FLY_API_TOKEN",
+            "GOOGLE_CLIENT_ID",
+            "GOOGLE_CLIENT_SECRET",
+            "RESEND_API_KEY",
+            "MAIL_FROM",
+            "MAIL_REPLY_TO",
+            "APP_PUBLIC_URL",
+        ):
             self.assertIn(
-                f"{strict_secret}: ${{{{ secrets.{strict_secret} }}}}",
+                f"{secret_var}: ${{{{ secrets.{secret_var} }}}}",
                 workflow,
-                f"Expected fly-deploy.yml to pass strict secret {strict_secret} via secrets.* only",
+                f"Expected fly-deploy.yml to pass secret {secret_var} via step env",
             )
-            self.assertNotIn(f"vars.{strict_secret}", workflow)
-            self.assertNotIn(f"${strict_secret}", workflow)
-            self.assertNotIn(f"${{{strict_secret}}}", workflow)
-
-        # Non-secret optional email/public URL vars prefer vars.* with legacy secrets.* fallback
-        for compat_var in ("MAIL_FROM", "MAIL_REPLY_TO", "APP_PUBLIC_URL"):
-            self.assertIn(
-                f"{compat_var}: ${{{{ vars.{compat_var} || secrets.{compat_var} }}}}",
-                workflow,
-                f"Expected fly-deploy.yml to support vars.{compat_var} || secrets.{compat_var}",
-            )
-            self.assertNotIn(f"${compat_var}", workflow)
-            self.assertNotIn(f"${{{compat_var}}}", workflow)
+            # Ensure none of the secrets are echoed or referenced inside run: blocks
+            self.assertNotIn(f"${secret_var}", workflow)
+            self.assertNotIn(f"${{{secret_var}}}", workflow)
 
     def test_workflow_dispatch_inputs_budget_and_zero_run_interpolation(self) -> None:
         import re
@@ -890,7 +887,7 @@ class TestFlyDeployScript(unittest.TestCase):
         workflow = WORKFLOW_FILE.read_text(encoding="utf-8")
         lines = workflow.splitlines()
 
-        # Count workflow_dispatch inputs (GitHub platform max is 25; we target <= 25, currently 14)
+        # Verify expected workflow_dispatch inputs (reverted to the original 5 inputs)
         in_inputs = False
         input_names = []
         for line in lines:
@@ -903,47 +900,11 @@ class TestFlyDeployScript(unittest.TestCase):
                 m = re.match(r"^      ([a-z0-9_]+):\s*$", line)
                 if m:
                     input_names.append(m.group(1))
-        self.assertGreaterEqual(len(input_names), 14, f"Expected >= 14 workflow_dispatch inputs, got {input_names}")
-        self.assertLessEqual(len(input_names), 25, f"Exceeded GitHub 25-input limit: {input_names}")
-
-        # Verify every expected persistent Repository Variable is forwarded via env:
-        expected_vars = [
-            "FLY_APP_NAME",
-            "FLY_REGION",
-            "FLY_ORG",
-            "FLY_VOLUME_NAME",
-            "FLY_VOLUME_SIZE_GB",
-            "FLY_VOLUME_AUTO_EXTEND_THRESHOLD",
-            "FLY_VOLUME_AUTO_EXTEND_INCREMENT_GB",
-            "FLY_VOLUME_AUTO_EXTEND_LIMIT_GB",
-            "FLY_VM_MEMORY",
-            "FLY_VM_CPU_KIND",
-            "FLY_VM_CPUS",
-            "FLY_AUTO_STOP_MACHINES",
-            "FLY_AUTO_START_MACHINES",
-            "FLY_MIN_MACHINES_RUNNING",
-            "FLY_CONCURRENCY_SOFT_LIMIT",
-            "FLY_CONCURRENCY_HARD_LIMIT",
-            "GOOGLE_REDIRECT_URI",
-            "RUST_LOG",
-            "DEPLOY_REPO_URL",
-            "MAIL_PROVIDER",
-            "RESEND_API_BASE_URL",
-            "SKIP_HEALTH_CHECK",
-            "HEALTH_CHECK_URL",
-            "HEALTH_CHECK_MAX_ATTEMPTS",
-            "HEALTH_CHECK_INTERVAL_SECS",
-            "LEGAL_OPERATOR_NAME",
-            "LEGAL_OPERATOR_ADDRESS",
-            "LEGAL_CONTACT_EMAIL",
-            "LEGAL_DPO_EMAIL",
-            "LEGAL_REGISTER_INFO",
-            "LEGAL_VAT_ID",
-            "LEGAL_JURISDICTION",
-            "LEGAL_PRIVACY_POLICY_VERSION",
-        ]
-        for var_name in expected_vars:
-            self.assertIn(f"vars.{var_name}", workflow, f"Missing vars.{var_name} in fly-deploy.yml")
+        self.assertEqual(
+            input_names,
+            ["app_name", "region", "volume_size_gb", "fly_org", "dry_run"],
+            f"Unexpected workflow_dispatch inputs: {input_names}",
+        )
 
         # Verify dangerous / container-invariant vars are NEVER exposed in fly-deploy.yml
         for forbidden in (
@@ -1384,10 +1345,8 @@ class TestFlyDeployScript(unittest.TestCase):
         self.assertNotEqual(proc_sb.returncode, 0)
         self.assertEqual([r for r in recs_sb if r["argv"][:2] == ["volumes", "create"]], [])
 
-    def test_workflow_summary_handles_overflow_volume_and_invalid_redirect_safely(self) -> None:
+    def test_workflow_summary_validates_app_name_before_printing_urls(self) -> None:
         workflow = WORKFLOW_FILE.read_text(encoding="utf-8")
-        # Ensure 16gb is present in vm_memory workflow_dispatch options
-        self.assertIn("          - 16gb\n", workflow)
 
         # Extract the bash script from the `Write deployment summary` step and execute it directly
         marker = "      - name: Write deployment summary"
@@ -1405,43 +1364,18 @@ class TestFlyDeployScript(unittest.TestCase):
         env = {
             "PATH": os.environ.get("PATH", "/usr/bin:/bin"),
             "GITHUB_STEP_SUMMARY": str(summary_file),
-            "INPUT_APP_NAME": "safe-app",
-            "VAR_FLY_APP_NAME": "",
-            "INPUT_REGION": "mad",
-            "VAR_FLY_REGION": "",
-            "INPUT_FLY_ORG": "personal",
-            "VAR_FLY_ORG": "",
-            "VAR_FLY_VOLUME_NAME": "apfa_data",
-            "INPUT_VOLUME_SIZE_GB": "999999999999999999999",
-            "VAR_FLY_VOLUME_SIZE_GB": "",
-            "INPUT_VOLUME_AUTO_EXTEND_LIMIT_GB": "",
-            "VAR_FLY_VOLUME_AUTO_EXTEND_LIMIT_GB": "",
-            "INPUT_VM_MEMORY": "16gb",
-            "VAR_FLY_VM_MEMORY": "",
-            "INPUT_VM_CPU_KIND": "performance",
-            "VAR_FLY_VM_CPU_KIND": "",
-            "INPUT_VM_CPUS": "8",
-            "VAR_FLY_VM_CPUS": "",
-            "INPUT_AUTO_STOP_MACHINES": "off",
-            "VAR_FLY_AUTO_STOP_MACHINES": "",
-            "INPUT_MIN_MACHINES_RUNNING": "1",
-            "VAR_FLY_MIN_MACHINES_RUNNING": "",
-            "INPUT_REDIRECT_URI": "https://bad.example/cb#frag",
-            "VAR_GOOGLE_REDIRECT_URI": "",
-            "VAR_HEALTH_CHECK_URL": "http://127.0.0.1/api/health",
-            "VAR_LEGAL_CONFIGURED": "false",
+            "APP_NAME": "Bad_App_Name!",
+            "REGION": "iad",
+            "VOLUME_SIZE_GB": "1",
+            "FLY_ORG": "personal",
             "DRY_RUN": "true",
             "DEPLOY_OUTCOME": "failure",
         }
         proc = subprocess.run(["bash", "-c", summary_script], env=env, capture_output=True, text=True, check=False)
         self.assertEqual(proc.returncode, 0, f"Summary script failed: stderr={proc.stderr}")
         summary_md = summary_file.read_text(encoding="utf-8")
-        self.assertIn("`(invalid) GB`, auto-extend cap `(invalid) GB`", summary_md)
-        self.assertIn("| **Authorized Redirect URI** | `(invalid)` |", summary_md)
-        self.assertIn("| **Authorized JavaScript Origin** | `(invalid)` |", summary_md)
-        self.assertIn("- **Health Check:** (invalid)", summary_md)
-        self.assertNotIn("bad.example", summary_md)
-        self.assertNotIn("127.0.0.1", summary_md)
+        self.assertIn("failed DNS label validation", summary_md)
+        self.assertNotIn("Bad_App_Name!", summary_md)
 
 
 if __name__ == "__main__":
