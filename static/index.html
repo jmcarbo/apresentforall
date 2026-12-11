@@ -12,6 +12,7 @@
   <link rel="stylesheet" href="/css/base.css">
   <link rel="stylesheet" href="/css/layout.css">
   <link rel="stylesheet" href="/css/components.css">
+  <link rel="stylesheet" href="/css/search.css">
 </head>
 <body>
   <a id="skip-link" href="#main-content" class="skip-link" data-i18n="skip.main">Skip to main content</a>
@@ -242,6 +243,26 @@
         </div>
 
         <div class="app-header__right">
+          <button
+            type="button"
+            id="btn-global-search"
+            class="btn btn--secondary btn-search-trigger"
+            data-action="open-global-search"
+            aria-haspopup="dialog"
+            data-i18n-aria-label="search.header_aria"
+            data-i18n-title="search.header_aria"
+            aria-label="Search everything (Ctrl+K)"
+            title="Search everything (Ctrl+K)"
+            aria-keyshortcuts="Control+K Meta+K"
+            hidden
+          >
+            <svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
+              <circle cx="11" cy="11" r="8"/>
+              <line x1="21" y1="21" x2="16.65" y2="16.65"/>
+            </svg>
+            <span class="btn-search-trigger__label" data-i18n="search.header_btn">Search</span>
+            <kbd id="btn-global-search-kbd" class="btn-search-trigger__kbd" dir="ltr" aria-hidden="true">Ctrl K</kbd>
+          </button>
           <div class="header-utils">
             <label for="lang-select-app" class="sr-only" data-i18n="header.language_label">Language</label>
             <select
@@ -710,14 +731,17 @@
             </form>
 
             <!-- My Desired Presents Grid -->
-            <div class="section-head">
-              <h2 data-i18n="my_wishlist.heading">My desired presents</h2>
-              <span id="my-wishlist-count" class="section-head__count">0 items</span>
+            <div class="list-region">
+              <div class="section-head">
+                <h2 data-i18n="my_wishlist.heading">My desired presents</h2>
+                <span id="my-wishlist-count" class="section-head__count">0 items</span>
+              </div>
+              <div id="toolbar-my-wishlist" class="list-toolbar-mount" hidden aria-hidden="true"></div>
+              <div id="my-wishlist-grid" class="presents-grid"></div>
             </div>
-            <div id="my-wishlist-grid" class="presents-grid" aria-live="polite"></div>
 
             <!-- Shared Subgroup Wishes Section (Strictly Surprise-Shielded) -->
-            <div id="my-subgroup-wishlist-section" class="subgroup-wishlist-section" hidden>
+            <div id="my-subgroup-wishlist-section" class="subgroup-wishlist-section list-region" hidden>
               <div class="section-head">
                 <div class="section-head__title-group">
                   <h2 id="my-subgroup-wishlist-title" data-i18n="my_wishlist.shared_default">Shared wishes for your family</h2>
@@ -731,7 +755,8 @@
                 </div>
                 <span id="my-subgroup-wishlist-count" class="section-head__count">0 items</span>
               </div>
-              <div id="my-subgroup-wishlist-grid" class="presents-grid" aria-live="polite"></div>
+              <div id="toolbar-my-subgroup-wishlist" class="list-toolbar-mount" hidden aria-hidden="true"></div>
+              <div id="my-subgroup-wishlist-grid" class="presents-grid"></div>
             </div>
           </section>
 
@@ -745,14 +770,18 @@
             aria-labelledby="tab-others-wishlists"
             hidden
           >
-            <div class="section-head">
-              <h2 data-i18n="others.heading">Wishlists from your circle</h2>
-              <span id="others-wishlists-summary" class="section-head__count"></span>
+            <div class="list-region">
+              <div class="section-head">
+                <h2 data-i18n="others.heading">Wishlists from your circle</h2>
+                <span id="others-wishlists-summary" class="section-head__count"></span>
+              </div>
+
+              <div id="toolbar-others-wishlists" class="list-toolbar-mount" hidden aria-hidden="true"></div>
+
+              <div id="member-filter-bar" class="filter-bar" role="group" data-i18n-aria-label="others.filter_aria" aria-label="Filter wishlists by family or person"></div>
+
+              <div id="others-wishlists-container" class="recipient-sections"></div>
             </div>
-
-            <div id="member-filter-bar" class="filter-bar" role="group" data-i18n-aria-label="others.filter_aria" aria-label="Filter wishlists by family or person"></div>
-
-            <div id="others-wishlists-container" class="recipient-sections" aria-live="polite"></div>
           </section>
 
           <!-- ================================================================
@@ -781,39 +810,43 @@
               </div>
 
               <div id="budget-total-summary" class="budget-total" aria-live="polite"></div>
-              <div id="budget-subgroups-grid" class="budget-subgroups-grid" aria-live="polite"></div>
+              <div id="toolbar-budget-subgroups" class="list-toolbar-mount" hidden aria-hidden="true"></div>
+              <div id="budget-subgroups-grid" class="budget-subgroups-grid"></div>
             </section>
 
             <!-- Shopping List Header & Summary -->
-            <div class="section-head buying-section-head">
-              <div class="section-head__title-group">
-                <h2 data-i18n="mail.shopping_heading">Presents I’m buying</h2>
+            <div class="list-region">
+              <div class="section-head buying-section-head">
+                <div class="section-head__title-group">
+                  <h2 data-i18n="mail.shopping_heading">Presents I’m buying</h2>
+                </div>
+                <div class="buying-section-head__actions">
+                  <button type="button" id="btn-email-shopping-list" class="btn btn--secondary">
+                    <svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
+                      <rect x="2" y="4" width="20" height="16" rx="2"/>
+                      <polyline points="22,6 12,13 2,6"/>
+                    </svg>
+                    <span id="btn-email-shopping-list-label" data-i18n="mail.shopping_btn">Email My Shopping List</span>
+                  </button>
+                  <span id="shopping-list-mail-hint" class="mail-inline-hint" data-i18n="mail.shopping_hint_disabled" hidden>
+                    Configure Resend in Mail settings to enable email export.
+                  </span>
+                </div>
               </div>
-              <div class="buying-section-head__actions">
-                <button type="button" id="btn-email-shopping-list" class="btn btn--secondary">
+
+              <div id="my-buying-summary" class="buying-summary">
+                <p id="my-buying-stats" class="buying-summary__stats">0 gifts committed · 0 purchased</p>
+                <span class="buying-summary__privacy">
                   <svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
-                    <rect x="2" y="4" width="20" height="16" rx="2"/>
-                    <polyline points="22,6 12,13 2,6"/>
+                    <path d="M12 22s8-4 8-10V5l-8-3-8 3v7c0 6 8 10 8 10z"/>
                   </svg>
-                  <span id="btn-email-shopping-list-label" data-i18n="mail.shopping_btn">Email My Shopping List</span>
-                </button>
-                <span id="shopping-list-mail-hint" class="mail-inline-hint" data-i18n="mail.shopping_hint_disabled" hidden>
-                  Configure Resend in Mail settings to enable email export.
+                  <span data-i18n="buying.privacy_note">Recipients cannot see any of this list.</span>
                 </span>
               </div>
-            </div>
 
-            <div id="my-buying-summary" class="buying-summary">
-              <p id="my-buying-stats" class="buying-summary__stats">0 gifts committed · 0 purchased</p>
-              <span class="buying-summary__privacy">
-                <svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
-                  <path d="M12 22s8-4 8-10V5l-8-3-8 3v7c0 6 8 10 8 10z"/>
-                </svg>
-                <span data-i18n="buying.privacy_note">Recipients cannot see any of this list.</span>
-              </span>
+              <div id="toolbar-my-buying" class="list-toolbar-mount" hidden aria-hidden="true"></div>
+              <div id="my-buying-list" class="buying-list"></div>
             </div>
-
-            <div id="my-buying-list" class="buying-list" aria-live="polite"></div>
           </section>
 
           <!-- ================================================================
@@ -841,7 +874,8 @@
                 </div>
                 <button type="button" id="btn-new-subgroup" class="btn btn--primary" data-i18n="people.new_family_btn">+ New Family / Subgroup</button>
               </div>
-              <div id="subgroups-grid" class="subgroups-grid" aria-live="polite"></div>
+              <div id="toolbar-subgroups" class="list-toolbar-mount" hidden aria-hidden="true"></div>
+              <div id="subgroups-grid" class="subgroups-grid"></div>
             </section>
 
             <!-- Section 2: People in This Circle -->
@@ -871,7 +905,14 @@
                   <button type="button" id="btn-add-managed-person" class="btn btn--secondary" data-i18n="people.add_person_btn">+ Add Person (No Login)</button>
                 </div>
               </div>
-              <div id="people-list" class="people-groups" aria-live="polite"></div>
+              <div id="toolbar-people" class="list-toolbar-mount" hidden aria-hidden="true"></div>
+              <p id="pending-members-mail-hint" class="pending-mail-hint" role="note" hidden>
+                <span class="pending-mail-hint__icon" aria-hidden="true">
+                  <svg width="15" height="15" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><circle cx="12" cy="12" r="10"/><line x1="12" y1="8" x2="12" y2="12"/><line x1="12" y1="16" x2="12.01" y2="16"/></svg>
+                </span>
+                <span data-i18n="admin.pending_resend_disabled_hint">Email delivery is not configured on this server. Configure Resend in Mail settings to resend invitations.</span>
+              </p>
+              <div id="people-list" class="people-groups"></div>
 
               <!-- Pending Members Subsection (Pre-added by Admin, waiting for Google sign-in) -->
               <div id="pending-members-section" class="people-group pending-members-section" hidden>
@@ -882,12 +923,6 @@
                   </div>
                   <span id="pending-members-count" class="section-head__count">0 pending</span>
                 </div>
-                <p id="pending-members-mail-hint" class="pending-mail-hint" role="note" hidden>
-                  <span class="pending-mail-hint__icon" aria-hidden="true">
-                    <svg width="15" height="15" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><circle cx="12" cy="12" r="10"/><line x1="12" y1="8" x2="12" y2="12"/><line x1="12" y1="16" x2="12.01" y2="16"/></svg>
-                  </span>
-                  <span data-i18n="admin.pending_resend_disabled_hint">Email delivery is not configured on this server. Configure Resend in Mail settings to resend invitations.</span>
-                </p>
                 <div id="pending-members-list" class="people-group__list"></div>
               </div>
             </section>
@@ -1032,7 +1067,8 @@
                 </div>
                 <div id="status-missing-severity-strip" class="status-severity-strip" aria-live="polite"></div>
               </div>
-              <div id="status-missing-actions-list" class="status-actions-grid" aria-live="polite"></div>
+              <div id="toolbar-status-missing" class="list-toolbar-mount" hidden aria-hidden="true"></div>
+              <div id="status-missing-actions-list" class="status-actions-grid"></div>
             </section>
 
             <!-- Band 3: Circle Readiness & Graphical Breakdown -->
@@ -1064,7 +1100,8 @@
                   <span id="status-subgroups-count" class="section-head__count">0</span>
                 </div>
               </div>
-              <div id="status-subgroups-grid" class="status-subgroups-grid" aria-live="polite"></div>
+              <div id="toolbar-status-subgroups" class="list-toolbar-mount" hidden aria-hidden="true"></div>
+              <div id="status-subgroups-grid" class="status-subgroups-grid"></div>
             </section>
 
             <!-- Band 5: Circle Snapshot Aggregated KPI Strip -->
@@ -2406,7 +2443,8 @@
           <button type="button" id="btn-refresh-mail-activity" class="btn btn--ghost" data-i18n="mail.activity_refresh">Refresh</button>
         </div>
 
-        <div id="mail-activity-list" class="mail-activity-list" aria-live="polite"></div>
+        <div id="toolbar-mail-activity" class="list-toolbar-mount" hidden aria-hidden="true"></div>
+        <div id="mail-activity-list" class="mail-activity-list"></div>
       </section>
     </div>
 
@@ -2748,6 +2786,159 @@
         <button type="submit" id="btn-submit-admin-add-member" class="btn btn--primary" data-i18n="admin.add_member_submit">Add Member</button>
       </div>
     </form>
+  </dialog>
+
+  <!-- Global Search Command Palette Modal (#modal-global-search) -->
+  <dialog
+    id="modal-global-search"
+    class="modal modal--search"
+    aria-labelledby="modal-global-search-title"
+  >
+    <h2 id="modal-global-search-title" class="sr-only" data-i18n="search.modal_title">Global Search</h2>
+
+    <div class="search-modal__header">
+      <div class="search-modal__input-wrap">
+        <span class="search-modal__search-icon" aria-hidden="true">
+          <svg width="18" height="18" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round">
+            <circle cx="11" cy="11" r="8"/>
+            <line x1="21" y1="21" x2="16.65" y2="16.65"/>
+          </svg>
+        </span>
+        <label for="global-search-input" class="sr-only" data-i18n="search.input_label">Search across all circles</label>
+        <input
+          id="global-search-input"
+          type="search"
+          class="search-modal__input"
+          role="combobox"
+          aria-haspopup="listbox"
+          aria-autocomplete="list"
+          aria-expanded="false"
+          aria-controls="global-search-results"
+          maxlength="200"
+          autocomplete="off"
+          spellcheck="false"
+          data-i18n-placeholder="search.input_placeholder"
+          placeholder="Search wishes, people, families, or circles…"
+        >
+        <button
+          type="button"
+          id="btn-global-search-clear"
+          class="btn btn--ghost search-modal__clear"
+          data-i18n-aria-label="list_tools.clear_search_aria"
+          data-i18n-title="list_tools.clear_search_aria"
+          aria-label="Clear search"
+          title="Clear search"
+          hidden
+        >
+          <svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
+            <circle cx="12" cy="12" r="9"/>
+            <line x1="15" y1="9" x2="9" y2="15"/>
+            <line x1="9" y1="9" x2="15" y2="15"/>
+          </svg>
+        </button>
+      </div>
+      <button
+        type="button"
+        class="btn btn--ghost modal__close"
+        data-close-modal="modal-global-search"
+        data-i18n-aria-label="modal.close_aria"
+        aria-label="Close dialog"
+      >
+        <svg width="18" height="18" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
+          <line x1="18" y1="6" x2="6" y2="18"/>
+          <line x1="6" y1="6" x2="18" y2="18"/>
+        </svg>
+      </button>
+    </div>
+
+    <div class="search-modal__facets">
+      <div
+        id="global-search-entity-facets"
+        class="search-modal__entity-pills"
+        role="group"
+        data-i18n-aria-label="search.entity_facets_aria"
+        aria-label="Filter results by type"
+      ></div>
+
+      <div class="search-modal__controls">
+        <div class="search-modal__control">
+          <label for="global-search-scope" class="sr-only" data-i18n="search.scope_label">Circle scope</label>
+          <select
+            id="global-search-scope"
+            class="select search-modal__select"
+            data-i18n-aria-label="search.scope_label"
+            aria-label="Circle scope"
+          >
+            <option value="" data-i18n="search.scope_all_circles">All circles</option>
+          </select>
+        </div>
+
+        <div id="global-search-status-wrap" class="search-modal__control">
+          <label for="global-search-status" class="sr-only" data-i18n="search.status_label">Wish status</label>
+          <select
+            id="global-search-status"
+            class="select search-modal__select"
+            data-i18n-aria-label="search.status_label"
+            aria-label="Wish status"
+          >
+            <option value="all" data-i18n="search.status_any">Any status</option>
+            <option value="available" data-i18n="search.status_available">Available</option>
+            <option value="claimed_by_me" data-i18n="search.status_claimed_me">Claimed by me</option>
+            <option value="purchased" data-i18n="search.status_purchased">Purchased</option>
+            <option value="claimed_by_other" data-i18n="search.status_claimed_other">Claimed by others</option>
+          </select>
+        </div>
+
+        <div class="search-modal__control">
+          <label for="global-search-group-by" class="sr-only" data-i18n="list_tools.group_by_label">Group by</label>
+          <select
+            id="global-search-group-by"
+            class="select search-modal__select"
+            data-i18n-aria-label="list_tools.group_by_label"
+            aria-label="Group by"
+          >
+            <option value="entity" data-i18n="search.group_entity">Group: Entity type</option>
+            <option value="group" data-i18n="search.group_circle">Group: Gift circle</option>
+            <option value="none" data-i18n="search.group_none">Group: None (Relevance)</option>
+          </select>
+        </div>
+
+        <button
+          type="button"
+          id="btn-global-search-reset"
+          class="btn btn--ghost search-modal__reset"
+          data-i18n="list_tools.reset_btn"
+          hidden
+        >Reset</button>
+      </div>
+    </div>
+
+    <div class="search-modal__body">
+      <div class="search-modal__status-bar">
+        <span id="global-search-count" class="search-modal__count"></span>
+        <span id="global-search-spinner" class="spinner" aria-hidden="true" hidden></span>
+      </div>
+      <div id="global-search-live" class="sr-only" role="status" aria-live="polite" aria-atomic="true"></div>
+      <div id="global-search-empty" hidden></div>
+      <div
+        id="global-search-results"
+        class="search-modal__results"
+        role="listbox"
+        data-i18n-aria-label="search.results_aria"
+        aria-label="Search results"
+      ></div>
+    </div>
+
+    <div class="search-modal__footer">
+      <span class="search-modal__shield-note">
+        <svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
+          <path d="M12 22s8-4 8-10V5l-8-3-8 3v7c0 6 8 10 8 10z"/>
+          <path d="m9 12 2 2 4-4"/>
+        </svg>
+        <span data-i18n="search.shield_footer">Surprise Shield: claims on your own wishes stay hidden</span>
+      </span>
+      <span class="search-modal__kbd-hints" aria-hidden="true" data-i18n="search.kbd_hints">↑↓ Navigate · ↵ Open · Esc Close</span>
+    </div>
   </dialog>
 
   <!-- Import Gift Circle Modal (#modal-import-group) -->

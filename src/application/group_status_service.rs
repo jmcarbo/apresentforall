@@ -42,7 +42,7 @@ impl GroupStatusService {
         // Hold the per-group lock while snapshotting `group` and `presents` so concurrent
         // subgroup assignment + claim mutations cannot produce a torn Surprise-Shield read.
         let (group, presents) = {
-            let _guard = self.group_lock.lock(group_id).await;
+            let _guard = self.group_lock.read_lock(group_id).await;
             let group = self
                 .groups
                 .find_by_id(group_id)
