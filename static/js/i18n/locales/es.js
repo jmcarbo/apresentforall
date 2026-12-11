@@ -317,6 +317,13 @@ export default {
   // Modal: Edit Present
   'modal.edit_present.title': 'Editar deseo',
   'modal.edit_present.url_placeholder': 'https://ejemplo.com/producto',
+  'modal.edit_present.target_hint':
+    'Si cambias esto, el deseo se moverá a otra lista y se liberará cualquier reserva activa.',
+  'modal.edit_present.target_moving_self_hint':
+    'Al guardar, este deseo se moverá a tu lista y se liberará cualquier reserva activa.',
+  'modal.edit_present.target_moving_hint':
+    'Al guardar, este deseo se moverá a la lista de {target} y se liberará cualquier reserva activa.',
+  'modal.edit_present.target_current_group': 'Destinatario actual',
 
   // Modal: Add Gift for Target
   'modal.target_present.default_title': 'Añadir un regalo',
@@ -431,6 +438,9 @@ export default {
   'toast.present_added': 'Añadido "{name}" a tu lista.',
   'toast.present_add_error': 'No se pudo añadir el deseo.',
   'toast.present_updated': 'Actualizado "{name}".',
+  'toast.present_moved_self': 'Se movió «{name}» a tu lista.',
+  'toast.present_moved_person': 'Se movió «{name}» a la lista de {target}.',
+  'toast.present_moved_family': 'Se movió «{name}» a la lista compartida de {target}.',
   'toast.present_save_error': 'No se pudieron guardar los cambios.',
   'toast.target_added': 'Añadido "{name}".',
   'toast.target_add_error': 'No se pudo añadir el regalo.',

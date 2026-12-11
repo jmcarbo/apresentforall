@@ -533,25 +533,47 @@ export function createPresent(groupId, payload) {
   });
 }
 
-export function updatePresent(groupId, presentId, payload) {
+function expectedTargetQuery(target) {
+  if (!target?.kind || !target.id) return '';
+  return '?' + new URLSearchParams({
+    expected_target_kind: target.kind,
+    expected_target_id: target.id,
+  });
+}
+
+export function updatePresent(groupId, presentId, payload, expectedTarget) {
+  const body = {
+    name: payload.name,
+    description: payload.description || '',
+    url: payload.url || '',
+    image_url: payload.image_url || '',
+    price_cents: payload.price_cents ?? null,
+  };
+  if (payload.target && payload.target.kind && payload.target.id) {
+    body.target = {
+      kind: payload.target.kind,
+      id: payload.target.id,
+    };
+  } else {
+    if (payload.target_kind) {
+      body.target_kind = payload.target_kind;
+    }
+    if (payload.target_id) {
+      body.target_id = payload.target_id;
+    }
+  }
   return request(
-    `/api/groups/${encodeURIComponent(groupId)}/presents/${encodeURIComponent(presentId)}`,
+    `/api/groups/${encodeURIComponent(groupId)}/presents/${encodeURIComponent(presentId)}${expectedTargetQuery(expectedTarget)}`,
     {
       method: 'PUT',
-      json: {
-        name: payload.name,
-        description: payload.description || '',
-        url: payload.url || '',
-        image_url: payload.image_url || '',
-        price_cents: payload.price_cents ?? null,
-      },
+      json: body,
     }
   );
 }
 
-export function deletePresent(groupId, presentId) {
+export function deletePresent(groupId, presentId, expectedTarget) {
   return request(
-    `/api/groups/${encodeURIComponent(groupId)}/presents/${encodeURIComponent(presentId)}`,
+    `/api/groups/${encodeURIComponent(groupId)}/presents/${encodeURIComponent(presentId)}${expectedTargetQuery(expectedTarget)}`,
     {
       method: 'DELETE',
     }
@@ -590,9 +612,9 @@ export function updateMyBudget(groupId, { total_budget_cents, subgroup_budgets }
   });
 }
 
-export function claimPresent(groupId, presentId) {
+export function claimPresent(groupId, presentId, expectedTarget) {
   return request(
-    `/api/groups/${encodeURIComponent(groupId)}/presents/${encodeURIComponent(presentId)}/claim`,
+    `/api/groups/${encodeURIComponent(groupId)}/presents/${encodeURIComponent(presentId)}/claim${expectedTargetQuery(expectedTarget)}`,
     {
       method: 'POST',
     }

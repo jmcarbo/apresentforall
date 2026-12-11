@@ -688,40 +688,66 @@ impl UpsertPresentRequest {
     }
 
     pub fn resolve_target(&self) -> Result<Option<RecipientTarget>, DomainError> {
-        let pair = if let Some(ref t) = self.target {
-            Some((t.kind.as_str(), t.id.as_str()))
-        } else {
-            match (self.target_kind.as_deref(), self.target_id.as_deref()) {
-                (Some(k), Some(id)) => Some((k, id)),
-                (None, None) => None,
-                _ => {
-                    return Err(DomainError::ValidationError(
-                        "target_kind and target_id must both be provided together".to_owned(),
-                    ));
-                }
-            }
-        };
-
-        let Some((kind, id)) = pair else {
-            return Ok(None);
-        };
-        let trimmed_id = id.trim();
-        if trimmed_id.is_empty() {
+        let has_flat = self.target_kind.is_some() || self.target_id.is_some();
+        if self.target.is_some() && has_flat {
             return Err(DomainError::ValidationError(
-                "target id must not be empty".to_owned(),
+                "provide either target or target_kind/target_id, not both".to_owned(),
             ));
         }
 
-        match kind.trim().to_ascii_lowercase().as_str() {
-            "account_user" => Ok(Some(RecipientTarget::AccountUser(UserId::new(trimmed_id)))),
-            "managed_person" => Ok(Some(RecipientTarget::ManagedPerson(ManagedPersonId::new(
-                trimmed_id,
-            )))),
-            "subgroup" => Ok(Some(RecipientTarget::Subgroup(SubgroupId::new(trimmed_id)))),
-            _ => Err(DomainError::ValidationError(
-                "target kind must be one of account_user, managed_person, or subgroup".to_owned(),
-            )),
+        if let Some(t) = &self.target {
+            return parse_target(&t.kind, &t.id).map(Some);
         }
+        optional_target(self.target_kind.as_deref(), self.target_id.as_deref())
+    }
+}
+
+/// The recipient displayed when a member began editing, deleting or claiming.
+#[derive(Debug, Deserialize)]
+pub struct ExpectedTargetQuery {
+    expected_target_kind: Option<String>,
+    expected_target_id: Option<String>,
+}
+
+impl ExpectedTargetQuery {
+    pub fn resolve(&self) -> Result<Option<RecipientTarget>, DomainError> {
+        optional_target(
+            self.expected_target_kind.as_deref(),
+            self.expected_target_id.as_deref(),
+        )
+    }
+}
+
+fn optional_target(
+    kind: Option<&str>,
+    id: Option<&str>,
+) -> Result<Option<RecipientTarget>, DomainError> {
+    match (kind, id) {
+        (Some(k), Some(id)) => parse_target(k, id).map(Some),
+        (None, None) => Ok(None),
+        _ => Err(DomainError::ValidationError(
+            "target_kind and target_id must both be provided together".to_owned(),
+        )),
+    }
+}
+
+fn parse_target(kind: &str, id: &str) -> Result<RecipientTarget, DomainError> {
+    let trimmed_id = id.trim();
+    if trimmed_id.is_empty() {
+        return Err(DomainError::ValidationError(
+            "target id must not be empty".to_owned(),
+        ));
+    }
+
+    match kind.trim().to_ascii_lowercase().as_str() {
+        "account_user" => Ok(RecipientTarget::AccountUser(UserId::new(trimmed_id))),
+        "managed_person" => Ok(RecipientTarget::ManagedPerson(ManagedPersonId::new(
+            trimmed_id,
+        ))),
+        "subgroup" => Ok(RecipientTarget::Subgroup(SubgroupId::new(trimmed_id))),
+        _ => Err(DomainError::ValidationError(
+            "target kind must be one of account_user, managed_person, or subgroup".to_owned(),
+        )),
     }
 }
 
@@ -790,6 +816,7 @@ pub struct RecipientPresentDto {
     pub claimed_by_name: Option<String>,
     #[serde(skip_serializing_if = "Option::is_none")]
     pub purchased: Option<bool>,
+    pub created_by_me: bool,
     pub created_at: DateTime<Utc>,
     pub updated_at: DateTime<Utc>,
 }
@@ -811,6 +838,7 @@ impl From<RecipientPresentView> for RecipientPresentDto {
             claimed_by_id: v.claimed_by_id.map(IntoString::into_string),
             claimed_by_name: v.claimed_by_name,
             purchased: v.purchased,
+            created_by_me: v.created_by_me,
             created_at: v.created_at,
             updated_at: v.updated_at,
         }
@@ -838,6 +866,8 @@ pub struct GroupPresentDto {
     pub claimed_by_name: Option<String>,
     pub claimed_by_me: bool,
     pub purchased: bool,
+    pub can_manage: bool,
+    pub created_by_me: bool,
     pub created_at: DateTime<Utc>,
 }
 
@@ -863,6 +893,8 @@ impl From<GroupPresentView> for GroupPresentDto {
             claimed_by_name: v.claimed_by_name,
             claimed_by_me: v.claimed_by_me,
             purchased: v.purchased,
+            can_manage: v.can_manage,
+            created_by_me: v.created_by_me,
             created_at: v.created_at,
         }
     }

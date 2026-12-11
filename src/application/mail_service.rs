@@ -1089,7 +1089,8 @@ impl MailService {
         let Ok(users_map) = self.load_group_users_map(group).await else {
             return;
         };
-        let wish_target_name = resolve_target_name(updated_present, group, &users_map);
+        let previous_target_name = resolve_target_name(previous_present, group, &users_map);
+        let updated_target_name = resolve_target_name(updated_present, group, &users_map);
 
         for buyer_id in recipient_ids {
             let Some(buyer) = users_map.get(&buyer_id) else {
@@ -1104,10 +1105,13 @@ impl MailService {
             {
                 continue;
             }
+            let buyer_is_new_recipient = is_present_recipient(updated_present, &buyer_id, group);
             let rendered = render_claimed_wish_edited_email(
                 &buyer.name,
                 &group.name,
-                &wish_target_name,
+                &previous_target_name,
+                &updated_target_name,
+                buyer_is_new_recipient,
                 previous_present,
                 updated_present,
                 &group.currency,

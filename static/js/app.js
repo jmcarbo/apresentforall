@@ -35,7 +35,6 @@ import {
   getAvailableOthersCount,
   getTotalOthersPresentsCount,
   getBuyingCounts,
-  findMyPresentById,
   findAnyPresentById,
   findSubgroupBudget,
   isMailConfigured,
@@ -344,6 +343,9 @@ const dom = {
   editCurrencyPrefix: document.getElementById('edit-currency-prefix'),
   inputEditPrice: document.getElementById('input-edit-price'),
   editPriceCurrencyNote: document.getElementById('edit-price-currency-note'),
+  fieldEditPresentTarget: document.getElementById('field-edit-present-target'),
+  editPresentTarget: document.getElementById('edit-present-target'),
+  editPresentTargetHint: document.getElementById('edit-present-target-hint'),
   editPresentImageUrl: document.getElementById('edit-present-image-url'),
   editImagePreview: document.getElementById('edit-image-preview'),
   previewEditImageBox: document.getElementById('preview-edit-image-box'),
@@ -1083,11 +1085,89 @@ function syncComposerSubmitButtonLabel() {
     targetVal === 'self' ? t('composer.submit') : t('admin.add_wish_btn');
 }
 
-function renderComposerTargetSelector() {
-  if (!dom.selectPresentTarget) return;
-  const prevVal = dom.selectPresentTarget.value || 'self';
+// A fresh object per opening distinguishes even two edits of the same wish.
+let editModalTargetState = null;
+
+function resolvePresentTargetValue(present, found = null) {
+  const myUserId = state.user?.id ? String(state.user.id) : '';
+  const kind = String(present?.target_kind || '').trim().toLowerCase();
+  const id = present?.target_id != null ? String(present.target_id) : '';
+
+  if (kind === 'subgroup' && id) {
+    return `subgroup:${id}`;
+  }
+  if (kind === 'managed_person' && id) {
+    return `person:${id}`;
+  }
+  if (kind === 'account_user' && id) {
+    return id === myUserId ? 'self' : `user:${id}`;
+  }
+
+  // Fallback for legacy payloads without target_kind/target_id
+  const mySgId = getMySubgroup()?.id || state.mySubgroup?.id;
+  if (found?.source === 'my_subgroup' && mySgId) {
+    return `subgroup:${mySgId}`;
+  }
+  const recipientId = present?.recipient_id != null ? String(present.recipient_id) : '';
+  if (recipientId && recipientId !== myUserId) {
+    return `user:${recipientId}`;
+  }
+  return 'self';
+}
+
+function resolveTargetCleanLabel(targetVal, fallbackLabel = '') {
+  if (!targetVal || targetVal === 'self') {
+    return t('composer.target_self');
+  }
+  if (targetVal.startsWith('subgroup:')) {
+    const sgId = targetVal.slice('subgroup:'.length);
+    const sg = getSubgroups().find((s) => String(s.id) === sgId);
+    return sg?.name || fallbackLabel || t('people.family_fallback');
+  }
+  if (targetVal.startsWith('person:')) {
+    const pId = targetVal.slice('person:'.length);
+    const person = getManagedPersons().find((mp) => String(mp.id) === pId);
+    return person?.name || fallbackLabel || t('people.person_fallback');
+  }
+  if (targetVal.startsWith('user:')) {
+    const uId = targetVal.slice('user:'.length);
+    const member = getMembers().find((m) => String(m.id) === uId);
+    return member?.name || fallbackLabel || t('app.member_fallback');
+  }
+  return fallbackLabel || t('composer.target_self');
+}
+
+function encodeTargetValueToApiPayload(targetVal) {
+  const myUserId = state.user?.id ? String(state.user.id) : '';
+  if (!targetVal || targetVal === 'self') {
+    return myUserId ? { kind: 'account_user', id: myUserId } : null;
+  }
+  if (targetVal.startsWith('subgroup:')) {
+    const id = targetVal.slice('subgroup:'.length);
+    return id ? { kind: 'subgroup', id } : null;
+  }
+  if (targetVal.startsWith('person:')) {
+    const id = targetVal.slice('person:'.length);
+    return id ? { kind: 'managed_person', id } : null;
+  }
+  if (targetVal.startsWith('user:')) {
+    const id = targetVal.slice('user:'.length);
+    return id ? { kind: 'account_user', id } : null;
+  }
+  return null;
+}
+
+function populateWishTargetSelect(
+  selectEl,
+  {
+    selectedValue = 'self',
+    fallbackLabel = '',
+    allowOtherSubgroups = true,
+    includeFallbackOption = false,
+  } = {}
+) {
   const mySg = getMySubgroup();
-  const subgroups = getSubgroups();
+  const allSubgroups = getSubgroups();
   const managedPersons = getManagedPersons();
   const isAdmin = isActiveGroupAdmin();
   const myUserId = state.user?.id ? String(state.user.id) : '';
@@ -1095,14 +1175,19 @@ function renderComposerTargetSelector() {
     ? getMembers().filter((m) => String(m.id) !== myUserId)
     : [];
 
-  dom.selectPresentTarget.replaceChildren();
-  dom.selectPresentTarget.appendChild(el('option', { value: 'self', text: t('composer.target_self') }));
+  const visibleSubgroups =
+    isAdmin || allowOtherSubgroups
+      ? allSubgroups
+      : allSubgroups.filter((sg) => Boolean(mySg && String(sg.id) === String(mySg.id)));
+
+  selectEl.replaceChildren();
+  selectEl.appendChild(el('option', { value: 'self', text: t('composer.target_self') }));
 
   const validValues = new Set(['self']);
 
-  if (subgroups.length > 0) {
+  if (visibleSubgroups.length > 0) {
     const sgGroup = el('optgroup', { label: t('admin.composer_group_subgroups') });
-    for (const sg of subgroups) {
+    for (const sg of visibleSubgroups) {
       const val = `subgroup:${sg.id}`;
       const isMine = Boolean(mySg && String(mySg.id) === String(sg.id));
       sgGroup.appendChild(
@@ -1113,7 +1198,7 @@ function renderComposerTargetSelector() {
       );
       validValues.add(val);
     }
-    dom.selectPresentTarget.appendChild(sgGroup);
+    selectEl.appendChild(sgGroup);
   }
 
   if (managedPersons.length > 0) {
@@ -1125,7 +1210,7 @@ function renderComposerTargetSelector() {
       );
       validValues.add(val);
     }
-    dom.selectPresentTarget.appendChild(mpGroup);
+    selectEl.appendChild(mpGroup);
   }
 
   if (isAdmin && otherMembers.length > 0) {
@@ -1137,12 +1222,38 @@ function renderComposerTargetSelector() {
       );
       validValues.add(val);
     }
-    dom.selectPresentTarget.appendChild(memberGroup);
+    selectEl.appendChild(memberGroup);
   }
+
+  if (includeFallbackOption && selectedValue && !validValues.has(selectedValue)) {
+    const fallbackGroup = el('optgroup', {
+      label: t('modal.edit_present.target_current_group'),
+    });
+    fallbackGroup.appendChild(
+      el('option', {
+        value: selectedValue,
+        text: resolveTargetCleanLabel(selectedValue, fallbackLabel),
+      })
+    );
+    selectEl.insertBefore(fallbackGroup, selectEl.firstChild);
+    validValues.add(selectedValue);
+  }
+
+  selectEl.value = validValues.has(selectedValue) ? selectedValue : 'self';
+  return validValues;
+}
+
+function renderComposerTargetSelector() {
+  if (!dom.selectPresentTarget) return;
+  const prevVal = dom.selectPresentTarget.value || 'self';
+  const validValues = populateWishTargetSelect(dom.selectPresentTarget, {
+    selectedValue: prevVal,
+    allowOtherSubgroups: true,
+    includeFallbackOption: false,
+  });
 
   const hasExtraTargets = validValues.size > 1;
   if (hasExtraTargets) {
-    dom.selectPresentTarget.value = validValues.has(prevVal) ? prevVal : 'self';
     if (dom.fieldPresentTarget) dom.fieldPresentTarget.hidden = false;
     if (dom.composerMetaRow) dom.composerMetaRow.classList.remove('composer-meta-row--single');
   } else {
@@ -1152,6 +1263,85 @@ function renderComposerTargetSelector() {
   }
 
   syncComposerSubmitButtonLabel();
+}
+
+/**
+ * Updates the Edit Wish modal's recipient hint strictly from target selection state
+ * (`selectedValue !== initialValue`). NEVER inspects claim or purchase fields so the
+ * Surprise Shield holds unconditionally across all roles and views.
+ */
+function syncEditPresentTargetHint() {
+  if (!editModalTargetState || !dom.editPresentTargetHint || !dom.editPresentTarget) return;
+  const currentVal = dom.editPresentTarget.value || 'self';
+  const isMoving = currentVal !== editModalTargetState.initialValue;
+  const message = !isMoving
+    ? t('modal.edit_present.target_hint')
+    : currentVal === 'self'
+      ? t('modal.edit_present.target_moving_self_hint')
+      : t('modal.edit_present.target_moving_hint', {
+          target: resolveTargetCleanLabel(currentVal, editModalTargetState.fallbackLabel),
+        });
+  const desiredState = isMoving ? 'moving' : 'default';
+
+  // Skip no-op DOM mutations on this role="status" live region so screen readers never
+  // receive duplicate or spurious announcements on modal open or unchanged state.
+  if (
+    dom.editPresentTargetHint.dataset.hintState === desiredState &&
+    dom.editPresentTargetHint.textContent === message
+  ) {
+    return;
+  }
+
+  dom.editPresentTargetHint.dataset.hintState = desiredState;
+  dom.editPresentTargetHint.replaceChildren();
+  if (!isMoving) {
+    dom.editPresentTargetHint.classList.remove('edit-target-hint--moving');
+    dom.editPresentTargetHint.textContent = message;
+    return;
+  }
+
+  dom.editPresentTargetHint.classList.add('edit-target-hint--moving');
+  dom.editPresentTargetHint.appendChild(svgIcon('alert-circle', 14));
+  dom.editPresentTargetHint.appendChild(el('span', { text: message }));
+}
+
+function renderEditPresentTargetSelector({ preserveSelection = false } = {}) {
+  if (!editModalTargetState || !dom.editPresentTarget || !dom.fieldEditPresentTarget) return;
+  const desiredVal = preserveSelection
+    ? dom.editPresentTarget.value || editModalTargetState.initialValue
+    : editModalTargetState.initialValue;
+  const validValues = populateWishTargetSelect(dom.editPresentTarget, {
+    selectedValue: desiredVal,
+    fallbackLabel: editModalTargetState.fallbackLabel,
+    allowOtherSubgroups: editModalTargetState.allowOtherSubgroups,
+    includeFallbackOption: true,
+  });
+
+  // Ensure the initial target stays selectable even when preserveSelection switched away
+  if (
+    preserveSelection &&
+    editModalTargetState.initialValue &&
+    !validValues.has(editModalTargetState.initialValue)
+  ) {
+    const fallbackGroup = el('optgroup', {
+      label: t('modal.edit_present.target_current_group'),
+    });
+    fallbackGroup.appendChild(
+      el('option', {
+        value: editModalTargetState.initialValue,
+        text: resolveTargetCleanLabel(
+          editModalTargetState.initialValue,
+          editModalTargetState.fallbackLabel
+        ),
+      })
+    );
+    dom.editPresentTarget.insertBefore(fallbackGroup, dom.editPresentTarget.firstChild);
+    validValues.add(editModalTargetState.initialValue);
+    dom.editPresentTarget.value = desiredVal;
+  }
+
+  dom.fieldEditPresentTarget.hidden = validValues.size <= 1;
+  syncEditPresentTargetHint();
 }
 
 function renderSurpriseShieldBanner() {
@@ -1384,7 +1574,7 @@ function renderOthersWishlists() {
 
   for (const entry of visibleSubgroups) {
     dom.othersContainer.appendChild(
-      buildSubgroupWishlistSection(entry, state.busyPresentIds, currency)
+      buildSubgroupWishlistSection(entry, state.busyPresentIds, currency, { isAdmin })
     );
   }
 
@@ -3101,6 +3291,7 @@ function getWishFormContext(kind) {
       descInput: dom.editPresentDescription,
       priceInput: dom.inputEditPrice,
       priceNoteBox: dom.editPriceCurrencyNote,
+      targetInput: dom.editPresentTarget,
       imageInput: dom.editPresentImageUrl,
       previewWrapper: dom.editImagePreview,
       previewBox: dom.previewEditImageBox,
@@ -3110,6 +3301,7 @@ function getWishFormContext(kind) {
         name: document.getElementById('edit-present-name-error'),
         description: document.getElementById('edit-present-description-error'),
         price: document.getElementById('input-edit-price-error'),
+        target: document.getElementById('edit-present-target-error'),
         image: document.getElementById('edit-present-image-url-error'),
       },
     };
@@ -3185,6 +3377,7 @@ function clearWishFormErrors(ctx) {
   setWishFieldError(ctx.nameInput, ctx.errors.name, '');
   setWishFieldError(ctx.descInput, ctx.errors.description, '');
   setWishFieldError(ctx.priceInput, ctx.errors.price, '');
+  setWishFieldError(ctx.targetInput, ctx.errors.target, '');
   setWishFieldError(ctx.imageInput, ctx.errors.image, '');
 }
 
@@ -3628,9 +3821,121 @@ async function handleAddPresentSubmit(event) {
   }
 }
 
+function resolveEditPresentOriginContext(presentId, found) {
+  const source = found?.source || 'my';
+  const openedInTab = state.activeTab || 'my-wishlist';
+  let openedCardIndex = 0;
+  let openedRecipientKey = '';
+
+  const panel = openedInTab === 'others-wishlists' ? dom.panelOthersWishlists : dom.panelMyWishlist;
+  const triggerBtn = panel.querySelector(
+    `[data-action="edit-present"][data-present-id="${CSS.escape(String(presentId))}"]`
+  );
+  if (triggerBtn) {
+    const recipientSection = triggerBtn.closest('.recipient-section');
+    if (recipientSection?.dataset?.recipientKey) {
+      openedRecipientKey = recipientSection.dataset.recipientKey;
+    }
+    const grid = triggerBtn.closest('.presents-grid');
+    if (grid) {
+      const buttons = Array.from(grid.querySelectorAll('[data-action="edit-present"]'));
+      const idx = buttons.indexOf(triggerBtn);
+      if (idx >= 0) openedCardIndex = idx;
+    }
+  }
+  return { openedInTab, openedInSource: source, openedCardIndex, openedRecipientKey };
+}
+
+function makeFocusableHeading(elNode) {
+  if (!elNode) return null;
+  if (!elNode.hasAttribute('tabindex')) {
+    elNode.setAttribute('tabindex', '-1');
+  }
+  return elNode;
+}
+
+function resolveEditPresentReturnFocus(presentId, origin) {
+  const idEsc = CSS.escape(String(presentId));
+  const activePanelId =
+    state.activeTab === 'others-wishlists'
+      ? 'panel-others-wishlists'
+      : state.activeTab === 'my-buying'
+        ? 'panel-my-buying'
+        : state.activeTab === 'people-families'
+          ? 'panel-people-families'
+          : state.activeTab === 'group-status'
+            ? 'panel-group-status'
+            : 'panel-my-wishlist';
+  const activePanel = document.getElementById(activePanelId);
+
+  // 1. If the edited card is still visible in the active tab panel, return focus to its Edit button.
+  if (activePanel && !activePanel.hidden) {
+    const sameCardBtn = activePanel.querySelector(
+      `[data-action="edit-present"][data-present-id="${idEsc}"]`
+    );
+    if (sameCardBtn && !sameCardBtn.closest('[hidden]')) {
+      return sameCardBtn;
+    }
+  }
+
+  // 2. If the wish moved away from My Wishlist or My Subgroup Wishlist, focus adjacent Edit button or section heading.
+  if (origin.openedInTab === 'my-wishlist') {
+    const primaryGrid =
+      origin.openedInSource === 'my_subgroup' ? dom.mySubgroupWishlistGrid : dom.myWishlistGrid;
+    if (primaryGrid && !primaryGrid.closest('[hidden]')) {
+      const btns = Array.from(primaryGrid.querySelectorAll('[data-action="edit-present"]'));
+      if (btns.length > 0) {
+        return btns[Math.min(origin.openedCardIndex, btns.length - 1)];
+      }
+    }
+    const fallbackMyBtns = dom.myWishlistGrid
+      ? Array.from(dom.myWishlistGrid.querySelectorAll('[data-action="edit-present"]'))
+      : [];
+    if (fallbackMyBtns.length > 0) {
+      return fallbackMyBtns[0];
+    }
+    const myHeading = document.querySelector('#panel-my-wishlist .section-head h2');
+    if (myHeading) return makeFocusableHeading(myHeading);
+  }
+
+  // 3. If the wish moved away from a Group Wishlists section, focus adjacent Edit button or section CTA/heading.
+  if (origin.openedInTab === 'others-wishlists') {
+    if (origin.openedRecipientKey && dom.othersContainer) {
+      const origSection = dom.othersContainer.querySelector(
+        `.recipient-section[data-recipient-key="${CSS.escape(origin.openedRecipientKey)}"]`
+      );
+      if (origSection && !origSection.closest('[hidden]')) {
+        const btns = Array.from(origSection.querySelectorAll('[data-action="edit-present"]'));
+        if (btns.length > 0) {
+          return btns[Math.min(origin.openedCardIndex, btns.length - 1)];
+        }
+        const addBtn = origSection.querySelector(
+          '[data-action="add-for-target"], [data-action="add-member-wish"]'
+        );
+        if (addBtn) return addBtn;
+        const heading = origSection.querySelector('h3');
+        if (heading) return makeFocusableHeading(heading);
+      }
+    }
+    const activeFilterPill = document.querySelector(
+      '#panel-others-wishlists .filter-pill[aria-pressed="true"]'
+    );
+    if (activeFilterPill) return activeFilterPill;
+    const othersHeading = document.querySelector('#panel-others-wishlists .section-head h2');
+    if (othersHeading) return makeFocusableHeading(othersHeading);
+  }
+
+  // 4. Ultimate non-body fallback: active tab button or main content landmark.
+  return (
+    document.querySelector('.workspace-tab[aria-selected="true"]') ||
+    document.getElementById('app-main-content') ||
+    null
+  );
+}
+
 function openEditPresentModal(presentId) {
-  const found = findAnyPresentById(presentId);
-  const present = found?.present || findMyPresentById(presentId);
+  const found = findAnyPresentById(presentId, state.activeTab);
+  const present = found?.present;
   if (!present) return;
 
   abortWishFormExtraction('edit');
@@ -3653,6 +3958,17 @@ function openEditPresentModal(presentId) {
     wishFormState.edit.dirty.add('image');
   }
 
+  const origin = resolveEditPresentOriginContext(present.id, found);
+  const initialTargetVal = resolvePresentTargetValue(present, found);
+  editModalTargetState = {
+    ...origin,
+    presentId: String(present.id),
+    initialValue: initialTargetVal,
+    fallbackLabel: present.target_name || found?.ownerName || '',
+    allowOtherSubgroups: isActiveGroupAdmin() || present.created_by_me === true,
+  };
+  dom.editPresentTarget.disabled = false;
+
   dom.editPresentId.value = String(present.id);
   dom.editPresentUrl.value = present.url || '';
   dom.editPresentName.value = present.name || '';
@@ -3662,6 +3978,7 @@ function openEditPresentModal(presentId) {
   }
   dom.editPresentImageUrl.value = present.image_url || '';
   clearWishFormErrors(getWishFormContext('edit'));
+  renderEditPresentTargetSelector({ preserveSelection: false });
   syncCurrencyUI();
   setFetchStatus(dom.editFetchStatus, '', '');
   setPriceCurrencyNote(dom.editPriceCurrencyNote, '', dom.inputEditPrice);
@@ -3678,31 +3995,105 @@ function openEditPresentModal(presentId) {
 
 async function handleEditPresentSubmit(event) {
   event.preventDefault();
-  if (!state.activeGroupId) return;
+  if (!state.activeGroupId || !editModalTargetState || dom.btnSavePresent.disabled) return;
 
   abortWishFormExtraction('edit');
+  const ctx = getWishFormContext('edit');
   const presentId = dom.editPresentId.value;
-  const validated = validateWishFormFields(getWishFormContext('edit'));
+  const validated = validateWishFormFields(ctx);
   if (!validated) return;
+
+  const nextTargetVal = dom.editPresentTarget?.value || editModalTargetState.initialValue;
+  const targetChanged = nextTargetVal !== editModalTargetState.initialValue;
+  const payload = { ...validated };
+  if (targetChanged) {
+    const encodedTarget = encodeTargetValueToApiPayload(nextTargetVal);
+    if (encodedTarget) {
+      payload.target = encodedTarget;
+    }
+  }
+
+  const originSnapshot = editModalTargetState;
+  const stillEditing = () => dom.modalEditPresent.open && editModalTargetState === originSnapshot;
+  const targetCleanLabel = resolveTargetCleanLabel(
+    nextTargetVal,
+    editModalTargetState.fallbackLabel
+  );
 
   const groupId = state.activeGroupId;
   dom.btnSavePresent.disabled = true;
+  dom.editPresentTarget.disabled = true;
   dom.btnSavePresent.textContent = t('modal.saving');
+  let focusOnError = null;
 
   try {
-    await api.updatePresent(groupId, presentId, validated);
-    closeModal(dom.modalEditPresent);
-    await Promise.all([
-      refreshMyWishlistData(),
-      refreshCoordinationData({ includeStatus: false }),
-    ]);
-    notify(t('toast.present_updated', { name: validated.name }), 'success');
+    const expected = encodeTargetValueToApiPayload(editModalTargetState.initialValue);
+    await api.updatePresent(groupId, presentId, payload, expected);
+    if (state.activeGroupId !== groupId) return;
+    // The PUT committed. Refresh both sides of the move together. The workspace
+    // loader reports any read failure separately so we never invite a second PUT.
+    await loadActiveGroupWorkspace();
+    if (state.activeGroupId !== groupId) return;
+    if (stillEditing()) {
+      const returnFocusTo = resolveEditPresentReturnFocus(presentId, originSnapshot);
+      closeModal(dom.modalEditPresent, { returnFocusTo });
+    } else if (dom.modalEditPresent.open && editModalTargetState) {
+      // The refresh replaced the button that opened the newer dialog.
+      setModalReturnFocus(
+        dom.modalEditPresent,
+        resolveEditPresentReturnFocus(editModalTargetState.presentId, editModalTargetState)
+      );
+    }
+
+    if (targetChanged) {
+      let movedMsg;
+      if (nextTargetVal === 'self') {
+        movedMsg = t('toast.present_moved_self', { name: validated.name });
+      } else if (nextTargetVal.startsWith('subgroup:')) {
+        movedMsg = t('toast.present_moved_family', {
+          name: validated.name,
+          target: targetCleanLabel,
+        });
+      } else {
+        movedMsg = t('toast.present_moved_person', {
+          name: validated.name,
+          target: targetCleanLabel,
+        });
+      }
+      notify(movedMsg, 'success');
+      announce(movedMsg);
+    } else {
+      notify(t('toast.present_updated', { name: validated.name }), 'success');
+    }
   } catch (err) {
     if (await handlePossibleDeletedGroupError(err, groupId)) return;
-    notify(formatApiErrorToast(err, 'toast.present_save_error'), 'error');
+    if (state.activeGroupId !== groupId) return;
+    const msg = formatApiErrorToast(err, 'toast.present_save_error');
+    if (!stillEditing()) {
+      notify(msg, 'error');
+      return;
+    }
+    if (
+      targetChanged &&
+      (err?.status === 400 || err?.status === 403 || err?.status === 404 || err?.status === 409)
+    ) {
+      setWishFieldError(ctx.targetInput, ctx.errors.target, msg);
+      if (dom.editPresentTarget && !dom.fieldEditPresentTarget?.hidden) {
+        focusOnError = dom.editPresentTarget;
+      } else {
+        focusOnError = dom.btnSavePresent;
+      }
+    } else {
+      focusOnError = dom.btnSavePresent;
+    }
+    notify(msg, 'error');
   } finally {
     dom.btnSavePresent.disabled = false;
+    dom.editPresentTarget.disabled = false;
     dom.btnSavePresent.textContent = t('modal.save_changes');
+    if (focusOnError && dom.modalEditPresent?.open) {
+      focusOnError.focus();
+    }
   }
 }
 
@@ -3818,14 +4209,14 @@ function configureConfirmDeleteModal({ heading, bodyPrefix, strongText, bodySuff
 }
 
 function openDeleteConfirmModal(presentId) {
-  const found = findAnyPresentById(presentId);
-  const present = found?.present || findMyPresentById(presentId);
+  const found = findAnyPresentById(presentId, state.activeTab);
+  const present = found?.present;
   if (!present) return;
 
   const source = found?.source || 'my';
   const ownerName = found?.ownerName || '';
   const whereText =
-    source === 'member' && ownerName
+    (source === 'member' || source === 'managed_person' || source === 'subgroup') && ownerName
       ? t('admin.delete_member_wish_suffix', { name: ownerName })
       : source === 'my_subgroup'
         ? t('admin.delete_family_wish_suffix')
@@ -3884,7 +4275,8 @@ async function handleConfirmDelete() {
 
   try {
     if (pending.type === 'present') {
-      await api.deletePresent(groupId, pending.item.id);
+      const expected = encodeTargetValueToApiPayload(resolvePresentTargetValue(pending.item, pending));
+      await api.deletePresent(groupId, pending.item.id, expected);
       state.pendingDeletePresent = null;
       state.pendingConfirmAction = null;
       closeModal(dom.modalConfirmDelete);
@@ -3893,7 +4285,10 @@ async function handleConfirmDelete() {
         refreshCoordinationData({ includeStatus: false }),
       ]);
       const toastMsg =
-        pending.source === 'member' && pending.ownerName
+        (pending.source === 'member' ||
+          pending.source === 'managed_person' ||
+          pending.source === 'subgroup') &&
+        pending.ownerName
           ? t('admin.removed_member_wish_toast', {
               item: pending.item.name,
               name: pending.ownerName,
@@ -5413,7 +5808,10 @@ async function handleClaimPresent(presentId) {
   renderOthersWishlists();
 
   try {
-    await api.claimPresent(groupId, presentId);
+    const found = findAnyPresentById(presentId, state.activeTab);
+    if (!found) return;
+    const expected = encodeTargetValueToApiPayload(resolvePresentTargetValue(found.present, found));
+    await api.claimPresent(groupId, presentId, expected);
     await refreshCoordinationData();
 
     if (String(state.activeGroupId) !== String(groupId)) return;
@@ -6961,7 +7359,16 @@ function bindEvents() {
   bindWishFormUX('target');
 
   dom.modalEditPresent?.addEventListener('close', () => {
+    if (dom.modalEditPresent.open) return;
     abortWishFormExtraction('edit');
+    editModalTargetState = null;
+    const editCtx = getWishFormContext('edit');
+    setWishFieldError(editCtx.targetInput, editCtx.errors.target, '');
+    if (dom.editPresentTargetHint?.classList.contains('edit-target-hint--moving')) {
+      dom.editPresentTargetHint.classList.remove('edit-target-hint--moving');
+      dom.editPresentTargetHint.dataset.hintState = 'default';
+      dom.editPresentTargetHint.textContent = t('modal.edit_present.target_hint');
+    }
   });
   dom.modalAddTargetPresent?.addEventListener('close', () => {
     abortWishFormExtraction('target');
@@ -6972,6 +7379,13 @@ function bindEvents() {
 
   // Edit Present & Delete Confirm modals
   dom.formEditPresent.addEventListener('submit', handleEditPresentSubmit);
+  if (dom.editPresentTarget) {
+    dom.editPresentTarget.addEventListener('change', () => {
+      const editCtx = getWishFormContext('edit');
+      setWishFieldError(editCtx.targetInput, editCtx.errors.target, '');
+      syncEditPresentTargetHint();
+    });
+  }
   dom.btnConfirmDelete.addEventListener('click', handleConfirmDelete);
 
   // Add Gift for Specific Child / Family Modal
@@ -7359,6 +7773,12 @@ function bindEvents() {
       }
       syncManagedPersonMinorState();
       renderPersonInlineAvatar();
+    }
+    if (dom.modalEditPresent?.open) {
+      renderEditPresentTargetSelector({ preserveSelection: true });
+      if (dom.btnSavePresent && !dom.btnSavePresent.disabled) {
+        dom.btnSavePresent.textContent = t('modal.save_changes');
+      }
     }
     if (dom.modalAvatar?.open) {
       renderAvatarModal();

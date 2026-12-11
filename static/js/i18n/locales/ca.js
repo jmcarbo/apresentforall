@@ -317,6 +317,13 @@ export default {
   // Modal: Edit Present
   'modal.edit_present.title': 'Edita el desig',
   'modal.edit_present.url_placeholder': 'https://exemple.cat/producte',
+  'modal.edit_present.target_hint':
+    'Si canvies això, el desig es mourà a una altra llista i s’alliberarà qualsevol reserva activa.',
+  'modal.edit_present.target_moving_self_hint':
+    'En desar, aquest desig es mourà a la teva llista i s’alliberarà qualsevol reserva activa.',
+  'modal.edit_present.target_moving_hint':
+    'En desar, aquest desig es mourà a la llista de {target} i s’alliberarà qualsevol reserva activa.',
+  'modal.edit_present.target_current_group': 'Destinatari actual',
 
   // Modal: Add Gift for Target
   'modal.target_present.default_title': 'Afegeix un regal',
@@ -431,6 +438,9 @@ export default {
   'toast.present_added': 'Afegit "{name}" a la teva llista.',
   'toast.present_add_error': 'No s’ha pogut afegir el desig.',
   'toast.present_updated': 'Actualitzat "{name}".',
+  'toast.present_moved_self': 'S’ha mogut «{name}» a la teva llista.',
+  'toast.present_moved_person': 'S’ha mogut «{name}» a la llista de {target}.',
+  'toast.present_moved_family': 'S’ha mogut «{name}» a la llista compartida de {target}.',
   'toast.present_save_error': 'No s’han pogut desar els canvis.',
   'toast.target_added': 'Afegit "{name}".',
   'toast.target_add_error': 'No s’ha pogut afegir el regal.',

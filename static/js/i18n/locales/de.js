@@ -317,6 +317,13 @@ export default {
   // Modal: Edit Present
   'modal.edit_present.title': 'Wunsch bearbeiten',
   'modal.edit_present.url_placeholder': 'https://beispiel.de/produkt',
+  'modal.edit_present.target_hint':
+    'Eine Änderung verschiebt den Wunsch auf eine andere Wunschliste und gibt jede aktive Reservierung frei.',
+  'modal.edit_present.target_moving_self_hint':
+    'Beim Speichern wird dieser Wunsch auf deine Wunschliste verschoben und jede aktive Reservierung freigegeben.',
+  'modal.edit_present.target_moving_hint':
+    'Beim Speichern wird dieser Wunsch auf die Wunschliste von {target} verschoben und jede aktive Reservierung freigegeben.',
+  'modal.edit_present.target_current_group': 'Aktuell zugewiesen',
 
   // Modal: Add Gift for Target
   'modal.target_present.default_title': 'Geschenk hinzufügen',
@@ -431,6 +438,9 @@ export default {
   'toast.present_added': '„{name}“ zur Wunschliste hinzugefügt.',
   'toast.present_add_error': 'Wunsch konnte nicht hinzugefügt werden.',
   'toast.present_updated': '„{name}“ aktualisiert.',
+  'toast.present_moved_self': '„{name}“ auf deine Wunschliste verschoben.',
+  'toast.present_moved_person': '„{name}“ auf die Wunschliste von {target} verschoben.',
+  'toast.present_moved_family': '„{name}“ auf die gemeinsame Wunschliste von {target} verschoben.',
   'toast.present_save_error': 'Änderungen konnten nicht gespeichert werden.',
   'toast.target_added': '„{name}“ hinzugefügt.',
   'toast.target_add_error': 'Geschenk konnte nicht hinzugefügt werden.',

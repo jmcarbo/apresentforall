@@ -1653,6 +1653,17 @@
           <div id="edit-price-currency-note" class="price-currency-note" role="status" aria-live="polite" aria-atomic="true" hidden></div>
         </div>
 
+        <div id="field-edit-present-target" class="field" hidden>
+          <label for="edit-present-target" class="field__label" data-i18n="composer.target_label">Who is this wish for?</label>
+          <select id="edit-present-target" name="target" class="select" aria-describedby="edit-present-target-hint">
+            <option value="self" data-i18n="composer.target_self">Myself</option>
+          </select>
+          <p id="edit-present-target-hint" class="field__hint" role="status" aria-live="polite" aria-atomic="true">
+            Changing this moves the wish to another wishlist and releases any active claim.
+          </p>
+          <p id="edit-present-target-error" class="field__error" role="alert" hidden></p>
+        </div>
+
         <div class="modal-image-row">
           <div class="field">
             <label for="edit-present-image-url" class="field__label" data-i18n="composer.image_label">Image URL (optional)</label>

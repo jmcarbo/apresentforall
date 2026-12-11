@@ -770,3 +770,38 @@ fn formal_witness_theorem_51_avatar_constants_synced_with_verus() {
     );
 }
 
+#[test]
+fn formal_witness_edit_wish_target_six_locale_translation_quality() {
+    let keys = [
+        "modal.edit_present.target_hint",
+        "modal.edit_present.target_moving_self_hint",
+        "modal.edit_present.target_moving_hint",
+        "modal.edit_present.target_current_group",
+        "toast.present_moved_self",
+        "toast.present_moved_person",
+        "toast.present_moved_family",
+    ];
+    let en = parse_locale_file("en");
+    for loc in LOCALES {
+        let dict = parse_locale_file(loc);
+        for key in keys {
+            let val = dict
+                .get(key)
+                .unwrap_or_else(|| panic!("{loc}.js missing required key '{key}'"));
+            assert!(!val.trim().is_empty(), "{loc}.js has empty value for '{key}'");
+            if loc != "en" {
+                assert_ne!(
+                    val,
+                    &en[key],
+                    "{loc}.js left '{key}' untranslated (identical to English)"
+                );
+            }
+            if loc == "ar" {
+                assert!(
+                    val.chars().any(|c| ('\u{0600}'..='\u{06FF}').contains(&c)),
+                    "ar.js key '{key}' must contain genuine Arabic script: {val:?}"
+                );
+            }
+        }
+    }
+}

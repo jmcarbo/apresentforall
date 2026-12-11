@@ -1,12 +1,12 @@
 use axum::Json;
-use axum::extract::{Path, State};
+use axum::extract::{Path, Query, State};
 use axum::http::StatusCode;
 
 use crate::adapters::inbound::http::AppState;
 use crate::adapters::inbound::http::dto::{
-    BuyingListResponse, ExtractUrlRequest, ExtractUrlResponse, GroupPresentDto,
-    GroupPresentResponse, MarkPurchasedRequest, OthersWishlistsResponse, RecipientPresentDto,
-    RecipientPresentResponse, RecipientWishlistResponse, UpsertPresentRequest,
+    BuyingListResponse, ExpectedTargetQuery, ExtractUrlRequest, ExtractUrlResponse,
+    GroupPresentDto, GroupPresentResponse, MarkPurchasedRequest, OthersWishlistsResponse,
+    RecipientPresentDto, RecipientPresentResponse, RecipientWishlistResponse, UpsertPresentRequest,
 };
 use crate::adapters::inbound::http::error::ApiError;
 use crate::adapters::inbound::http::extractors::AuthenticatedUser;
@@ -68,21 +68,25 @@ pub async fn add_present(
 pub async fn edit_present(
     State(state): State<AppState>,
     AuthenticatedUser(user): AuthenticatedUser,
+    Query(expected): Query<ExpectedTargetQuery>,
     Path((group_id, present_id)): Path<(String, String)>,
     Json(payload): Json<UpsertPresentRequest>,
 ) -> Result<Json<RecipientPresentResponse>, ApiError> {
     let price_cents = payload.resolve_price_cents()?;
+    let target = payload.resolve_target()?;
     let present = state
         .present_service
         .edit_present(
             &user.id,
             &GroupId::new(group_id),
             &PresentId::new(present_id),
+            expected.resolve()?,
             &payload.name,
             &payload.description,
             &payload.url,
             payload.image_url.as_deref(),
             price_cents,
+            target,
         )
         .await?;
     Ok(Json(RecipientPresentResponse {
@@ -93,6 +97,7 @@ pub async fn edit_present(
 pub async fn delete_present(
     State(state): State<AppState>,
     AuthenticatedUser(user): AuthenticatedUser,
+    Query(expected): Query<ExpectedTargetQuery>,
     Path((group_id, present_id)): Path<(String, String)>,
 ) -> Result<StatusCode, ApiError> {
     state
@@ -101,6 +106,7 @@ pub async fn delete_present(
             &user.id,
             &GroupId::new(group_id),
             &PresentId::new(present_id),
+            expected.resolve()?,
         )
         .await?;
     Ok(StatusCode::NO_CONTENT)
@@ -133,14 +139,16 @@ pub async fn get_my_buying(
 pub async fn claim_present(
     State(state): State<AppState>,
     AuthenticatedUser(user): AuthenticatedUser,
+    Query(expected): Query<ExpectedTargetQuery>,
     Path((group_id, present_id)): Path<(String, String)>,
 ) -> Result<Json<GroupPresentResponse>, ApiError> {
     let present = state
         .present_service
-        .claim_present(
+        .claim_present_for_target(
             &user.id,
             &GroupId::new(group_id),
             &PresentId::new(present_id),
+            expected.resolve()?,
         )
         .await?;
     Ok(Json(GroupPresentResponse {
