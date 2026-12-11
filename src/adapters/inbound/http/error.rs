@@ -61,6 +61,10 @@ impl IntoResponse for ApiError {
             DomainError::Conflict(msg) => (StatusCode::CONFLICT, "conflict", msg),
             DomainError::ValidationError(msg) => (StatusCode::BAD_REQUEST, "validation_error", msg),
             DomainError::RateLimited(msg) => (StatusCode::TOO_MANY_REQUESTS, "rate_limited", msg),
+            DomainError::MetadataUnavailable { code, message } => {
+                tracing::debug!(error_code = code, message = %message, "metadata unavailable");
+                (StatusCode::BAD_GATEWAY, code, message)
+            }
             DomainError::ExternalServiceError(msg) => {
                 tracing::warn!(error = %msg, "external service error");
                 (

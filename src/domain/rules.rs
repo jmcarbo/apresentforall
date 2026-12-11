@@ -17,7 +17,7 @@ use crate::domain::views::{
 
 const MAX_NAME_LEN: usize = 200;
 const MAX_DESCRIPTION_LEN: usize = 2000;
-const MAX_URL_LEN: usize = 2048;
+pub const MAX_URL_LEN: usize = 2048;
 const MAX_GROUP_NAME_LEN: usize = 100;
 const MAX_GROUP_DESCRIPTION_LEN: usize = 500;
 const MAX_PERSON_NAME_LEN: usize = 100;
@@ -1024,7 +1024,94 @@ pub fn validate_group_description(description: Option<&str>) -> Result<String, D
     Ok(trimmed.to_owned())
 }
 
-/// Validates that a URL uses strictly `http://` or `https://` with a non-empty host.
+/// Maximum raw share-sheet text accepted when extracting an embedded product URL.
+pub const MAX_SHARE_TEXT_LEN: usize = 8_192;
+
+/// Extracts the first `http://` or `https://` URL from pasted text (such as Amazon mobile
+/// share-sheet text like `"Echa un vistazo... https://amzn.eu/d/abc1234."`) and trims
+/// unbalanced trailing punctuation while preserving balanced parentheses/brackets.
+///
+/// Runs in strict $O(N)$ time on at most `MAX_SHARE_TEXT_LEN` bytes.
+pub fn extract_http_url_from_share_text(raw: &str) -> String {
+    let trimmed = raw.trim();
+    if trimmed.is_empty() {
+        return String::new();
+    }
+
+    // Cap scan window upfront so oversized payloads cannot consume CPU before validation.
+    let bounded = if trimmed.len() > MAX_SHARE_TEXT_LEN {
+        let mut end = MAX_SHARE_TEXT_LEN;
+        while end > 0 && !trimmed.is_char_boundary(end) {
+            end -= 1;
+        }
+        &trimmed[..end]
+    } else {
+        trimmed
+    };
+
+    let lower = bounded.to_ascii_lowercase();
+    let start = match (lower.find("https://"), lower.find("http://")) {
+        (Some(a), Some(b)) => Some(a.min(b)),
+        (Some(a), None) => Some(a),
+        (None, Some(b)) => Some(b),
+        (None, None) => None,
+    };
+
+    let Some(idx) = start else {
+        return bounded.to_owned();
+    };
+
+    let mut token = bounded[idx..]
+        .split(|c: char| c.is_whitespace() || matches!(c, '"' | '\'' | '<' | '>'))
+        .next()
+        .unwrap_or("");
+
+    // Pre-count delimiter pairs in a single O(N) pass so trailing stripping is O(N) worst-case.
+    let (mut open_paren, mut close_paren) = (0usize, 0usize);
+    let (mut open_bracket, mut close_bracket) = (0usize, 0usize);
+    let (mut open_brace, mut close_brace) = (0usize, 0usize);
+    for ch in token.chars() {
+        match ch {
+            '(' => open_paren += 1,
+            ')' => close_paren += 1,
+            '[' => open_bracket += 1,
+            ']' => close_bracket += 1,
+            '{' => open_brace += 1,
+            '}' => close_brace += 1,
+            _ => {}
+        }
+    }
+
+    while let Some(last) = token.chars().last() {
+        let strip = match last {
+            '.' | ',' | ';' | ':' | '!' | '?' | '…' | '»' | '”' | '’' => true,
+            ')' if close_paren > open_paren => {
+                close_paren -= 1;
+                true
+            }
+            ']' if close_bracket > open_bracket => {
+                close_bracket -= 1;
+                true
+            }
+            '}' if close_brace > open_brace => {
+                close_brace -= 1;
+                true
+            }
+            _ => false,
+        };
+        if strip {
+            let new_len = token.len() - last.len_utf8();
+            token = &token[..new_len];
+        } else {
+            break;
+        }
+    }
+
+    token.to_owned()
+}
+
+/// Validates that a URL uses strictly `http://` or `https://` with a non-empty host
+/// and no embedded credentials (`user:pass@host`).
 /// Rejects dangerous schemes such as `javascript:`, `data:`, `file:`, `vbscript:`.
 pub fn validate_http_url(raw: &str, field_name: &str) -> Result<Url, DomainError> {
     let trimmed = raw.trim();
@@ -1050,6 +1137,12 @@ pub fn validate_http_url(raw: &str, field_name: &str) -> Result<Url, DomainError
                 "{field_name} scheme '{scheme}' is not allowed; only http and https are permitted"
             )));
         }
+    }
+
+    if !parsed.username().is_empty() || parsed.password().is_some() {
+        return Err(DomainError::ValidationError(format!(
+            "{field_name} must not contain embedded credentials"
+        )));
     }
 
     if parsed.host_str().is_none() {

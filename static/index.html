@@ -502,6 +502,8 @@
                 </p>
               </div>
 
+              <p class="field__hint" data-i18n="composer.required_hint">* Required field</p>
+
               <div class="composer-url-row">
                 <div class="field">
                   <label for="input-present-url" class="field__label"><span data-i18n="composer.url_label">Product link</span> <span aria-hidden="true">*</span></label>
@@ -509,17 +511,20 @@
                     id="input-present-url"
                     name="url"
                     type="url"
+                    dir="ltr"
                     class="input"
                     data-i18n-placeholder="composer.url_placeholder"
                     placeholder="https://example.com/product/ceramic-pour-over-kettle"
                     required
+                    aria-required="true"
                     autocomplete="off"
                   >
+                  <p id="input-present-url-error" class="field__error" role="alert" hidden></p>
                 </div>
                 <button type="button" id="btn-fetch-url" class="btn btn--secondary" data-i18n="composer.fetch_btn">Fetch Details</button>
               </div>
 
-              <div id="fetch-status" class="fetch-status" aria-live="polite"></div>
+              <div id="fetch-status" class="fetch-status" role="status" aria-live="polite" aria-atomic="true"></div>
 
               <div class="composer-details">
                 <div class="composer-fields">
@@ -533,8 +538,10 @@
                       data-i18n-placeholder="composer.name_placeholder"
                       placeholder="e.g. Ceramic Pour-Over Kettle in Matte Cream"
                       required
+                      aria-required="true"
                       maxlength="200"
                     >
+                    <p id="input-present-name-error" class="field__error" role="alert" hidden></p>
                   </div>
 
                   <div class="field">
@@ -546,8 +553,10 @@
                       data-i18n-placeholder="composer.desc_placeholder"
                       placeholder="Describe what makes this gift right — preferred size, edition, or color…"
                       required
+                      aria-required="true"
                       maxlength="2000"
                     ></textarea>
+                    <p id="input-present-description-error" class="field__error" role="alert" hidden></p>
                   </div>
 
                   <div id="composer-meta-row" class="composer-meta-row composer-meta-row--single">
@@ -559,6 +568,7 @@
                           id="input-present-price"
                           name="price"
                           type="text"
+                          dir="ltr"
                           inputmode="decimal"
                           class="input input-currency__field"
                           data-i18n-placeholder="composer.price_placeholder"
@@ -566,6 +576,8 @@
                           autocomplete="off"
                         >
                       </div>
+                      <p id="input-present-price-error" class="field__error" role="alert" hidden></p>
+                      <div id="present-price-currency-note" class="price-currency-note" role="status" aria-live="polite" aria-atomic="true" hidden></div>
                     </div>
 
                     <div id="field-present-target" class="field" hidden>
@@ -582,11 +594,13 @@
                       id="input-present-image-url"
                       name="image_url"
                       type="url"
+                      dir="ltr"
                       class="input"
                       data-i18n-placeholder="composer.image_placeholder"
                       placeholder="Auto-filled from store link or paste an image URL"
                       autocomplete="off"
                     >
+                    <p id="input-present-image-url-error" class="field__error" role="alert" hidden></p>
                   </div>
                 </div>
 
@@ -1312,13 +1326,14 @@
 
   <!-- Edit Present Modal -->
   <dialog id="modal-edit-present" class="modal" aria-labelledby="modal-edit-present-title">
-    <form id="form-edit-present" method="dialog">
+    <form id="form-edit-present" method="dialog" novalidate>
       <div class="modal__header">
         <h2 id="modal-edit-present-title" data-i18n="modal.edit_present.title">Edit wish</h2>
         <button type="button" class="btn btn--ghost modal__close" data-close-modal="modal-edit-present" data-i18n-aria-label="modal.close_aria" aria-label="Close dialog">✕</button>
       </div>
       <div class="modal__body">
         <input type="hidden" id="edit-present-id" name="id">
+        <p class="field__hint" data-i18n="composer.required_hint">* Required field</p>
 
         <div class="composer-url-row">
           <div class="field">
@@ -1327,16 +1342,19 @@
               id="edit-present-url"
               name="url"
               type="url"
+              dir="ltr"
               class="input"
               data-i18n-placeholder="modal.edit_present.url_placeholder"
               placeholder="https://example.com/product"
               required
+              aria-required="true"
               autocomplete="off"
             >
+            <p id="edit-present-url-error" class="field__error" role="alert" hidden></p>
           </div>
           <button type="button" id="btn-edit-fetch-url" class="btn btn--secondary" data-i18n="composer.fetch_btn">Fetch Details</button>
         </div>
-        <div id="edit-fetch-status" class="fetch-status" aria-live="polite"></div>
+        <div id="edit-fetch-status" class="fetch-status" role="status" aria-live="polite" aria-atomic="true"></div>
 
         <div class="field">
           <label for="edit-present-name" class="field__label"><span data-i18n="composer.name_label">Present name</span> <span aria-hidden="true">*</span></label>
@@ -1346,8 +1364,10 @@
             type="text"
             class="input"
             required
+            aria-required="true"
             maxlength="200"
           >
+          <p id="edit-present-name-error" class="field__error" role="alert" hidden></p>
         </div>
 
         <div class="field">
@@ -1357,8 +1377,10 @@
             name="description"
             class="textarea"
             required
+            aria-required="true"
             maxlength="2000"
           ></textarea>
+          <p id="edit-present-description-error" class="field__error" role="alert" hidden></p>
         </div>
 
         <div class="field">
@@ -1369,6 +1391,7 @@
               id="input-edit-price"
               name="price"
               type="text"
+              dir="ltr"
               inputmode="decimal"
               class="input input-currency__field"
               data-i18n-placeholder="composer.price_placeholder"
@@ -1376,17 +1399,31 @@
               autocomplete="off"
             >
           </div>
+          <p id="input-edit-price-error" class="field__error" role="alert" hidden></p>
+          <div id="edit-price-currency-note" class="price-currency-note" role="status" aria-live="polite" aria-atomic="true" hidden></div>
         </div>
 
-        <div class="field">
-          <label for="edit-present-image-url" class="field__label" data-i18n="modal.edit_present.image_label">Image URL</label>
-          <input
-            id="edit-present-image-url"
-            name="image_url"
-            type="url"
-            class="input"
-            autocomplete="off"
-          >
+        <div class="modal-image-row">
+          <div class="field">
+            <label for="edit-present-image-url" class="field__label" data-i18n="composer.image_label">Image URL (optional)</label>
+            <input
+              id="edit-present-image-url"
+              name="image_url"
+              type="url"
+              dir="ltr"
+              class="input"
+              data-i18n-placeholder="composer.image_placeholder"
+              placeholder="Auto-filled from store link or paste an image URL"
+              autocomplete="off"
+            >
+            <p id="edit-present-image-url-error" class="field__error" role="alert" hidden></p>
+          </div>
+          <div id="edit-image-preview" class="composer-preview composer-preview--empty modal-image-preview">
+            <span class="sr-only" data-i18n="composer.preview_label">Preview</span>
+            <div id="preview-edit-image-box" class="composer-preview__box">
+              <span data-i18n="composer.no_image">No image</span>
+            </div>
+          </div>
         </div>
       </div>
       <div class="modal__footer">
@@ -1398,7 +1435,7 @@
 
   <!-- Add Gift for Specific Person (No Login) or Family / Subgroup Modal -->
   <dialog id="modal-add-target-present" class="modal" aria-labelledby="modal-add-target-present-title">
-    <form id="form-add-target-present" method="dialog">
+    <form id="form-add-target-present" method="dialog" novalidate>
       <div class="modal__header modal__header--top">
         <div class="modal__title-group">
           <h2 id="modal-add-target-present-title" data-i18n="modal.target_present.default_title">Add a gift</h2>
@@ -1412,6 +1449,8 @@
         <input type="hidden" id="target-present-kind" name="target_kind">
         <input type="hidden" id="target-present-id" name="target_id">
 
+        <p class="field__hint" data-i18n="composer.required_hint">* Required field</p>
+
         <div class="composer-url-row">
           <div class="field">
             <label for="input-target-present-url" class="field__label"><span data-i18n="composer.url_label">Product link</span> <span aria-hidden="true">*</span></label>
@@ -1419,16 +1458,19 @@
               id="input-target-present-url"
               name="url"
               type="url"
+              dir="ltr"
               class="input"
               data-i18n-placeholder="modal.edit_present.url_placeholder"
               placeholder="https://example.com/product"
               required
+              aria-required="true"
               autocomplete="off"
             >
+            <p id="input-target-present-url-error" class="field__error" role="alert" hidden></p>
           </div>
           <button type="button" id="btn-target-fetch-url" class="btn btn--secondary" data-i18n="composer.fetch_btn">Fetch Details</button>
         </div>
-        <div id="target-fetch-status" class="fetch-status" aria-live="polite"></div>
+        <div id="target-fetch-status" class="fetch-status" role="status" aria-live="polite" aria-atomic="true"></div>
 
         <div class="field">
           <label for="input-target-present-name" class="field__label"><span data-i18n="composer.name_label">Present name</span> <span aria-hidden="true">*</span></label>
@@ -1440,8 +1482,10 @@
             data-i18n-placeholder="modal.target_present.name_placeholder"
             placeholder="e.g. Wooden Train Set or Board Game"
             required
+            aria-required="true"
             maxlength="200"
           >
+          <p id="input-target-present-name-error" class="field__error" role="alert" hidden></p>
         </div>
 
         <div class="field">
@@ -1453,8 +1497,10 @@
             data-i18n-placeholder="modal.target_present.desc_placeholder"
             placeholder="Preferred size, edition, or helpful gift notes…"
             required
+            aria-required="true"
             maxlength="2000"
           ></textarea>
+          <p id="input-target-present-description-error" class="field__error" role="alert" hidden></p>
         </div>
 
         <div class="field">
@@ -1465,6 +1511,7 @@
               id="input-target-present-price"
               name="price"
               type="text"
+              dir="ltr"
               inputmode="decimal"
               class="input input-currency__field"
               data-i18n-placeholder="modal.target_present.price_placeholder"
@@ -1472,19 +1519,31 @@
               autocomplete="off"
             >
           </div>
+          <p id="input-target-present-price-error" class="field__error" role="alert" hidden></p>
+          <div id="target-price-currency-note" class="price-currency-note" role="status" aria-live="polite" aria-atomic="true" hidden></div>
         </div>
 
-        <div class="field">
-          <label for="input-target-present-image-url" class="field__label" data-i18n="composer.image_label">Image URL (optional)</label>
-          <input
-            id="input-target-present-image-url"
-            name="image_url"
-            type="url"
-            class="input"
-            data-i18n-placeholder="composer.image_placeholder"
-            placeholder="Auto-filled from store link or paste an image URL"
-            autocomplete="off"
-          >
+        <div class="modal-image-row">
+          <div class="field">
+            <label for="input-target-present-image-url" class="field__label" data-i18n="composer.image_label">Image URL (optional)</label>
+            <input
+              id="input-target-present-image-url"
+              name="image_url"
+              type="url"
+              dir="ltr"
+              class="input"
+              data-i18n-placeholder="composer.image_placeholder"
+              placeholder="Auto-filled from store link or paste an image URL"
+              autocomplete="off"
+            >
+            <p id="input-target-present-image-url-error" class="field__error" role="alert" hidden></p>
+          </div>
+          <div id="target-image-preview" class="composer-preview composer-preview--empty modal-image-preview">
+            <span class="sr-only" data-i18n="composer.preview_label">Preview</span>
+            <div id="preview-target-image-box" class="composer-preview__box">
+              <span data-i18n="composer.no_image">No image</span>
+            </div>
+          </div>
         </div>
       </div>
       <div class="modal__footer">
@@ -1516,6 +1575,7 @@
               name="total_budget"
               type="text"
               inputmode="decimal"
+              dir="ltr"
               class="input input-currency__field"
               data-i18n-placeholder="modal.budgets.total_placeholder"
               placeholder="e.g. 300.00"

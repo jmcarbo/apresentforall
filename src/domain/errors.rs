@@ -32,6 +32,12 @@ pub enum DomainError {
     #[error("rate limited: {0}")]
     RateLimited(String),
 
+    #[error("metadata unavailable ({code}): {message}")]
+    MetadataUnavailable {
+        code: &'static str,
+        message: String,
+    },
+
     #[error("external service error: {0}")]
     ExternalServiceError(String),
 

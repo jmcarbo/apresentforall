@@ -18,6 +18,10 @@ const CURRENCY_SYMBOLS = Object.freeze({
   EUR: '€',
   USD: '$',
   GBP: '£',
+  CAD: 'CA$',
+  AUD: 'A$',
+  JPY: '¥',
+  MXN: 'MX$',
 });
 
 /* ==========================================================================
@@ -25,13 +29,13 @@ const CURRENCY_SYMBOLS = Object.freeze({
    ========================================================================== */
 
 /**
- * Return display symbol for a 3-letter currency code.
+ * Return display symbol for a 3-letter currency code (falls back to ISO code for unknown currencies).
  * @param {string | null | undefined} code
  * @returns {string}
  */
 export function currencySymbol(code) {
-  const normalized = typeof code === 'string' ? code.trim().toUpperCase() : 'EUR';
-  return Object.hasOwn(CURRENCY_SYMBOLS, normalized) ? CURRENCY_SYMBOLS[normalized] : '€';
+  const normalized = typeof code === 'string' && code.trim() ? code.trim().toUpperCase() : 'EUR';
+  return Object.hasOwn(CURRENCY_SYMBOLS, normalized) ? CURRENCY_SYMBOLS[normalized] : normalized;
 }
 
 /**
@@ -55,41 +59,172 @@ export function centsToInputValue(cents) {
 }
 
 /**
- * Parse a user-entered price string (e.g. "49.99", "49,99", "€50") into integer cents.
+ * Format currency code with symbol for accessible hints (e.g. "USD ($)", "EUR (€)", "CHF").
+ * @param {string | null | undefined} code
+ * @returns {string}
+ */
+export function formatCurrencyCodeLabel(code) {
+  const upper = String(code || 'EUR').trim().toUpperCase();
+  const sym = currencySymbol(upper);
+  return sym && sym !== upper ? `${upper} (${sym})` : upper;
+}
+
+/**
+ * Normalize Arabic-Indic digits (٠-٩), Eastern Arabic-Indic digits (۰-۹),
+ * and Arabic decimal/thousands separators into ASCII equivalents.
+ * @param {string} str
+ * @returns {string}
+ */
+function normalizeLocalizedDigits(str) {
+  return str
+    .replace(/[\u0660-\u0669]/g, (d) => String(d.charCodeAt(0) - 0x0660))
+    .replace(/[\u06f0-\u06f9]/g, (d) => String(d.charCodeAt(0) - 0x06f0))
+    .replace(/\u066b/g, '.')
+    .replace(/\u066c/g, ',');
+}
+
+/**
+ * Parse a user-entered price string (e.g. "49.99", "49,99 €", "1.299,99 €", "1.299 €",
+ * "$1,299.99", "1 299,50 €", "٤٩٫٩٩") into exact integer cents.
  * Empty string returns { ok: true, value: null }.
  * @param {string | null | undefined} raw
+ * @param {{ currency?: string }} [options]
  * @returns {{ ok: true, value: number | null } | { ok: false, error: string }}
  */
-export function parsePriceToCents(raw) {
+export function parsePriceToCents(raw, { currency = '' } = {}) {
   if (raw == null) return { ok: true, value: null };
-  let cleaned = String(raw).trim();
-  if (!cleaned) return { ok: true, value: null };
+  const original = normalizeLocalizedDigits(String(raw)).trim();
+  if (!original) return { ok: true, value: null };
 
-  // Strip leading currency symbols and spaces
-  cleaned = cleaned.replace(/^[€$£\s]+/, '').trim();
-  // Support European decimal comma when no dot is present
-  if (cleaned.includes(',') && !cleaned.includes('.')) {
-    cleaned = cleaned.replace(',', '.');
-  } else {
-    cleaned = cleaned.replace(/,/g, '');
+  const invalidErr = {
+    ok: false,
+    error: t('toast.price_invalid'),
+  };
+
+  const upperCurrency = String(currency || '').trim().toUpperCase();
+  const hasEuroHint =
+    upperCurrency === 'EUR' ||
+    original.includes('€') ||
+    /(?:^|[^A-Za-z])EUR(?:[^A-Za-z]|$)/i.test(original);
+
+  // Repeatable stripping of leading/trailing currency prefixes & suffixes (e.g. "EUR €49.99", "49.99 US$")
+  const prefixRe =
+    /^(?:CDN\$|US\$|USD\$|CA\$|AU\$|MX\$|NZ\$|HK\$|SG\$|A\$|C\$|S\$|R\$|EUR|USD|GBP|CAD|AUD|CHF|MXN|JPY|BRL|[€$£¥￥])[\s\u00a0\u2009\u202f]*/i;
+  const suffixRe =
+    /[\s\u00a0\u2009\u202f]*(?:CDN\$|US\$|USD\$|CA\$|AU\$|MX\$|NZ\$|HK\$|SG\$|A\$|C\$|S\$|R\$|EUR|USD|GBP|CAD|AUD|CHF|MXN|JPY|BRL|[€$£¥￥])$/i;
+
+  let cleaned = original;
+  for (let i = 0; i < 3; i += 1) {
+    const next = cleaned.replace(prefixRe, '').replace(suffixRe, '').trim();
+    if (next === cleaned) break;
+    cleaned = next;
   }
 
-  if (!/^\d+(\.\d{1,2})?$/.test(cleaned)) {
-    return {
-      ok: false,
-      error: t('toast.price_invalid'),
-    };
+  // Support standard European whole-unit notation ("49,-", "1.299,-")
+  cleaned = cleaned.replace(/[,.]-$/, '').trim();
+
+  if (!cleaned) return invalidErr;
+
+  // Validate space-separated thousands strictly: internal spaces are ONLY allowed as valid
+  // 3-digit thousands groups (rejects "49 99" instead of silently multiplying by 100x).
+  if (/[\s\u00a0\u2009\u202f]/.test(cleaned)) {
+    if (!/^[1-9]\d{0,2}(?:[\s\u00a0\u2009\u202f]\d{3})+(?:[.,]\d{1,2})?$/.test(cleaned)) {
+      return invalidErr;
+    }
+    cleaned = cleaned.replace(/[\s\u00a0\u2009\u202f]+/g, '');
   }
 
-  const parsed = Number(cleaned);
-  if (!Number.isFinite(parsed) || parsed < 0 || parsed > 1_000_000) {
+  if (!/^[\d.,]+$/.test(cleaned)) {
+    return invalidErr;
+  }
+
+  const dotCount = (cleaned.match(/\./g) || []).length;
+  const commaCount = (cleaned.match(/,/g) || []).length;
+
+  let intPart = cleaned;
+  let fracPart = '';
+
+  if (dotCount > 0 && commaCount > 0) {
+    const lastDot = cleaned.lastIndexOf('.');
+    const lastComma = cleaned.lastIndexOf(',');
+    if (lastComma > lastDot) {
+      // Strict European thousands + decimal comma: e.g. 1.299,99
+      if (!/^[1-9]\d{0,2}(?:\.\d{3})+,\d{1,2}$/.test(cleaned)) {
+        return invalidErr;
+      }
+      const [iPart, fPart] = cleaned.split(',');
+      intPart = iPart.replace(/\./g, '');
+      fracPart = fPart;
+    } else {
+      // Strict US thousands + decimal dot: e.g. 1,299.99
+      if (!/^[1-9]\d{0,2}(?:,\d{3})+\.\d{1,2}$/.test(cleaned)) {
+        return invalidErr;
+      }
+      const [iPart, fPart] = cleaned.split('.');
+      intPart = iPart.replace(/,/g, '');
+      fracPart = fPart;
+    }
+  } else if (commaCount > 0) {
+    if (commaCount > 1) {
+      if (!/^[1-9]\d{0,2}(?:,\d{3})+$/.test(cleaned)) {
+        return invalidErr;
+      }
+      intPart = cleaned.replace(/,/g, '');
+    } else {
+      const [iPart, fPart] = cleaned.split(',');
+      if (!iPart || !fPart) {
+        return invalidErr;
+      }
+      if (fPart.length === 3) {
+        // US thousands grouping only valid when leading group is 1..999 and not EUR context
+        if (!/^[1-9]\d{0,2}$/.test(iPart)) {
+          return invalidErr;
+        }
+        intPart = `${iPart}${fPart}`;
+      } else if (fPart.length <= 2) {
+        intPart = iPart;
+        fracPart = fPart;
+      } else {
+        return invalidErr;
+      }
+    }
+  } else if (dotCount > 1) {
+    if (!/^[1-9]\d{0,2}(?:\.\d{3})+$/.test(cleaned)) {
+      return invalidErr;
+    }
+    intPart = cleaned.replace(/\./g, '');
+  } else if (dotCount === 1) {
+    const [iPart, fPart] = cleaned.split('.');
+    if (!iPart || !fPart) {
+      return invalidErr;
+    }
+    if (fPart.length === 3 && hasEuroHint && /^[1-9]\d{0,2}$/.test(iPart)) {
+      // European single-dot thousands e.g. "1.299 €" or "1.299" in an EUR circle
+      intPart = `${iPart}${fPart}`;
+    } else if (fPart.length <= 2) {
+      intPart = iPart;
+      fracPart = fPart;
+    } else {
+      return invalidErr;
+    }
+  }
+
+  if (!/^\d+$/.test(intPart) || (fracPart && !/^\d{1,2}$/.test(fracPart))) {
+    return invalidErr;
+  }
+
+  const major = Number(intPart);
+  const minor = fracPart ? Number(fracPart.padEnd(2, '0')) : 0;
+  const totalCents = major * 100 + minor;
+
+  if (!Number.isSafeInteger(totalCents) || totalCents < 0 || totalCents > 100_000_000) {
     return {
       ok: false,
       error: t('toast.price_range'),
     };
   }
 
-  return { ok: true, value: Math.round(parsed * 100) };
+  return { ok: true, value: totalCents };
 }
 
 /* ==========================================================================
@@ -97,7 +232,8 @@ export function parsePriceToCents(raw) {
    ========================================================================== */
 
 /**
- * Validate and normalize an HTTP(S) URL. Returns null for empty or unsafe URLs.
+ * Validate and normalize an HTTP(S) URL. Returns null for empty, unsafe, or
+ * credential-bearing (`user:pass@host`) URLs.
  * @param {string | null | undefined} raw
  * @returns {string | null}
  */
@@ -107,6 +243,9 @@ export function sanitizeHttpUrl(raw) {
   if (!trimmed) return null;
   try {
     const parsed = new URL(trimmed);
+    if (parsed.username || parsed.password) {
+      return null;
+    }
     if (parsed.protocol === 'http:' || parsed.protocol === 'https:') {
       return parsed.href;
     }
@@ -114,6 +253,107 @@ export function sanitizeHttpUrl(raw) {
   } catch {
     return null;
   }
+}
+
+/**
+ * Trim trailing punctuation from an extracted URL token while preserving balanced
+ * parentheses/brackets (e.g. Wikipedia URLs like `/wiki/Kettle_(appliance)`).
+ * @param {string} token
+ * @returns {string}
+ */
+function stripTrailingUrlPunctuation(token) {
+  let openParen = 0;
+  let closeParen = 0;
+  let openBracket = 0;
+  let closeBracket = 0;
+  let openBrace = 0;
+  let closeBrace = 0;
+  for (let i = 0; i < token.length; i += 1) {
+    const ch = token[i];
+    if (ch === '(') openParen += 1;
+    else if (ch === ')') closeParen += 1;
+    else if (ch === '[') openBracket += 1;
+    else if (ch === ']') closeBracket += 1;
+    else if (ch === '{') openBrace += 1;
+    else if (ch === '}') closeBrace += 1;
+  }
+
+  let end = token.length;
+  while (end > 0) {
+    const last = token[end - 1];
+    if ('.,;:!?…»”’'.includes(last)) {
+      end -= 1;
+      continue;
+    }
+    if (last === ')' && closeParen > openParen) {
+      closeParen -= 1;
+      end -= 1;
+      continue;
+    }
+    if (last === ']' && closeBracket > openBracket) {
+      closeBracket -= 1;
+      end -= 1;
+      continue;
+    }
+    if (last === '}' && closeBrace > openBrace) {
+      closeBrace -= 1;
+      end -= 1;
+      continue;
+    }
+    break;
+  }
+  return token.slice(0, end);
+}
+
+/**
+ * Normalize pasted store input: extracts the first HTTP(S) link from mobile share text
+ * (e.g. "Bialetti Moka https://amzn.eu/d/...") or adds https:// to bare domains
+ * (e.g. "www.amazon.es/dp/B00004RFRU"), then validates strictly via sanitizeHttpUrl().
+ * @param {string | null | undefined} raw
+ * @returns {string | null}
+ */
+export function normalizePastedStoreUrl(raw) {
+  if (typeof raw !== 'string') return null;
+  const trimmed = raw.trim();
+  if (!trimmed) return null;
+
+  const direct = sanitizeHttpUrl(trimmed);
+  if (direct) return direct;
+
+  const urlMatch = trimmed.match(/https?:\/\/[^\s<>"{}|\\^`]+/i);
+  if (urlMatch) {
+    const candidate = stripTrailingUrlPunctuation(urlMatch[0]);
+    const safe = sanitizeHttpUrl(candidate);
+    if (safe) return safe;
+  }
+
+  if (
+    !/\s/.test(trimmed) &&
+    !/^[a-z][a-z0-9+.-]*:/i.test(trimmed) &&
+    /^(?:[a-z0-9-]+\.)+[a-z]{2,}(?:[/?#].*)?$/i.test(trimmed)
+  ) {
+    return sanitizeHttpUrl(`https://${stripTrailingUrlPunctuation(trimmed)}`);
+  }
+
+  return null;
+}
+
+/**
+ * Clamp text cleanly at a word boundary to fit backend length limits.
+ * @param {string | null | undefined} raw
+ * @param {number} maxLen
+ * @returns {string}
+ */
+export function truncateWishText(raw, maxLen) {
+  if (typeof raw !== 'string') return '';
+  const collapsed = raw.trim().replace(/\s+/g, ' ');
+  if (collapsed.length <= maxLen) return collapsed;
+  const clipped = collapsed.slice(0, maxLen);
+  const lastSpace = clipped.lastIndexOf(' ');
+  if (lastSpace >= Math.floor(maxLen / 2)) {
+    return clipped.slice(0, lastSpace).replace(/[\s,;:·-]+$/, '');
+  }
+  return clipped;
 }
 
 /**
@@ -522,6 +762,7 @@ function buildPresentMedia(present, safeStoreUrl) {
       return wrapper;
     }
 
+    wrapper.classList.add('present-card__media--filled');
     const img = el('img', {
       className: 'present-card__img',
       src: safeImg,
@@ -529,8 +770,16 @@ function buildPresentMedia(present, safeStoreUrl) {
       loading: 'lazy',
       referrerpolicy: 'no-referrer',
     });
-    img.addEventListener('error', () => {
+    const fallbackToMonogram = () => {
+      if (!img.isConnected) return;
+      wrapper.classList.remove('present-card__media--filled');
       wrapper.replaceChildren(buildMonogram(present.name, safeStoreUrl));
+    };
+    img.addEventListener('error', fallbackToMonogram);
+    img.addEventListener('load', () => {
+      if (img.naturalWidth <= 2 || img.naturalHeight <= 2) {
+        fallbackToMonogram();
+      }
     });
     wrapper.appendChild(img);
   } else {
@@ -807,7 +1056,11 @@ export function buildMyWishlistCard(present, currency = 'EUR', { revealOwnClaims
   }
 
   body.appendChild(
-    el('h3', { className: 'present-card__title', text: present.name || t('present.untitled') })
+    el('h3', {
+      className: 'present-card__title',
+      title: present.name || t('present.untitled'),
+      text: present.name || t('present.untitled'),
+    })
   );
 
   if (present.description && present.description.trim()) {
@@ -1037,7 +1290,11 @@ export function buildOtherPresentCard(
 
   body.appendChild(statusRow);
   body.appendChild(
-    el('h3', { className: 'present-card__title', text: present.name || t('present.untitled') })
+    el('h3', {
+      className: 'present-card__title',
+      title: present.name || t('present.untitled'),
+      text: present.name || t('present.untitled'),
+    })
   );
 
   if (present.description && present.description.trim()) {
@@ -1792,6 +2049,7 @@ export function buildBuyingItemRow(item, isBusy = false, currency = 'EUR') {
     if (!canLoadImageUrl(safeImg)) {
       thumb.appendChild(buildExternalMediaPlaceholder(safeImg, { compact: true }));
     } else {
+      thumb.classList.add('buying-item__thumb--filled');
       const img = el('img', {
         className: 'buying-item__img',
         src: safeImg,
@@ -1799,7 +2057,9 @@ export function buildBuyingItemRow(item, isBusy = false, currency = 'EUR') {
         loading: 'lazy',
         referrerpolicy: 'no-referrer',
       });
-      img.addEventListener('error', () => {
+      const fallbackToMonogram = () => {
+        if (!img.isConnected) return;
+        thumb.classList.remove('buying-item__thumb--filled');
         thumb.replaceChildren(
           el('span', {
             className: 'present-card__monogram-letter',
@@ -1807,6 +2067,12 @@ export function buildBuyingItemRow(item, isBusy = false, currency = 'EUR') {
             text: getMonogramChar(item.name),
           })
         );
+      };
+      img.addEventListener('error', fallbackToMonogram);
+      img.addEventListener('load', () => {
+        if (img.naturalWidth <= 2 || img.naturalHeight <= 2) {
+          fallbackToMonogram();
+        }
       });
       thumb.appendChild(img);
     }

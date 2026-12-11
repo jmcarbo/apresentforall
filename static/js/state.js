@@ -324,7 +324,12 @@ export function setGroups(groups) {
 }
 
 export function setActiveGroupId(groupId) {
-  state.activeGroupId = groupId != null ? String(groupId) : null;
+  const nextId = groupId != null ? String(groupId) : null;
+  if (nextId !== state.activeGroupId) {
+    state.activeGroupDetail = null;
+    state.myBudget = null;
+  }
+  state.activeGroupId = nextId;
   state.selectedMemberId = 'all';
   writeConsentedStorage(STORAGE_KEYS.ACTIVE_GROUP_ID, state.activeGroupId);
 }
@@ -455,9 +460,14 @@ export function setGroupWorkspaceData({
    ========================================================================== */
 
 export function getActiveCurrency() {
-  const fromDetail = state.activeGroupDetail?.currency;
+  const activeId = state.activeGroupId != null ? String(state.activeGroupId) : null;
+  const fromDetail =
+    activeId && String(state.activeGroupDetail?.id) === activeId
+      ? state.activeGroupDetail?.currency
+      : null;
   if (typeof fromDetail === 'string' && fromDetail.trim()) return fromDetail.trim().toUpperCase();
-  const fromBudget = state.myBudget?.currency;
+  const fromBudget =
+    activeId && String(state.myBudget?.group_id) === activeId ? state.myBudget?.currency : null;
   if (typeof fromBudget === 'string' && fromBudget.trim()) return fromBudget.trim().toUpperCase();
   const summary = state.groups.find((g) => String(g.id) === String(state.activeGroupId));
   if (typeof summary?.currency === 'string' && summary.currency.trim()) {

@@ -972,4 +972,68 @@ export default {
     'Optional Reply-To email address for outgoing notifications.',
   'modal.fly.secret_app_public_url_desc':
     'Public HTTPS origin used for links inside outgoing emails.',
+
+  // URL Extraction, Currency Guard & Inline Wish Validation
+  'composer.required_hint': '* Required field',
+  'composer.no_image': 'No image',
+  'composer.field_name': 'name',
+  'composer.field_description': 'description',
+  'composer.field_price': 'price',
+  'composer.field_photo': 'photo',
+  'composer.currency_mismatch':
+    "Store lists {price} ({extractedCurrency}), while this circle uses {circleCurrency}. Enter the {activeCurrency} amount above if you'd like to set a price.",
+  'composer.currency_unverified':
+    'Store listed a price without a currency code. Please verify the amount matches {circleCurrency}.',
+  'composer.url_no_details_with_site':
+    'Link reached from {site}, but no product details were found. Your link is ready — fill in the wish details below.',
+  'composer.url_no_details_generic':
+    'Link reached, but no product details were found. Your link is ready — fill in the wish details below.',
+  'composer.url_filled_ready_with_site':
+    'Filled {fields} from {site}. Review or edit before saving.',
+  'composer.url_filled_ready_generic':
+    'Filled {fields}. Review or edit before saving.',
+  'composer.url_filled_check_currency_with_site':
+    'Filled {fields} from {site}. Check the currency note on price before saving.',
+  'composer.url_filled_check_currency_generic':
+    'Filled {fields}. Check the currency note on price before saving.',
+  'composer.url_filled_missing_name_with_site':
+    'Filled {fields} from {site} — add a present name below before saving.',
+  'composer.url_filled_missing_name_generic':
+    'Filled {fields} — add a present name below before saving.',
+  'composer.url_filled_missing_desc_with_site':
+    'Filled {fields} from {site} — add a short description below before saving.',
+  'composer.url_filled_missing_desc_generic':
+    'Filled {fields} — add a short description below before saving.',
+  'composer.url_filled_missing_both_with_site':
+    'Filled {fields} from {site} — add a present name and short description below before saving.',
+  'composer.url_filled_missing_both_generic':
+    'Filled {fields} — add a present name and short description below before saving.',
+  'composer.url_currency_only_with_site':
+    'Link reached from {site}. Check the currency note on price and fill in the wish details below.',
+  'composer.url_currency_only_generic':
+    'Link reached. Check the currency note on price and fill in the wish details below.',
+  'composer.url_kept_edits_with_site':
+    'Link reached from {site}. Your existing edits were preserved.',
+  'composer.url_kept_edits_generic':
+    'Link reached. Your existing edits were preserved.',
+  'composer.scrape_error.captcha_required':
+    'That store requested human verification for automated lookups. Your link is ready — fill in the wish details below.',
+  'composer.scrape_error.not_found':
+    'That product page was not found (HTTP 404). Check the link or enter the wish details below.',
+  'composer.scrape_error.rate_limited':
+    'That store temporarily limited automated lookups. Your link is ready — fill in the wish details below.',
+  'composer.scrape_error.timeout':
+    'That store took too long to respond. Your link is ready — fill in the wish details below.',
+  'composer.scrape_error.too_many_redirects':
+    'That link redirected too many times. Your link is ready — fill in the wish details below.',
+  'composer.scrape_error.non_html':
+    'That link did not point to a readable product page. Your link is ready — fill in the wish details below.',
+  'composer.scrape_error.user_rate_limited':
+    'Too many link lookups in a short time. Wait a moment or enter the wish details below.',
+  'composer.scrape_error.generic':
+    "That store didn't share product details for this link. Your link is ready — just enter the wish details below.",
+  'toast.present_url_max': 'Product link must be at most 2048 characters.',
+  'toast.present_name_max': 'Present name must be at most 200 characters.',
+  'toast.present_desc_max': 'Description must be at most 2000 characters.',
+  'toast.image_url_max': 'Image URL must be at most 2048 characters.',
 };

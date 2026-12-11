@@ -972,4 +972,68 @@ export default {
     'Optionale Reply-To-E-Mail-Adresse für ausgehende Benachrichtigungen.',
   'modal.fly.secret_app_public_url_desc':
     'Öffentliche HTTPS-URL für Links in ausgehenden E-Mails.',
+
+  // URL Extraction, Currency Guard & Inline Wish Validation
+  'composer.required_hint': '* Pflichtfeld',
+  'composer.no_image': 'Kein Bild',
+  'composer.field_name': 'Name',
+  'composer.field_description': 'Beschreibung',
+  'composer.field_price': 'Preis',
+  'composer.field_photo': 'Foto',
+  'composer.currency_mismatch':
+    'Der Shop nennt {price} ({extractedCurrency}), während dieser Kreis {circleCurrency} verwendet. Gib oben den Betrag in {activeCurrency} ein, wenn du einen Preis festlegen möchtest.',
+  'composer.currency_unverified':
+    'Der Shop nannte einen Preis ohne Währungscode. Bitte prüfe, ob der Betrag zu {circleCurrency} passt.',
+  'composer.url_no_details_with_site':
+    'Link auf {site} erreicht, aber keine Produktdetails gefunden. Dein Link ist bereit — ergänze die Angaben unten.',
+  'composer.url_no_details_generic':
+    'Link erreicht, aber keine Produktdetails gefunden. Dein Link ist bereit — ergänze die Angaben unten.',
+  'composer.url_filled_ready_with_site':
+    '{fields} von {site} ausgefüllt. Vor dem Speichern prüfen oder anpassen.',
+  'composer.url_filled_ready_generic':
+    '{fields} ausgefüllt. Vor dem Speichern prüfen oder anpassen.',
+  'composer.url_filled_check_currency_with_site':
+    '{fields} von {site} ausgefüllt. Bitte beachte vor dem Speichern den Währungshinweis beim Preis.',
+  'composer.url_filled_check_currency_generic':
+    '{fields} ausgefüllt. Bitte beachte vor dem Speichern den Währungshinweis beim Preis.',
+  'composer.url_filled_missing_name_with_site':
+    '{fields} von {site} ausgefüllt — bitte ergänze unten noch einen Geschenknamen.',
+  'composer.url_filled_missing_name_generic':
+    '{fields} ausgefüllt — bitte ergänze unten noch einen Geschenknamen.',
+  'composer.url_filled_missing_desc_with_site':
+    '{fields} von {site} ausgefüllt — bitte ergänze unten noch eine kurze Beschreibung.',
+  'composer.url_filled_missing_desc_generic':
+    '{fields} ausgefüllt — bitte ergänze unten noch eine kurze Beschreibung.',
+  'composer.url_filled_missing_both_with_site':
+    '{fields} von {site} ausgefüllt — bitte ergänze unten noch Namen und kurze Beschreibung.',
+  'composer.url_filled_missing_both_generic':
+    '{fields} ausgefüllt — bitte ergänze unten noch Namen und kurze Beschreibung.',
+  'composer.url_currency_only_with_site':
+    'Link auf {site} erreicht. Prüfe den Währungshinweis und ergänze die Geschenkdetails unten.',
+  'composer.url_currency_only_generic':
+    'Link erreicht. Prüfe den Währungshinweis und ergänze die Geschenkdetails unten.',
+  'composer.url_kept_edits_with_site':
+    'Link auf {site} erreicht. Deine vorhandenen Eingaben wurden beibehalten.',
+  'composer.url_kept_edits_generic':
+    'Link erreicht. Deine vorhandenen Eingaben wurden beibehalten.',
+  'composer.scrape_error.captcha_required':
+    'Dieser Shop verlangt eine menschliche Bestätigung für automatische Abrufe. Dein Link ist bereit — gib die Details unten ein.',
+  'composer.scrape_error.not_found':
+    'Diese Produktseite wurde nicht gefunden (HTTP 404). Prüfe den Link oder gib die Details unten ein.',
+  'composer.scrape_error.rate_limited':
+    'Dieser Shop begrenzt automatische Abrufe vorübergehend. Dein Link ist bereit — gib die Details unten ein.',
+  'composer.scrape_error.timeout':
+    'Dieser Shop hat zu langsam geantwortet. Dein Link ist bereit — gib die Details unten ein.',
+  'composer.scrape_error.too_many_redirects':
+    'Dieser Link wurde zu oft weitergeleitet. Dein Link ist bereit — gib die Details unten ein.',
+  'composer.scrape_error.non_html':
+    'Dieser Link verweist nicht auf eine lesbare Produktseite. Dein Link ist bereit — gib die Details unten ein.',
+  'composer.scrape_error.user_rate_limited':
+    'Zu viele Link-Abrufe in kurzer Zeit. Warte einen Moment oder gib die Details unten ein.',
+  'composer.scrape_error.generic':
+    'Dieser Shop hat keine Produktdetails für diesen Link bereitgestellt. Dein Link ist bereit — gib die Details unten ein.',
+  'toast.present_url_max': 'Der Produktlink darf höchstens 2048 Zeichen lang sein.',
+  'toast.present_name_max': 'Der Geschenkname darf höchstens 200 Zeichen lang sein.',
+  'toast.present_desc_max': 'Die Beschreibung darf höchstens 2000 Zeichen lang sein.',
+  'toast.image_url_max': 'Die Bild-URL darf höchstens 2048 Zeichen lang sein.',
 };

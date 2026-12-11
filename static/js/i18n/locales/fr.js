@@ -972,4 +972,68 @@ export default {
     'Adresse Reply-To facultative pour les notifications sortantes.',
   'modal.fly.secret_app_public_url_desc':
     'Origine HTTPS publique utilisée pour les liens dans les e-mails sortants.',
+
+  // URL Extraction, Currency Guard & Inline Wish Validation
+  'composer.required_hint': '* Champ obligatoire',
+  'composer.no_image': 'Aucune image',
+  'composer.field_name': 'nom',
+  'composer.field_description': 'description',
+  'composer.field_price': 'prix',
+  'composer.field_photo': 'photo',
+  'composer.currency_mismatch':
+    'La boutique affiche {price} ({extractedCurrency}), alors que ce cercle utilise {circleCurrency}. Saisissez le montant en {activeCurrency} ci-dessus si vous souhaitez indiquer un prix.',
+  'composer.currency_unverified':
+    'La boutique a indiqué un prix sans code de devise. Vérifiez que le montant correspond à {circleCurrency}.',
+  'composer.url_no_details_with_site':
+    'Lien atteint sur {site}, mais aucun détail produit n’a été trouvé. Votre lien est prêt : complétez les détails ci-dessous.',
+  'composer.url_no_details_generic':
+    'Lien atteint, mais aucun détail produit n’a été trouvé. Votre lien est prêt : complétez les détails ci-dessous.',
+  'composer.url_filled_ready_with_site':
+    'Champs remplis ({fields}) depuis {site}. Vérifiez ou modifiez avant d’enregistrer.',
+  'composer.url_filled_ready_generic':
+    'Champs remplis ({fields}). Vérifiez ou modifiez avant d’enregistrer.',
+  'composer.url_filled_check_currency_with_site':
+    'Champs remplis ({fields}) depuis {site}. Vérifiez la note de devise sur le prix avant d’enregistrer.',
+  'composer.url_filled_check_currency_generic':
+    'Champs remplis ({fields}). Vérifiez la note de devise sur le prix avant d’enregistrer.',
+  'composer.url_filled_missing_name_with_site':
+    'Champs remplis ({fields}) depuis {site} — ajoutez un nom de cadeau ci-dessous avant d’enregistrer.',
+  'composer.url_filled_missing_name_generic':
+    'Champs remplis ({fields}) — ajoutez un nom de cadeau ci-dessous avant d’enregistrer.',
+  'composer.url_filled_missing_desc_with_site':
+    'Champs remplis ({fields}) depuis {site} — ajoutez une courte description ci-dessous avant d’enregistrer.',
+  'composer.url_filled_missing_desc_generic':
+    'Champs remplis ({fields}) — ajoutez une courte description ci-dessous avant d’enregistrer.',
+  'composer.url_filled_missing_both_with_site':
+    'Champs remplis ({fields}) depuis {site} — ajoutez un nom et une courte description ci-dessous avant d’enregistrer.',
+  'composer.url_filled_missing_both_generic':
+    'Champs remplis ({fields}) — ajoutez un nom et une courte description ci-dessous avant d’enregistrer.',
+  'composer.url_currency_only_with_site':
+    'Lien atteint sur {site}. Vérifiez la note de devise et complétez les détails du cadeau ci-dessous.',
+  'composer.url_currency_only_generic':
+    'Lien atteint. Vérifiez la note de devise et complétez les détails du cadeau ci-dessous.',
+  'composer.url_kept_edits_with_site':
+    'Lien atteint sur {site}. Vos modifications existantes ont été conservées.',
+  'composer.url_kept_edits_generic':
+    'Lien atteint. Vos modifications existantes ont été conservées.',
+  'composer.scrape_error.captcha_required':
+    'Cette boutique a demandé une vérification humaine pour les recherches automatiques. Votre lien est prêt : complétez les détails ci-dessous.',
+  'composer.scrape_error.not_found':
+    'Cette page produit est introuvable (HTTP 404). Vérifiez le lien ou saisissez les détails ci-dessous.',
+  'composer.scrape_error.rate_limited':
+    'Cette boutique a temporairement limité les recherches automatiques. Votre lien est prêt : complétez les détails ci-dessous.',
+  'composer.scrape_error.timeout':
+    'Cette boutique a mis trop de temps à répondre. Votre lien est prêt : complétez les détails ci-dessous.',
+  'composer.scrape_error.too_many_redirects':
+    'Ce lien a redirigé trop de fois. Votre lien est prêt : complétez les détails ci-dessous.',
+  'composer.scrape_error.non_html':
+    'Ce lien ne pointe pas vers une page produit lisible. Votre lien est prêt : complétez les détails ci-dessous.',
+  'composer.scrape_error.user_rate_limited':
+    'Trop de recherches de liens en peu de temps. Patientez un instant ou saisissez les détails ci-dessous.',
+  'composer.scrape_error.generic':
+    'Cette boutique n’a pas partagé les détails du produit pour ce lien. Votre lien est prêt : saisissez les détails ci-dessous.',
+  'toast.present_url_max': 'Le lien du produit doit contenir au maximum 2048 caractères.',
+  'toast.present_name_max': 'Le nom du cadeau doit contenir au maximum 200 caractères.',
+  'toast.present_desc_max': 'La description doit contenir au maximum 2000 caractères.',
+  'toast.image_url_max': 'L’URL de l’image doit contenir au maximum 2048 caractères.',
 };
