@@ -419,7 +419,7 @@
                     name="url"
                     type="url"
                     class="input"
-                    placeholder="https://example.com/product/ceramic-pour-over-kettle"
+                    placeholder="https://www.amazon.es/dp/... or paste any store link"
                     required
                     autocomplete="off"
                   >
@@ -471,6 +471,7 @@
                           autocomplete="off"
                         >
                       </div>
+                      <div id="present-price-currency-note" class="price-currency-note" role="status" aria-live="polite" hidden></div>
                     </div>
 
                     <div id="field-present-target" class="field" hidden>
@@ -807,7 +808,7 @@
 
   <!-- Edit Present Modal -->
   <dialog id="modal-edit-present" class="modal" aria-labelledby="modal-edit-present-title">
-    <form id="form-edit-present" method="dialog">
+    <form id="form-edit-present" method="dialog" novalidate>
       <div class="modal__header">
         <h2 id="modal-edit-present-title">Edit wish</h2>
         <button type="button" class="btn btn--ghost modal__close" data-close-modal="modal-edit-present" aria-label="Close dialog">✕</button>
@@ -823,7 +824,7 @@
               name="url"
               type="url"
               class="input"
-              placeholder="https://example.com/product"
+              placeholder="https://www.amazon.es/dp/... or paste any store link"
               required
               autocomplete="off"
             >
@@ -869,17 +870,26 @@
               autocomplete="off"
             >
           </div>
+          <div id="edit-price-currency-note" class="price-currency-note" role="status" aria-live="polite" hidden></div>
         </div>
 
-        <div class="field">
-          <label for="edit-present-image-url" class="field__label">Image URL</label>
-          <input
-            id="edit-present-image-url"
-            name="image_url"
-            type="url"
-            class="input"
-            autocomplete="off"
-          >
+        <div class="modal-image-row">
+          <div class="field">
+            <label for="edit-present-image-url" class="field__label">Image URL (optional)</label>
+            <input
+              id="edit-present-image-url"
+              name="image_url"
+              type="url"
+              class="input"
+              placeholder="Auto-filled from store link or paste an image URL"
+              autocomplete="off"
+            >
+          </div>
+          <div id="edit-image-preview" class="composer-preview composer-preview--empty modal-image-preview">
+            <div id="preview-edit-image-box" class="composer-preview__box">
+              <span>No image</span>
+            </div>
+          </div>
         </div>
       </div>
       <div class="modal__footer">
@@ -891,7 +901,7 @@
 
   <!-- Add Gift for Specific Person (No Login) or Family / Subgroup Modal -->
   <dialog id="modal-add-target-present" class="modal" aria-labelledby="modal-add-target-present-title">
-    <form id="form-add-target-present" method="dialog">
+    <form id="form-add-target-present" method="dialog" novalidate>
       <div class="modal__header modal__header--top">
         <div class="modal__title-group">
           <h2 id="modal-add-target-present-title">Add a gift</h2>
@@ -913,7 +923,7 @@
               name="url"
               type="url"
               class="input"
-              placeholder="https://example.com/product"
+              placeholder="https://www.amazon.es/dp/... or paste any store link"
               required
               autocomplete="off"
             >
@@ -961,18 +971,26 @@
               autocomplete="off"
             >
           </div>
+          <div id="target-price-currency-note" class="price-currency-note" role="status" aria-live="polite" hidden></div>
         </div>
 
-        <div class="field">
-          <label for="input-target-present-image-url" class="field__label">Image URL (optional)</label>
-          <input
-            id="input-target-present-image-url"
-            name="image_url"
-            type="url"
-            class="input"
-            placeholder="Auto-filled from store link or paste an image URL"
-            autocomplete="off"
-          >
+        <div class="modal-image-row">
+          <div class="field">
+            <label for="input-target-present-image-url" class="field__label">Image URL (optional)</label>
+            <input
+              id="input-target-present-image-url"
+              name="image_url"
+              type="url"
+              class="input"
+              placeholder="Auto-filled from store link or paste an image URL"
+              autocomplete="off"
+            >
+          </div>
+          <div id="target-image-preview" class="composer-preview composer-preview--empty modal-image-preview">
+            <div id="preview-target-image-box" class="composer-preview__box">
+              <span>No image</span>
+            </div>
+          </div>
         </div>
       </div>
       <div class="modal__footer">

@@ -86,6 +86,33 @@ async fn spawn_mock_store() -> String {
                     "<html><body><p>A super warm and soft scarf made from organic wool in northern Scotland.</p></body></html>",
                 )
             }),
+        )
+        .route(
+            "/binary-file",
+            get(|| async {
+                (
+                    [(header::CONTENT_TYPE, "application/pdf")],
+                    b"%PDF-1.7 binary payload".as_slice(),
+                )
+            }),
+        )
+        .route(
+            "/oversized-redirect",
+            get(|| async {
+                let huge = format!("/og-product?pad={}", "a".repeat(5000));
+                Redirect::temporary(&huge)
+            }),
+        )
+        .route(
+            "/userinfo-image",
+            get(|| async {
+                Html(
+                    r#"<html><head>
+                        <meta property="og:title" content="Safe Title" />
+                        <meta property="og:image" content="https://user:secret@cdn.example.com/img.jpg" />
+                    </head></html>"#,
+                )
+            }),
         );
 
     let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
@@ -173,6 +200,8 @@ async fn scraper_blocks_loopback_and_localhost_when_private_urls_disallowed() {
         "http://[::1]:8080/secret",
         "http://[::ffff:127.0.0.1]:8080/secret",
         "http://[64:ff9b::127.0.0.1]:8080/secret",
+        "https://www.amazon.es@169.254.169.254/dp/B00004RFRU",
+        "https://user:pass@www.amazon.com/dp/0131103628",
     ] {
         let url = Url::parse(blocked).unwrap();
         let err = strict_fetcher.fetch_metadata(&url).await.unwrap_err();
@@ -181,4 +210,119 @@ async fn scraper_blocks_loopback_and_localhost_when_private_urls_disallowed() {
             "expected SSRF ValidationError for {blocked}, got {err:?}"
         );
     }
+}
+
+#[test]
+fn amazon_es_and_com_html_extract_into_full_wish_metadata() {
+    use apresentforall::adapters::outbound::scraper::http_scraper::extract_metadata_from_html;
+
+    let es_html = r#"<!doctype html>
+    <html lang="es-es">
+      <head>
+        <title>Bialetti Moka Express 6 Tazas : Amazon.es: Hogar y cocina</title>
+        <meta property="og:title" content="Amazon" />
+        <meta property="og:image" content="https://m.media-amazon.com/images/G/01/share-icons/previewdoh/amazon.png" />
+      </head>
+      <body>
+        <div id="bylineInfo_feature_div"><a id="bylineInfo">Visita la tienda, Bialetti</a></div>
+        <div id="title_feature_div"><span id="title">Bialetti Moka Express 6 Tazas (270 ml), Aluminio</span></div>
+        <img id="main-image"
+             src="https://m.media-amazon.com/images/I/616WtXLQ9jL._AC_UF350,350_QL50_.jpg"
+             data-a-hires="https://m.media-amazon.com/images/I/616WtXLQ9jL._AC_UF894,1000_QL80_.jpg" />
+        <div class="twister-plus-buying-options-price-data">
+          {"mobile_buybox_group_1":[{"buyingOptionType":"NEW","priceAmount":25.67,"currencySymbol":"€","displayPrice":"25,67 €"}]}
+        </div>
+      </body>
+    </html>"#;
+
+    let es_url = Url::parse(
+        "https://www.amazon.es/Bialetti-Moka-Express/dp/B00004RFRU/ref=sr_1_1?crid=123&th=1",
+    )
+    .unwrap();
+    let es_meta = extract_metadata_from_html(es_html, &es_url);
+    assert_eq!(es_meta.url, "https://www.amazon.es/dp/B00004RFRU");
+    assert_eq!(es_meta.site_name.as_deref(), Some("Amazon.es"));
+    assert_eq!(
+        es_meta.name.as_deref(),
+        Some("Bialetti Moka Express 6 Tazas (270 ml), Aluminio")
+    );
+    assert_eq!(
+        es_meta.image_url.as_deref(),
+        Some("https://m.media-amazon.com/images/I/616WtXLQ9jL._AC_UF894,1000_QL80_.jpg")
+    );
+    assert_eq!(es_meta.price_cents, Some(2_567));
+    assert_eq!(es_meta.currency.as_deref(), Some("EUR"));
+    assert!(es_meta.description.as_deref().is_some_and(|d| d.contains("Marca: Bialetti")));
+
+    let com_html = r#"<!doctype html>
+    <html lang="en-us">
+      <head>
+        <title>Amazon.com: C Programming Language, 2nd Edition: Books</title>
+        <meta property="og:title" content="Amazon" />
+        <meta property="og:description" content="Amazon" />
+        <meta property="og:image" content="https://m.media-amazon.com/images/G/01/social_share/amazon_logo._CB635397845_.png" />
+      </head>
+      <body>
+        <h1 id="title"><span id="productTitle">C Programming Language, 2nd Edition</span></h1>
+        <img id="landingImage" data-old-hires="https://m.media-amazon.com/images/I/71bEFrADiUL._SL1500_.jpg" />
+        <div id="bookDescription_feature_div">
+          <div class="a-expander-content">The authors present the complete guide to ANSI standard C language programming with practical examples.</div>
+        </div>
+        <div id="apex_desktop_newAccordionRow">
+          <div id="corePriceDisplay_desktop_feature_div">
+            <span class="a-price priceToPay">
+              <span class="a-offscreen"> </span>
+              <span aria-hidden="true">
+                <span class="a-price-symbol">$</span>
+                <span class="a-price-whole">58<span class="a-price-decimal">.</span></span>
+                <span class="a-price-fraction">98</span>
+              </span>
+            </span>
+          </div>
+        </div>
+      </body>
+    </html>"#;
+
+    let com_url = Url::parse("https://www.amazon.com/gp/product/0131103628?ref=ppx").unwrap();
+    let com_meta = extract_metadata_from_html(com_html, &com_url);
+    assert_eq!(com_meta.url, "https://www.amazon.com/dp/0131103628");
+    assert_eq!(com_meta.site_name.as_deref(), Some("Amazon.com"));
+    assert_eq!(com_meta.name.as_deref(), Some("C Programming Language, 2nd Edition"));
+    assert_eq!(
+        com_meta.image_url.as_deref(),
+        Some("https://m.media-amazon.com/images/I/71bEFrADiUL._SL1500_.jpg")
+    );
+    assert_eq!(com_meta.price_cents, Some(5_898));
+    assert_eq!(com_meta.currency.as_deref(), Some("USD"));
+    assert!(
+        com_meta
+            .description
+            .as_deref()
+            .is_some_and(|d| d.contains("ANSI standard C language programming"))
+    );
+}
+
+#[tokio::test]
+async fn scraper_rejects_binary_content_type_oversized_redirect_and_userinfo_image() {
+    let base = spawn_mock_store().await;
+    let fetcher = HttpUrlMetadataFetcher::new(true).unwrap();
+
+    let pdf_url = Url::parse(&format!("{base}/binary-file")).unwrap();
+    let pdf_err = fetcher.fetch_metadata(&pdf_url).await.unwrap_err();
+    assert!(
+        matches!(pdf_err, DomainError::ValidationError(_)),
+        "expected ValidationError for binary PDF, got {pdf_err:?}"
+    );
+
+    let huge_redir_url = Url::parse(&format!("{base}/oversized-redirect")).unwrap();
+    let redir_err = fetcher.fetch_metadata(&huge_redir_url).await.unwrap_err();
+    assert!(
+        matches!(redir_err, DomainError::ExternalServiceError(_)),
+        "expected ExternalServiceError for oversized Location, got {redir_err:?}"
+    );
+
+    let userinfo_img_url = Url::parse(&format!("{base}/userinfo-image")).unwrap();
+    let meta = fetcher.fetch_metadata(&userinfo_img_url).await.unwrap();
+    assert_eq!(meta.name.as_deref(), Some("Safe Title"));
+    assert_eq!(meta.image_url, None);
 }

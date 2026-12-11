@@ -12,6 +12,10 @@ const CURRENCY_SYMBOLS = Object.freeze({
   EUR: '€',
   USD: '$',
   GBP: '£',
+  CAD: 'CA$',
+  AUD: 'A$',
+  JPY: '¥',
+  MXN: 'MX$',
 });
 
 /* ==========================================================================
@@ -19,17 +23,17 @@ const CURRENCY_SYMBOLS = Object.freeze({
    ========================================================================== */
 
 /**
- * Return display symbol for a 3-letter currency code.
+ * Return display symbol for a 3-letter currency code (falls back to ISO code for unknown currencies).
  * @param {string | null | undefined} code
  * @returns {string}
  */
 export function currencySymbol(code) {
-  const normalized = typeof code === 'string' ? code.trim().toUpperCase() : 'EUR';
-  return Object.hasOwn(CURRENCY_SYMBOLS, normalized) ? CURRENCY_SYMBOLS[normalized] : '€';
+  const normalized = typeof code === 'string' && code.trim() ? code.trim().toUpperCase() : 'EUR';
+  return Object.hasOwn(CURRENCY_SYMBOLS, normalized) ? CURRENCY_SYMBOLS[normalized] : normalized;
 }
 
 /**
- * Format integer cents into a clean currency string (e.g. "€49.99").
+ * Format integer cents into a clean currency string (e.g. "€49.99", "$53.99", "CHF 49.99").
  * @param {number | null | undefined} cents
  * @param {string} [currency]
  * @returns {string | null}
@@ -38,7 +42,8 @@ export function formatCents(cents, currency = 'EUR') {
   if (typeof cents !== 'number' || !Number.isFinite(cents)) return null;
   const sym = currencySymbol(currency);
   const absFormatted = (Math.abs(cents) / 100).toFixed(2);
-  return cents < 0 ? `-${sym}${absFormatted}` : `${sym}${absFormatted}`;
+  const prefix = /^[A-Z]{3}$/.test(sym) ? `${sym} ` : sym;
+  return cents < 0 ? `-${prefix}${absFormatted}` : `${prefix}${absFormatted}`;
 }
 
 /**
@@ -52,8 +57,19 @@ export function centsToInputValue(cents) {
 }
 
 /**
- * Parse a user-entered price string (e.g. "49.99", "49,99", "€50") into integer cents.
- * Empty string returns { ok: true, value: null }.
+ * Format currency code with symbol for accessible hints (e.g. "USD ($)", "EUR (€)", "CHF").
+ * @param {string | null | undefined} code
+ * @returns {string}
+ */
+export function formatCurrencyCodeLabel(code) {
+  const upper = String(code || 'EUR').trim().toUpperCase();
+  const sym = currencySymbol(upper);
+  return sym && sym !== upper ? `${upper} (${sym})` : upper;
+}
+
+/**
+ * Parse a user-entered price string (e.g. "49.99", "49,99 €", "1.299,99 €", "$1,299.99", "1,299")
+ * into integer cents. Empty string returns { ok: true, value: null }.
  * @param {string | null | undefined} raw
  * @returns {{ ok: true, value: number | null } | { ok: false, error: string }}
  */
@@ -62,23 +78,75 @@ export function parsePriceToCents(raw) {
   let cleaned = String(raw).trim();
   if (!cleaned) return { ok: true, value: null };
 
-  // Strip leading currency symbols and spaces
-  cleaned = cleaned.replace(/^[€$£\s]+/, '').trim();
-  // Support European decimal comma when no dot is present
-  if (cleaned.includes(',') && !cleaned.includes('.')) {
-    cleaned = cleaned.replace(',', '.');
-  } else {
-    cleaned = cleaned.replace(/,/g, '');
+  const invalidErr = {
+    ok: false,
+    error: 'Please enter a valid non-negative amount with up to 2 decimals (e.g. 49.99).',
+  };
+
+  // Strip leading/trailing currency codes and symbols
+  cleaned = cleaned
+    .replace(/^(?:US\$|USD\$|CA\$|A\$|MX\$|EUR|USD|GBP|CAD|AUD|CHF|MXN|[€$£¥])[\s\u00a0\u2009\u202f]*/i, '')
+    .replace(/[\s\u00a0\u2009\u202f]*(?:EUR|USD|GBP|CAD|AUD|CHF|MXN|[€$£¥])+$/i, '')
+    .replace(/[\s\u00a0\u2009\u202f]+/g, '')
+    .trim();
+
+  if (!cleaned || !/^[\d.,]+$/.test(cleaned)) {
+    return invalidErr;
   }
 
-  if (!/^\d+(\.\d{1,2})?$/.test(cleaned)) {
-    return {
-      ok: false,
-      error: 'Please enter a valid non-negative amount with up to 2 decimals (e.g. 49.99).',
-    };
+  const dotCount = (cleaned.match(/\./g) || []).length;
+  const commaCount = (cleaned.match(/,/g) || []).length;
+
+  let normalized = cleaned;
+  if (dotCount > 0 && commaCount > 0) {
+    const lastDot = cleaned.lastIndexOf('.');
+    const lastComma = cleaned.lastIndexOf(',');
+    if (lastComma > lastDot) {
+      // Strict European thousands + decimal comma: e.g. 1.299,99
+      if (!/^[1-9]\d{0,2}(?:\.\d{3})+,\d{1,2}$/.test(cleaned)) {
+        return invalidErr;
+      }
+      normalized = cleaned.replace(/\./g, '').replace(',', '.');
+    } else {
+      // Strict US thousands + decimal dot: e.g. 1,299.99
+      if (!/^[1-9]\d{0,2}(?:,\d{3})+\.\d{1,2}$/.test(cleaned)) {
+        return invalidErr;
+      }
+      normalized = cleaned.replace(/,/g, '');
+    }
+  } else if (commaCount > 0) {
+    if (commaCount > 1) {
+      if (!/^[1-9]\d{0,2}(?:,\d{3})+$/.test(cleaned)) {
+        return invalidErr;
+      }
+      normalized = cleaned.replace(/,/g, '');
+    } else {
+      const [intPart, fracPart] = cleaned.split(',');
+      if (!intPart || !fracPart) {
+        return invalidErr;
+      }
+      if (fracPart.length === 3) {
+        // Thousands grouping only valid when leading group is 1..999 (rejects "0,500")
+        if (!/^[1-9]\d{0,2}$/.test(intPart)) {
+          return invalidErr;
+        }
+        normalized = `${intPart}${fracPart}`;
+      } else {
+        normalized = `${intPart}.${fracPart}`;
+      }
+    }
+  } else if (dotCount > 1) {
+    if (!/^[1-9]\d{0,2}(?:\.\d{3})+$/.test(cleaned)) {
+      return invalidErr;
+    }
+    normalized = cleaned.replace(/\./g, '');
   }
 
-  const parsed = Number(cleaned);
+  if (!/^\d+(\.\d{1,2})?$/.test(normalized)) {
+    return invalidErr;
+  }
+
+  const parsed = Number(normalized);
   if (!Number.isFinite(parsed) || parsed < 0 || parsed > 1_000_000) {
     return {
       ok: false,
@@ -111,6 +179,57 @@ export function sanitizeHttpUrl(raw) {
   } catch {
     return null;
   }
+}
+
+/**
+ * Normalize pasted store input: extracts the first HTTP(S) link from mobile share text
+ * (e.g. "Bialetti Moka https://amzn.eu/d/...") or adds https:// to bare domains
+ * (e.g. "www.amazon.es/dp/B00004RFRU"), then validates strictly via sanitizeHttpUrl().
+ * @param {string | null | undefined} raw
+ * @returns {string | null}
+ */
+export function normalizePastedStoreUrl(raw) {
+  if (typeof raw !== 'string') return null;
+  const trimmed = raw.trim();
+  if (!trimmed) return null;
+
+  const direct = sanitizeHttpUrl(trimmed);
+  if (direct) return direct;
+
+  const urlMatch = trimmed.match(/https?:\/\/[^\s<>"{}|\\^`[\]]+/i);
+  if (urlMatch) {
+    const candidate = urlMatch[0].replace(/[.,;:!?)\]}>]+$/, '');
+    const safe = sanitizeHttpUrl(candidate);
+    if (safe) return safe;
+  }
+
+  if (
+    !/\s/.test(trimmed) &&
+    !/^[a-z][a-z0-9+.-]*:/i.test(trimmed) &&
+    /^(?:[a-z0-9-]+\.)+[a-z]{2,}(?:[/?#].*)?$/i.test(trimmed)
+  ) {
+    return sanitizeHttpUrl(`https://${trimmed}`);
+  }
+
+  return null;
+}
+
+/**
+ * Clamp text cleanly at a word boundary to fit backend length limits.
+ * @param {string | null | undefined} raw
+ * @param {number} maxLen
+ * @returns {string}
+ */
+export function truncateWishText(raw, maxLen) {
+  if (typeof raw !== 'string') return '';
+  const collapsed = raw.trim().replace(/\s+/g, ' ');
+  if (collapsed.length <= maxLen) return collapsed;
+  const clipped = collapsed.slice(0, maxLen);
+  const lastSpace = clipped.lastIndexOf(' ');
+  if (lastSpace >= Math.floor(maxLen / 2)) {
+    return clipped.slice(0, lastSpace).replace(/[\s,;:·-]+$/, '');
+  }
+  return clipped;
 }
 
 /**
@@ -432,6 +551,11 @@ function buildPresentMedia(present, safeStoreUrl) {
   const safeImg = sanitizeHttpUrl(present.image_url);
 
   if (safeImg) {
+    wrapper.classList.add('present-card__media--filled');
+    const fallbackToMonogram = () => {
+      wrapper.classList.remove('present-card__media--filled');
+      wrapper.replaceChildren(buildMonogram(present.name, safeStoreUrl));
+    };
     const img = el('img', {
       className: 'present-card__img',
       src: safeImg,
@@ -439,8 +563,11 @@ function buildPresentMedia(present, safeStoreUrl) {
       loading: 'lazy',
       referrerpolicy: 'no-referrer',
     });
-    img.addEventListener('error', () => {
-      wrapper.replaceChildren(buildMonogram(present.name, safeStoreUrl));
+    img.addEventListener('error', fallbackToMonogram);
+    img.addEventListener('load', () => {
+      if (img.naturalWidth <= 2 || img.naturalHeight <= 2) {
+        fallbackToMonogram();
+      }
     });
     wrapper.appendChild(img);
   } else {
@@ -706,7 +833,13 @@ export function buildMyWishlistCard(present, currency = 'EUR', { revealOwnClaims
     body.appendChild(el('div', { className: 'present-card__status-row' }, ...statusItems));
   }
 
-  body.appendChild(el('h3', { className: 'present-card__title', text: present.name || 'Untitled wish' }));
+  body.appendChild(
+    el('h3', {
+      className: 'present-card__title',
+      title: present.name || 'Untitled wish',
+      text: present.name || 'Untitled wish',
+    })
+  );
 
   if (present.description && present.description.trim()) {
     body.appendChild(el('p', { className: 'present-card__desc', text: present.description.trim() }));
@@ -934,7 +1067,13 @@ export function buildOtherPresentCard(
   }
 
   body.appendChild(statusRow);
-  body.appendChild(el('h3', { className: 'present-card__title', text: present.name || 'Untitled wish' }));
+  body.appendChild(
+    el('h3', {
+      className: 'present-card__title',
+      title: present.name || 'Untitled wish',
+      text: present.name || 'Untitled wish',
+    })
+  );
 
   if (present.description && present.description.trim()) {
     body.appendChild(el('p', { className: 'present-card__desc', text: present.description.trim() }));
@@ -1625,14 +1764,9 @@ export function buildBuyingItemRow(item, isBusy = false, currency = 'EUR') {
   // Thumbnail or monogram
   const thumb = el('div', { className: 'buying-item__thumb' });
   if (safeImg) {
-    const img = el('img', {
-      className: 'buying-item__img',
-      src: safeImg,
-      alt: item.name || 'Gift photo',
-      loading: 'lazy',
-      referrerpolicy: 'no-referrer',
-    });
-    img.addEventListener('error', () => {
+    thumb.classList.add('buying-item__thumb--filled');
+    const fallbackToMonogram = () => {
+      thumb.classList.remove('buying-item__thumb--filled');
       thumb.replaceChildren(
         el('span', {
           className: 'present-card__monogram-letter',
@@ -1640,6 +1774,19 @@ export function buildBuyingItemRow(item, isBusy = false, currency = 'EUR') {
           text: getMonogramChar(item.name),
         })
       );
+    };
+    const img = el('img', {
+      className: 'buying-item__img',
+      src: safeImg,
+      alt: item.name || 'Gift photo',
+      loading: 'lazy',
+      referrerpolicy: 'no-referrer',
+    });
+    img.addEventListener('error', fallbackToMonogram);
+    img.addEventListener('load', () => {
+      if (img.naturalWidth <= 2 || img.naturalHeight <= 2) {
+        fallbackToMonogram();
+      }
     });
     thumb.appendChild(img);
   } else {

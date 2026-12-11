@@ -1,0 +1,61 @@
+{
+  "scenarios": [
+    "PASS 1: Amazon.es tracking URL -> canonical https://www.amazon.es/dp/B00004RFRU, full wish (€25.67, 894x801 photo), saved & verified",
+    "PASS 2: Amazon.es mobile share text -> normalized & saved Harry Potter book with formatted Spanish details",
+    "PASS 3: Amazon.com USD link in EUR circle -> protected EUR budget with accessible amber currency-mismatch callout",
+    "PASS 4: Amazon.com /dp/ & /gp/product/ URLs -> full USD wishes ($53.99 & $59.06), bullets & blurb, HD photos, saved cleanly",
+    "PASS 5: Mobile 390x844 responsive check -> 0px horizontal overflow on Amazon.es, Amazon.com, and Edit Modal"
+  ],
+  "extracted_payloads": {
+    "amazon_es_moka": {
+      "url": "https://www.amazon.es/dp/B00004RFRU",
+      "name": "Bialetti - Moka Express: Icónica Cafetera Italiana para Espresso, Auténtico Café Italiano, Cafetera Moka 6 Tazas (270 Ml), Aluminio, Plata (Paquete de 1)",
+      "description": "Marca: Bialetti · Categoría: Hogar y cocina — Bialetti - Moka Express: Icónica Cafetera Italiana para Espresso, Auténtico Café Italiano, Cafetera Moka 6 Tazas (270 Ml), Aluminio, Plata (Paquete de 1)",
+      "image_url": "https://m.media-amazon.com/images/I/616WtXLQ9jL._AC_UF894,1000_QL80_.jpg",
+      "site_name": "Amazon.es",
+      "price_cents": 2567,
+      "currency": "EUR"
+    },
+    "amazon_es_book": {
+      "url": "https://www.amazon.es/dp/8498387086",
+      "name": "Harry Potter y la piedra filosofal (Harry Potter [edición ilustrada] 1)",
+      "description": "Edad de lectura: A partir de 9 años · Longitud de impresión: 256 páginas · Idioma: Español · Dimensiones: 23.8 x 2.8 x 27.6 cm · Editorial: Salamandra Infantil y Juvenil · Fecha de publicación: 5 noviembre 2015",
+      "image_url": "https://m.media-amazon.com/images/I/41akckx5g3L._AC_UF1000,1000_QL80_.jpg",
+      "site_name": "Amazon.es",
+      "price_cents": null,
+      "currency": null
+    },
+    "amazon_com_moka": {
+      "url": "https://www.amazon.com/dp/B00004RFRU",
+      "name": "Bialetti Moka Express Iconic Italian Stovetop Espresso Maker (Natural Silver, 6 Cups)",
+      "description": "The original moka coffee pot: Moka Express is the original stovetop espresso maker, it provides the experience of the real Italian way of preparing a tasteful coffee, its unique shape and the inimitable gentleman with moustache date back to 1933, when Alfonso Bialetti invented it. · Made in Italy: it is Made in Italy and its quality is enhanced by the patented safety valve which makes it easy to clean and its ergonomic handle, available in many sizes and suitable for gas, electric and induction (with the Bialetti induction adapter plate) · How to prepare the coffee: fill the boiler up to the safety valve, fill it up with ground coffee without pressing, close the moka pot and place it on the stovetop, as soon as Moka Express starts to gurgle, turn the fire off and coffee will be ready · One size for each need: Moka Express sizes are measured in Espresso Cups, coffee can be enjoyed in Espresso Cups or in larger containers",
+      "image_url": "https://m.media-amazon.com/images/I/616WtXLQ9jL._AC_SL1200_.jpg",
+      "site_name": "Amazon.com",
+      "price_cents": 5399,
+      "currency": "USD"
+    },
+    "amazon_com_book": {
+      "url": "https://www.amazon.com/dp/0131103628",
+      "name": "C Programming Language, 2nd Edition",
+      "description": "The authors present the complete guide to ANSI standard C language programming. Written by the developers of C, this new version helps readers keep up with the finalized ANSI standard for C while showing how to take advantage of C's rich set of operators, economy of expression, improved control flow, and data structures. The 2/E has been completely rewritten with additional examples and problem sets to clarify the implementation of difficult language constructs. For years, C programmers have let K&R guide them to building well-structured and efficient programs. Now this same help is available to those working with ANSI compilers. Includes detailed coverage of the C language plus the official C language reference manual for at-a-glance help with syntax notation, declarations, ANSI changes, scope rules, and the list goes on and on.",
+      "image_url": "https://m.media-amazon.com/images/I/71bEFrADiUL._SL1500_.jpg",
+      "site_name": "Amazon.com",
+      "price_cents": 5906,
+      "currency": "USD"
+    }
+  },
+  "metrics": {
+    "store_link_height_px": 44,
+    "es_moka_img_px": [
+      894,
+      801
+    ],
+    "com_moka_img_px": [
+      1110,
+      995
+    ],
+    "console_errors": 0,
+    "page_errors": 0,
+    "mobile_overflow_px": 0
+  }
+}
