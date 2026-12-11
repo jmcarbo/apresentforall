@@ -76,6 +76,15 @@ def test_webkit_dialogs() -> None:
         expect(page.locator("#active-group-name")).to_have_text("Familia")
         expect(page.locator("#active-group-desc")).to_have_text("Regalos")
 
+        # Loading the preview moves focus to a field near the end of a long form.
+        page.tap("#tab-people-families")
+        page.tap("#btn-open-delete-group")
+        confirm = page.locator("#input-delete-group-confirm")
+        expect(confirm).to_be_focused()
+        expect(confirm).to_be_in_viewport(ratio=0.99)
+        page.keyboard.press("Escape")
+        expect(page.locator("dialog[open]")).to_have_count(0)
+
 
 if __name__ == "__main__":
     test_webkit_dialogs()

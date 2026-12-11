@@ -1571,6 +1571,7 @@ html[data-contrast="high"] .select {
 @media (max-height: 640px), (max-width: 480px) and (max-height: 768px) {
   .modal > form {
     overflow-y: auto;
+    scroll-padding-block: var(--space-5);
     overscroll-behavior: contain;
   }
 
