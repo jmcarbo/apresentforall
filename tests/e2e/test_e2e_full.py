@@ -75,6 +75,18 @@ def find_forbidden_keys(obj: Any, path: str = "$") -> list[str]:
     return hits
 
 
+def accept_cookies_if_shown(page: Page) -> None:
+    """Explicitly opt into preferences & external store previews for legacy image/storage checks."""
+    banner = page.locator("#cookie-banner")
+    if banner.is_visible():
+        with page.expect_response(
+            lambda r: r.url.endswith("/api/compliance/consent") and r.status == 200,
+            timeout=10000,
+        ):
+            page.click("#btn-cookie-accept")
+        banner.wait_for(state="hidden", timeout=10000)
+
+
 def fetch_and_add_present(
     page: Page,
     product_url: str,
@@ -277,6 +289,7 @@ def run_e2e_suite() -> dict[str, Any]:
                 timeout=10000,
             )
             assert oauth_server.state.stats["pkce_verified"] == 1
+            accept_cookies_if_shown(page_alice)
             record_pass(
                 "2. Alice Google OAuth2 + PKCE Sign-In",
                 f"Signed in as Alice Rivera; PKCE S256 verified ({oauth_server.state.stats['pkce_verified']}x)",
@@ -406,6 +419,7 @@ def run_e2e_suite() -> dict[str, Any]:
 
             sign_in_via_google_oauth(page_bob, rust_server.base_url, "bob", "Bob Chen")
             assert oauth_server.state.stats["pkce_verified"] == 2
+            accept_cookies_if_shown(page_bob)
 
             page_bob.click("#btn-empty-join-group")
             page_bob.wait_for_selector("#modal-join-group[open]", state="visible", timeout=10000)
@@ -466,6 +480,7 @@ def run_e2e_suite() -> dict[str, Any]:
 
             sign_in_via_google_oauth(page_carol, rust_server.base_url, "carol", "Carol Patel")
             assert oauth_server.state.stats["pkce_verified"] == 3
+            accept_cookies_if_shown(page_carol)
 
             page_carol.click("#btn-empty-join-group")
             page_carol.fill("#input-invite-code", invite_code)

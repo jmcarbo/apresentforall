@@ -9,7 +9,7 @@ use uuid::Uuid;
 
 use crate::domain::errors::DomainError;
 
-const MAX_SEGMENT_LEN: usize = 128;
+const MAX_SEGMENT_LEN: usize = 140;
 
 /// Ensures a directory exists on disk with restrictive `0700` permissions on Unix.
 pub fn ensure_dir(dir: &Path) -> Result<(), DomainError> {
@@ -167,9 +167,15 @@ pub fn list_json_files<T: DeserializeOwned>(dir: &Path) -> Result<Vec<T>, Domain
 
 /// Removes a file if it exists (idempotent).
 pub fn delete_file(path: &Path) -> Result<(), DomainError> {
+    let _ = delete_file_if_exists(path)?;
+    Ok(())
+}
+
+/// Removes a file if it exists, returning `Ok(true)` if removed or `Ok(false)` if absent.
+pub fn delete_file_if_exists(path: &Path) -> Result<bool, DomainError> {
     match fs::remove_file(path) {
-        Ok(()) => Ok(()),
-        Err(err) if err.kind() == std::io::ErrorKind::NotFound => Ok(()),
+        Ok(()) => Ok(true),
+        Err(err) if err.kind() == std::io::ErrorKind::NotFound => Ok(false),
         Err(err) => Err(DomainError::StorageError(format!(
             "failed to delete file {}: {err}",
             path.display()
@@ -193,7 +199,7 @@ pub fn entity_file_path(dir: &Path, id: &str) -> Result<PathBuf, DomainError> {
     Ok(dir.join(format!("{id}.json")))
 }
 
-const DATA_COLLECTIONS: [&str; 7] = [
+const DATA_COLLECTIONS: [&str; 8] = [
     "users",
     "groups",
     "presents",
@@ -201,9 +207,10 @@ const DATA_COLLECTIONS: [&str; 7] = [
     "budgets",
     "mail_prefs",
     "mail_logs",
+    "consents",
 ];
 
-/// Scans `{users,groups,presents,sessions,budgets,mail_prefs,mail_logs}` (including nested
+/// Scans `{users,groups,presents,sessions,budgets,mail_prefs,mail_logs,consents}` (including nested
 /// subdirectories such as `budgets/<group_id>/`) under `data_dir` and removes any orphaned `.tmp-*`
 /// crash-recovery file whose modification timestamp is older than `max_age`.
 /// Fresh in-flight temp files and normal `.json` entity files are left untouched.

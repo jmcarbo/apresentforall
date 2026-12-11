@@ -20,7 +20,7 @@ use url::Url;
 
 use apresentforall::adapters::outbound::oauth::google::GoogleOAuthConfig;
 use apresentforall::build_app;
-use apresentforall::config::{AppConfig, DEFAULT_DEPLOY_REPO_URL, MailConfig};
+use apresentforall::config::{AppConfig, DEFAULT_DEPLOY_REPO_URL, LegalConfig, MailConfig};
 
 #[derive(Clone)]
 struct MockIdpState {
@@ -311,11 +311,12 @@ async fn full_end_to_end_http_api_privacy_oauth_pkce_and_coordination() {
             redirect_uri: "http://127.0.0.1:3000/auth/google/callback".to_owned(),
         },
         mail: MailConfig::default(),
+        legal: LegalConfig::default(),
     };
 
     let app = build_app(&config).unwrap();
 
-    // 1. Health & security headers (including CSP and Cache-Control: no-store)
+    // 1. Health & security headers (including font-free CSP, Permissions-Policy, and Cache-Control: no-store)
     let (status, headers, body) = send_json(&app, Method::GET, "/api/health", None, None).await;
     assert_eq!(status, StatusCode::OK);
     assert_eq!(serde_json::from_str::<Value>(&body).unwrap(), json!({"status": "ok"}));
@@ -333,8 +334,14 @@ async fn full_end_to_end_http_api_privacy_oauth_pkce_and_coordination() {
         .unwrap();
     assert!(csp.contains("frame-ancestors 'none'"));
     assert!(csp.contains("base-uri 'self'"));
-    assert!(csp.contains("https://fonts.googleapis.com"));
-    assert!(csp.contains("img-src 'self' https: http: data:"));
+    assert!(!csp.contains("fonts.googleapis.com"));
+    assert!(!csp.contains("fonts.gstatic.com"));
+    assert!(csp.contains("font-src 'self' data:"));
+    assert!(csp.contains("img-src 'self' data: https: http:"));
+    assert_eq!(
+        headers.get("permissions-policy").unwrap(),
+        "camera=(), microphone=(), geolocation=(), interest-cohort=(), browsing-topics=()"
+    );
 
     // 2. Unauthenticated /api/me -> 401
     let (status, _, _) = send_json(&app, Method::GET, "/api/me", None, None).await;
@@ -859,6 +866,7 @@ async fn fly_deploy_info_returns_public_metadata_and_never_leaks_secrets() {
             redirect_uri: "http://127.0.0.1:3000/auth/google/callback".to_owned(),
         },
         mail: MailConfig::default(),
+        legal: LegalConfig::default(),
     };
 
     let local_app = build_app(&local_config).unwrap();
@@ -930,6 +938,7 @@ async fn fly_deploy_info_returns_public_metadata_and_never_leaks_secrets() {
             redirect_uri: "https://family-gifts-prod.fly.dev/auth/google/callback".to_owned(),
         },
         mail: MailConfig::default(),
+        legal: LegalConfig::default(),
     };
 
     let fly_app = build_app(&fly_config).unwrap();
@@ -984,6 +993,7 @@ async fn prices_budgets_optional_emails_children_and_subgroups_end_to_end() {
             redirect_uri: "http://127.0.0.1:3000/auth/google/callback".to_owned(),
         },
         mail: MailConfig::default(),
+        legal: LegalConfig::default(),
     };
 
     let app = build_app(&config).unwrap();
@@ -1779,6 +1789,7 @@ async fn safe_group_deletion_http_api_authorization_surprise_shield_csrf_and_dis
             redirect_uri: "http://127.0.0.1:3000/auth/google/callback".to_owned(),
         },
         mail: MailConfig::default(),
+        legal: LegalConfig::default(),
     };
     let app = build_app(&config).unwrap();
 
@@ -2443,3 +2454,200 @@ async fn safe_group_deletion_http_api_authorization_surprise_shield_csrf_and_dis
             .exists()
     );
 }
+
+#[tokio::test]
+async fn extract_url_endpoint_auth_csrf_validation_share_text_and_rate_limit() {
+    let temp_data = TempDir::new().unwrap();
+    let temp_static = TempDir::new().unwrap();
+    std::fs::write(
+        temp_static.path().join("index.html"),
+        "<!doctype html><html><body>APFA SPA</body></html>",
+    )
+    .unwrap();
+
+    let (idp_base, idp_state) = spawn_mock_google_idp().await;
+
+    // Dedicated mock store with HTML, binary PDF, and 404 routes
+    let store_app = Router::new()
+        .route(
+            "/item/moka",
+            get(|| async {
+                Html(
+                    r#"<html><head>
+                    <meta property="og:title" content="Bialetti Moka Express" />
+                    <meta property="og:description" content="Classic stovetop espresso maker" />
+                    <meta property="og:site_name" content="CoffeeShop" />
+                    <meta property="product:price:amount" content="34.90" />
+                    <meta property="product:price:currency" content="EUR" />
+                    </head><body></body></html>"#,
+                )
+            }),
+        )
+        .route(
+            "/binary.pdf",
+            get(|| async {
+                (
+                    [(header::CONTENT_TYPE, "application/pdf; secret=leak-marker")],
+                    "%PDF-1.7",
+                )
+            }),
+        )
+        .route("/missing", get(|| async { StatusCode::NOT_FOUND }));
+    let store_listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
+    let store_addr = store_listener.local_addr().unwrap();
+    tokio::spawn(async move {
+        axum::serve(store_listener, store_app).await.unwrap();
+    });
+    let store_base = format!("http://{store_addr}");
+
+    let config = AppConfig {
+        host: "127.0.0.1".to_owned(),
+        port: 0,
+        data_dir: temp_data.path().to_path_buf(),
+        static_dir: temp_static.path().to_path_buf(),
+        allow_private_scrape_urls: true,
+        fly_app_name: None,
+        fly_region: None,
+        cookie_secure: false,
+        deploy_repo_url: DEFAULT_DEPLOY_REPO_URL.to_owned(),
+        google_oauth: GoogleOAuthConfig {
+            auth_url: format!("{idp_base}/authorize"),
+            token_url: format!("{idp_base}/token"),
+            userinfo_url: format!("{idp_base}/userinfo"),
+            client_id: "test-client-id".to_owned(),
+            client_secret: "test-client-secret".to_owned(),
+            redirect_uri: "http://127.0.0.1:3000/auth/google/callback".to_owned(),
+        },
+        mail: MailConfig::default(),
+        legal: LegalConfig::default(),
+    };
+    let app = build_app(&config).unwrap();
+
+    // 1. Unauthenticated -> 401
+    let (status, _, _) = send_json(
+        &app,
+        Method::POST,
+        "/api/presents/extract-url",
+        None,
+        Some(json!({"url": format!("{store_base}/item/moka")})),
+    )
+    .await;
+    assert_eq!(status, StatusCode::UNAUTHORIZED);
+
+    let alice_sess = login_user(&app, &idp_state, "alice").await;
+    let bob_sess = login_user(&app, &idp_state, "bob").await;
+
+    // 2. Missing X-Requested-With -> 403 csrf_rejected
+    let csrf_resp = app
+        .clone()
+        .oneshot(
+            Request::builder()
+                .method(Method::POST)
+                .uri("/api/presents/extract-url")
+                .header(header::COOKIE, format!("apfa_session={alice_sess}"))
+                .header(header::CONTENT_TYPE, "application/json")
+                .body(Body::from(
+                    json!({"url": format!("{store_base}/item/moka")}).to_string(),
+                ))
+                .unwrap(),
+        )
+        .await
+        .unwrap();
+    assert_eq!(csrf_resp.status(), StatusCode::FORBIDDEN);
+
+    // 3. Invalid URL / embedded credentials -> 400
+    for bad_url in [
+        "javascript:alert(1)",
+        "https://user:pass@example.com/item",
+        "not a url at all",
+    ] {
+        let (status, _, _) = send_json(
+            &app,
+            Method::POST,
+            "/api/presents/extract-url",
+            Some(&alice_sess),
+            Some(json!({"url": bad_url})),
+        )
+        .await;
+        assert_eq!(status, StatusCode::BAD_REQUEST, "Expected 400 for {bad_url}");
+    }
+
+    // 4. Binary Content-Type -> 400 without reflecting remote Content-Type header
+    let (status, _, body) = send_json(
+        &app,
+        Method::POST,
+        "/api/presents/extract-url",
+        Some(&alice_sess),
+        Some(json!({"url": format!("{store_base}/binary.pdf")})),
+    )
+    .await;
+    assert_eq!(status, StatusCode::BAD_REQUEST);
+    assert!(!body.contains("leak-marker"), "Remote MIME leaked: {body}");
+
+    // 5. Remote 404 -> 502 with structured scrape_not_found error code
+    let (status, _, body) = send_json(
+        &app,
+        Method::POST,
+        "/api/presents/extract-url",
+        Some(&alice_sess),
+        Some(json!({"url": format!("{store_base}/missing")})),
+    )
+    .await;
+    assert_eq!(status, StatusCode::BAD_GATEWAY);
+    let err_json: Value = serde_json::from_str(&body).unwrap();
+    assert_eq!(err_json["error"], "scrape_not_found");
+
+    // 6. Mobile share text with trailing punctuation -> 200 extracted cleanly
+    let (status, _, body) = send_json(
+        &app,
+        Method::POST,
+        "/api/presents/extract-url",
+        Some(&alice_sess),
+        Some(json!({"url": format!("Look at this coffee maker: ({store_base}/item/moka).")})),
+    )
+    .await;
+    assert_eq!(status, StatusCode::OK, "Share text failed: {body}");
+    let ok_json: Value = serde_json::from_str(&body).unwrap();
+    assert_eq!(ok_json["name"], "Bialetti Moka Express");
+    assert_eq!(ok_json["price_cents"], 3490);
+    assert_eq!(ok_json["currency"], "EUR");
+
+    // 7. Production SSRF guard (allow_private_scrape_urls = false) rejects loopback URL
+    let mut prod_cfg = config.clone();
+    prod_cfg.allow_private_scrape_urls = false;
+    let prod_app = build_app(&prod_cfg).unwrap();
+    let (status, _, _) = send_json(
+        &prod_app,
+        Method::POST,
+        "/api/presents/extract-url",
+        Some(&alice_sess),
+        Some(json!({"url": format!("{store_base}/item/moka")})),
+    )
+    .await;
+    assert_eq!(status, StatusCode::BAD_REQUEST);
+
+    // 8. Per-user rate limit: Bob hits 30 requests -> 31st returns 429 rate_limited
+    for i in 0..30 {
+        let (status, _, body) = send_json(
+            &app,
+            Method::POST,
+            "/api/presents/extract-url",
+            Some(&bob_sess),
+            Some(json!({"url": format!("{store_base}/item/moka")})),
+        )
+        .await;
+        assert_eq!(status, StatusCode::OK, "Bob call {i} failed: {body}");
+    }
+    let (status, _, body) = send_json(
+        &app,
+        Method::POST,
+        "/api/presents/extract-url",
+        Some(&bob_sess),
+        Some(json!({"url": format!("{store_base}/item/moka")})),
+    )
+    .await;
+    assert_eq!(status, StatusCode::TOO_MANY_REQUESTS, "Expected 429, got {body}");
+    let rl_json: Value = serde_json::from_str(&body).unwrap();
+    assert_eq!(rl_json["error"], "rate_limited");
+}
+

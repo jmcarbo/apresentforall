@@ -19,7 +19,9 @@ use url::Url;
 
 use apresentforall::adapters::outbound::oauth::google::GoogleOAuthConfig;
 use apresentforall::build_app;
-use apresentforall::config::{AppConfig, DEFAULT_DEPLOY_REPO_URL, MailConfig, MailProviderKind};
+use apresentforall::config::{
+    AppConfig, DEFAULT_DEPLOY_REPO_URL, LegalConfig, MailConfig, MailProviderKind,
+};
 
 #[derive(Clone)]
 struct MockIdpState {
@@ -335,6 +337,7 @@ fn build_test_app(data_dir: &TempDir, idp_base: &str, resend_base: &str) -> Rout
             app_public_url: "http://127.0.0.1:3000".to_owned(),
             allow_local_endpoint: true,
         },
+        legal: LegalConfig::default(),
     };
     build_app(&config).unwrap()
 }

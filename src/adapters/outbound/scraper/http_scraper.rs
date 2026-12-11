@@ -7,13 +7,13 @@ use reqwest::header::{
     ACCEPT, ACCEPT_LANGUAGE, CONTENT_TYPE, LOCATION, UPGRADE_INSECURE_REQUESTS, USER_AGENT,
 };
 use scraper::Html;
-use tokio::sync::Semaphore;
+use tokio::sync::{OwnedSemaphorePermit, Semaphore};
 use url::Url;
 
 use crate::adapters::outbound::scraper::amazon::{
     AmazonBlockReason, AmazonMarketplace, AmazonProductTarget, classify_amazon_host,
-    detect_amazon_block, extract_amazon_metadata, extract_pre_dp_slug, is_amazon_shortener_url,
-    parse_amazon_product_url,
+    detect_amazon_block_with_context, extract_amazon_metadata, extract_pre_dp_slug,
+    is_amazon_shortener_url, parse_amazon_product_url,
 };
 use crate::adapters::outbound::scraper::generic::extract_generic_metadata;
 use crate::adapters::outbound::scraper::ssrf::{
@@ -22,16 +22,22 @@ use crate::adapters::outbound::scraper::ssrf::{
 use crate::application::ports::UrlMetadataFetcher;
 use crate::domain::entities::ExtractedPresentMetadata;
 use crate::domain::errors::DomainError;
+use crate::domain::rules::MAX_URL_LEN;
 
 pub use crate::adapters::outbound::scraper::generic::parse_price_to_cents;
 pub use crate::adapters::outbound::scraper::ssrf::{is_forbidden_hostname, is_forbidden_ip};
 
+const CONNECT_TIMEOUT_SECS: u64 = 3;
 const PER_HOP_TIMEOUT_SECS: u64 = 8;
 const OVERALL_FETCH_TIMEOUT_SECS: u64 = 15;
 const MAX_BODY_BYTES: usize = 1_048_576; // 1 MB for generic stores
 const MAX_AMAZON_BODY_BYTES: usize = 3_145_728; // 3 MB for full Amazon desktop/mobile DOM
+const MAX_ERROR_BODY_BYTES: usize = 65_536; // 64 KB cap for non-2xx error/CAPTCHA detection
 const MAX_REDIRECTS: usize = 5;
+const MAX_TOTAL_HTTP_REQUESTS: usize = 8;
 const MAX_CONCURRENT_FETCHES: usize = 8;
+const MAX_EMPTY_CHUNKS: usize = 32;
+const MAX_TOTAL_CHUNKS: usize = 4_096;
 
 const BOT_USER_AGENT: &str =
     "Mozilla/5.0 (compatible; APresentForAllBot/1.0; +https://apresentforall.local)";
@@ -42,6 +48,7 @@ const MOBILE_BROWSER_USER_AGENT: &str = "Mozilla/5.0 (iPhone; CPU iPhone OS 17_7
 #[derive(Debug, Clone, Copy)]
 enum FetchProfile {
     GenericBot,
+    BrowserShortener,
     AmazonDesktop(AmazonMarketplace),
     AmazonMobile(AmazonMarketplace),
 }
@@ -50,7 +57,7 @@ impl FetchProfile {
     const fn user_agent(self) -> &'static str {
         match self {
             Self::GenericBot => BOT_USER_AGENT,
-            Self::AmazonDesktop(_) => DESKTOP_BROWSER_USER_AGENT,
+            Self::BrowserShortener | Self::AmazonDesktop(_) => DESKTOP_BROWSER_USER_AGENT,
             Self::AmazonMobile(_) => MOBILE_BROWSER_USER_AGENT,
         }
     }
@@ -58,14 +65,41 @@ impl FetchProfile {
     const fn accept_language(self) -> Option<&'static str> {
         match self {
             Self::GenericBot => None,
+            Self::BrowserShortener => Some("es-ES,es;q=0.9,en-US;q=0.8,en;q=0.7"),
             Self::AmazonDesktop(m) | Self::AmazonMobile(m) => Some(m.accept_language()),
         }
+    }
+
+    const fn is_amazon_pinned(self) -> bool {
+        matches!(self, Self::AmazonDesktop(_) | Self::AmazonMobile(_))
+    }
+}
+
+struct RequestBudget {
+    remaining: usize,
+}
+
+impl RequestBudget {
+    fn new(limit: usize) -> Self {
+        Self { remaining: limit }
+    }
+
+    fn consume(&mut self) -> Result<(), DomainError> {
+        if self.remaining == 0 {
+            return Err(DomainError::MetadataUnavailable {
+                code: "scrape_too_many_redirects",
+                message: "Too many redirects while resolving this link.".to_owned(),
+            });
+        }
+        self.remaining -= 1;
+        Ok(())
     }
 }
 
 struct FetchedPage {
     final_url: Url,
     status: u16,
+    has_waf_challenge: bool,
     html: String,
 }
 
@@ -73,6 +107,8 @@ pub struct HttpUrlMetadataFetcher {
     http: reqwest::Client,
     allow_private_urls: bool,
     concurrency_limit: Arc<Semaphore>,
+    #[cfg(test)]
+    amazon_base_override: Option<String>,
 }
 
 impl HttpUrlMetadataFetcher {
@@ -80,7 +116,9 @@ impl HttpUrlMetadataFetcher {
         let resolver = Arc::new(SsrfSafeResolver { allow_private_urls });
         let http = reqwest::Client::builder()
             .no_proxy()
+            .connect_timeout(Duration::from_secs(CONNECT_TIMEOUT_SECS))
             .timeout(Duration::from_secs(PER_HOP_TIMEOUT_SECS))
+            .pool_max_idle_per_host(0)
             .redirect(reqwest::redirect::Policy::none())
             .dns_resolver(resolver)
             .build()
@@ -94,23 +132,50 @@ impl HttpUrlMetadataFetcher {
             http,
             allow_private_urls,
             concurrency_limit: Arc::new(Semaphore::new(MAX_CONCURRENT_FETCHES)),
+            #[cfg(test)]
+            amazon_base_override: None,
         })
     }
 
-    async fn fetch_metadata_inner(&self, url: &Url) -> Result<ExtractedPresentMetadata, DomainError> {
+    #[cfg(test)]
+    pub fn with_amazon_base_override(mut self, base: String) -> Self {
+        self.amazon_base_override = Some(base);
+        self
+    }
+
+    fn build_amazon_endpoint_url(&self, canonical: Url) -> Url {
+        #[cfg(test)]
+        if let Some(ref base) = self.amazon_base_override
+            && let Ok(parsed_base) = Url::parse(base)
+            && let Ok(joined) = parsed_base.join(canonical.path())
+        {
+            return joined;
+        }
+        canonical
+    }
+
+    async fn fetch_metadata_inner(
+        &self,
+        url: &Url,
+        permit: &mut Option<OwnedSemaphorePermit>,
+    ) -> Result<ExtractedPresentMetadata, DomainError> {
         validate_url_precheck(url, self.allow_private_urls, false)?;
+
+        let mut budget = RequestBudget::new(MAX_TOTAL_HTTP_REQUESTS);
 
         let mut extracted = if let Some(target) = parse_amazon_product_url(url) {
             let slug_fallback = extract_pre_dp_slug(url);
-            self.fetch_amazon_product(&target, slug_fallback.as_deref())
+            self.fetch_amazon_product(&target, slug_fallback.as_deref(), &mut budget, permit)
                 .await?
         } else {
-            // Follow redirects safely (handles Amazon short links like amzn.eu/a.co as well as
-            // any generic redirector that lands on a verified Amazon product URL before sending
-            // a GenericBot request to Amazon).
-            self.fetch_generic_or_redirect_to_amazon(url).await?
+            self.fetch_generic_or_redirect_to_amazon(url, &mut budget, permit)
+                .await?
         };
 
+        // Ensure extracted.url fits domain MAX_URL_LEN (2048) even after a long redirect chain.
+        if extracted.url.len() > MAX_URL_LEN {
+            extracted.url = url.to_string();
+        }
         self.sanitize_extracted_image_url(&mut extracted);
         Ok(extracted)
     }
@@ -121,10 +186,11 @@ impl HttpUrlMetadataFetcher {
         let Some(ref raw_img) = meta.image_url else {
             return;
         };
-        let keep = Url::parse(raw_img)
-            .ok()
-            .is_some_and(|img_url| validate_url_precheck(&img_url, self.allow_private_urls, false).is_ok());
+        let keep = Url::parse(raw_img).ok().is_some_and(|img_url| {
+            validate_url_precheck(&img_url, self.allow_private_urls, false).is_ok()
+        });
         if !keep {
+            tracing::debug!("dropped extracted image_url failing SSRF precheck");
             meta.image_url = None;
         }
     }
@@ -132,99 +198,144 @@ impl HttpUrlMetadataFetcher {
     async fn fetch_generic_or_redirect_to_amazon(
         &self,
         initial_url: &Url,
+        budget: &mut RequestBudget,
+        permit: &mut Option<OwnedSemaphorePermit>,
     ) -> Result<ExtractedPresentMetadata, DomainError> {
         let mut current_url = initial_url.clone();
-        let is_shortener = is_amazon_shortener_url(initial_url);
 
         for hop in 0..=MAX_REDIRECTS {
             validate_url_precheck(&current_url, self.allow_private_urls, hop > 0)?;
 
-            // Hand off immediately as soon as any redirect resolves to a verified Amazon product URL
-            // (avoids issuing a GenericBot fetch that might trigger a CAPTCHA before the real fetch).
+            // Hand off immediately as soon as any redirect resolves to a verified Amazon product URL.
             if hop > 0
                 && let Some(target) = parse_amazon_product_url(&current_url)
             {
                 let slug = extract_pre_dp_slug(&current_url);
-                return self.fetch_amazon_product(&target, slug.as_deref()).await;
+                return self
+                    .fetch_amazon_product(&target, slug.as_deref(), budget, permit)
+                    .await;
             }
 
-            let response = self
-                .send_single_request(&current_url, FetchProfile::GenericBot)
-                .await?;
+            let profile = if is_amazon_shortener_url(&current_url) {
+                FetchProfile::BrowserShortener
+            } else if let Some(market) = classify_amazon_host(&current_url) {
+                if market.prefer_mobile_first() {
+                    FetchProfile::AmazonMobile(market)
+                } else {
+                    FetchProfile::AmazonDesktop(market)
+                }
+            } else {
+                FetchProfile::GenericBot
+            };
+
+            budget.consume()?;
+            let response = self.send_single_request(&current_url, profile).await?;
 
             if response.status().is_redirection() {
                 if hop == MAX_REDIRECTS {
-                    return Err(DomainError::ExternalServiceError(
-                        if is_shortener {
-                            "too many redirects while resolving short link"
-                        } else {
-                            "too many redirects while fetching URL"
-                        }
-                        .to_owned(),
-                    ));
+                    return Err(DomainError::MetadataUnavailable {
+                        code: "scrape_too_many_redirects",
+                        message: "Too many redirects while resolving this link.".to_owned(),
+                    });
                 }
                 current_url = resolve_next_redirect(&current_url, response.headers())?;
                 continue;
             }
 
             let status = response.status().as_u16();
+            let has_waf_challenge = has_amzn_waf_challenge_header(response.headers());
+            let market_opt = classify_amazon_host(&current_url);
+
+            if status == 404 {
+                return Err(DomainError::MetadataUnavailable {
+                    code: "scrape_not_found",
+                    message: "That product page was not found (HTTP 404).".to_owned(),
+                });
+            }
+
             if !(200..300).contains(&status) {
-                return Err(DomainError::ExternalServiceError(format!(
-                    "target page returned HTTP {status}"
-                )));
+                if let Some(market) = market_opt {
+                    let err_html = read_bounded_html(response, MAX_ERROR_BODY_BYTES).await?;
+                    let block = detect_amazon_block_off_thread(
+                        Some(status),
+                        Some(current_url.clone()),
+                        has_waf_challenge,
+                        err_html,
+                        permit.take(),
+                    )
+                    .await?;
+                    return Err(amazon_block_to_error(market, block.unwrap_or(AmazonBlockReason::Unavailable)));
+                }
+                return Err(DomainError::MetadataUnavailable {
+                    code: "scrape_unavailable",
+                    message: "That store returned an error for this link.".to_owned(),
+                });
             }
 
             validate_html_content_type(response.headers())?;
             let max_bytes = body_limit_for_url(&current_url);
             let html = read_bounded_html(response, max_bytes).await?;
 
-            // If a non-product Amazon URL (e.g. search or homepage) returned a CAPTCHA, stop cleanly.
-            if let Some(market) = classify_amazon_host(&current_url) {
-                match detect_amazon_block(Some(status), &html) {
-                    Some(AmazonBlockReason::Captcha) => {
-                        return Err(DomainError::ExternalServiceError(format!(
-                            "{} requested human verification for this lookup; enter the wish details manually",
-                            market.site_name()
-                        )));
-                    }
-                    Some(AmazonBlockReason::NotFound) => {
-                        return Err(DomainError::ExternalServiceError(format!(
-                            "{} page not found (HTTP 404)",
-                            market.site_name()
-                        )));
-                    }
-                    Some(AmazonBlockReason::Unavailable) => {
-                        return Err(DomainError::ExternalServiceError(format!(
-                            "{} temporarily limited automated lookups; enter the wish details manually",
-                            market.site_name()
-                        )));
-                    }
-                    None => {}
+            if let Some(market) = market_opt {
+                let (block, parsed_opt, returned_permit) =
+                    parse_amazon_or_detect_block_off_thread(
+                        html,
+                        current_url.clone(),
+                        Some(status),
+                        has_waf_challenge,
+                        market,
+                        None,
+                        permit.take(),
+                    )
+                    .await?;
+                *permit = returned_permit;
+                if let Some(reason) = block {
+                    tracing::debug!(marketplace = market.site_name(), ?reason, "amazon non-product block detected");
+                    return Err(amazon_block_to_error(market, reason));
                 }
+                if let Some(meta) = parsed_opt {
+                    return Ok(meta);
+                }
+                return Ok(ExtractedPresentMetadata {
+                    url: current_url.to_string(),
+                    name: None,
+                    description: None,
+                    image_url: None,
+                    site_name: Some(market.site_name().to_owned()),
+                    price_cents: None,
+                    currency: None,
+                });
             }
 
-            return parse_metadata_off_thread(html, current_url).await;
+            return parse_generic_off_thread(html, current_url, permit.take()).await;
         }
 
-        Err(DomainError::ExternalServiceError(
-            "failed to resolve URL after redirects".to_owned(),
-        ))
+        Err(DomainError::MetadataUnavailable {
+            code: "scrape_too_many_redirects",
+            message: "Too many redirects while resolving this link.".to_owned(),
+        })
     }
 
-    /// Fetches a verified Amazon.es or Amazon.com product page using marketplace-appropriate
-    /// primary endpoint + at most 1 bounded fallback endpoint on transient 503 or incomplete DOM.
-    /// Never attempts to solve or bypass explicit CAPTCHA challenges.
+    /// Fetches a verified Amazon product page using marketplace-appropriate primary endpoint
+    /// with at most 1 bounded fallback endpoint on transient 503/network error or thin shell.
+    ///
+    /// Never attempts to solve or bypass explicit CAPTCHA/WAF challenges.
     async fn fetch_amazon_product(
         &self,
         target: &AmazonProductTarget,
         slug_fallback: Option<&str>,
+        budget: &mut RequestBudget,
+        permit: &mut Option<OwnedSemaphorePermit>,
     ) -> Result<ExtractedPresentMetadata, DomainError> {
-        let dp_url = target.canonical_dp_url().ok_or_else(|| {
+        let dp_canonical = target.canonical_dp_url().ok_or_else(|| {
             DomainError::ValidationError("invalid Amazon product URL".to_owned())
         })?;
-        let aw_url = target.mobile_aw_url().ok_or_else(|| {
+        let aw_canonical = target.mobile_aw_url().ok_or_else(|| {
             DomainError::ValidationError("invalid Amazon mobile product URL".to_owned())
         })?;
+
+        let dp_url = self.build_amazon_endpoint_url(dp_canonical.clone());
+        let aw_url = self.build_amazon_endpoint_url(aw_canonical);
 
         let (primary_url, primary_profile, fallback_url, fallback_profile) =
             if target.marketplace.prefer_mobile_first() {
@@ -243,76 +354,139 @@ impl HttpUrlMetadataFetcher {
                 )
             };
 
-        let primary_page = self
-            .fetch_page_with_redirects(&primary_url, primary_profile, MAX_REDIRECTS)
-            .await?;
+        let mut primary_partial: Option<ExtractedPresentMetadata> = None;
 
-        match detect_amazon_block(Some(primary_page.status), &primary_page.html) {
-            Some(AmazonBlockReason::NotFound) => {
-                return Err(DomainError::ExternalServiceError(format!(
-                    "{} product page not found (HTTP 404)",
-                    target.marketplace.site_name()
-                )));
-            }
-            Some(AmazonBlockReason::Captcha) => {
-                // Stop immediately on explicit CAPTCHA gate — never bypass CAPTCHAs.
-                return Err(DomainError::ExternalServiceError(format!(
-                    "{} requested human verification for this lookup; enter the wish details manually",
-                    target.marketplace.site_name()
-                )));
-            }
-            None if (200..300).contains(&primary_page.status) => {
-                // Pass None for slug_fallback on primary attempt so an empty 200 shell does
-                // not skip the single bounded fallback attempt.
-                let extracted = parse_amazon_off_thread(
-                    primary_page.html,
-                    primary_page.final_url,
-                    target.marketplace,
-                    None,
-                )
-                .await?;
-                if extracted.name.is_some() {
-                    return Ok(extracted);
+        match self
+            .fetch_page_with_redirects(&primary_url, primary_profile, MAX_REDIRECTS, budget)
+            .await
+        {
+            Ok(primary_page) => {
+                let effective_market =
+                    classify_amazon_host(&primary_page.final_url).unwrap_or(target.marketplace);
+                let (block, extracted_opt, returned_permit) =
+                    parse_amazon_or_detect_block_off_thread(
+                        primary_page.html,
+                        dp_canonical.clone(),
+                        Some(primary_page.status),
+                        primary_page.has_waf_challenge,
+                        effective_market,
+                        None,
+                        permit.take(),
+                    )
+                    .await?;
+                *permit = returned_permit;
+
+                match block {
+                    Some(AmazonBlockReason::NotFound) => {
+                        return Err(amazon_block_to_error(
+                            target.marketplace,
+                            AmazonBlockReason::NotFound,
+                        ));
+                    }
+                    Some(AmazonBlockReason::Captcha) => {
+                        // Stop immediately on explicit CAPTCHA/WAF gate — never bypass CAPTCHAs.
+                        tracing::debug!(
+                            marketplace = target.marketplace.site_name(),
+                            "amazon primary CAPTCHA/WAF gate; stopping without fallback"
+                        );
+                        return Err(amazon_block_to_error(
+                            target.marketplace,
+                            AmazonBlockReason::Captcha,
+                        ));
+                    }
+                    None if (200..300).contains(&primary_page.status) => {
+                        if let Some(extracted) = extracted_opt {
+                            let is_rich = extracted.name.is_some()
+                                && (extracted.image_url.is_some()
+                                    || extracted.price_cents.is_some());
+                            if is_rich {
+                                return Ok(extracted);
+                            }
+                            if extracted.name.is_some() {
+                                primary_partial = Some(extracted);
+                            }
+                        }
+                    }
+                    Some(AmazonBlockReason::Unavailable) | None => {
+                        tracing::debug!(
+                            marketplace = target.marketplace.site_name(),
+                            status = primary_page.status,
+                            "amazon primary unavailable; trying single fallback"
+                        );
+                    }
                 }
             }
-            Some(AmazonBlockReason::Unavailable) | None => {
-                // Release primary body memory before issuing the single fallback fetch.
-                drop(primary_page);
+            Err(err @ DomainError::ValidationError(_)) => return Err(err),
+            Err(err) => {
+                tracing::debug!(
+                    marketplace = target.marketplace.site_name(),
+                    error = %err,
+                    "amazon primary transport error; trying single fallback"
+                );
             }
         }
 
         // At most 1 fallback attempt (mobile <-> desktop)
-        let fallback_page = self
-            .fetch_page_with_redirects(&fallback_url, fallback_profile, MAX_REDIRECTS)
-            .await?;
-
-        match detect_amazon_block(Some(fallback_page.status), &fallback_page.html) {
-            Some(AmazonBlockReason::NotFound) => Err(DomainError::ExternalServiceError(format!(
-                "{} product page not found (HTTP 404)",
-                target.marketplace.site_name()
-            ))),
-            Some(AmazonBlockReason::Captcha) => Err(DomainError::ExternalServiceError(format!(
-                "{} requested human verification for this lookup; enter the wish details manually",
-                target.marketplace.site_name()
-            ))),
-            Some(AmazonBlockReason::Unavailable) => Err(DomainError::ExternalServiceError(format!(
-                "{} temporarily limited automated lookups (HTTP {}); enter the wish details manually",
-                target.marketplace.site_name(),
-                fallback_page.status
-            ))),
-            None if (200..300).contains(&fallback_page.status) => {
-                parse_amazon_off_thread(
-                    fallback_page.html,
-                    fallback_page.final_url,
-                    target.marketplace,
-                    slug_fallback.map(ToOwned::to_owned),
-                )
-                .await
+        let fallback_page = match self
+            .fetch_page_with_redirects(&fallback_url, fallback_profile, MAX_REDIRECTS, budget)
+            .await
+        {
+            Ok(page) => page,
+            Err(err) => {
+                if let Some(partial) = primary_partial {
+                    return Ok(partial);
+                }
+                return Err(err);
             }
-            None => Err(DomainError::ExternalServiceError(format!(
-                "target page returned HTTP {}",
-                fallback_page.status
-            ))),
+        };
+
+        let effective_market =
+            classify_amazon_host(&fallback_page.final_url).unwrap_or(target.marketplace);
+        let (block, extracted_opt, _returned_permit) = parse_amazon_or_detect_block_off_thread(
+            fallback_page.html,
+            dp_canonical,
+            Some(fallback_page.status),
+            fallback_page.has_waf_challenge,
+            effective_market,
+            slug_fallback.map(ToOwned::to_owned),
+            permit.take(),
+        )
+        .await?;
+
+        match block {
+            Some(reason) => {
+                if let Some(partial) = primary_partial {
+                    return Ok(partial);
+                }
+                Err(amazon_block_to_error(target.marketplace, reason))
+            }
+            None if (200..300).contains(&fallback_page.status) => {
+                let fallback_meta = extracted_opt.unwrap_or(ExtractedPresentMetadata {
+                    url: target
+                        .canonical_dp_url()
+                        .map(|u| u.to_string())
+                        .unwrap_or_default(),
+                    name: slug_fallback.map(ToOwned::to_owned),
+                    description: None,
+                    image_url: None,
+                    site_name: Some(target.marketplace.site_name().to_owned()),
+                    price_cents: None,
+                    currency: None,
+                });
+                Ok(merge_prefer_richer(fallback_meta, primary_partial))
+            }
+            None => {
+                if let Some(partial) = primary_partial {
+                    return Ok(partial);
+                }
+                Err(DomainError::MetadataUnavailable {
+                    code: "scrape_unavailable",
+                    message: format!(
+                        "{} temporarily limited automated lookups.",
+                        target.marketplace.site_name()
+                    ),
+                })
+            }
         }
     }
 
@@ -321,41 +495,100 @@ impl HttpUrlMetadataFetcher {
         initial_url: &Url,
         profile: FetchProfile,
         max_redirects: usize,
+        budget: &mut RequestBudget,
     ) -> Result<FetchedPage, DomainError> {
         let mut current_url = initial_url.clone();
 
         for hop in 0..=max_redirects {
             validate_url_precheck(&current_url, self.allow_private_urls, hop > 0)?;
 
+            // Pin Amazon redirects to HTTPS + allowlisted Amazon hosts when in production mode
+            // so we never leak Amazon browser headers or spoof site_name on off-host redirects.
+            if hop > 0
+                && profile.is_amazon_pinned()
+                && !self.allow_private_urls
+                && (current_url.scheme() != "https" || classify_amazon_host(&current_url).is_none())
+            {
+                return Err(DomainError::MetadataUnavailable {
+                    code: "scrape_unavailable",
+                    message: "Amazon redirected to an unexpected host.".to_owned(),
+                });
+            }
+
+            let path_lower = current_url.path().to_ascii_lowercase();
+            if profile.is_amazon_pinned()
+                && (path_lower.starts_with("/errors/validatecaptcha")
+                    || path_lower.starts_with("/errors_page/validatecaptcha"))
+            {
+                return Ok(FetchedPage {
+                    final_url: current_url,
+                    status: 200,
+                    has_waf_challenge: true,
+                    html: String::new(),
+                });
+            }
+            if profile.is_amazon_pinned() && path_lower.starts_with("/ap/signin") {
+                return Ok(FetchedPage {
+                    final_url: current_url,
+                    status: 403,
+                    has_waf_challenge: false,
+                    html: String::new(),
+                });
+            }
+
+            budget.consume()?;
             let response = self.send_single_request(&current_url, profile).await?;
 
             if response.status().is_redirection() {
                 if hop == max_redirects {
-                    return Err(DomainError::ExternalServiceError(
-                        "too many redirects while fetching URL".to_owned(),
-                    ));
+                    return Err(DomainError::MetadataUnavailable {
+                        code: "scrape_too_many_redirects",
+                        message: "Too many redirects while resolving this link.".to_owned(),
+                    });
                 }
                 current_url = resolve_next_redirect(&current_url, response.headers())?;
                 continue;
             }
 
             let status = response.status().as_u16();
+            let has_waf_challenge = has_amzn_waf_challenge_header(response.headers());
+
+            // Fast-path 404: never download up to 3 MB on a 404 page.
+            if status == 404 {
+                return Ok(FetchedPage {
+                    final_url: current_url,
+                    status,
+                    has_waf_challenge,
+                    html: String::new(),
+                });
+            }
+
             if (200..300).contains(&status) {
                 validate_html_content_type(response.headers())?;
+                let max_bytes = body_limit_for_url(&current_url);
+                let html = read_bounded_html(response, max_bytes).await?;
+                return Ok(FetchedPage {
+                    final_url: current_url,
+                    status,
+                    has_waf_challenge,
+                    html,
+                });
             }
-            let max_bytes = body_limit_for_url(&current_url);
-            let html = read_bounded_html(response, max_bytes).await?;
 
+            // Cap non-2xx error pages to 64 KB (plenty for CAPTCHA/block detection).
+            let html = read_bounded_html(response, MAX_ERROR_BODY_BYTES).await?;
             return Ok(FetchedPage {
                 final_url: current_url,
                 status,
+                has_waf_challenge,
                 html,
             });
         }
 
-        Err(DomainError::ExternalServiceError(
-            "failed to resolve URL after redirects".to_owned(),
-        ))
+        Err(DomainError::MetadataUnavailable {
+            code: "scrape_too_many_redirects",
+            message: "Too many redirects while resolving this link.".to_owned(),
+        })
     }
 
     async fn send_single_request(
@@ -382,24 +615,126 @@ impl HttpUrlMetadataFetcher {
     }
 }
 
-async fn parse_metadata_off_thread(
-    html: String,
-    url: Url,
-) -> Result<ExtractedPresentMetadata, DomainError> {
-    tokio::task::spawn_blocking(move || extract_metadata_from_html(&html, &url))
-        .await
-        .map_err(|e| DomainError::ExternalServiceError(format!("HTML parser task failed: {e}")))
+fn has_amzn_waf_challenge_header(headers: &reqwest::header::HeaderMap) -> bool {
+    headers
+        .get("x-amzn-waf-action")
+        .and_then(|v| v.to_str().ok())
+        .is_some_and(|v| !v.trim().is_empty())
 }
 
-async fn parse_amazon_off_thread(
+fn amazon_block_to_error(market: AmazonMarketplace, reason: AmazonBlockReason) -> DomainError {
+    match reason {
+        AmazonBlockReason::Captcha => DomainError::MetadataUnavailable {
+            code: "scrape_captcha_required",
+            message: format!(
+                "{} requested human verification for this lookup.",
+                market.site_name()
+            ),
+        },
+        AmazonBlockReason::NotFound => DomainError::MetadataUnavailable {
+            code: "scrape_not_found",
+            message: format!("{} product page was not found (HTTP 404).", market.site_name()),
+        },
+        AmazonBlockReason::Unavailable => DomainError::MetadataUnavailable {
+            code: "scrape_rate_limited",
+            message: format!(
+                "{} temporarily limited automated lookups.",
+                market.site_name()
+            ),
+        },
+    }
+}
+
+fn merge_prefer_richer(
+    primary: ExtractedPresentMetadata,
+    secondary: Option<ExtractedPresentMetadata>,
+) -> ExtractedPresentMetadata {
+    let Some(sec) = secondary else {
+        return primary;
+    };
+    let score = |m: &ExtractedPresentMetadata| -> usize {
+        usize::from(m.name.is_some())
+            + usize::from(m.description.is_some())
+            + usize::from(m.image_url.is_some())
+            + usize::from(m.price_cents.is_some())
+    };
+    let (mut best, other) = if score(&primary) >= score(&sec) {
+        (primary, sec)
+    } else {
+        (sec, primary)
+    };
+    if best.name.is_none() {
+        best.name = other.name;
+    }
+    if best.description.is_none() {
+        best.description = other.description;
+    }
+    if best.image_url.is_none() {
+        best.image_url = other.image_url;
+    }
+    if best.price_cents.is_none() && other.price_cents.is_some() {
+        best.price_cents = other.price_cents;
+        best.currency = other.currency;
+    }
+    best
+}
+
+async fn parse_generic_off_thread(
     html: String,
     url: Url,
-    marketplace: AmazonMarketplace,
-    slug_fallback: Option<String>,
+    permit: Option<OwnedSemaphorePermit>,
 ) -> Result<ExtractedPresentMetadata, DomainError> {
     tokio::task::spawn_blocking(move || {
+        let _permit = permit;
+        extract_metadata_from_html(&html, &url)
+    })
+    .await
+    .map_err(|e| DomainError::ExternalServiceError(format!("HTML parser task failed: {e}")))
+}
+
+async fn detect_amazon_block_off_thread(
+    status: Option<u16>,
+    final_url: Option<Url>,
+    has_waf_challenge: bool,
+    html: String,
+    permit: Option<OwnedSemaphorePermit>,
+) -> Result<Option<AmazonBlockReason>, DomainError> {
+    tokio::task::spawn_blocking(move || {
+        let _permit = permit;
+        detect_amazon_block_with_context(status, final_url.as_ref(), has_waf_challenge, &html)
+    })
+    .await
+    .map_err(|e| DomainError::ExternalServiceError(format!("HTML parser task failed: {e}")))
+}
+
+async fn parse_amazon_or_detect_block_off_thread(
+    html: String,
+    url: Url,
+    status: Option<u16>,
+    has_waf_challenge: bool,
+    marketplace: AmazonMarketplace,
+    slug_fallback: Option<String>,
+    permit: Option<OwnedSemaphorePermit>,
+) -> Result<
+    (
+        Option<AmazonBlockReason>,
+        Option<ExtractedPresentMetadata>,
+        Option<OwnedSemaphorePermit>,
+    ),
+    DomainError,
+> {
+    tokio::task::spawn_blocking(move || {
+        if let Some(reason) =
+            detect_amazon_block_with_context(status, Some(&url), has_waf_challenge, &html)
+        {
+            return (Some(reason), None, permit);
+        }
+        if !status.is_some_and(|s| (200..300).contains(&s)) {
+            return (None, None, permit);
+        }
         let doc = Html::parse_document(&html);
-        extract_amazon_metadata(&doc, &url, marketplace, slug_fallback.as_deref())
+        let meta = extract_amazon_metadata(&doc, &url, marketplace, slug_fallback.as_deref());
+        (None, Some(meta), permit)
     })
     .await
     .map_err(|e| DomainError::ExternalServiceError(format!("HTML parser task failed: {e}")))
@@ -415,13 +750,14 @@ fn body_limit_for_url(url: &Url) -> usize {
 
 /// Validates that the HTTP response carries an HTML/text/XML media type (or omits `Content-Type`),
 /// rejecting binary downloads (`.pdf`, `.zip`, images, videos, octet-streams) before reading the body.
+/// Uses static error messages so untrusted remote `Content-Type` headers are never reflected verbatim.
 fn validate_html_content_type(headers: &reqwest::header::HeaderMap) -> Result<(), DomainError> {
     let Some(raw) = headers.get(CONTENT_TYPE) else {
         return Ok(());
     };
     let Ok(ct) = raw.to_str() else {
         return Err(DomainError::ValidationError(
-            "target URL returned an unsupported binary Content-Type".to_owned(),
+            "target URL did not return a readable HTML page".to_owned(),
         ));
     };
     let mime = ct
@@ -439,9 +775,9 @@ fn validate_html_content_type(headers: &reqwest::header::HeaderMap) -> Result<()
     {
         Ok(())
     } else {
-        Err(DomainError::ValidationError(format!(
-            "target URL returned unsupported Content-Type '{mime}' (expected an HTML product page)"
-        )))
+        Err(DomainError::ValidationError(
+            "target URL did not return an HTML product page".to_owned(),
+        ))
     }
 }
 
@@ -477,14 +813,93 @@ fn resolve_next_redirect(
     Ok(joined)
 }
 
+fn is_latin1_charset(headers: &reqwest::header::HeaderMap) -> bool {
+    headers
+        .get(CONTENT_TYPE)
+        .and_then(|v| v.to_str().ok())
+        .is_some_and(|ct| {
+            let lower = ct.to_ascii_lowercase();
+            lower.contains("charset=iso-8859-1")
+                || lower.contains("charset=\"iso-8859-1\"")
+                || lower.contains("charset=latin1")
+                || lower.contains("charset=windows-1252")
+                || lower.contains("charset=\"windows-1252\"")
+        })
+}
+
+fn decode_windows_1252_bounded(bytes: &[u8], max_bytes: usize) -> String {
+    let mut out = String::with_capacity(bytes.len().min(max_bytes));
+    for &b in bytes {
+        let ch = match b {
+            0x80 => '€',
+            0x82 => '‚',
+            0x83 => 'ƒ',
+            0x84 => '„',
+            0x85 => '…',
+            0x86 => '†',
+            0x87 => '‡',
+            0x88 => 'ˆ',
+            0x89 => '‰',
+            0x8A => 'Š',
+            0x8B => '‹',
+            0x8C => 'Œ',
+            0x8E => 'Ž',
+            0x91 => '‘',
+            0x92 => '’',
+            0x93 => '“',
+            0x94 => '”',
+            0x95 => '•',
+            0x96 => '–',
+            0x97 => '—',
+            0x98 => '˜',
+            0x99 => '™',
+            0x9A => 'š',
+            0x9B => '›',
+            0x9C => 'œ',
+            0x9E => 'ž',
+            0x9F => 'Ÿ',
+            _ => b as char,
+        };
+        if out.len() + ch.len_utf8() > max_bytes {
+            break;
+        }
+        out.push(ch);
+    }
+    out
+}
+
 async fn read_bounded_html(
     mut response: reqwest::Response,
     max_bytes: usize,
 ) -> Result<String, DomainError> {
-    let mut bytes = Vec::new();
+    let latin1 = is_latin1_charset(response.headers());
+    let prealloc = response
+        .content_length()
+        .and_then(|n| usize::try_from(n).ok())
+        .unwrap_or(0)
+        .min(max_bytes)
+        .min(262_144);
+
+    let mut bytes = Vec::with_capacity(prealloc);
+    let mut empty_chunks = 0usize;
+    let mut total_chunks = 0usize;
+
     while let Some(chunk) = response.chunk().await.map_err(|e| {
         DomainError::ExternalServiceError(format!("failed reading response body: {e}"))
     })? {
+        total_chunks += 1;
+        if total_chunks > MAX_TOTAL_CHUNKS {
+            break;
+        }
+        if chunk.is_empty() {
+            empty_chunks += 1;
+            if empty_chunks >= MAX_EMPTY_CHUNKS {
+                break;
+            }
+            continue;
+        }
+        empty_chunks = 0;
+
         let remaining = max_bytes.saturating_sub(bytes.len());
         if remaining == 0 {
             break;
@@ -496,14 +911,40 @@ async fn read_bounded_html(
             break;
         }
     }
-    Ok(String::from_utf8_lossy(&bytes).into_owned())
+
+    if latin1 {
+        return Ok(decode_windows_1252_bounded(&bytes, max_bytes));
+    }
+
+    // Zero-copy fast path for valid UTF-8; bounded lossy conversion otherwise (prevents 3x RAM blowup).
+    match String::from_utf8(bytes) {
+        Ok(s) => Ok(s),
+        Err(err) => {
+            let raw = err.into_bytes();
+            let lossy = String::from_utf8_lossy(&raw);
+            if lossy.len() <= max_bytes {
+                Ok(lossy.into_owned())
+            } else {
+                let mut cut = max_bytes;
+                while cut > 0 && !lossy.is_char_boundary(cut) {
+                    cut -= 1;
+                }
+                Ok(lossy[..cut].to_owned())
+            }
+        }
+    }
 }
 
 fn map_reqwest_error(err: reqwest::Error) -> DomainError {
     let mut source: Option<&(dyn StdError + 'static)> = Some(&err);
     while let Some(cur) = source {
         if let Some(ssrf) = cur.downcast_ref::<SsrfBlockedError>() {
-            return DomainError::ValidationError(ssrf.0.clone());
+            // Log SSRF block internally and return ExternalServiceError (502) uniformly with NXDOMAIN
+            // so post-DNS resolution never acts as an internal DNS enumeration oracle.
+            tracing::warn!(reason = %ssrf.0, "SSRF resolver blocked outbound request");
+            return DomainError::ExternalServiceError(
+                "blocked outbound request to restricted address".to_owned(),
+            );
         }
         source = cur.source();
     }
@@ -513,35 +954,35 @@ fn map_reqwest_error(err: reqwest::Error) -> DomainError {
 #[async_trait]
 impl UrlMetadataFetcher for HttpUrlMetadataFetcher {
     async fn fetch_metadata(&self, url: &Url) -> Result<ExtractedPresentMetadata, DomainError> {
-        let _permit = tokio::time::timeout(
+        let permit = tokio::time::timeout(
             Duration::from_secs(3),
-            self.concurrency_limit.acquire(),
+            self.concurrency_limit.clone().acquire_owned(),
         )
         .await
         .map_err(|_| {
-            DomainError::ExternalServiceError(
-                "URL extractor is temporarily busy; please try again in a moment".to_owned(),
+            DomainError::RateLimited(
+                "URL extractor is temporarily busy; please try again in a moment.".to_owned(),
             )
         })?
         .map_err(|_| {
             DomainError::ExternalServiceError("URL extractor unavailable".to_owned())
         })?;
 
+        let mut permit_slot = Some(permit);
         tokio::time::timeout(
             Duration::from_secs(OVERALL_FETCH_TIMEOUT_SECS),
-            self.fetch_metadata_inner(url),
+            self.fetch_metadata_inner(url, &mut permit_slot),
         )
         .await
-        .map_err(|_| {
-            DomainError::ExternalServiceError(
-                "timed out while fetching product URL metadata".to_owned(),
-            )
+        .map_err(|_| DomainError::MetadataUnavailable {
+            code: "scrape_timeout",
+            message: "Timed out while fetching product details from that store.".to_owned(),
         })?
     }
 }
 
-/// Pure HTML metadata extractor supporting dedicated Amazon.es / Amazon.com DOM & JSON parsing
-/// as well as generic JSON-LD Product, OpenGraph, Twitter Cards, standard HTML tags, and URL slug fallback.
+/// Pure HTML metadata extractor supporting dedicated Amazon DOM & JSON parsing
+/// as well as generic JSON-LD Product, OpenGraph, Twitter Cards, microdata, standard HTML tags, and URL slug fallback.
 pub fn extract_metadata_from_html(html: &str, base_url: &Url) -> ExtractedPresentMetadata {
     let document = Html::parse_document(html);
     if let Some(marketplace) = classify_amazon_host(base_url) {
@@ -760,5 +1201,164 @@ mod tests {
         };
         strict.sanitize_extracted_image_url(&mut public_meta);
         assert!(public_meta.image_url.is_some());
+    }
+
+    #[tokio::test]
+    async fn amazon_orchestration_falls_back_once_on_503_and_stops_immediately_on_captcha_waf_and_404() {
+        use axum::Router;
+        use axum::http::StatusCode;
+        use axum::routing::get;
+        use std::sync::atomic::{AtomicUsize, Ordering};
+        use tokio::net::TcpListener;
+
+        let dp_hits = Arc::new(AtomicUsize::new(0));
+        let aw_hits = Arc::new(AtomicUsize::new(0));
+        let dp_hits_c = dp_hits.clone();
+        let aw_hits_c = aw_hits.clone();
+
+        let app = Router::new()
+            // Amazon.es prefers mobile (/gp/aw/d/) first, then desktop (/dp/) fallback
+            .route(
+                "/gp/aw/d/B000000503",
+                get(move || {
+                    let aw = aw_hits_c.clone();
+                    async move {
+                        aw.fetch_add(1, Ordering::SeqCst);
+                        (StatusCode::SERVICE_UNAVAILABLE, "<html><title>Lo sentimos.</title></html>")
+                    }
+                }),
+            )
+            .route(
+                "/dp/B000000503",
+                get(move || {
+                    let dp = dp_hits_c.clone();
+                    async move {
+                        dp.fetch_add(1, Ordering::SeqCst);
+                        (
+                            StatusCode::OK,
+                            r#"<html><body>
+                                <span id="productTitle">Recovered Moka</span>
+                                <img id="landingImage" data-old-hires="https://m.media-amazon.com/images/I/moka.jpg" />
+                                <div id="corePriceDisplay_desktop_feature_div">
+                                  <span class="a-price priceToPay"><span class="a-offscreen">25,67 €</span></span>
+                                </div>
+                            </body></html>"#,
+                        )
+                    }
+                }),
+            )
+            // CAPTCHA on primary MUST NOT hit fallback
+            .route(
+                "/gp/aw/d/B000000999",
+                get(|| async {
+                    (
+                        StatusCode::OK,
+                        r#"<html><head><title>Robot Check</title></head><body><form action="/errors/validateCaptcha"></form></body></html>"#,
+                    )
+                }),
+            )
+            .route(
+                "/dp/B000000999",
+                get(|| async {
+                    panic!("fallback must NEVER be called after primary CAPTCHA!");
+                    #[allow(unreachable_code)]
+                    StatusCode::OK
+                }),
+            )
+            // AWS WAF 202 on primary MUST NOT hit fallback
+            .route(
+                "/gp/aw/d/B000000202",
+                get(|| async { (StatusCode::ACCEPTED, "<html><body>challenge.js</body></html>") }),
+            )
+            .route(
+                "/dp/B000000202",
+                get(|| async {
+                    panic!("fallback must NEVER be called after primary WAF 202!");
+                    #[allow(unreachable_code)]
+                    StatusCode::OK
+                }),
+            )
+            // 404 on primary MUST NOT hit fallback
+            .route("/gp/aw/d/B000000404", get(|| async { StatusCode::NOT_FOUND }))
+            .route(
+                "/dp/B000000404",
+                get(|| async {
+                    panic!("fallback must NEVER be called after primary 404!");
+                    #[allow(unreachable_code)]
+                    StatusCode::OK
+                }),
+            )
+            // Windows-1252 / ISO-8859-1 European shop page
+            .route(
+                "/latin1-shop",
+                get(|| async {
+                    // "Café — 25,67 €" in Windows-1252 (0xE9 = é, 0x80 = €)
+                    let mut body = b"<html><head><title>Caf\xe9 Espa\xf1ol</title><meta property=\"product:price:amount\" content=\"25,67 \x80\" /><meta property=\"product:price:currency\" content=\"EUR\" /></head></html>".to_vec();
+                    body.push(b'\n');
+                    (
+                        [(axum::http::header::CONTENT_TYPE, "text/html; charset=windows-1252")],
+                        body,
+                    )
+                }),
+            );
+
+        let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let addr = listener.local_addr().unwrap();
+        tokio::spawn(async move {
+            axum::serve(listener, app).await.unwrap();
+        });
+        let base = format!("http://{addr}");
+
+        let fetcher = HttpUrlMetadataFetcher::new(true)
+            .unwrap()
+            .with_amazon_base_override(base.clone());
+
+        // 1. 503 on mobile primary -> falls back once to desktop and recovers full wish
+        let url_503 = Url::parse("https://www.amazon.es/dp/B000000503").unwrap();
+        let meta = fetcher.fetch_metadata(&url_503).await.unwrap();
+        assert_eq!(aw_hits.load(Ordering::SeqCst), 1);
+        assert_eq!(dp_hits.load(Ordering::SeqCst), 1);
+        assert_eq!(meta.name.as_deref(), Some("Recovered Moka"));
+        assert_eq!(meta.price_cents, Some(2_567));
+
+        // 2. CAPTCHA stops immediately with structured code
+        let url_cap = Url::parse("https://www.amazon.es/dp/B000000999").unwrap();
+        let cap_err = fetcher.fetch_metadata(&url_cap).await.unwrap_err();
+        assert!(matches!(
+            cap_err,
+            DomainError::MetadataUnavailable {
+                code: "scrape_captcha_required",
+                ..
+            }
+        ));
+
+        // 3. AWS WAF 202 stops immediately with structured code
+        let url_waf = Url::parse("https://www.amazon.es/dp/B000000202").unwrap();
+        let waf_err = fetcher.fetch_metadata(&url_waf).await.unwrap_err();
+        assert!(matches!(
+            waf_err,
+            DomainError::MetadataUnavailable {
+                code: "scrape_captcha_required",
+                ..
+            }
+        ));
+
+        // 4. 404 stops immediately with structured code
+        let url_404 = Url::parse("https://www.amazon.es/dp/B000000404").unwrap();
+        let err_404 = fetcher.fetch_metadata(&url_404).await.unwrap_err();
+        assert!(matches!(
+            err_404,
+            DomainError::MetadataUnavailable {
+                code: "scrape_not_found",
+                ..
+            }
+        ));
+
+        // 5. Windows-1252 / Latin-1 charset preserves accents & € symbol
+        let url_latin = Url::parse(&format!("{base}/latin1-shop")).unwrap();
+        let meta_latin = fetcher.fetch_metadata(&url_latin).await.unwrap();
+        assert_eq!(meta_latin.name.as_deref(), Some("Café Español"));
+        assert_eq!(meta_latin.price_cents, Some(2_567));
+        assert_eq!(meta_latin.currency.as_deref(), Some("EUR"));
     }
 }

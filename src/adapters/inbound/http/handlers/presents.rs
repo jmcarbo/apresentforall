@@ -14,12 +14,12 @@ use crate::domain::ids::{GroupId, PresentId};
 
 pub async fn extract_url(
     State(state): State<AppState>,
-    AuthenticatedUser(_user): AuthenticatedUser,
+    AuthenticatedUser(user): AuthenticatedUser,
     Json(payload): Json<ExtractUrlRequest>,
 ) -> Result<Json<ExtractUrlResponse>, ApiError> {
     let extracted = state
         .metadata_service
-        .extract_from_url(&payload.url)
+        .extract_from_url_for_user(&user.id, &payload.url)
         .await?;
     Ok(Json(ExtractUrlResponse::from(extracted)))
 }

@@ -325,4 +325,58 @@ async fn scraper_rejects_binary_content_type_oversized_redirect_and_userinfo_ima
     let meta = fetcher.fetch_metadata(&userinfo_img_url).await.unwrap();
     assert_eq!(meta.name.as_deref(), Some("Safe Title"));
     assert_eq!(meta.image_url, None);
+
+    // Ensure remote Content-Type MIME is NOT reflected verbatim in the error message
+    if let DomainError::ValidationError(msg) = pdf_err {
+        assert!(
+            !msg.contains("application/pdf"),
+            "remote Content-Type should not be reflected verbatim: {msg}"
+        );
+    }
+}
+
+#[tokio::test]
+async fn metadata_service_extracts_share_text_and_enforces_per_user_rate_limit() {
+    use std::sync::Arc;
+    use apresentforall::application::metadata_service::MetadataService;
+    use apresentforall::domain::ids::UserId;
+
+    let base = spawn_mock_store().await;
+    let fetcher = Arc::new(HttpUrlMetadataFetcher::new(true).unwrap());
+    let service = MetadataService::new(fetcher);
+    let user = UserId::new("user-rate-limit-test");
+
+    // Mobile share-sheet text with trailing period extracts cleanly
+    let share_text = format!(
+        "Echa un vistazo a este producto en Amazon: {base}/og-product."
+    );
+    let meta = service
+        .extract_from_url_for_user(&user, &share_text)
+        .await
+        .unwrap();
+    assert_eq!(meta.name.as_deref(), Some("Noise Cancelling Headphones"));
+
+    // Embedded credentials rejected by domain validate_http_url
+    let cred_err = service
+        .extract_from_url_for_user(&user, "https://user:pass@shop.example.com/item")
+        .await
+        .unwrap_err();
+    assert!(matches!(cred_err, DomainError::ValidationError(_)));
+
+    // Per-user sliding window cap triggers DomainError::RateLimited (HTTP 429)
+    let mut hit_rate_limit = false;
+    for _ in 0..35 {
+        match service
+            .extract_from_url_for_user(&user, &format!("{base}/meta-fallback"))
+            .await
+        {
+            Ok(_) => {}
+            Err(DomainError::RateLimited(_)) => {
+                hit_rate_limit = true;
+                break;
+            }
+            Err(other) => panic!("unexpected error during rate limit test: {other:?}"),
+        }
+    }
+    assert!(hit_rate_limit, "expected per-user rate limiter to return DomainError::RateLimited");
 }

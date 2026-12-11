@@ -17,7 +17,7 @@ use crate::domain::views::{
 
 const MAX_NAME_LEN: usize = 200;
 const MAX_DESCRIPTION_LEN: usize = 2000;
-const MAX_URL_LEN: usize = 2048;
+pub const MAX_URL_LEN: usize = 2048;
 const MAX_GROUP_NAME_LEN: usize = 100;
 const MAX_GROUP_DESCRIPTION_LEN: usize = 500;
 const MAX_PERSON_NAME_LEN: usize = 100;
@@ -381,6 +381,8 @@ pub fn build_managed_person_view(person: &ManagedPerson, group: &Group) -> Manag
         notes: person.notes.clone(),
         subgroup_id: person.subgroup_id.clone(),
         subgroup_name,
+        is_minor: person.is_minor,
+        parental_consent_attested: person.parental_consent_attested,
         created_by: person.created_by.clone(),
         created_at: person.created_at,
     }
@@ -1022,7 +1024,94 @@ pub fn validate_group_description(description: Option<&str>) -> Result<String, D
     Ok(trimmed.to_owned())
 }
 
-/// Validates that a URL uses strictly `http://` or `https://` with a non-empty host.
+/// Maximum raw share-sheet text accepted when extracting an embedded product URL.
+pub const MAX_SHARE_TEXT_LEN: usize = 8_192;
+
+/// Extracts the first `http://` or `https://` URL from pasted text (such as Amazon mobile
+/// share-sheet text like `"Echa un vistazo... https://amzn.eu/d/abc1234."`) and trims
+/// unbalanced trailing punctuation while preserving balanced parentheses/brackets.
+///
+/// Runs in strict $O(N)$ time on at most `MAX_SHARE_TEXT_LEN` bytes.
+pub fn extract_http_url_from_share_text(raw: &str) -> String {
+    let trimmed = raw.trim();
+    if trimmed.is_empty() {
+        return String::new();
+    }
+
+    // Cap scan window upfront so oversized payloads cannot consume CPU before validation.
+    let bounded = if trimmed.len() > MAX_SHARE_TEXT_LEN {
+        let mut end = MAX_SHARE_TEXT_LEN;
+        while end > 0 && !trimmed.is_char_boundary(end) {
+            end -= 1;
+        }
+        &trimmed[..end]
+    } else {
+        trimmed
+    };
+
+    let lower = bounded.to_ascii_lowercase();
+    let start = match (lower.find("https://"), lower.find("http://")) {
+        (Some(a), Some(b)) => Some(a.min(b)),
+        (Some(a), None) => Some(a),
+        (None, Some(b)) => Some(b),
+        (None, None) => None,
+    };
+
+    let Some(idx) = start else {
+        return bounded.to_owned();
+    };
+
+    let mut token = bounded[idx..]
+        .split(|c: char| c.is_whitespace() || matches!(c, '"' | '\'' | '<' | '>'))
+        .next()
+        .unwrap_or("");
+
+    // Pre-count delimiter pairs in a single O(N) pass so trailing stripping is O(N) worst-case.
+    let (mut open_paren, mut close_paren) = (0usize, 0usize);
+    let (mut open_bracket, mut close_bracket) = (0usize, 0usize);
+    let (mut open_brace, mut close_brace) = (0usize, 0usize);
+    for ch in token.chars() {
+        match ch {
+            '(' => open_paren += 1,
+            ')' => close_paren += 1,
+            '[' => open_bracket += 1,
+            ']' => close_bracket += 1,
+            '{' => open_brace += 1,
+            '}' => close_brace += 1,
+            _ => {}
+        }
+    }
+
+    while let Some(last) = token.chars().last() {
+        let strip = match last {
+            '.' | ',' | ';' | ':' | '!' | '?' | '…' | '»' | '”' | '’' => true,
+            ')' if close_paren > open_paren => {
+                close_paren -= 1;
+                true
+            }
+            ']' if close_bracket > open_bracket => {
+                close_bracket -= 1;
+                true
+            }
+            '}' if close_brace > open_brace => {
+                close_brace -= 1;
+                true
+            }
+            _ => false,
+        };
+        if strip {
+            let new_len = token.len() - last.len_utf8();
+            token = &token[..new_len];
+        } else {
+            break;
+        }
+    }
+
+    token.to_owned()
+}
+
+/// Validates that a URL uses strictly `http://` or `https://` with a non-empty host
+/// and no embedded credentials (`user:pass@host`).
 /// Rejects dangerous schemes such as `javascript:`, `data:`, `file:`, `vbscript:`.
 pub fn validate_http_url(raw: &str, field_name: &str) -> Result<Url, DomainError> {
     let trimmed = raw.trim();
@@ -1048,6 +1137,12 @@ pub fn validate_http_url(raw: &str, field_name: &str) -> Result<Url, DomainError
                 "{field_name} scheme '{scheme}' is not allowed; only http and https are permitted"
             )));
         }
+    }
+
+    if !parsed.username().is_empty() || parsed.password().is_some() {
+        return Err(DomainError::ValidationError(format!(
+            "{field_name} must not contain embedded credentials"
+        )));
     }
 
     if parsed.host_str().is_none() {
@@ -1398,6 +1493,207 @@ pub fn format_price_cents_display(cents: u64, currency: &str) -> String {
         "GBP" => format!("£{whole}.{frac:02}"),
         other if !other.is_empty() => format!("{other} {whole}.{frac:02}"),
         _ => format!("{whole}.{frac:02}"),
+    }
+}
+
+/// CNIL 6-month (180-day) maximum consent validity window.
+pub const CONSENT_TTL_DAYS: i64 = 180;
+
+/// Supported UI & legal-notice locales (including Arabic RTL).
+pub const SUPPORTED_LOCALES: [&str; 6] = ["en", "es", "ca", "fr", "de", "ar"];
+
+/// Normalizes an optional locale tag (e.g., `"es-ES"`, `"ca_ES"`, `"ar-SA"`) to one of
+/// `SUPPORTED_LOCALES`, defaulting to `"en"`.
+pub fn normalize_locale(raw: Option<&str>) -> String {
+    let Some(candidate) = raw.map(str::trim).filter(|s| !s.is_empty()) else {
+        return "en".to_owned();
+    };
+    let lower = candidate.to_ascii_lowercase().replace('_', "-");
+    let primary = lower.split('-').next().unwrap_or("");
+    if SUPPORTED_LOCALES.contains(&primary) {
+        primary.to_owned()
+    } else {
+        "en".to_owned()
+    }
+}
+
+/// Parses an HTTP `Accept-Language` header (RFC 9110) with `q` quality weights and selects
+/// the highest-priority supported locale, defaulting to `"en"`.
+pub fn parse_accept_language(header: Option<&str>) -> String {
+    let Some(raw) = header.map(str::trim).filter(|s| !s.is_empty()) else {
+        return "en".to_owned();
+    };
+
+    let mut weighted: Vec<(u16, usize, &'static str)> = Vec::new();
+    for (idx, part) in raw.split(',').enumerate() {
+        let mut segments = part.split(';');
+        let tag = segments.next().unwrap_or("").trim();
+        if tag.is_empty() || tag == "*" {
+            continue;
+        }
+        let mut q_milli: u16 = 1000;
+        let mut valid_q = true;
+        for param in segments {
+            let param = param.trim();
+            if let Some(val) = param
+                .strip_prefix("q=")
+                .or_else(|| param.strip_prefix("Q="))
+            {
+                match val.trim().parse::<f32>() {
+                    Ok(q) if (0.0..=1.0).contains(&q) => {
+                        q_milli = (q * 1000.0).round() as u16;
+                    }
+                    _ => {
+                        valid_q = false;
+                    }
+                }
+            }
+        }
+        if !valid_q || q_milli == 0 {
+            continue;
+        }
+
+        let lower = tag.to_ascii_lowercase().replace('_', "-");
+        let primary = lower.split('-').next().unwrap_or("");
+        if let Some(&supported) = SUPPORTED_LOCALES.iter().find(|&&loc| loc == primary) {
+            weighted.push((q_milli, idx, supported));
+        }
+    }
+
+    weighted.sort_by(|a, b| b.0.cmp(&a.0).then_with(|| a.1.cmp(&b.1)));
+    weighted
+        .first()
+        .map(|(_, _, loc)| (*loc).to_owned())
+        .unwrap_or_else(|| "en".to_owned())
+}
+
+/// Enforces COPPA & GDPR Art. 8 data minimization and parental consent rules for child/minor
+/// non-login managed profiles.
+pub fn validate_managed_person_coppa(
+    is_minor: bool,
+    email: Option<&str>,
+    parental_consent_attested: bool,
+) -> Result<(), DomainError> {
+    if !is_minor {
+        return Ok(());
+    }
+    if email.is_some_and(|e| !e.trim().is_empty()) {
+        return Err(DomainError::ValidationError(
+            "COPPA / GDPR Art. 8: email addresses cannot be stored for children/minors.".to_owned(),
+        ));
+    }
+    if !parental_consent_attested {
+        return Err(DomainError::ValidationError(
+            "Parental/guardian consent attestation is required to create a child/minor profile."
+                .to_owned(),
+        ));
+    }
+    Ok(())
+}
+
+/// Resolves effective `(preferences, external_media, gpc_applied)` consent values.
+///
+/// GLOBAL PRIVACY CONTROL (CCPA/CPRA & EU ePrivacy):
+/// When `gpc_signal` is `true`, non-essential consent categories are unconditionally
+/// suppressed to `(false, false, true)` regardless of requested toggles.
+pub fn resolve_consent_update(
+    requested_preferences: bool,
+    requested_external_media: bool,
+    gpc_signal: bool,
+) -> (bool, bool, bool) {
+    if gpc_signal {
+        (false, false, true)
+    } else {
+        (requested_preferences, requested_external_media, false)
+    }
+}
+
+/// Validates exact typed confirmation phrase for GDPR Art. 17 account erasure.
+pub fn validate_account_erasure_confirmation(confirm: &str) -> Result<(), DomainError> {
+    if confirm != "DELETE MY ACCOUNT" {
+        return Err(DomainError::ValidationError(
+            "Account erasure requires exact confirmation text \"DELETE MY ACCOUNT\".".to_owned(),
+        ));
+    }
+    Ok(())
+}
+
+/// Outcome of removing an erased user from a `Group`.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum GroupErasureOutcome {
+    /// No members remain; caller must delete all group presents, budgets, and the group itself.
+    DeletedEmptyGroup,
+    /// At least one member remains; creator ownership and dangling creator references were
+    /// reassigned to `new_creator` (preferring an existing co-admin).
+    RetainedWithTransfer { new_creator: UserId },
+}
+
+/// Pure domain transition for GDPR Art. 17 erasure of `actor` from `group`.
+///
+/// INVARIANTS:
+/// - Removes `actor` from `member_ids`, `member_subgroups`, `member_contact_emails`,
+///   `admin_ids`, and `admin_reveal_own_claims`.
+/// - Removes any `PendingMember` whose email matches `actor_email` (case-insensitively).
+/// - If `member_ids` becomes empty, returns `DeletedEmptyGroup`.
+/// - Otherwise, if `group.created_by == *actor`, transfers `created_by` to the FIRST remaining
+///   admin in `admin_ids` who is still in `member_ids` (or else `member_ids[0]`), and ensures
+///   `admin_ids` contains the new creator.
+/// - Scrubs `created_by == *actor` on remaining `subgroups` and `managed_persons`, and
+///   `added_by == *actor` on remaining `pending_members`, leaving zero dangling references.
+pub fn apply_erase_user_from_group(
+    group: &mut Group,
+    actor: &UserId,
+    actor_email: &str,
+) -> GroupErasureOutcome {
+    group.member_ids.retain(|id| id != actor);
+    group.member_subgroups.remove(actor);
+    group.member_contact_emails.remove(actor);
+    group.admin_ids.retain(|id| id != actor);
+    group.admin_reveal_own_claims.remove(actor);
+
+    let trimmed_email = actor_email.trim();
+    if !trimmed_email.is_empty() {
+        group
+            .pending_members
+            .retain(|pm| !pm.email.eq_ignore_ascii_case(trimmed_email));
+    }
+
+    if group.member_ids.is_empty() {
+        return GroupErasureOutcome::DeletedEmptyGroup;
+    }
+
+    if group.created_by == *actor {
+        let new_creator = group
+            .admin_ids
+            .iter()
+            .find(|id| group.member_ids.contains(id))
+            .cloned()
+            .unwrap_or_else(|| group.member_ids[0].clone());
+        group.created_by = new_creator.clone();
+        if !group.admin_ids.contains(&new_creator) {
+            group.admin_ids.push(new_creator);
+        }
+    }
+
+    let replacement = group.created_by.clone();
+    for sg in &mut group.subgroups {
+        if sg.created_by == *actor {
+            sg.created_by = replacement.clone();
+        }
+    }
+    for mp in &mut group.managed_persons {
+        if mp.created_by == *actor {
+            mp.created_by = replacement.clone();
+        }
+    }
+    for pm in &mut group.pending_members {
+        if pm.added_by == *actor {
+            pm.added_by = replacement.clone();
+        }
+    }
+
+    GroupErasureOutcome::RetainedWithTransfer {
+        new_creator: replacement,
     }
 }
 
@@ -1797,6 +2093,8 @@ mod tests {
             email: None,
             notes: "Age 6".to_owned(),
             subgroup_id: Some(sg_a.clone()),
+            is_minor: true,
+            parental_consent_attested: true,
             created_by: UserId::new("bob"),
             created_at: now,
         });
@@ -2059,6 +2357,8 @@ mod tests {
             email: None,
             notes: String::new(),
             subgroup_id: Some(sg_carol.clone()),
+            is_minor: true,
+            parental_consent_attested: true,
             created_by: UserId::new("carol"),
             created_at: now,
         });
@@ -2497,5 +2797,153 @@ mod tests {
             derive_display_name_from_email("jane_doe-2@example.com"),
             "Jane Doe 2"
         );
+    }
+
+    #[test]
+    fn locale_normalization_and_accept_language_negotiation() {
+        assert_eq!(normalize_locale(None), "en");
+        assert_eq!(normalize_locale(Some("  ")), "en");
+        assert_eq!(normalize_locale(Some("es-ES")), "es");
+        assert_eq!(normalize_locale(Some("ca_ES")), "ca");
+        assert_eq!(normalize_locale(Some("FR-ca")), "fr");
+        assert_eq!(normalize_locale(Some("de-AT")), "de");
+        assert_eq!(normalize_locale(Some("ar-SA")), "ar");
+        assert_eq!(normalize_locale(Some("ja-JP")), "en");
+
+        assert_eq!(parse_accept_language(None), "en");
+        assert_eq!(
+            parse_accept_language(Some("ja-JP, fr-FR;q=0.7, ca-ES;q=0.9")),
+            "ca"
+        );
+        assert_eq!(
+            parse_accept_language(Some("es;q=0, de-DE;q=0.8, en;q=0.5")),
+            "de"
+        );
+        assert_eq!(parse_accept_language(Some("ar-EG,en;q=0.5")), "ar");
+        assert_eq!(parse_accept_language(Some("*;q=0.8")), "en");
+    }
+
+    #[test]
+    fn coppa_minor_validation_enforces_email_minimization_and_parental_attestation() {
+        // Non-minor may have email without parental attestation
+        assert!(validate_managed_person_coppa(false, Some("grandma@example.com"), false).is_ok());
+
+        // Minor with email is rejected even if parental consent is attested
+        assert!(validate_managed_person_coppa(true, Some("kid@example.com"), true).is_err());
+
+        // Minor without parental attestation is rejected even with no email
+        assert!(validate_managed_person_coppa(true, None, false).is_err());
+        assert!(validate_managed_person_coppa(true, Some("   "), false).is_err());
+
+        // Minor with parental attestation and no email is accepted
+        assert!(validate_managed_person_coppa(true, None, true).is_ok());
+        assert!(validate_managed_person_coppa(true, Some("   "), true).is_ok());
+    }
+
+    #[test]
+    fn consent_gpc_override_and_erasure_confirmation() {
+        assert_eq!(resolve_consent_update(true, true, false), (true, true, false));
+        assert_eq!(
+            resolve_consent_update(true, false, false),
+            (true, false, false)
+        );
+        assert_eq!(
+            resolve_consent_update(true, true, true),
+            (false, false, true)
+        );
+        assert_eq!(
+            resolve_consent_update(false, false, true),
+            (false, false, true)
+        );
+
+        assert!(validate_account_erasure_confirmation("DELETE MY ACCOUNT").is_ok());
+        assert!(validate_account_erasure_confirmation("delete my account").is_err());
+        assert!(validate_account_erasure_confirmation("DELETE").is_err());
+        assert!(validate_account_erasure_confirmation("").is_err());
+    }
+
+    #[test]
+    fn apply_erase_user_from_group_transfers_creator_to_coadmin_and_scrubs_refs() {
+        use crate::domain::ids::PendingMemberId;
+
+        let now = Utc::now();
+        let alice = UserId::new("alice");
+        let bob = UserId::new("bob");
+        let carol = UserId::new("carol");
+        let sg_id = SubgroupId::new("sg-1");
+
+        let mut group = sample_group(&["alice", "bob", "carol"]);
+        // Carol is a co-admin; Bob is a regular member (even though Bob appears first in member_ids)
+        group.admin_ids = vec![alice.clone(), carol.clone()];
+        group.admin_reveal_own_claims.insert(alice.clone());
+        group.member_subgroups.insert(alice.clone(), sg_id.clone());
+        group
+            .member_contact_emails
+            .insert(alice.clone(), "alice@example.com".to_owned());
+        group.subgroups.push(Subgroup {
+            id: sg_id,
+            name: "Family".to_owned(),
+            description: String::new(),
+            created_by: alice.clone(),
+            created_at: now,
+        });
+        group.managed_persons.push(ManagedPerson {
+            id: ManagedPersonId::new("mp-1"),
+            name: "Kid".to_owned(),
+            email: None,
+            notes: String::new(),
+            subgroup_id: None,
+            is_minor: true,
+            parental_consent_attested: true,
+            created_by: alice.clone(),
+            created_at: now,
+        });
+        group.pending_members.push(PendingMember {
+            id: PendingMemberId::new("pm-1"),
+            email: "alice@example.com".to_owned(),
+            name: "Alice Pending".to_owned(),
+            subgroup_id: None,
+            make_admin: false,
+            added_by: bob.clone(),
+            created_at: now,
+        });
+        group.pending_members.push(PendingMember {
+            id: PendingMemberId::new("pm-2"),
+            email: "dave@example.com".to_owned(),
+            name: "Dave".to_owned(),
+            subgroup_id: None,
+            make_admin: false,
+            added_by: alice.clone(),
+            created_at: now,
+        });
+
+        let outcome = apply_erase_user_from_group(&mut group, &alice, "ALICE@example.com");
+        assert_eq!(
+            outcome,
+            GroupErasureOutcome::RetainedWithTransfer {
+                new_creator: carol.clone()
+            }
+        );
+        assert!(!group.is_member(&alice));
+        assert!(!group.admin_ids.contains(&alice));
+        assert!(!group.admin_reveal_own_claims.contains(&alice));
+        assert!(!group.member_subgroups.contains_key(&alice));
+        assert!(!group.member_contact_emails.contains_key(&alice));
+        assert_eq!(group.created_by, carol);
+        assert!(group.is_creator(&carol));
+        assert!(group.is_admin(&carol));
+        assert_eq!(group.subgroups[0].created_by, carol);
+        assert_eq!(group.managed_persons[0].created_by, carol);
+        assert_eq!(group.pending_members.len(), 1);
+        assert_eq!(group.pending_members[0].email, "dave@example.com");
+        assert_eq!(group.pending_members[0].added_by, carol);
+
+        // Solo-member group returns DeletedEmptyGroup
+        let mut solo = sample_group(&["alice"]);
+        assert_eq!(
+            apply_erase_user_from_group(&mut solo, &alice, "alice@example.com"),
+            GroupErasureOutcome::DeletedEmptyGroup
+        );
+        assert!(solo.member_ids.is_empty());
     }
 }

@@ -19,7 +19,7 @@ from typing import Any
 
 from playwright.sync_api import Browser, BrowserContext, Page, Playwright
 
-REPO_ROOT = Path("/home/antigravity/jmcarbo/apresentforall")
+REPO_ROOT = Path(__file__).resolve().parents[2]
 STATIC_DIR = REPO_ROOT / "static"
 PROOFS_DIR = REPO_ROOT / "proofs"
 CHROMIUM_CANDIDATE = Path("/opt/ms-playwright/chromium-1255/chrome-linux64/chrome")

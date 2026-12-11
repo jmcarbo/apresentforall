@@ -5,7 +5,7 @@ use async_trait::async_trait;
 use tokio::sync::RwLock;
 
 use crate::adapters::outbound::fs::storage::{
-    atomic_write_json, delete_file, ensure_dir, entity_file_path, read_json,
+    atomic_write_json, delete_file, delete_file_if_exists, ensure_dir, entity_file_path, read_json,
 };
 use crate::application::ports::BudgetRepository;
 use crate::domain::entities::BudgetPlan;
@@ -195,6 +195,97 @@ impl BudgetRepository for FileBudgetRepository {
             }
 
             Ok(deleted_count)
+        })
+        .await
+        .map_err(|e| DomainError::StorageError(format!("task join error: {e}")))?
+    }
+
+    async fn list_by_user(&self, user_id: &UserId) -> Result<Vec<BudgetPlan>, DomainError> {
+        if !user_id.is_valid() {
+            return Ok(Vec::new());
+        }
+        let _guard = self.lock.read().await;
+        let dir = self.dir.clone();
+        let uid = user_id.clone();
+
+        tokio::task::spawn_blocking(move || -> Result<Vec<BudgetPlan>, DomainError> {
+            if !dir.exists() {
+                return Ok(Vec::new());
+            }
+
+            let entries = fs::read_dir(&dir).map_err(|e| {
+                DomainError::StorageError(format!(
+                    "failed to list budgets directory {}: {e}",
+                    dir.display()
+                ))
+            })?;
+
+            let mut plans = Vec::new();
+            for entry in entries {
+                let entry = entry.map_err(|e| {
+                    DomainError::StorageError(format!(
+                        "failed to read budgets directory entry in {}: {e}",
+                        dir.display()
+                    ))
+                })?;
+                let group_dir = entry.path();
+                if !group_dir.is_dir() {
+                    continue;
+                }
+                let path = entity_file_path(&group_dir, uid.as_str())?;
+                if let Some(plan) = read_json::<BudgetPlan>(&path)? {
+                    plans.push(plan);
+                }
+            }
+
+            plans.sort_by(|a, b| a.group_id.as_str().cmp(b.group_id.as_str()));
+            Ok(plans)
+        })
+        .await
+        .map_err(|e| DomainError::StorageError(format!("task join error: {e}")))?
+    }
+
+    async fn delete_by_user(&self, user_id: &UserId) -> Result<usize, DomainError> {
+        if !user_id.is_valid() {
+            return Ok(0);
+        }
+        let _guard = self.lock.write().await;
+        let dir = self.dir.clone();
+        let uid = user_id.clone();
+
+        tokio::task::spawn_blocking(move || -> Result<usize, DomainError> {
+            if !dir.exists() {
+                return Ok(0);
+            }
+
+            let entries = fs::read_dir(&dir).map_err(|e| {
+                DomainError::StorageError(format!(
+                    "failed to list budgets directory {}: {e}",
+                    dir.display()
+                ))
+            })?;
+
+            let mut deleted = 0usize;
+            for entry in entries {
+                let entry = entry.map_err(|e| {
+                    DomainError::StorageError(format!(
+                        "failed to read budgets directory entry in {}: {e}",
+                        dir.display()
+                    ))
+                })?;
+                let group_dir = entry.path();
+                if !group_dir.is_dir() {
+                    continue;
+                }
+                let path = entity_file_path(&group_dir, uid.as_str())?;
+                if delete_file_if_exists(&path)? {
+                    deleted += 1;
+                    // Best-effort cleanup of empty per-group budget folder
+                    let _ = fs::remove_dir(&group_dir);
+                }
+            }
+
+            Ok(deleted)
         })
         .await
         .map_err(|e| DomainError::StorageError(format!("task join error: {e}")))?

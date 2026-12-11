@@ -6,8 +6,8 @@ use url::{Host, Url};
 
 use crate::adapters::outbound::scraper::generic::{
     MAX_EXTRACTED_DESC_LEN, MAX_EXTRACTED_NAME_LEN, MAX_IMAGE_URL_LEN, clean_non_empty,
-    humanize_url_slug, meta_content, normalize_currency, parse_price_to_cents_with_locale,
-    resolve_http_image_url, truncate_clean,
+    extract_visible_text_bounded, has_word_token_ci, humanize_url_slug, meta_content,
+    normalize_currency, parse_price_to_cents_with_locale, resolve_http_image_url, truncate_clean,
 };
 use crate::domain::entities::ExtractedPresentMetadata;
 use crate::domain::rules::MAX_PRICE_CENTS;
@@ -15,12 +15,24 @@ use crate::domain::rules::MAX_PRICE_CENTS;
 const MAX_ATTR_JSON_BYTES: usize = 16_384;
 const MAX_PRICE_JSON_BYTES: usize = 65_536;
 const MAX_SCRIPT_SCAN_BYTES: usize = 262_144;
+const MAX_BLOCK_SCAN_BYTES: usize = 131_072;
+const MAX_ELEMENT_TEXT_BYTES: usize = 8_192;
 
 /// Supported Amazon regional marketplaces for dedicated product extraction.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum AmazonMarketplace {
     Es,
     Com,
+    Uk,
+    De,
+    Fr,
+    It,
+    Ca,
+    Nl,
+    Mx,
+    Jp,
+    Au,
+    Br,
 }
 
 impl AmazonMarketplace {
@@ -28,6 +40,16 @@ impl AmazonMarketplace {
         match self {
             Self::Es => "www.amazon.es",
             Self::Com => "www.amazon.com",
+            Self::Uk => "www.amazon.co.uk",
+            Self::De => "www.amazon.de",
+            Self::Fr => "www.amazon.fr",
+            Self::It => "www.amazon.it",
+            Self::Ca => "www.amazon.ca",
+            Self::Nl => "www.amazon.nl",
+            Self::Mx => "www.amazon.com.mx",
+            Self::Jp => "www.amazon.co.jp",
+            Self::Au => "www.amazon.com.au",
+            Self::Br => "www.amazon.com.br",
         }
     }
 
@@ -35,13 +57,29 @@ impl AmazonMarketplace {
         match self {
             Self::Es => "Amazon.es",
             Self::Com => "Amazon.com",
+            Self::Uk => "Amazon.co.uk",
+            Self::De => "Amazon.de",
+            Self::Fr => "Amazon.fr",
+            Self::It => "Amazon.it",
+            Self::Ca => "Amazon.ca",
+            Self::Nl => "Amazon.nl",
+            Self::Mx => "Amazon.com.mx",
+            Self::Jp => "Amazon.co.jp",
+            Self::Au => "Amazon.com.au",
+            Self::Br => "Amazon.com.br",
         }
     }
 
     pub const fn default_currency(self) -> &'static str {
         match self {
-            Self::Es => "EUR",
+            Self::Es | Self::De | Self::Fr | Self::It | Self::Nl => "EUR",
             Self::Com => "USD",
+            Self::Uk => "GBP",
+            Self::Ca => "CAD",
+            Self::Mx => "MXN",
+            Self::Jp => "JPY",
+            Self::Au => "AUD",
+            Self::Br => "BRL",
         }
     }
 
@@ -49,31 +87,53 @@ impl AmazonMarketplace {
         match self {
             Self::Es => "es-ES,es;q=0.9,en;q=0.5",
             Self::Com => "en-US,en;q=0.9",
+            Self::Uk => "en-GB,en;q=0.9",
+            Self::De => "de-DE,de;q=0.9,en;q=0.5",
+            Self::Fr => "fr-FR,fr;q=0.9,en;q=0.5",
+            Self::It => "it-IT,it;q=0.9,en;q=0.5",
+            Self::Ca => "en-CA,en;q=0.9,fr-CA;q=0.5",
+            Self::Nl => "nl-NL,nl;q=0.9,en;q=0.5",
+            Self::Mx => "es-MX,es;q=0.9,en;q=0.5",
+            Self::Jp => "ja-JP,ja;q=0.9,en;q=0.5",
+            Self::Au => "en-AU,en;q=0.9",
+            Self::Br => "pt-BR,pt;q=0.9,en;q=0.5",
         }
     }
 
     pub const fn prefer_european_thousands(self) -> bool {
-        matches!(self, Self::Es)
+        matches!(
+            self,
+            Self::Es | Self::De | Self::Fr | Self::It | Self::Nl | Self::Br
+        )
     }
 
-    /// Amazon.es desktop endpoints frequently throttle datacenter IPs while `/gp/aw/d/<ASIN>`
+    /// European Amazon desktop endpoints frequently throttle datacenter IPs while `/gp/aw/d/<ASIN>`
     /// serves clean product pages; Amazon.com desktop `/dp/<ASIN>` serves richer bullet/book DOM.
     pub const fn prefer_mobile_first(self) -> bool {
         matches!(self, Self::Es)
     }
+
+    pub const fn is_spanish_locale(self) -> bool {
+        matches!(self, Self::Es | Self::Mx)
+    }
 }
 
 /// Strictly validated 10-character ASCII alphanumeric Amazon Standard Identification Number (ASIN).
+/// Real ASINs (B0… and ISBN-10) always contain at least one ASCII digit, preventing 10-letter
+/// English/Spanish words like `"STOREFRONT"` or `"PROMOTIONS"` from matching.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct Asin(String);
 
 impl Asin {
     pub fn parse(raw: &str) -> Option<Self> {
-        let trimmed = raw.trim();
-        if trimmed.len() != 10 || !trimmed.bytes().all(|b| b.is_ascii_alphanumeric()) {
+        let stripped = raw.trim().split(';').next().unwrap_or("");
+        if stripped.len() != 10
+            || !stripped.bytes().all(|b| b.is_ascii_alphanumeric())
+            || !stripped.bytes().any(|b| b.is_ascii_digit())
+        {
             return None;
         }
-        Some(Self(trimmed.to_ascii_uppercase()))
+        Some(Self(stripped.to_ascii_uppercase()))
     }
 
     pub fn as_str(&self) -> &str {
@@ -117,19 +177,31 @@ pub enum AmazonBlockReason {
     NotFound,
 }
 
-/// Closed host allowlist for Amazon.es and Amazon.com. Never matches IP literals or spoofed domains.
+/// Closed host allowlist for major Amazon regional marketplaces. Never matches IP literals or spoofed domains.
 pub fn classify_amazon_host(url: &Url) -> Option<AmazonMarketplace> {
     let Host::Domain(domain) = url.host()? else {
         return None;
     };
     let normalized = domain.trim().trim_end_matches('.').to_ascii_lowercase();
-    match normalized.as_str() {
-        "amazon.es" | "www.amazon.es" | "m.amazon.es" | "smile.amazon.es" => {
-            Some(AmazonMarketplace::Es)
-        }
-        "amazon.com" | "www.amazon.com" | "m.amazon.com" | "smile.amazon.com" => {
-            Some(AmazonMarketplace::Com)
-        }
+    let bare = normalized
+        .strip_prefix("www.")
+        .or_else(|| normalized.strip_prefix("m."))
+        .or_else(|| normalized.strip_prefix("smile."))
+        .unwrap_or(&normalized);
+
+    match bare {
+        "amazon.es" => Some(AmazonMarketplace::Es),
+        "amazon.com" => Some(AmazonMarketplace::Com),
+        "amazon.co.uk" => Some(AmazonMarketplace::Uk),
+        "amazon.de" => Some(AmazonMarketplace::De),
+        "amazon.fr" => Some(AmazonMarketplace::Fr),
+        "amazon.it" => Some(AmazonMarketplace::It),
+        "amazon.ca" => Some(AmazonMarketplace::Ca),
+        "amazon.nl" => Some(AmazonMarketplace::Nl),
+        "amazon.com.mx" => Some(AmazonMarketplace::Mx),
+        "amazon.co.jp" => Some(AmazonMarketplace::Jp),
+        "amazon.com.au" => Some(AmazonMarketplace::Au),
+        "amazon.com.br" => Some(AmazonMarketplace::Br),
         _ => None,
     }
 }
@@ -176,14 +248,21 @@ pub fn parse_amazon_product_url(url: &Url) -> Option<AmazonProductTarget> {
 
 fn extract_asin_from_segments(segments: &[&str]) -> Option<Asin> {
     for (idx, seg) in segments.iter().enumerate() {
-        // /dp/{ASIN} or /{slug}/dp/{ASIN}
-        if seg.eq_ignore_ascii_case("dp")
-            && let Some(candidate) = segments.get(idx + 1).and_then(|s| Asin::parse(s))
-        {
-            return Some(candidate);
+        // /dp/{ASIN}, /{slug}/dp/{ASIN}, or /dp/product/{ASIN}
+        if seg.eq_ignore_ascii_case("dp") {
+            if segments
+                .get(idx + 1)
+                .is_some_and(|s| s.eq_ignore_ascii_case("product"))
+                && let Some(candidate) = segments.get(idx + 2).and_then(|s| Asin::parse(s))
+            {
+                return Some(candidate);
+            }
+            if let Some(candidate) = segments.get(idx + 1).and_then(|s| Asin::parse(s)) {
+                return Some(candidate);
+            }
         }
 
-        // /gp/product/{ASIN}, /gp/product/glance/{ASIN}, /gp/aw/d/{ASIN}, /gp/offer-listing/{ASIN}
+        // /gp/product/{ASIN}, /gp/product/glance/{ASIN}, /gp/aw/d/{ASIN}, /gp/d/{ASIN}, /gp/offer-listing/{ASIN}
         if seg.eq_ignore_ascii_case("gp") {
             if segments
                 .get(idx + 1)
@@ -207,6 +286,13 @@ fn extract_asin_from_segments(segments: &[&str]) -> Option<Asin> {
                     .get(idx + 2)
                     .is_some_and(|s| s.eq_ignore_ascii_case("d"))
                 && let Some(candidate) = segments.get(idx + 3).and_then(|s| Asin::parse(s))
+            {
+                return Some(candidate);
+            }
+            if segments
+                .get(idx + 1)
+                .is_some_and(|s| s.eq_ignore_ascii_case("d"))
+                && let Some(candidate) = segments.get(idx + 2).and_then(|s| Asin::parse(s))
             {
                 return Some(candidate);
             }
@@ -251,7 +337,7 @@ fn extract_asin_from_segments(segments: &[&str]) -> Option<Asin> {
         }
     }
 
-    // /d/{ASIN} on verified amazon.es / amazon.com host
+    // /d/{ASIN} on verified Amazon host
     if segments.first().is_some_and(|s| s.eq_ignore_ascii_case("d"))
         && let Some(candidate) = segments.get(1).and_then(|s| Asin::parse(s))
     {
@@ -259,6 +345,15 @@ fn extract_asin_from_segments(segments: &[&str]) -> Option<Asin> {
     }
 
     None
+}
+
+fn is_locale_path_segment(seg: &str) -> bool {
+    let bytes = seg.as_bytes();
+    (bytes.len() == 2 && bytes.iter().all(|b| b.is_ascii_alphabetic()))
+        || (bytes.len() == 5
+            && bytes[2] == b'-'
+            && bytes[..2].iter().all(|b| b.is_ascii_alphabetic())
+            && bytes[3..].iter().all(|b| b.is_ascii_alphabetic()))
 }
 
 /// Extracts a human-readable product slug immediately preceding `/dp/` if present
@@ -275,6 +370,7 @@ pub fn extract_pre_dp_slug(url: &Url) -> Option<String> {
             if prev.len() >= 3
                 && !matches!(lower.as_str(), "gp" | "aw" | "product" | "dp" | "d")
                 && !lower.starts_with("ref=")
+                && !is_locale_path_segment(&lower)
                 && Asin::parse(prev).is_none()
             {
                 return humanize_url_slug(prev);
@@ -284,10 +380,36 @@ pub fn extract_pre_dp_slug(url: &Url) -> Option<String> {
     None
 }
 
-/// Detects whether an Amazon HTTP response is a CAPTCHA gate, transient 503 block, or 404 page.
+/// Detects whether an Amazon HTTP response is a CAPTCHA/WAF gate, sign-in wall, transient 503 block,
+/// or 404 page. Uses bounded Unicode case folding to match Spanish accented markers safely.
 pub fn detect_amazon_block(status: Option<u16>, html: &str) -> Option<AmazonBlockReason> {
+    detect_amazon_block_with_context(status, None, false, html)
+}
+
+pub fn detect_amazon_block_with_context(
+    status: Option<u16>,
+    final_url: Option<&Url>,
+    has_waf_challenge_header: bool,
+    html: &str,
+) -> Option<AmazonBlockReason> {
     if status == Some(404) {
         return Some(AmazonBlockReason::NotFound);
+    }
+
+    if has_waf_challenge_header || status == Some(202) {
+        return Some(AmazonBlockReason::Captcha);
+    }
+
+    if let Some(url) = final_url {
+        let path_lower = url.path().to_ascii_lowercase();
+        if path_lower.starts_with("/errors/validatecaptcha")
+            || path_lower.starts_with("/errors_page/validatecaptcha")
+        {
+            return Some(AmazonBlockReason::Captcha);
+        }
+        if path_lower.starts_with("/ap/signin") {
+            return Some(AmazonBlockReason::Unavailable);
+        }
     }
 
     let has_product_dom = html.contains(r#"id="productTitle""#)
@@ -297,21 +419,37 @@ pub fn detect_amazon_block(status: Option<u16>, html: &str) -> Option<AmazonBloc
         || html.contains(r#"id="main-image""#);
 
     if !has_product_dom {
-        let lower = html.to_ascii_lowercase();
+        let mut scan_end = html.len().min(MAX_BLOCK_SCAN_BYTES);
+        while scan_end > 0 && !html.is_char_boundary(scan_end) {
+            scan_end -= 1;
+        }
+        let lower = html[..scan_end].to_lowercase();
+
         let is_captcha = lower.contains("/errors/validatecaptcha")
             || lower.contains("/errors_page/validatecaptcha")
             || lower.contains("opfcaptcha")
             || lower.contains("captchacharacters")
+            || lower.contains("awswaf")
+            || lower.contains("challenge.js")
             || lower.contains("type the characters you see")
             || lower.contains("enter the characters you see")
             || lower.contains("introduce los caracteres que ves")
+            || lower.contains("introduce los caracteres que se muestran")
             || lower.contains("sorry, we just need to make sure you're not a robot")
+            || lower.contains("asegurarnos de que no eres un robot")
             || lower.contains("click the button below to continue shopping")
             || lower.contains("haz clic en el botón de abajo para continuar comprando")
             || lower.contains("haz clic en el bot&oacute;n de abajo para continuar comprando")
+            || lower.contains("haz clic en el bot&#243;n de abajo para continuar comprando")
             || lower.contains("<title>robot check</title>");
         if is_captcha {
             return Some(AmazonBlockReason::Captcha);
+        }
+
+        if lower.contains("<title>amazon sign-in</title>")
+            || lower.contains("<title>iniciar sesión en amazon</title>")
+        {
+            return Some(AmazonBlockReason::Unavailable);
         }
 
         if let Some(code) = status
@@ -320,7 +458,7 @@ pub fn detect_amazon_block(status: Option<u16>, html: &str) -> Option<AmazonBloc
             return Some(AmazonBlockReason::Unavailable);
         }
 
-        if html.len() < 25_000 {
+        if html.len() < 45_000 {
             if lower.contains("page not found") || lower.contains("página no encontrada") {
                 return Some(AmazonBlockReason::NotFound);
             }
@@ -407,6 +545,7 @@ lazy_sel!(SEL_APEX_A11Y_LABEL, "#apex-pricetopay-accessibility-label");
 
 lazy_sel!(SEL_APEX_NEW_CORE_DESKTOP, "#apex_desktop_newAccordionRow #corePriceDisplay_desktop_feature_div");
 lazy_sel!(SEL_APEX_NEW_CORE, "#apex_desktop_newAccordionRow #corePrice_feature_div");
+lazy_sel!(SEL_NEW_ACC_CORE_DESKTOP, "#newAccordionRow_0 #corePriceDisplay_desktop_feature_div");
 lazy_sel!(SEL_NEW_ACC_CORE_MOBILE, "#newAccordionRow_0 #corePriceDisplay_mobile_feature_div");
 lazy_sel!(SEL_NEW_ACC_CORE, "#newAccordionRow_0 #corePrice_feature_div");
 lazy_sel!(SEL_ACTIVE_ACC_CORE_MOBILE, ".a-accordion-active #corePriceDisplay_mobile_feature_div");
@@ -417,9 +556,12 @@ lazy_sel!(SEL_CORE_PRICE, "#corePrice_feature_div");
 lazy_sel!(SEL_CORE_PRICE_MOBILE, "#corePrice_mobile_feature_div");
 lazy_sel!(SEL_APEX_DESKTOP, "#apex_desktop");
 lazy_sel!(SEL_APEX_OFFER_MOBILE, "#apex_offerDisplay_mobile_feature_div");
-lazy_sel!(SEL_TMM_SELECTED_PRICE, "#tmmSwatches li.swatchElement.selected .slot-price, #tmmSwatches li.swatchElement.selected .a-color-price");
+lazy_sel!(SEL_TMM_SELECTED_PRICE, "#tmmSwatches .swatchElement.selected .slot-price, #tmmSwatches .swatchElement.selected .a-color-price, #tmm-grid-swatch-PAPERBACK.selected .slot-price, #tmm-grid-swatch-HARDCOVER.selected .slot-price, #tmm-grid-swatch-KINDLE.selected .slot-price");
 lazy_sel!(SEL_MEDIA_TAB_PRICE, "#mediaTab_content_landing .a-color-price");
 lazy_sel!(SEL_LEGACY_PRICE, "#priceblock_ourprice, #priceblock_dealprice, #priceblock_saleprice, #kindle-price, #price_inside_buybox");
+lazy_sel!(SEL_OUT_OF_STOCK, "#outOfStock");
+lazy_sel!(SEL_AVAILABILITY, "#availability");
+lazy_sel!(SEL_SPAN, "span");
 
 /// Extracts complete product wish metadata from Amazon.es or Amazon.com HTML (desktop or mobile).
 pub fn extract_amazon_metadata(
@@ -480,6 +622,27 @@ fn resolve_canonical_amazon_url(
 // Title Extraction
 // ============================================================================
 
+const KNOWN_COM_DEPTS: &[&str] = &[
+    "Books",
+    "Kindle Store",
+    "Home & Kitchen",
+    "Electronics",
+    "Toys & Games",
+    "Video Games",
+    "Sports & Outdoors",
+    "Clothing, Shoes & Jewelry",
+    "Beauty & Personal Care",
+    "Health & Household",
+    "Kitchen & Dining",
+    "Patio, Lawn & Garden",
+    "Tools & Home Improvement",
+    "Baby",
+    "Grocery & Gourmet Food",
+    "Office Products",
+    "Musical Instruments",
+    "Arts, Crafts & Sewing",
+];
+
 fn extract_amazon_title(
     document: &Html,
     marketplace: AmazonMarketplace,
@@ -497,10 +660,10 @@ fn extract_amazon_title(
 
     for sel in title_selectors.into_iter().flatten() {
         for el in document.select(sel) {
-            if is_inside_excluded_container(el) {
+            if is_inside_excluded_container(el, true) {
                 continue;
             }
-            let text: String = el.text().collect();
+            let text = extract_visible_text_bounded(el, MAX_ELEMENT_TEXT_BYTES);
             if let Some(clean) = clean_non_empty(&text)
                 && !is_generic_amazon_title(&clean)
             {
@@ -559,8 +722,16 @@ fn strip_suffix_ignore_ascii_case<'a>(s: &'a str, suffix: &str) -> Option<&'a st
 
 fn strip_amazon_title_affixes(raw: &str, marketplace: AmazonMarketplace) -> String {
     let mut s = raw.trim().to_owned();
+    let site_lower = marketplace.site_name().to_ascii_lowercase();
 
-    // Strip leading "Amazon.com: ", "Amazon.es: ", etc.
+    // Strip leading "Amazon.com: ", "Amazon.es: ", "Amazon.co.uk: ", etc.
+    for sep in [":", " :", " -", " |"] {
+        let prefix = format!("{site_lower}{sep}");
+        if let Some(rest) = strip_prefix_ignore_ascii_case(&s, &prefix) {
+            s = rest.trim().to_owned();
+            break;
+        }
+    }
     for prefix in [
         "Amazon.com:",
         "Amazon.com :",
@@ -575,21 +746,28 @@ fn strip_amazon_title_affixes(raw: &str, marketplace: AmazonMarketplace) -> Stri
         }
     }
 
-    // Strip trailing ": Amazon.es: <Department>", ": Amazon.es", " - Amazon.es", etc.
+    // Strip trailing ": Amazon.<tld>: <Department>", ": Amazon.<tld>", " - Amazon.<tld>", etc.
+    // Allow short product names like "Uno", "Dune", "LEGO", "1984" (pos >= 2).
     let lower = s.to_ascii_lowercase();
-    for marker in [
-        ": amazon.es",
-        " : amazon.es",
-        " - amazon.es",
-        " | amazon.es",
-        ": amazon.com",
-        " : amazon.com",
-        " - amazon.com",
-        " | amazon.com",
-    ] {
-        if let Some(pos) = lower.rfind(marker)
-            && pos > 4
+    let mut markers: Vec<String> = [": ", " : ", " - ", " | "]
+        .into_iter()
+        .map(|sep| format!("{sep}{site_lower}"))
+        .collect();
+    for fallback_site in ["amazon.es", "amazon.com"] {
+        if fallback_site != site_lower {
+            for sep in [": ", " : ", " - ", " | "] {
+                markers.push(format!("{sep}{fallback_site}"));
+            }
+        }
+    }
+    // Also support no-space colon variants like "Uno:Amazon.es"
+    markers.push(format!(":{site_lower}"));
+
+    for marker in &markers {
+        if let Some(pos) = lower.rfind(marker.as_str())
+            && pos >= 2
             && let Some(head) = s.get(..pos)
+            && !head.trim().is_empty()
         {
             s = head.trim().to_owned();
             break;
@@ -598,19 +776,9 @@ fn strip_amazon_title_affixes(raw: &str, marketplace: AmazonMarketplace) -> Stri
 
     // Strip trailing Amazon.com department suffixes when falling back to <title>
     if marketplace == AmazonMarketplace::Com {
-        for dept_suffix in [
-            ": Books",
-            ": Kindle Store",
-            ": Home & Kitchen",
-            ": Electronics",
-            ": Toys & Games",
-            ": Video Games",
-            ": Sports & Outdoors",
-            ": Clothing, Shoes & Jewelry",
-            ": Beauty & Personal Care",
-            ": Health & Household",
-        ] {
-            if let Some(head) = strip_suffix_ignore_ascii_case(&s, dept_suffix)
+        for dept in KNOWN_COM_DEPTS {
+            let suffix = format!(": {dept}");
+            if let Some(head) = strip_suffix_ignore_ascii_case(&s, &suffix)
                 && !head.trim().is_empty()
             {
                 s = head.trim().to_owned();
@@ -622,11 +790,12 @@ fn strip_amazon_title_affixes(raw: &str, marketplace: AmazonMarketplace) -> Stri
     s.trim_matches([':', '-', '|', ' ']).to_owned()
 }
 
-fn extract_department_from_title(document: &Html) -> Option<String> {
+fn extract_department_from_title(document: &Html, marketplace: AmazonMarketplace) -> Option<String> {
     let raw = first_title_tag_text(document).or_else(|| meta_content(document, "name", "title"))?;
     let lower = raw.to_ascii_lowercase();
+    let site_marker = format!("{}:", marketplace.site_name().to_ascii_lowercase());
 
-    for marker in ["amazon.es:", "amazon.com:"] {
+    for marker in [site_marker.as_str(), "amazon.es:", "amazon.com:"] {
         if let Some(pos) = lower.rfind(marker) {
             // Only treat as trailing department if marker is NOT at position 0
             if pos > 0
@@ -646,28 +815,9 @@ fn extract_department_from_title(document: &Html) -> Option<String> {
     // For Amazon.com titles like "Amazon.com: Book Title: 978...: Author: Books"
     if lower.starts_with("amazon.com:") {
         let last_seg = raw.rsplit(':').next()?.trim();
-        let known_com_depts = [
-            "Books",
-            "Kindle Store",
-            "Home & Kitchen",
-            "Electronics",
-            "Toys & Games",
-            "Video Games",
-            "Sports & Outdoors",
-            "Beauty & Personal Care",
-            "Health & Household",
-            "Kitchen & Dining",
-            "Patio, Lawn & Garden",
-            "Tools & Home Improvement",
-            "Baby",
-            "Grocery & Gourmet Food",
-            "Office Products",
-            "Musical Instruments",
-            "Arts, Crafts & Sewing",
-        ];
-        for dept in known_com_depts {
+        for dept in KNOWN_COM_DEPTS {
             if last_seg.eq_ignore_ascii_case(dept) {
-                return Some(dept.to_owned());
+                return Some((*dept).to_owned());
             }
         }
     }
@@ -676,20 +826,32 @@ fn extract_department_from_title(document: &Html) -> Option<String> {
 }
 
 fn is_generic_amazon_title(title: &str) -> bool {
-    let lower = title.trim().to_ascii_lowercase();
-    matches!(
-        lower.as_str(),
-        "amazon"
-            | "amazon.es"
-            | "amazon.com"
-            | "amazon.com. spend less. smile more."
-            | "amazon.es: compra online"
-            | "page not found"
-            | "página no encontrada"
-            | "sorry! something went wrong!"
-            | "lo sentimos."
-            | "robot check"
-    )
+    let lower = title.trim().to_lowercase();
+    lower.starts_with("amazon.es: compra online")
+        || matches!(
+            lower.as_str(),
+            "amazon"
+                | "amazon.es"
+                | "amazon.com"
+                | "amazon.co.uk"
+                | "amazon.de"
+                | "amazon.fr"
+                | "amazon.it"
+                | "amazon.ca"
+                | "amazon.nl"
+                | "amazon.com.mx"
+                | "amazon.co.jp"
+                | "amazon.com.au"
+                | "amazon.com.br"
+                | "amazon.com. spend less. smile more."
+                | "amazon sign-in"
+                | "iniciar sesión en amazon"
+                | "page not found"
+                | "página no encontrada"
+                | "sorry! something went wrong!"
+                | "lo sentimos."
+                | "robot check"
+        )
 }
 
 // ============================================================================
@@ -706,10 +868,9 @@ fn extract_amazon_description(
         return Some(bullets);
     }
 
-    // 2. Book descriptions (desktop expander + mobile "What's it about?" card)
+    // 2. Book descriptions (desktop expander + mobile "What's it about?" card + <noscript> fragment)
     for sel in [
         SEL_BOOK_DESC_EXPANDER.as_ref(),
-        SEL_BOOK_DESC_NOSCRIPT.as_ref(),
         SEL_DESC_CARD_PRIMARY.as_ref(),
         SEL_DESC_CARD_IMMERSIVE.as_ref(),
     ]
@@ -719,6 +880,9 @@ fn extract_amazon_description(
         if let Some(text) = collect_clean_block_text(document, sel, 25) {
             return Some(text);
         }
+    }
+    if let Some(text) = extract_book_noscript_description(document) {
+        return Some(text);
     }
 
     // 3. Product description & product facts expander
@@ -735,7 +899,7 @@ fn extract_amazon_description(
     if let Some(sel) = SEL_APLUS_P.as_ref() {
         let mut parts = Vec::new();
         for el in document.select(sel) {
-            let text: String = el.text().collect();
+            let text = extract_visible_text_bounded(el, MAX_ELEMENT_TEXT_BYTES);
             if let Some(clean) = clean_non_empty(&text)
                 && clean.chars().count() >= 40
                 && !looks_like_css_or_script(&clean)
@@ -751,13 +915,13 @@ fn extract_amazon_description(
         }
     }
 
-    // 6. On-page structured synthesis (essential for mobile Amazon.es pages where BTF bullets
-    // are deferred via JS, so an Amazon.es link still populates a complete, ready-to-save wish).
-    if let Some(synthesized) = synthesize_mobile_description(document, marketplace, title) {
+    // 6. On-page structured synthesis when on-page facts exist (essential for mobile Amazon.es
+    // pages where BTF bullets are deferred via JS).
+    if let Some(synthesized) = synthesize_mobile_description(document, marketplace, title, false) {
         return Some(synthesized);
     }
 
-    // 7. Sanitized <meta name="description"> fallback (rejecting boilerplate & generic "Amazon")
+    // 7. Sanitized <meta name="description"> fallback BEFORE title-only synthesis
     if let Some(meta_desc) = meta_content(document, "name", "description")
         && !is_amazon_description_boilerplate(&meta_desc)
     {
@@ -769,7 +933,37 @@ fn extract_amazon_description(
         }
     }
 
-    None
+    // 8. Title-only last-resort synthesis for thin mobile pages with boilerplate meta description
+    synthesize_mobile_description(document, marketplace, title, true)
+}
+
+/// Parses `#bookDescription_feature_div noscript` raw HTML text via `Html::parse_fragment`
+/// so literal HTML tags (`<p>`, `<b>`, `&amp;`) are never leaked into wish descriptions.
+fn extract_book_noscript_description(document: &Html) -> Option<String> {
+    let sel = SEL_BOOK_DESC_NOSCRIPT.as_ref()?;
+    let mut paragraphs = Vec::new();
+    for el in document.select(sel).take(4) {
+        let raw_inner: String = el.text().collect();
+        if raw_inner.trim().is_empty() || raw_inner.len() > MAX_PRICE_JSON_BYTES {
+            continue;
+        }
+        let frag = Html::parse_fragment(&raw_inner);
+        let text = extract_visible_text_bounded(frag.root_element(), MAX_ELEMENT_TEXT_BYTES);
+        if let Some(clean) = clean_non_empty(&text) {
+            let cleaned = strip_accessibility_prefix(&clean);
+            if cleaned.chars().count() >= 25 && !looks_like_css_or_script(&cleaned) {
+                paragraphs.push(cleaned);
+                if paragraphs.len() >= 3 {
+                    break;
+                }
+            }
+        }
+    }
+    if paragraphs.is_empty() {
+        None
+    } else {
+        Some(paragraphs.join(" "))
+    }
 }
 
 fn extract_feature_bullets(document: &Html) -> Option<String> {
@@ -787,7 +981,7 @@ fn extract_feature_bullets(document: &Html) -> Option<String> {
             if is_hidden_or_fitment_bullet(el) {
                 continue;
             }
-            let raw: String = el.text().collect();
+            let raw = extract_visible_text_bounded(el, MAX_ELEMENT_TEXT_BYTES);
             let Some(clean) = clean_non_empty(&raw) else {
                 continue;
             };
@@ -845,7 +1039,7 @@ fn is_hidden_or_fitment_bullet(el: ElementRef<'_>) -> bool {
 }
 
 fn is_bullet_boilerplate(text: &str) -> bool {
-    let lower = text.to_ascii_lowercase();
+    let lower = text.to_lowercase();
     lower.starts_with("make sure this fits")
         || lower.starts_with("asegúrate de que esto coincide")
         || lower.starts_with("see more product details")
@@ -857,7 +1051,7 @@ fn is_bullet_boilerplate(text: &str) -> bool {
 fn collect_clean_block_text(document: &Html, selector: &Selector, min_chars: usize) -> Option<String> {
     let mut paragraphs = Vec::new();
     for el in document.select(selector) {
-        let raw: String = el.text().collect();
+        let raw = extract_visible_text_bounded(el, MAX_ELEMENT_TEXT_BYTES);
         let Some(clean) = clean_non_empty(&raw) else {
             continue;
         };
@@ -890,7 +1084,7 @@ fn extract_product_description_section(document: &Html) -> Option<String> {
     if let Some(sel) = SEL_PRODUCT_FACTS.as_ref() {
         let mut items = Vec::new();
         for el in document.select(sel) {
-            let raw: String = el.text().collect();
+            let raw = extract_visible_text_bounded(el, MAX_ELEMENT_TEXT_BYTES);
             if let Some(clean) = clean_non_empty(&raw)
                 && clean.chars().count() >= 10
                 && !is_bullet_boilerplate(&clean)
@@ -915,9 +1109,15 @@ fn extract_structured_overview(document: &Html) -> Option<String> {
         for row in document.select(tr_sel) {
             let cells: Vec<String> = row
                 .select(td_sel)
-                .filter_map(|td| clean_non_empty(&td.text().collect::<String>()))
+                .filter_map(|td| {
+                    let txt = extract_visible_text_bounded(td, 512);
+                    clean_non_empty(&txt)
+                })
                 .collect();
-            if cells.len() >= 2 && cells[0].len() <= 40 && cells[1].len() <= 120 {
+            if cells.len() >= 2
+                && cells[0].chars().count() <= 40
+                && cells[1].chars().count() <= 120
+            {
                 pairs.push(format!("{}: {}", cells[0], cells[1]));
             }
             if pairs.len() >= 6 {
@@ -970,7 +1170,7 @@ fn extract_structured_overview(document: &Html) -> Option<String> {
     if let Some(sel) = SEL_DETAILS_CARD_PRIMARY_BOX.as_ref()
         && let Some(el) = document.select(sel).next()
     {
-        let raw: String = el.text().collect();
+        let raw = extract_visible_text_bounded(el, MAX_ELEMENT_TEXT_BYTES);
         if let Some(clean) = clean_non_empty(&raw) {
             let stripped = strip_accessibility_prefix(&clean);
             if stripped.chars().count() >= 20 && !looks_like_css_or_script(&stripped) {
@@ -986,43 +1186,43 @@ fn synthesize_mobile_description(
     document: &Html,
     marketplace: AmazonMarketplace,
     title: Option<&str>,
+    allow_title_only: bool,
 ) -> Option<String> {
     let mut facts = Vec::new();
-    let dept = extract_department_from_title(document);
-    let is_book = dept
-        .as_deref()
-        .is_some_and(|d| d.eq_ignore_ascii_case("libros") || d.eq_ignore_ascii_case("books"));
+    let dept = extract_department_from_title(document, marketplace);
+    let is_book = dept.as_deref().is_some_and(|d| {
+        d.eq_ignore_ascii_case("libros")
+            || d.eq_ignore_ascii_case("books")
+            || d.eq_ignore_ascii_case("tienda kindle")
+            || d.eq_ignore_ascii_case("kindle store")
+    });
+    let es = marketplace.is_spanish_locale();
 
     if let Some(brand) = extract_brand_or_author(document) {
-        let label = match (marketplace, is_book) {
-            (AmazonMarketplace::Es, true) => "Autor",
-            (AmazonMarketplace::Es, false) => "Marca",
-            (AmazonMarketplace::Com, true) => "Author",
-            (AmazonMarketplace::Com, false) => "Brand",
+        let label = match (es, is_book) {
+            (true, true) => "Autor",
+            (true, false) => "Marca",
+            (false, true) => "Author",
+            (false, false) => "Brand",
         };
         facts.push(format!("{label}: {brand}"));
     }
 
     if let Some(dept) = dept {
-        let label = match marketplace {
-            AmazonMarketplace::Es => "Categoría",
-            AmazonMarketplace::Com => "Category",
-        };
+        let label = if es { "Categoría" } else { "Category" };
         facts.push(format!("{label}: {dept}"));
     }
 
     if let Some(rating) = extract_product_rating(document) {
-        let label = match marketplace {
-            AmazonMarketplace::Es => "Valoración",
-            AmazonMarketplace::Com => "Rating",
-        };
+        let label = if es { "Valoración" } else { "Rating" };
         facts.push(format!("{label}: {rating}"));
     }
 
     let clean_title = title.and_then(clean_non_empty);
 
     if facts.is_empty() {
-        if let Some(t) = clean_title
+        if allow_title_only
+            && let Some(t) = clean_title
             && t.chars().count() >= 20
         {
             return Some(format!("{t} ({})", marketplace.site_name()));
@@ -1043,7 +1243,7 @@ fn extract_brand_or_author(document: &Html) -> Option<String> {
         .flatten()
     {
         for el in document.select(sel) {
-            let raw: String = el.text().collect();
+            let raw = extract_visible_text_bounded(el, 512);
             let Some(clean) = clean_non_empty(&raw) else {
                 continue;
             };
@@ -1065,20 +1265,34 @@ fn extract_brand_or_author(document: &Html) -> Option<String> {
 
 fn clean_byline_text(raw: &str) -> String {
     let mut s = raw.trim().to_owned();
-    for prefix in [
-        "Visita la tienda de ",
-        "Visita la tienda, ",
-        "Visita la tienda ",
-        "Visit the ",
-        "Marca: ",
-        "Brand: ",
-        "Por ",
-        "By ",
-    ] {
-        if let Some(rest) = strip_prefix_ignore_ascii_case(&s, prefix)
-            && !rest.trim().is_empty()
-        {
-            s = rest.trim().to_owned();
+    // Strip at most 2 nested prefixes cleanly (e.g. "Marca: Visita la tienda de Bialetti")
+    // without stripping "By " inside "Visit the By Nature Store".
+    for _ in 0..2 {
+        let mut matched = false;
+        for prefix in [
+            "Marca: ",
+            "Brand: ",
+            "Visita la tienda de ",
+            "Visita la tienda, ",
+            "Visita la tienda ",
+            "Visit the ",
+            "Por ",
+            "By ",
+        ] {
+            if let Some(rest) = strip_prefix_ignore_ascii_case(&s, prefix)
+                && !rest.trim().is_empty()
+            {
+                s = rest.trim().to_owned();
+                matched = true;
+                // Only allow a second pass if we just stripped a label like "Marca: "/"Brand: "
+                if !matches!(prefix, "Marca: " | "Brand: ") {
+                    matched = false;
+                }
+                break;
+            }
+        }
+        if !matched {
+            break;
         }
     }
     for suffix in [" Store", " Visita la tienda", " (Autor)", " (Author)"] {
@@ -1109,17 +1323,17 @@ fn extract_product_rating(document: &Html) -> Option<String> {
 
     if let Some(sel) = SEL_AVG_REVIEWS_ALT.as_ref()
         && let Some(el) = document.select(sel).next()
-        && let Some(clean) = clean_non_empty(&el.text().collect::<String>())
+        && let Some(clean) = clean_non_empty(&extract_visible_text_bounded(el, 256))
     {
         return Some(clean);
     }
 
     if let Some(sel) = SEL_STAR_ALT.as_ref() {
         for el in document.select(sel) {
-            if is_inside_excluded_container(el) {
+            if is_inside_excluded_container(el, true) {
                 continue;
             }
-            if let Some(clean) = clean_non_empty(&el.text().collect::<String>())
+            if let Some(clean) = clean_non_empty(&extract_visible_text_bounded(el, 256))
                 && (clean.contains("5") || clean.to_ascii_lowercase().contains("star"))
             {
                 return Some(clean);
@@ -1146,13 +1360,16 @@ fn strip_accessibility_prefix(text: &str) -> String {
 }
 
 fn looks_like_css_or_script(text: &str) -> bool {
-    text.contains('{') && text.contains('}')
-        || text.contains("function(")
-        || text.contains("max-height:")
+    let lower = text.to_ascii_lowercase();
+    lower.contains("max-height:")
+        || lower.contains("display:none")
+        || lower.contains("p.when(")
+        || lower.contains("a.declarative(")
+        || lower.contains("window.ue")
 }
 
 fn is_amazon_description_boilerplate(text: &str) -> bool {
-    let lower = text.trim().to_ascii_lowercase();
+    let lower = text.trim().to_lowercase();
     is_generic_amazon_title(&lower)
         || lower.contains("free shipping on eligible items")
         || lower.contains("everyday low prices, save up to")
@@ -1171,8 +1388,7 @@ fn extract_amazon_image(document: &Html, base_url: &Url) -> Option<String> {
         document,
         SEL_LANDING_IMAGE.as_ref(),
         base_url,
-        &["data-old-hires", "data-a-hires", "src"],
-        true,
+        &["data-old-hires", "data-a-hires", "data-a-dynamic-image", "src"],
     ) {
         return Some(img);
     }
@@ -1190,14 +1406,13 @@ fn extract_amazon_image(document: &Html, base_url: &Url) -> Option<String> {
             document,
             Some(sel),
             base_url,
-            &["data-old-hires", "data-a-hires", "src"],
-            true,
+            &["data-old-hires", "data-a-hires", "data-a-dynamic-image", "src"],
         ) {
             return Some(img);
         }
     }
 
-    // 3. Mobile primary product image (#main-image)
+    // 3. Mobile primary product image (#main-image): prefer dynamic image JSON before midres/src
     if let Some(img) = extract_image_from_selector(
         document,
         SEL_MAIN_IMAGE.as_ref(),
@@ -1205,11 +1420,11 @@ fn extract_amazon_image(document: &Html, base_url: &Url) -> Option<String> {
         &[
             "data-a-hires",
             "data-old-hires",
+            "data-a-dynamic-image",
             "data-midres-replacement",
             "data-a-image-source",
             "src",
         ],
-        true,
     ) {
         return Some(img);
     }
@@ -1220,7 +1435,6 @@ fn extract_amazon_image(document: &Html, base_url: &Url) -> Option<String> {
         SEL_IMMERSIVE_IMG_0.as_ref(),
         base_url,
         &["data-a-hires", "data-a-image-source", "src"],
-        false,
     ) {
         return Some(img);
     }
@@ -1236,7 +1450,6 @@ fn extract_amazon_image(document: &Html, base_url: &Url) -> Option<String> {
         SEL_GALLERY_PRODUCT_IMG.as_ref(),
         base_url,
         &["data-a-hires", "data-src"],
-        false,
     ) {
         return Some(img);
     }
@@ -1249,7 +1462,8 @@ fn extract_amazon_image(document: &Html, base_url: &Url) -> Option<String> {
     }
 
     // 8. OpenGraph / Twitter image (ONLY if valid product photo — rejects amazon_logo / previewdoh!)
-    let og_or_tw = meta_content(document, "property", "og:image")
+    let og_or_tw = meta_content(document, "property", "og:image:secure_url")
+        .or_else(|| meta_content(document, "property", "og:image"))
         .or_else(|| meta_content(document, "name", "og:image"))
         .or_else(|| meta_content(document, "name", "twitter:image"))
         .or_else(|| meta_content(document, "property", "twitter:image"));
@@ -1267,30 +1481,23 @@ fn extract_image_from_selector(
     selector: Option<&Selector>,
     base_url: &Url,
     attrs_in_order: &[&str],
-    check_dynamic_image: bool,
 ) -> Option<String> {
     let selector = selector?;
     for el in document.select(selector) {
         for attr in attrs_in_order {
-            if *attr == "src" && check_dynamic_image {
-                // Prefer highest-resolution entry in data-a-dynamic-image before falling back to low-res src
+            if *attr == "data-a-dynamic-image" {
                 if let Some(dyn_raw) = el.value().attr("data-a-dynamic-image")
                     && let Some(best) = best_dynamic_image_url(dyn_raw, base_url)
                 {
                     return Some(best);
                 }
+                continue;
             }
             if let Some(val) = el.value().attr(attr)
                 && let Some(valid) = validate_amazon_image_url(val, base_url)
             {
                 return Some(valid);
             }
-        }
-        if check_dynamic_image
-            && let Some(dyn_raw) = el.value().attr("data-a-dynamic-image")
-            && let Some(best) = best_dynamic_image_url(dyn_raw, base_url)
-        {
-            return Some(best);
         }
     }
     None
@@ -1331,15 +1538,32 @@ fn best_dynamic_image_url(raw_json: &str, base_url: &Url) -> Option<String> {
 fn extract_image_from_scripts(document: &Html, base_url: &Url) -> Option<String> {
     let sel = SEL_SCRIPT.as_ref()?;
     for script in document.select(sel) {
+        // Check byte length BEFORE allocating the full script string.
+        let total_len: usize = script.text().map(str::len).sum();
+        if total_len == 0 || total_len > MAX_SCRIPT_SCAN_BYTES {
+            continue;
+        }
         let text: String = script.text().collect();
-        if text.len() > MAX_SCRIPT_SCAN_BYTES {
+        let start_idx = text
+            .find("colorImages")
+            .or_else(|| text.find("imageGalleryData"));
+        let Some(idx) = start_idx else {
             continue;
+        };
+        let slice = &text[idx..];
+
+        // First try to extract from the primary (first) gallery object `{ ... }` so that
+        // `"hiRes": null, "large": "front.jpg"` picks the front photo instead of image[1]'s hiRes.
+        if let Some(first_obj) = extract_first_json_object_in_array(slice) {
+            for key in ["hiRes", "large", "mainUrl"] {
+                if let Some(found) = extract_json_string_url_for_key(first_obj, key, base_url) {
+                    return Some(found);
+                }
+            }
         }
-        if !text.contains("colorImages") && !text.contains("imageGalleryData") {
-            continue;
-        }
-        for key in [r#""hiRes":""#, r#""large":""#, r#""mainUrl":""#] {
-            if let Some(found) = extract_quoted_url_after(&text, key, base_url) {
+
+        for key in ["hiRes", "large", "mainUrl"] {
+            if let Some(found) = extract_json_string_url_for_key(slice, key, base_url) {
                 return Some(found);
             }
         }
@@ -1347,21 +1571,95 @@ fn extract_image_from_scripts(document: &Html, base_url: &Url) -> Option<String>
     None
 }
 
-fn extract_quoted_url_after(haystack: &str, needle: &str, base_url: &Url) -> Option<String> {
+fn extract_first_json_object_in_array(slice: &str) -> Option<&str> {
+    let arr_start = slice.find('[')?;
+    let after_arr = &slice[arr_start + 1..];
+    let obj_rel = after_arr.find('{')?;
+    let obj_slice = &after_arr[obj_rel..];
+
+    let mut depth: usize = 0;
+    let mut in_str = false;
+    let mut escaped = false;
+    for (i, ch) in obj_slice.char_indices() {
+        if i > 16_384 {
+            return None;
+        }
+        if in_str {
+            if escaped {
+                escaped = false;
+            } else if ch == '\\' {
+                escaped = true;
+            } else if ch == '"' {
+                in_str = false;
+            }
+            continue;
+        }
+        match ch {
+            '"' => in_str = true,
+            '{' => depth += 1,
+            '}' => {
+                depth = depth.saturating_sub(1);
+                if depth == 0 {
+                    return Some(&obj_slice[..=i]);
+                }
+            }
+            _ => {}
+        }
+    }
+    None
+}
+
+fn extract_json_string_url_for_key(haystack: &str, key: &str, base_url: &Url) -> Option<String> {
+    let needle = format!(r#""{key}""#);
     let mut offset = 0;
     let mut attempts = 0;
-    while let Some(pos) = haystack[offset..].find(needle) {
+    while let Some(pos) = haystack[offset..].find(&needle) {
         attempts += 1;
         if attempts > 8 {
             break;
         }
-        let start = offset + pos + needle.len();
-        if let Some(end_rel) = haystack[start..].find('"') {
-            let candidate = &haystack[start..start + end_rel];
-            if let Some(valid) = validate_amazon_image_url(candidate, base_url) {
+        let mut cursor = offset + pos + needle.len();
+        let bytes = haystack.as_bytes();
+        // Skip optional whitespace before ':'
+        while cursor < bytes.len() && bytes[cursor].is_ascii_whitespace() {
+            cursor += 1;
+        }
+        if cursor >= bytes.len() || bytes[cursor] != b':' {
+            offset = cursor;
+            continue;
+        }
+        cursor += 1;
+        // Skip optional whitespace after ':'
+        while cursor < bytes.len() && bytes[cursor].is_ascii_whitespace() {
+            cursor += 1;
+        }
+        if cursor >= bytes.len() || bytes[cursor] != b'"' {
+            // e.g. `"hiRes": null`
+            offset = cursor;
+            continue;
+        }
+        cursor += 1;
+        // Read string literal respecting backslash escapes (like `\/`)
+        let mut end = cursor;
+        let mut escaped = false;
+        while end < bytes.len() {
+            let b = bytes[end];
+            if escaped {
+                escaped = false;
+            } else if b == b'\\' {
+                escaped = true;
+            } else if b == b'"' {
+                break;
+            }
+            end += 1;
+        }
+        if end < bytes.len() && bytes[end] == b'"' {
+            let raw_candidate = &haystack[cursor..end];
+            let unescaped = raw_candidate.replace(r#"\/"#, "/");
+            if let Some(valid) = validate_amazon_image_url(&unescaped, base_url) {
                 return Some(valid);
             }
-            offset = start + end_rel + 1;
+            offset = end + 1;
         } else {
             break;
         }
@@ -1384,7 +1682,7 @@ fn extract_share_icon_field(document: &Html, field: &str) -> Option<String> {
 }
 
 /// Validates that an image URL is a genuine HTTP(S) Amazon product photo and not a sprite,
-/// transparent pixel, logo, or decoy placeholder (`previewdoh/amazon.png`, `/images/G/`).
+/// transparent pixel, logo, or decoy placeholder (`previewdoh/amazon.png`, `/images/G/`, `/images/S/`).
 pub fn validate_amazon_image_url(candidate: &str, base_url: &Url) -> Option<String> {
     let resolved_str = resolve_http_image_url(candidate, base_url)?;
     if resolved_str.len() > MAX_IMAGE_URL_LEN {
@@ -1394,13 +1692,19 @@ pub fn validate_amazon_image_url(candidate: &str, base_url: &Url) -> Option<Stri
     let lower_full = resolved_str.to_ascii_lowercase();
     let lower_path = parsed.path().to_ascii_lowercase();
     if lower_full.contains("/images/g/")
+        || lower_full.contains("/images/s/")
         || lower_full.contains("grey-pixel")
         || lower_full.contains("transparent-pixel")
         || lower_full.contains("spacer.gif")
         || lower_full.contains("amazon_logo")
         || lower_full.contains("previewdoh")
         || lower_full.contains("social_share")
-        || lower_full.contains("nav-sprite")
+        || lower_full.contains("sprite")
+        || lower_full.contains("no-img")
+        || lower_full.contains("no-image")
+        || lower_full.contains("no_image")
+        || lower_full.contains("img-not-available")
+        || lower_full.contains("1x1")
         || lower_full.contains("play-button")
         || lower_full.contains("play-icon")
         || lower_path.ends_with(".svg")
@@ -1424,15 +1728,16 @@ fn extract_amazon_price_and_currency(
         return (Some(cents), Some(cur));
     }
 
-    // Tier 2: Hidden Buybox ATC form inputs (exact amount + ISO currencyCode)
+    // Tier 2: Hidden Buybox ATC form inputs (exact amount + form-scoped ISO currencyCode)
     if let Some((cents, cur)) = extract_buybox_hidden_inputs(document, marketplace) {
         return (Some(cents), Some(cur));
     }
 
-    // Tier 3: Scoped primary Apex / CorePrice containers (strictly excluding Used, hidden, strike)
+    // Tier 3: Scoped primary Apex / CorePrice containers (strictly excluding Used, SNS, hidden, strike)
     let scoped_containers = [
         SEL_APEX_NEW_CORE_DESKTOP.as_ref(),
         SEL_APEX_NEW_CORE.as_ref(),
+        SEL_NEW_ACC_CORE_DESKTOP.as_ref(),
         SEL_NEW_ACC_CORE_MOBILE.as_ref(),
         SEL_NEW_ACC_CORE.as_ref(),
         SEL_ACTIVE_ACC_CORE_MOBILE.as_ref(),
@@ -1447,7 +1752,7 @@ fn extract_amazon_price_and_currency(
 
     for container_sel in scoped_containers.into_iter().flatten() {
         for container in document.select(container_sel) {
-            if is_inside_excluded_container(container) {
+            if is_inside_excluded_container(container, true) {
                 continue;
             }
             if let Some((cents, cur)) = extract_price_from_container(container, marketplace) {
@@ -1456,7 +1761,13 @@ fn extract_amazon_price_and_currency(
         }
     }
 
-    // Tier 4: Twister subtotal hidden inputs (outside usedAccordionRow / hidden containers)
+    // Out-of-stock guard: if the product is visibly unavailable and Tiers 1–3 had no buybox price,
+    // do not leak stale Tier 4 hidden values or Tier 5 third-party/used swatch prices.
+    if is_out_of_stock_page(document) {
+        return (None, None);
+    }
+
+    // Tier 4: Twister subtotal hidden inputs (outside used/SNS/display:none containers)
     if let Some((cents, cur)) = extract_twister_hidden_inputs(document, marketplace) {
         return (Some(cents), Some(cur));
     }
@@ -1471,18 +1782,60 @@ fn extract_amazon_price_and_currency(
     .flatten()
     {
         for el in document.select(sel) {
-            if is_inside_excluded_container(el) {
+            if is_inside_excluded_container(el, true) {
                 continue;
             }
-            let raw: String = el.text().collect();
+            let raw = extract_visible_text_bounded(el, 256);
             if let Some((cents, cur)) = parse_amazon_price_text(&raw, marketplace) {
                 return (Some(cents), Some(cur));
+            }
+            // Multi-price book swatches (e.g. "$0.00 Free with Kindle Unlimited or $9.99 to buy"):
+            // inspect child spans and pick the first valid non-zero buy price.
+            if let Some(span_sel) = SEL_SPAN.as_ref() {
+                for span in el.select(span_sel) {
+                    if is_inside_excluded_container(span, true) {
+                        continue;
+                    }
+                    let span_raw = extract_visible_text_bounded(span, 128);
+                    if let Some((cents, cur)) = parse_amazon_price_text(&span_raw, marketplace) {
+                        return (Some(cents), Some(cur));
+                    }
+                }
             }
         }
     }
 
     // Availability guard: do NOT scrape random page-wide `.a-price` or carousel prices.
     (None, None)
+}
+
+fn is_out_of_stock_page(document: &Html) -> bool {
+    if let Some(sel) = SEL_OUT_OF_STOCK.as_ref() {
+        for el in document.select(sel) {
+            if !is_inside_excluded_container(el, true) {
+                return true;
+            }
+        }
+    }
+    if let Some(sel) = SEL_AVAILABILITY.as_ref() {
+        for el in document.select(sel) {
+            if is_inside_excluded_container(el, true) {
+                continue;
+            }
+            let lower = extract_visible_text_bounded(el, 256).to_lowercase();
+            if lower.contains("currently unavailable")
+                || lower.contains("no disponible")
+                || lower.contains("temporarily out of stock")
+                || lower.contains("temporalmente sin stock")
+                || lower.contains("actuellement indisponible")
+                || lower.contains("derzeit nicht verfügbar")
+                || lower.contains("attualmente non disponibile")
+            {
+                return true;
+            }
+        }
+    }
+    false
 }
 
 fn extract_twister_buying_options_json(
@@ -1500,42 +1853,75 @@ fn extract_twister_buying_options_json(
             continue;
         };
 
-        for val in root.values() {
-            let Some(entries) = val.as_array() else {
-                continue;
-            };
-            for entry in entries {
-                let Some(obj) = entry.as_object() else {
-                    continue;
-                };
-                if let Some(option_type) = obj.get("buyingOptionType").and_then(Value::as_str)
-                    && !option_type.eq_ignore_ascii_case("NEW")
-                {
-                    continue;
-                }
-                let Some(amount) = obj.get("priceAmount").and_then(parse_json_positive_price)
-                else {
-                    continue;
-                };
-                let cur = obj
-                    .get("currencyCode")
-                    .and_then(Value::as_str)
-                    .and_then(normalize_currency)
-                    .or_else(|| {
-                        obj.get("currencySymbol")
-                            .and_then(Value::as_str)
-                            .and_then(normalize_currency)
-                    })
-                    .or_else(|| {
-                        obj.get("displayPrice")
-                            .and_then(Value::as_str)
-                            .and_then(normalize_currency)
-                    })
-                    .unwrap_or_else(|| marketplace.default_currency().to_owned());
-
-                return Some((amount, cur));
+        // Prioritize primary desktop/mobile buybox groups before iterating other keys
+        // (avoids BTreeMap alphabetical order letting `addon_*` or `bundle_*` win).
+        let priority_keys = [
+            "desktop_buybox_group_1",
+            "mobile_buybox_group_1",
+            "desktop_buybox_group_0",
+            "mobile_buybox_group_0",
+        ];
+        for key in priority_keys {
+            if let Some(val) = root.get(key)
+                && let Some(found) = extract_new_offer_from_twister_group(val, marketplace)
+            {
+                return Some(found);
             }
         }
+        for (key, val) in &root {
+            if priority_keys.contains(&key.as_str()) {
+                continue;
+            }
+            if let Some(found) = extract_new_offer_from_twister_group(val, marketplace) {
+                return Some(found);
+            }
+        }
+    }
+    None
+}
+
+fn extract_new_offer_from_twister_group(
+    val: &Value,
+    marketplace: AmazonMarketplace,
+) -> Option<(u64, String)> {
+    let entries = val.as_array()?;
+    for entry in entries {
+        let Some(obj) = entry.as_object() else {
+            continue;
+        };
+        // Require explicit `buyingOptionType == "NEW"` so USED, SNS, BUNDLE, or untyped
+        // promotional offers cannot masquerade as the primary buybox price.
+        let Some(option_type) = obj.get("buyingOptionType").and_then(Value::as_str) else {
+            continue;
+        };
+        if !option_type.eq_ignore_ascii_case("NEW") {
+            continue;
+        }
+        if let Some(display_price) = obj.get("displayPrice").and_then(Value::as_str)
+            && is_rejected_price_text(display_price)
+        {
+            continue;
+        }
+        let Some(amount) = obj.get("priceAmount").and_then(parse_json_positive_price) else {
+            continue;
+        };
+        let cur = obj
+            .get("currencyCode")
+            .and_then(Value::as_str)
+            .and_then(normalize_currency)
+            .or_else(|| {
+                obj.get("currencySymbol")
+                    .and_then(Value::as_str)
+                    .and_then(normalize_currency)
+            })
+            .or_else(|| {
+                obj.get("displayPrice")
+                    .and_then(Value::as_str)
+                    .and_then(normalize_currency)
+            })
+            .unwrap_or_else(|| marketplace.default_currency().to_owned());
+
+        return Some((amount, cur));
     }
     None
 }
@@ -1555,21 +1941,68 @@ fn extract_buybox_hidden_inputs(
     marketplace: AmazonMarketplace,
 ) -> Option<(u64, String)> {
     let amount_sel = SEL_BUYBOX_AMOUNT_INPUT.as_ref()?;
-    let amount_el = document.select(amount_sel).next()?;
-    let amount_raw = amount_el.value().attr("value")?;
-    let cents = parse_price_to_cents_with_locale(amount_raw, false)?;
-    if cents == 0 {
-        return None;
+    let mut fallback: Option<(u64, String)> = None;
+
+    for amount_el in document.select(amount_sel) {
+        if is_inside_excluded_container(amount_el, false) {
+            continue;
+        }
+        let Some(amount_raw) = amount_el.value().attr("value") else {
+            continue;
+        };
+        let Some(cents) = parse_price_to_cents_with_locale(amount_raw, false) else {
+            continue;
+        };
+        if cents == 0 {
+            continue;
+        }
+
+        // Scope currency lookup to the same enclosing `<form>` (or direct parent) so we never
+        // pair a New buybox amount with a currency input from an unrelated form.
+        let form_scope = amount_el
+            .ancestors()
+            .skip(1)
+            .take(12)
+            .filter_map(ElementRef::wrap)
+            .find(|a| a.value().name().eq_ignore_ascii_case("form"));
+
+        let currency = SEL_BUYBOX_CURRENCY_INPUT
+            .as_ref()
+            .and_then(|sel| {
+                if let Some(form) = form_scope {
+                    form.select(sel).next()
+                } else {
+                    document
+                        .select(sel)
+                        .find(|el| !is_inside_excluded_container(*el, false))
+                }
+            })
+            .and_then(|el| el.value().attr("value"))
+            .and_then(normalize_currency)
+            .unwrap_or_else(|| marketplace.default_currency().to_owned());
+
+        // Prefer inputs explicitly inside `#newAccordionRow*` / `#desktop_buybox` / `#addToCart`
+        let is_preferred = amount_el.ancestors().skip(1).take(16).any(|a| {
+            a.value()
+                .as_element()
+                .and_then(|e| e.id())
+                .is_some_and(|id| {
+                    let lower = id.to_ascii_lowercase();
+                    lower.contains("newaccordionrow")
+                        || lower.contains("desktop_buybox")
+                        || lower == "addtocart"
+                })
+        });
+
+        if is_preferred {
+            return Some((cents, currency));
+        }
+        if fallback.is_none() {
+            fallback = Some((cents, currency));
+        }
     }
 
-    let currency = SEL_BUYBOX_CURRENCY_INPUT
-        .as_ref()
-        .and_then(|sel| document.select(sel).next())
-        .and_then(|el| el.value().attr("value"))
-        .and_then(normalize_currency)
-        .unwrap_or_else(|| marketplace.default_currency().to_owned());
-
-    Some((cents, currency))
+    fallback
 }
 
 fn extract_twister_hidden_inputs(
@@ -1578,7 +2011,7 @@ fn extract_twister_hidden_inputs(
 ) -> Option<(u64, String)> {
     let price_sel = SEL_TWISTER_DATA_PRICE.as_ref()?;
     for el in document.select(price_sel) {
-        if is_inside_excluded_container(el) {
+        if is_inside_excluded_container(el, false) {
             continue;
         }
         let Some(raw) = el.value().attr("value") else {
@@ -1590,9 +2023,19 @@ fn extract_twister_hidden_inputs(
         if cents == 0 {
             continue;
         }
+        // Scope currency unit lookup to the same parent container (falling back to non-excluded doc node)
+        let parent_scope = el.parent().and_then(ElementRef::wrap);
         let currency = SEL_TWISTER_DATA_UNIT
             .as_ref()
-            .and_then(|u_sel| document.select(u_sel).next())
+            .and_then(|u_sel| {
+                parent_scope
+                    .and_then(|p| p.select(u_sel).next())
+                    .or_else(|| {
+                        document
+                            .select(u_sel)
+                            .find(|u_el| !is_inside_excluded_container(*u_el, false))
+                    })
+            })
             .and_then(|u_el| u_el.value().attr("value"))
             .and_then(normalize_currency)
             .unwrap_or_else(|| marketplace.default_currency().to_owned());
@@ -1623,7 +2066,7 @@ fn extract_price_from_container(
             if is_strike_or_excluded_price(el) {
                 continue;
             }
-            let raw: String = el.text().collect();
+            let raw = extract_visible_text_bounded(el, 256);
             if let Some(found) = parse_amazon_price_text(&raw, marketplace) {
                 return Some(found);
             }
@@ -1649,71 +2092,106 @@ fn extract_a_price_element(
     price_el: ElementRef<'_>,
     marketplace: AmazonMarketplace,
 ) -> Option<(u64, String)> {
-    // First try non-empty `.a-offscreen`
+    // First try non-empty `.a-offscreen`.
+    // CRITICAL: If `.a-offscreen` has non-whitespace text and `parse_amazon_price_text` rejects it
+    // (e.g. "$16.99/month", "-31%", "€0,50/unidad"), return `None` immediately instead of falling
+    // through to `.a-price-whole` + `.a-price-fraction`!
     if let Some(off_sel) = SEL_A_OFFSCREEN.as_ref()
         && let Some(off_el) = price_el.select(off_sel).next()
     {
         let raw: String = off_el.text().collect();
-        if let Some(found) = parse_amazon_price_text(&raw, marketplace) {
-            return Some(found);
+        if !raw.trim().is_empty() {
+            return parse_amazon_price_text(&raw, marketplace);
         }
     }
 
     // Fallback (very common on modern Amazon `.priceToPay` where `.a-offscreen` is empty!):
-    // combine `.a-price-whole` (stripping embedded `.a-price-decimal` / thousands separators) +
-    // `.a-price-fraction` + `.a-price-symbol`.
+    // combine `.a-price-whole` + `.a-price-fraction` + `.a-price-symbol`.
     let whole_sel = SEL_A_PRICE_WHOLE.as_ref()?;
     let whole_el = price_el.select(whole_sel).next()?;
     let whole_raw: String = whole_el.text().collect();
+
+    let frac_digits: Option<String> = SEL_A_PRICE_FRACTION
+        .as_ref()
+        .and_then(|sel| price_el.select(sel).next())
+        .map(|el| {
+            let frac_raw: String = el.text().collect();
+            frac_raw.chars().filter(char::is_ascii_digit).collect::<String>()
+        })
+        .filter(|d| !d.is_empty());
+
+    let symbol_currency = SEL_A_PRICE_SYMBOL
+        .as_ref()
+        .and_then(|sel| price_el.select(sel).next())
+        .and_then(|el| normalize_currency(&el.text().collect::<String>()));
+
+    // When `.a-price-fraction` is absent or empty, `.a-price-whole` may itself contain a decimal
+    // price like `"25,67"` — parse it properly instead of stripping separators and multiplying by 100!
+    let Some(digits) = frac_digits else {
+        let trimmed_whole = whole_raw.trim().trim_end_matches([',', '.']);
+        let (cents, cur) = parse_amazon_price_text(trimmed_whole, marketplace)?;
+        return Some((cents, symbol_currency.unwrap_or(cur)));
+    };
+
     let whole_digits: String = whole_raw.chars().filter(char::is_ascii_digit).collect();
     if whole_digits.is_empty() {
         return None;
     }
-    let major: u64 = whole_digits.parse().ok()?;
+    let mut major: u64 = whole_digits.parse().ok()?;
 
-    let minor: u64 = SEL_A_PRICE_FRACTION
-        .as_ref()
-        .and_then(|sel| price_el.select(sel).next())
-        .and_then(|el| {
-            let frac_raw: String = el.text().collect();
-            let digits: String = frac_raw.chars().filter(char::is_ascii_digit).collect();
-            match digits.len() {
-                0 => Some(0),
-                1 => digits.parse::<u64>().ok()?.checked_mul(10),
-                2 => digits.parse::<u64>().ok(),
-                _ => digits[..2].parse::<u64>().ok(),
+    let mut minor: u64 = match digits.len() {
+        1 => digits.parse::<u64>().ok()?.checked_mul(10)?,
+        2 => digits.parse::<u64>().ok()?,
+        _ => {
+            let first_two: u64 = digits[..2].parse().ok()?;
+            let third = digits.as_bytes()[2] - b'0';
+            if third >= 5 {
+                first_two + 1
+            } else {
+                first_two
             }
-        })
-        .unwrap_or(0);
+        }
+    };
+    if minor >= 100 {
+        major = major.checked_add(1)?;
+        minor -= 100;
+    }
 
     let total_cents = major.checked_mul(100)?.checked_add(minor)?;
     if total_cents == 0 || total_cents > MAX_PRICE_CENTS {
         return None;
     }
 
-    let currency = SEL_A_PRICE_SYMBOL
-        .as_ref()
-        .and_then(|sel| price_el.select(sel).next())
-        .and_then(|el| normalize_currency(&el.text().collect::<String>()))
-        .unwrap_or_else(|| marketplace.default_currency().to_owned());
+    let currency =
+        symbol_currency.unwrap_or_else(|| marketplace.default_currency().to_owned());
 
     Some((total_cents, currency))
 }
 
+fn is_rejected_price_text(raw: &str) -> bool {
+    let lower = raw.to_lowercase();
+    // Any slash in an Amazon price string indicates a per-unit or installment rate
+    // (e.g. "$16.99/month", "$16.99 / mo", "€0.50 / unidad", "4,28 € / kg", "$0.50 / oz").
+    if lower.contains('/') {
+        return true;
+    }
+    lower.contains("per month")
+        || lower.contains("al mes")
+        || lower.contains("por mes")
+        || lower.contains("a month")
+        || lower.contains("cuotas")
+        || lower.contains("shipping")
+        || lower.contains("delivery")
+        || lower.contains("envío")
+        || lower.contains("envio")
+        || lower.contains("per unit")
+        || lower.contains("por unidad")
+        || lower.contains("per count")
+}
+
 fn parse_amazon_price_text(raw: &str, marketplace: AmazonMarketplace) -> Option<(u64, String)> {
     let trimmed = raw.trim();
-    if trimmed.is_empty() {
-        return None;
-    }
-    // Reject installment or per-unit strings like "$16.99/month", "€0.50 / unidad"
-    let lower = trimmed.to_ascii_lowercase();
-    if lower.contains("/month")
-        || lower.contains("/mes")
-        || lower.contains("per month")
-        || lower.contains("al mes")
-        || lower.contains("/count")
-        || lower.contains("/unidad")
-    {
+    if trimmed.is_empty() || is_rejected_price_text(trimmed) {
         return None;
     }
 
@@ -1729,7 +2207,7 @@ fn parse_amazon_price_text(raw: &str, marketplace: AmazonMarketplace) -> Option<
 
     let prefer_eu = marketplace.prefer_european_thousands()
         || head.contains('€')
-        || head.to_ascii_uppercase().contains("EUR");
+        || has_word_token_ci(head, "EUR");
     let cents = parse_price_to_cents_with_locale(head, prefer_eu)?;
     if cents == 0 {
         return None;
@@ -1755,32 +2233,64 @@ fn is_strike_or_excluded_price(el: ElementRef<'_>) -> bool {
     }) {
         return true;
     }
-    is_inside_excluded_container(el)
+    is_inside_excluded_container(el, true)
 }
 
-/// Checks whether an element or any ancestor is a hidden, used-offer, strikethrough, promo,
-/// warranty, "other sellers", or recommendation carousel container.
-fn is_inside_excluded_container(el: ElementRef<'_>) -> bool {
+/// Zero-allocation check for `display:none` inside an inline `style` attribute (capped at 2 KiB).
+fn style_has_display_none(style: &str) -> bool {
+    let bytes = style.as_bytes();
+    let limit = bytes.len().min(2048);
+    let needle = b"display:none";
+    let mut matched = 0usize;
+    for &b in &bytes[..limit] {
+        if b.is_ascii_whitespace() {
+            continue;
+        }
+        let lc = b.to_ascii_lowercase();
+        if lc == needle[matched] {
+            matched += 1;
+            if matched == needle.len() {
+                return true;
+            }
+        } else if lc == needle[0] {
+            matched = 1;
+        } else {
+            matched = 0;
+        }
+    }
+    false
+}
+
+/// Checks whether an element or any ancestor is a hidden, used-offer, Subscribe & Save, delivery,
+/// installment, coupon, strikethrough, promo, warranty, "other sellers", or carousel container.
+///
+/// `exclude_css_hidden` is `true` for visible DOM nodes (Tier 3/5 prices, titles, ratings) and
+/// `false` for intentionally hidden `<input>` containers (Tier 2/4).
+fn is_inside_excluded_container(el: ElementRef<'_>, exclude_css_hidden: bool) -> bool {
     let mut cur = Some(el);
     let mut depth = 0;
     while let Some(node) = cur {
-        if depth > 16 {
+        if depth > 48 {
             break;
         }
         let v = node.value();
-        if let Some(style) = v.attr("style") {
-            let compact: String = style
-                .chars()
-                .filter(|c| !c.is_ascii_whitespace())
-                .collect::<String>()
-                .to_ascii_lowercase();
-            if compact.contains("display:none") {
-                return true;
-            }
+        if let Some(style) = v.attr("style")
+            && style_has_display_none(style)
+        {
+            return true;
         }
         if let Some(id) = v.id() {
             let lower = id.to_ascii_lowercase();
             if lower.contains("usedaccordionrow")
+                || lower.contains("snsaccordionrow")
+                || lower.contains("rentaccordionrow")
+                || lower.contains("deliveryblock")
+                || lower.contains("mir-layout-delivery_block")
+                || lower.contains("cofidis_feature_div")
+                || lower.contains("installmentcalculator")
+                || lower.contains("couponbadge")
+                || lower.contains("olp_feature_div")
+                || lower.contains("tradein")
                 || lower.contains("mapleadvertisement")
                 || lower.contains("attach-warranty")
                 || lower.contains("dynamic-aod-ingress")
@@ -1804,7 +2314,7 @@ fn is_inside_excluded_container(el: ElementRef<'_>) -> bool {
                     | "a-carousel-container"
                     | "a-carousel"
                     | "pricePerUnit"
-            )
+            ) || (exclude_css_hidden && matches!(c, "aok-hidden" | "a-hidden" | "hide"))
         }) {
             return true;
         }
@@ -2191,5 +2701,308 @@ mod tests {
         let meta_es = extract_amazon_metadata(&Html::parse_document(script_html), &es_url, AmazonMarketplace::Es, None);
         assert_eq!(meta_es.name.as_deref(), Some("Juego de Mesa"));
         assert_eq!(meta_es.image_url.as_deref(), Some("https://m.media-amazon.com/images/I/game_hi.jpg"));
+    }
+
+    #[test]
+    fn all_lazy_selectors_compile_without_error() {
+        let all = [
+            SEL_CANONICAL.as_ref(),
+            SEL_TITLE_TAG.as_ref(),
+            SEL_PRODUCT_TITLE.as_ref(),
+            SEL_EBOOKS_TITLE.as_ref(),
+            SEL_TITLE_FEATURE_TITLE.as_ref(),
+            SEL_TITLE_EXPAND_TITLE.as_ref(),
+            SEL_H1_TITLE.as_ref(),
+            SEL_SPAN_TITLE.as_ref(),
+            SEL_BT_ASIN_TITLE.as_ref(),
+            SEL_SHARE_ICON.as_ref(),
+            SEL_FEATURE_BULLETS.as_ref(),
+            SEL_FEATURE_BULLETS_DIV.as_ref(),
+            SEL_MOBILE_BULLETS.as_ref(),
+            SEL_BOOK_DESC_EXPANDER.as_ref(),
+            SEL_BOOK_DESC_NOSCRIPT.as_ref(),
+            SEL_DESC_CARD_PRIMARY.as_ref(),
+            SEL_DESC_CARD_IMMERSIVE.as_ref(),
+            SEL_PRODUCT_DESC_P.as_ref(),
+            SEL_PRODUCT_DESC.as_ref(),
+            SEL_PRODUCT_FACTS.as_ref(),
+            SEL_OVERVIEW_TABLE_TR.as_ref(),
+            SEL_OVERVIEW_TD.as_ref(),
+            SEL_OVERVIEW_HOC_LI.as_ref(),
+            SEL_DETAILS_CARD_PRIMARY.as_ref(),
+            SEL_DETAILS_CARD_IMMERSIVE.as_ref(),
+            SEL_DETAILS_CARD_PRIMARY_BOX.as_ref(),
+            SEL_APLUS_P.as_ref(),
+            SEL_BYLINE_INFO.as_ref(),
+            SEL_BYLINE_DIV_A.as_ref(),
+            SEL_ACR_POPOVER.as_ref(),
+            SEL_AVG_REVIEWS_ALT.as_ref(),
+            SEL_STAR_ALT.as_ref(),
+            SEL_LANDING_IMAGE.as_ref(),
+            SEL_IMG_BLK_FRONT.as_ref(),
+            SEL_EBOOKS_IMG_FRONT.as_ref(),
+            SEL_MAIN_IMAGE_CONTAINER_IMG.as_ref(),
+            SEL_MAIN_IMAGE.as_ref(),
+            SEL_IMMERSIVE_IMG_0.as_ref(),
+            SEL_GALLERY_PRODUCT_IMG.as_ref(),
+            SEL_SCRIPT.as_ref(),
+            SEL_TWISTER_PRICE_JSON.as_ref(),
+            SEL_BUYBOX_AMOUNT_INPUT.as_ref(),
+            SEL_BUYBOX_CURRENCY_INPUT.as_ref(),
+            SEL_TWISTER_DATA_PRICE.as_ref(),
+            SEL_TWISTER_DATA_UNIT.as_ref(),
+            SEL_PRICE_TO_PAY.as_ref(),
+            SEL_A_PRICE.as_ref(),
+            SEL_A_OFFSCREEN.as_ref(),
+            SEL_A_PRICE_WHOLE.as_ref(),
+            SEL_A_PRICE_FRACTION.as_ref(),
+            SEL_A_PRICE_SYMBOL.as_ref(),
+            SEL_APEX_A11Y_LABEL.as_ref(),
+            SEL_APEX_NEW_CORE_DESKTOP.as_ref(),
+            SEL_APEX_NEW_CORE.as_ref(),
+            SEL_NEW_ACC_CORE_DESKTOP.as_ref(),
+            SEL_NEW_ACC_CORE_MOBILE.as_ref(),
+            SEL_NEW_ACC_CORE.as_ref(),
+            SEL_ACTIVE_ACC_CORE_MOBILE.as_ref(),
+            SEL_ACTIVE_ACC_CORE.as_ref(),
+            SEL_CORE_DISPLAY_DESKTOP.as_ref(),
+            SEL_CORE_DISPLAY_MOBILE.as_ref(),
+            SEL_CORE_PRICE.as_ref(),
+            SEL_CORE_PRICE_MOBILE.as_ref(),
+            SEL_APEX_DESKTOP.as_ref(),
+            SEL_APEX_OFFER_MOBILE.as_ref(),
+            SEL_TMM_SELECTED_PRICE.as_ref(),
+            SEL_MEDIA_TAB_PRICE.as_ref(),
+            SEL_LEGACY_PRICE.as_ref(),
+            SEL_OUT_OF_STOCK.as_ref(),
+            SEL_AVAILABILITY.as_ref(),
+            SEL_SPAN.as_ref(),
+        ];
+        assert!(all.iter().all(Option::is_some));
+    }
+
+    #[test]
+    fn supports_regional_marketplaces_strict_asin_and_decoded_slugs() {
+        assert_eq!(
+            classify_amazon_host(&Url::parse("https://www.amazon.co.uk/dp/B08N5WRWNW").unwrap()),
+            Some(AmazonMarketplace::Uk)
+        );
+        assert_eq!(
+            classify_amazon_host(&Url::parse("https://www.amazon.de/dp/B08N5WRWNW").unwrap()),
+            Some(AmazonMarketplace::De)
+        );
+        assert_eq!(
+            classify_amazon_host(&Url::parse("https://www.amazon.fr/dp/B08N5WRWNW").unwrap()),
+            Some(AmazonMarketplace::Fr)
+        );
+        assert_eq!(AmazonMarketplace::Uk.default_currency(), "GBP");
+        assert_eq!(AmazonMarketplace::De.default_currency(), "EUR");
+
+        // Reject 10-letter non-ASIN words
+        assert!(parse_amazon_product_url(&Url::parse("https://www.amazon.com/dp/storefront").unwrap()).is_none());
+        assert!(parse_amazon_product_url(&Url::parse("https://www.amazon.es/gp/product/promotions").unwrap()).is_none());
+
+        // Accept /dp/product/{ASIN}, /gp/d/{ASIN}, and ;jsessionid=...
+        assert_eq!(
+            parse_amazon_product_url(&Url::parse("https://www.amazon.com/dp/product/B00004RFRU").unwrap())
+                .unwrap()
+                .asin
+                .as_str(),
+            "B00004RFRU"
+        );
+        assert_eq!(
+            parse_amazon_product_url(&Url::parse("https://www.amazon.es/gp/d/B00004RFRU;jsessionid=123").unwrap())
+                .unwrap()
+                .asin
+                .as_str(),
+            "B00004RFRU"
+        );
+
+        // Percent-decode pre-dp slugs and ignore locale segments
+        assert_eq!(
+            extract_pre_dp_slug(&Url::parse("https://www.amazon.es/Caf%C3%A9-Espa%C3%B1ol/dp/B00004RFRU").unwrap()),
+            Some("Café Español".to_owned())
+        );
+        assert_eq!(
+            extract_pre_dp_slug(&Url::parse("https://www.amazon.es/-/es-es/dp/B00004RFRU").unwrap()),
+            None
+        );
+    }
+
+    #[test]
+    fn rejects_installment_unit_sns_aok_hidden_and_offscreen_bypass_traps() {
+        // Spaced per-unit / installment / shipping strings rejected
+        for bad in [
+            "€0.50 / unidad",
+            "$16.99 / month",
+            "16,99 € / mes",
+            "$0.50 / oz",
+            "4,28 € / kg",
+            "$16.99/mo",
+            "$5.99 shipping",
+            "−$5.00",
+        ] {
+            assert_eq!(parse_amazon_price_text(bad, AmazonMarketplace::Com), None, "should reject {bad}");
+        }
+
+        // .a-offscreen rejection MUST NOT fall through to .a-price-whole + .a-price-fraction
+        let installment_html = r#"<html><body>
+            <span id="productTitle">Coffee Machine</span>
+            <div id="corePriceDisplay_desktop_feature_div">
+              <span class="a-price priceToPay">
+                <span class="a-offscreen">$16.99/month</span>
+                <span aria-hidden="true">
+                  <span class="a-price-symbol">$</span>
+                  <span class="a-price-whole">16<span class="a-price-decimal">.</span></span>
+                  <span class="a-price-fraction">99</span>
+                </span>
+              </span>
+            </div>
+        </body></html>"#;
+        let com_url = Url::parse("https://www.amazon.com/dp/B012345678").unwrap();
+        let meta = extract_amazon_metadata(&Html::parse_document(installment_html), &com_url, AmazonMarketplace::Com, None);
+        assert_eq!(meta.price_cents, None);
+
+        // Tier 1 ignores untyped bundle_buybox_group_1 and picks desktop_buybox_group_1 NEW
+        let twister_html = r#"<html><body>
+            <span id="productTitle">Headphones</span>
+            <div class="twister-plus-buying-options-price-data">
+              {"bundle_buybox_group_1":[{"priceAmount":9.99,"currencySymbol":"$"}],
+               "desktop_buybox_group_1":[{"buyingOptionType":"NEW","priceAmount":53.99,"currencySymbol":"$"}]}
+            </div>
+        </body></html>"#;
+        let meta_t1 = extract_amazon_metadata(&Html::parse_document(twister_html), &com_url, AmazonMarketplace::Com, None);
+        assert_eq!(meta_t1.price_cents, Some(5_399));
+
+        // Tier 2 ignores #snsAccordionRowMiddle and picks #newAccordionRow_0 with form-scoped currency
+        let sns_html = r#"<html><body>
+            <span id="productTitle">Espresso Beans</span>
+            <div id="snsAccordionRowMiddle">
+              <form>
+                <input name="items[0.base][customerVisiblePrice][amount]" value="17.99" />
+                <input name="items[0.base][customerVisiblePrice][currencyCode]" value="GBP" />
+              </form>
+            </div>
+            <div id="newAccordionRow_0">
+              <form>
+                <input name="items[0.base][customerVisiblePrice][amount]" value="19.99" />
+                <input name="items[0.base][customerVisiblePrice][currencyCode]" value="USD" />
+              </form>
+            </div>
+        </body></html>"#;
+        let meta_sns = extract_amazon_metadata(&Html::parse_document(sns_html), &com_url, AmazonMarketplace::Com, None);
+        assert_eq!(meta_sns.price_cents, Some(1_999));
+        assert_eq!(meta_sns.currency.as_deref(), Some("USD"));
+
+        // Tier 3 skips aok-hidden & delivery block prices
+        let hidden_html = r#"<html><body>
+            <span id="productTitle">Toaster</span>
+            <div id="apex_desktop">
+              <div id="corePrice_feature_div" class="aok-hidden">
+                <span class="a-price"><span class="a-offscreen">$14.99</span></span>
+              </div>
+              <div id="mir-layout-DELIVERY_BLOCK">
+                <span class="a-price"><span class="a-offscreen">$5.99</span></span>
+              </div>
+            </div>
+        </body></html>"#;
+        let meta_hid = extract_amazon_metadata(&Html::parse_document(hidden_html), &com_url, AmazonMarketplace::Com, None);
+        assert_eq!(meta_hid.price_cents, None);
+
+        // .a-price-whole containing decimal without .a-price-fraction must NOT multiply by 100
+        let whole_only_html = r#"<html><body>
+            <span id="productTitle">Cafetera</span>
+            <div id="corePriceDisplay_mobile_feature_div">
+              <span class="a-price priceToPay">
+                <span class="a-price-whole">25,67</span>
+                <span class="a-price-symbol">€</span>
+              </span>
+            </div>
+        </body></html>"#;
+        let es_url = Url::parse("https://www.amazon.es/dp/B00004RFRU").unwrap();
+        let meta_whole = extract_amazon_metadata(&Html::parse_document(whole_only_html), &es_url, AmazonMarketplace::Es, None);
+        assert_eq!(meta_whole.price_cents, Some(2_567));
+        assert_eq!(meta_whole.currency.as_deref(), Some("EUR"));
+
+        // Kindle Unlimited multi-price book swatch extracts $9.99 to buy
+        let kindle_html = r#"<html><body>
+            <span id="productTitle">Classic Novel</span>
+            <div id="tmm-grid-swatch-KINDLE" class="selected">
+              <span class="slot-price">
+                <span>$0.00</span><span>Free with Kindle Unlimited</span><span>or $9.99 to buy</span>
+              </span>
+            </div>
+        </body></html>"#;
+        let meta_kindle = extract_amazon_metadata(&Html::parse_document(kindle_html), &com_url, AmazonMarketplace::Com, None);
+        assert_eq!(meta_kindle.price_cents, Some(999));
+    }
+
+    #[test]
+    fn handles_noscript_html_inline_style_short_titles_bylines_waf_and_color_images() {
+        // noscript HTML tags stripped, inline <style> ignored without dropping description
+        let book_html = r#"<html><head>
+            <title>Uno : Amazon.es: Juguetes</title>
+        </head><body>
+            <div id="bylineInfo_feature_div"><a id="bylineInfo">Marca: Visita la tienda de Bialetti</a></div>
+            <div id="bookDescription_feature_div">
+              <noscript><p>The <b>complete</b> classic card game &amp; family edition for players.</p></noscript>
+            </div>
+            <script>var d = {"colorImages":{"initial":[
+              {"hiRes": null, "large": "https:\/\/m.media-amazon.com\/images\/I\/front_main.jpg"},
+              {"hiRes": "https://m.media-amazon.com/images/I/back_nutrition.jpg"}
+            ]}};</script>
+        </body></html>"#;
+        let es_url = Url::parse("https://www.amazon.es/dp/B012345678").unwrap();
+        let meta = extract_amazon_metadata(&Html::parse_document(book_html), &es_url, AmazonMarketplace::Es, None);
+        assert_eq!(meta.name.as_deref(), Some("Uno"));
+        assert_eq!(
+            meta.description.as_deref(),
+            Some("The complete classic card game & family edition for players.")
+        );
+        assert_eq!(
+            meta.image_url.as_deref(),
+            Some("https://m.media-amazon.com/images/I/front_main.jpg")
+        );
+
+        // Inline <style> inside #productDescription preserved
+        let style_desc_html = r#"<html><body>
+            <span id="productTitle">Moka Pot</span>
+            <div id="productDescription">
+              <style>#productDescription { color: #333; }</style>
+              <div>Handcrafted Italian stovetop espresso maker built from durable aluminum.</div>
+            </div>
+        </body></html>"#;
+        let meta_style = extract_amazon_metadata(&Html::parse_document(style_desc_html), &es_url, AmazonMarketplace::Es, None);
+        assert_eq!(
+            meta_style.description.as_deref(),
+            Some("Handcrafted Italian stovetop espresso maker built from durable aluminum.")
+        );
+
+        // Byline cleanup handles nested labels without stripping "By" inside brand names
+        assert_eq!(clean_byline_text("Marca: Visita la tienda de Bialetti"), "Bialetti");
+        assert_eq!(clean_byline_text("Visit the By Nature Store"), "By Nature");
+        assert_eq!(strip_amazon_title_affixes("Dune: Amazon.com: Books", AmazonMarketplace::Com), "Dune");
+
+        // AWS WAF HTTP 202, /ap/signin, and uppercase Spanish CAPTCHA detected
+        assert_eq!(
+            detect_amazon_block_with_context(Some(202), None, false, "<html></html>"),
+            Some(AmazonBlockReason::Captcha)
+        );
+        assert_eq!(
+            detect_amazon_block_with_context(Some(200), None, true, "<html></html>"),
+            Some(AmazonBlockReason::Captcha)
+        );
+        let signin_url = Url::parse("https://www.amazon.es/ap/signin?openid.return_to=foo").unwrap();
+        assert_eq!(
+            detect_amazon_block_with_context(Some(200), Some(&signin_url), false, "<html></html>"),
+            Some(AmazonBlockReason::Unavailable)
+        );
+        assert_eq!(
+            detect_amazon_block(
+                Some(200),
+                "<html><body>HAZ CLIC EN EL BOTÓN DE ABAJO PARA CONTINUAR COMPRANDO</body></html>"
+            ),
+            Some(AmazonBlockReason::Captcha)
+        );
     }
 }

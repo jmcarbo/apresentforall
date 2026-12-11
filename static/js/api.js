@@ -3,6 +3,8 @@
  * Clean Fetch wrapper aligned with the backend REST contract.
  */
 
+import { t } from './i18n/index.js';
+
 export class ApiError extends Error {
   /**
    * @param {number} status
@@ -54,7 +56,10 @@ async function request(path, options = {}) {
   try {
     response = await fetch(path, fetchInit);
   } catch (err) {
-    throw new ApiError(0, 'Could not reach the server. Please check your connection.', err);
+    if (err && err.name === 'AbortError') {
+      throw err;
+    }
+    throw new ApiError(0, t('errors.network'), err);
   }
 
   if (response.status === 204) {
@@ -81,7 +86,7 @@ async function request(path, options = {}) {
   if (!response.ok) {
     const message =
       (data && (data.message || data.error)) ||
-      `Request failed (${response.status})`;
+      t('errors.request_failed', { status: response.status });
 
     if (response.status === 401 && !suppressUnauthorized && typeof unauthorizedHandler === 'function') {
       unauthorizedHandler();
@@ -213,27 +218,33 @@ export function updateMemberEmail(groupId, userId, email) {
 }
 
 export function createManagedPerson(groupId, payload) {
+  const isMinor = Boolean(payload.is_minor);
   return request(`/api/groups/${encodeURIComponent(groupId)}/managed-persons`, {
     method: 'POST',
     json: {
       name: payload.name,
-      email: payload.email ? String(payload.email).trim() : null,
+      email: isMinor ? null : payload.email ? String(payload.email).trim() : null,
       notes: payload.notes ? String(payload.notes).trim() : '',
       subgroup_id: payload.subgroup_id || null,
+      is_minor: isMinor,
+      parental_consent_attested: isMinor ? Boolean(payload.parental_consent_attested) : false,
     },
   });
 }
 
 export function updateManagedPerson(groupId, personId, payload) {
+  const isMinor = Boolean(payload.is_minor);
   return request(
     `/api/groups/${encodeURIComponent(groupId)}/managed-persons/${encodeURIComponent(personId)}`,
     {
       method: 'PUT',
       json: {
         name: payload.name,
-        email: payload.email ? String(payload.email).trim() : null,
+        email: isMinor ? null : payload.email ? String(payload.email).trim() : null,
         notes: payload.notes ? String(payload.notes).trim() : '',
         subgroup_id: payload.subgroup_id || null,
+        is_minor: isMinor,
+        parental_consent_attested: isMinor ? Boolean(payload.parental_consent_attested) : false,
       },
     }
   );
@@ -295,10 +306,11 @@ export function assignSubgroup(groupId, { target_kind, target_id, subgroup_id })
    URL Metadata Extraction
    ========================================================================== */
 
-export function extractUrlMetadata(url) {
+export function extractUrlMetadata(url, { signal } = {}) {
   return request('/api/presents/extract-url', {
     method: 'POST',
     json: { url },
+    ...(signal ? { signal } : {}),
   });
 }
 
@@ -508,4 +520,49 @@ export function sendWishlistReminderEmail(groupId, { scope, target_id, note }) {
 
 export function getFlyDeployInfo() {
   return request('/api/deploy/fly-info', { method: 'GET', suppressUnauthorized: true });
+}
+
+/* ==========================================================================
+   Regulatory Compliance, Consent (CNIL/EDPB/GPC), Legal Notice & GDPR Rights
+   ========================================================================== */
+
+export function getLegalNotice(locale = null) {
+  const query = locale ? `?locale=${encodeURIComponent(locale)}` : '';
+  return request(`/api/compliance/legal-notice${query}`, {
+    method: 'GET',
+    suppressUnauthorized: true,
+  });
+}
+
+export function getComplianceConsent() {
+  return request('/api/compliance/consent', {
+    method: 'GET',
+    suppressUnauthorized: true,
+  });
+}
+
+export function saveComplianceConsent({ preferences, external_media, locale = null }) {
+  const body = {
+    preferences: Boolean(preferences),
+    external_media: Boolean(external_media),
+  };
+  if (locale) {
+    body.locale = String(locale);
+  }
+  return request('/api/compliance/consent', {
+    method: 'PUT',
+    suppressUnauthorized: true,
+    json: body,
+  });
+}
+
+export function exportMyData() {
+  return request('/api/compliance/export', { method: 'GET' });
+}
+
+export function eraseMyAccount(confirm = 'DELETE MY ACCOUNT') {
+  return request('/api/compliance/account', {
+    method: 'DELETE',
+    json: { confirm },
+  });
 }
