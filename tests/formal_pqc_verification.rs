@@ -90,11 +90,11 @@ fn pqc_strict_config(key_seed: u8) -> PqcConfig {
 }
 
 // ============================================================================
-// 1. Verus Formal Specification Constant Sync & Zero-Escape Audit (Theorems 52-57)
+// 1. Verus Formal Specification Constant Sync & Zero-Escape Audit (Theorems 58-63)
 // ============================================================================
 
 #[test]
-fn formal_witness_verus_theorems_52_to_57_and_constants_synced() {
+fn formal_witness_verus_theorems_58_to_63_and_constants_synced() {
     let manifest_dir = Path::new(env!("CARGO_MANIFEST_DIR"));
     let verus_src = fs::read_to_string(manifest_dir.join("formal/gift_protocol_proofs.rs"))
         .expect("read formal/gift_protocol_proofs.rs");
@@ -107,15 +107,15 @@ fn formal_witness_verus_theorems_52_to_57_and_constants_synced() {
         );
     }
 
-    // All 6 PQC theorems (52-57) and executable scenario exist
+    // All 6 PQC theorems (58-63) and executable scenario exist
     for symbol in [
         "pub mod pqc_proofs",
-        "theorem_52_hybrid_kem_security_composition",
-        "theorem_53_envelope_aad_domain_and_path_binding",
-        "theorem_54_fail_closed_startup_and_downgrade_prevention",
-        "theorem_55_per_group_key_isolation_and_crypto_shredding",
-        "theorem_56_keyring_manifest_integrity_and_epoch_monotonicity",
-        "theorem_57_pq_export_confidentiality_and_surprise_shield",
+        "theorem_58_hybrid_kem_security_composition",
+        "theorem_59_envelope_aad_domain_and_path_binding",
+        "theorem_60_fail_closed_startup_and_downgrade_prevention",
+        "theorem_61_per_group_key_isolation_and_crypto_shredding",
+        "theorem_62_keyring_manifest_integrity_and_epoch_monotonicity",
+        "theorem_63_pq_export_confidentiality_and_surprise_shield",
         "pqc_proofs::scenario_pqc_invariants();",
     ] {
         assert!(
@@ -240,7 +240,7 @@ fn formal_witness_xwing_kem_kat_canonical_ek_and_contributory_x25519() {
 }
 
 // ============================================================================
-// 3. Envelope AAD Domain & Canonical Path Binding (Theorem 53)
+// 3. Envelope AAD Domain & Canonical Path Binding (Theorem 59)
 // ============================================================================
 
 #[test]

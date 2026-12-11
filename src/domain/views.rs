@@ -37,6 +37,8 @@ pub struct RecipientPresentView {
     pub claimed_by_name: Option<String>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub purchased: Option<bool>,
+    #[serde(default)]
+    pub created_by_me: bool,
     pub created_at: DateTime<Utc>,
     pub updated_at: DateTime<Utc>,
 }
@@ -65,6 +67,10 @@ pub struct GroupPresentView {
     pub claimed_by_name: Option<String>,
     pub claimed_by_me: bool,
     pub purchased: bool,
+    #[serde(default)]
+    pub can_manage: bool,
+    #[serde(default)]
+    pub created_by_me: bool,
     pub created_at: DateTime<Utc>,
 }
 

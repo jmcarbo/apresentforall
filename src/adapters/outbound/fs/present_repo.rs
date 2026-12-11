@@ -270,6 +270,34 @@ impl PresentRepository for FilePresentRepository {
         .map_err(|e| DomainError::StorageError(format!("task join error: {e}")))?
     }
 
+    async fn list_by_groups(
+        &self,
+        group_ids: &std::collections::HashSet<GroupId>,
+    ) -> Result<Vec<Present>, DomainError> {
+        if group_ids.is_empty() {
+            return Ok(Vec::new());
+        }
+        let valid_ids: std::collections::HashSet<GroupId> = group_ids
+            .iter()
+            .filter(|id| id.is_valid())
+            .cloned()
+            .collect();
+        if valid_ids.is_empty() {
+            return Ok(Vec::new());
+        }
+        let _guard = self.lock.read().await;
+        let dir = self.dir.clone();
+        tokio::task::spawn_blocking(move || {
+            let all = list_json_files::<Present>(&dir)?;
+            Ok(all
+                .into_iter()
+                .filter(|p| valid_ids.contains(&p.group_id))
+                .collect())
+        })
+        .await
+        .map_err(|e| DomainError::StorageError(format!("task join error: {e}")))?
+    }
+
     async fn create(&self, present: &Present) -> Result<(), DomainError> {
         if !present.id.is_valid() || !present.group_id.is_valid() {
             return Err(DomainError::ValidationError(
@@ -284,6 +312,131 @@ impl PresentRepository for FilePresentRepository {
         let cloned = present.clone();
         tokio::task::spawn_blocking(move || {
             atomic_write_json_with_cipher(&data_dir, &path, &cloned, cipher.as_ref(), &scope)
+        })
+        .await
+        .map_err(|e| DomainError::StorageError(format!("task join error: {e}")))?
+    }
+
+    async fn create_many(&self, presents: &[Present]) -> Result<(), DomainError> {
+        if presents.is_empty() {
+            return Ok(());
+        }
+        let mut seen_ids = std::collections::BTreeSet::new();
+        for present in presents {
+            if !present.id.is_valid() {
+                return Err(DomainError::ValidationError(
+                    "invalid present id".to_owned(),
+                ));
+            }
+            if !seen_ids.insert(present.id.clone()) {
+                return Err(DomainError::ValidationError(
+                    "duplicate present id in batch".to_owned(),
+                ));
+            }
+        }
+        let _guard = self.lock.write().await;
+        let dir = self.dir.clone();
+        let owned = presents.to_vec();
+        tokio::task::spawn_blocking(move || {
+            let mut planned_writes: Vec<(PathBuf, &Present)> = Vec::with_capacity(owned.len());
+            for present in &owned {
+                let path = entity_file_path(&dir, present.id.as_str())?;
+                planned_writes.push((path, present));
+            }
+            let mut written_paths: Vec<PathBuf> = Vec::with_capacity(planned_writes.len());
+            for (path, present) in planned_writes {
+                if let Err(err) = atomic_write_json(&path, present) {
+                    for rollback_path in written_paths {
+                        let _ = delete_file(&rollback_path);
+                    }
+                    return Err(err);
+                }
+                written_paths.push(path);
+            }
+            Ok(())
+        })
+        .await
+        .map_err(|e| DomainError::StorageError(format!("task join error: {e}")))?
+    }
+
+    async fn replace_group_presents(
+        &self,
+        group_id: &GroupId,
+        new_presents: &[Present],
+    ) -> Result<usize, DomainError> {
+        if !group_id.is_valid() {
+            return Err(DomainError::ValidationError("invalid group id".to_owned()));
+        }
+        let mut new_id_set = std::collections::BTreeSet::new();
+        for present in new_presents {
+            if !present.id.is_valid() || &present.group_id != group_id {
+                return Err(DomainError::ValidationError(
+                    "invalid present in batch replacement".to_owned(),
+                ));
+            }
+            if !new_id_set.insert(present.id.clone()) {
+                return Err(DomainError::ValidationError(
+                    "duplicate present id in batch replacement".to_owned(),
+                ));
+            }
+        }
+        let _guard = self.lock.write().await;
+        let dir = self.dir.clone();
+        let target_group = group_id.clone();
+        let owned = new_presents.to_vec();
+        tokio::task::spawn_blocking(move || {
+            // Load and pre-validate all old present paths so rollback can restore them if needed.
+            let old_presents_raw: Vec<Present> = list_json_files::<Present>(&dir)?
+                .into_iter()
+                .filter(|p| p.group_id == target_group)
+                .collect();
+            let mut old_presents: Vec<(PathBuf, Present)> =
+                Vec::with_capacity(old_presents_raw.len());
+            for old in old_presents_raw {
+                if new_id_set.contains(&old.id) {
+                    return Err(DomainError::ValidationError(
+                        "new present id collides with existing present id".to_owned(),
+                    ));
+                }
+                let path = entity_file_path(&dir, old.id.as_str())?;
+                old_presents.push((path, old));
+            }
+
+            // Precompute all new file paths before performing any disk write.
+            let mut planned_new: Vec<(PathBuf, &Present)> = Vec::with_capacity(owned.len());
+            for present in &owned {
+                let path = entity_file_path(&dir, present.id.as_str())?;
+                planned_new.push((path, present));
+            }
+
+            // Write all new presents FIRST; roll back on error so old presents remain untouched.
+            let mut written_paths: Vec<PathBuf> = Vec::with_capacity(planned_new.len());
+            for (path, present) in planned_new {
+                if let Err(err) = atomic_write_json(&path, present) {
+                    for rollback_path in written_paths {
+                        let _ = delete_file(&rollback_path);
+                    }
+                    return Err(err);
+                }
+                written_paths.push(path);
+            }
+
+            // Now remove old presents, restoring any already-deleted old presents and removing
+            // newly written presents if any unlink fails.
+            let mut deleted_old: Vec<(PathBuf, Present)> = Vec::with_capacity(old_presents.len());
+            for (old_path, old_present) in old_presents {
+                if let Err(err) = delete_file(&old_path) {
+                    for rollback_path in &written_paths {
+                        let _ = delete_file(rollback_path);
+                    }
+                    for (restore_path, restore_present) in &deleted_old {
+                        let _ = atomic_write_json(restore_path, restore_present);
+                    }
+                    return Err(err);
+                }
+                deleted_old.push((old_path, old_present));
+            }
+            Ok(deleted_old.len())
         })
         .await
         .map_err(|e| DomainError::StorageError(format!("task join error: {e}")))?

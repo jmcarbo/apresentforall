@@ -92,6 +92,37 @@ export function clearPreferenceStorage() {
   removeRawStorage(STORAGE_KEYS.A11Y);
 }
 
+export const LIST_TOOLBAR_DEFAULTS = Object.freeze({
+  'my-wishlist': { groupBy: 'none', sortBy: 'newest', facets: { price: 'all', link: 'all' } },
+  'my-subgroup-wishlist': { groupBy: 'none', sortBy: 'newest', facets: { price: 'all', link: 'all' } },
+  'others-wishlists': {
+    groupBy: 'recipient',
+    sortBy: 'default',
+    facets: { recipient: 'all', status: 'all', recipientType: 'all', price: 'all' },
+  },
+  'my-buying': { groupBy: 'none', sortBy: 'status', facets: { status: 'all', family: 'all' } },
+  'budget-subgroups': { groupBy: 'none', sortBy: 'name', facets: { status: 'all' } },
+  subgroups: { groupBy: 'none', sortBy: 'name', facets: { members: 'all' } },
+  people: { groupBy: 'type', sortBy: 'name', facets: { type: 'all', family: 'all' } },
+  'status-missing-actions': { groupBy: 'none', sortBy: 'severity', facets: { severity: 'all' } },
+  'status-subgroups': { groupBy: 'none', sortBy: 'default', facets: { readiness: 'all' } },
+  'mail-activity': { groupBy: 'none', sortBy: 'newest', facets: { direction: 'all', status: 'all' } },
+});
+
+export function createInitialListToolbarsState() {
+  const store = {};
+  for (const [surface, def] of Object.entries(LIST_TOOLBAR_DEFAULTS)) {
+    store[surface] = {
+      query: '',
+      groupBy: def.groupBy,
+      sortBy: def.sortBy,
+      facets: { ...def.facets },
+      drawerOpen: false,
+    };
+  }
+  return store;
+}
+
 function createInitialState() {
   return {
     user: null,
@@ -121,6 +152,7 @@ function createInitialState() {
     consent: createDefaultConsent(),
     legalNotice: null,
     a11y: { ...DEFAULT_A11Y },
+    listToolbars: createInitialListToolbarsState(),
   };
 }
 
@@ -316,6 +348,11 @@ export function clearActiveGroupWorkspace() {
   state.pendingDeletePresent = null;
   state.pendingConfirmAction = null;
   state.busyPresentIds.clear();
+  const prevMailToolbar = state.listToolbars?.['mail-activity'];
+  state.listToolbars = createInitialListToolbarsState();
+  if (prevMailToolbar) {
+    state.listToolbars['mail-activity'] = prevMailToolbar;
+  }
   state.busyPendingResendIds.clear();
 }
 
@@ -357,7 +394,11 @@ export function setActiveTab(tab) {
 }
 
 export function setSelectedMemberId(memberId) {
-  state.selectedMemberId = memberId || 'all';
+  const val = memberId || 'all';
+  state.selectedMemberId = val;
+  if (state.listToolbars?.['others-wishlists']?.facets) {
+    state.listToolbars['others-wishlists'].facets.recipient = val;
+  }
 }
 
 function isValidFilterSelection(filterKey) {
@@ -467,6 +508,9 @@ export function setGroupWorkspaceData({
   ) {
     if (!isValidFilterSelection(state.selectedMemberId)) {
       state.selectedMemberId = 'all';
+      if (state.listToolbars?.['others-wishlists']?.facets) {
+        state.listToolbars['others-wishlists'].facets.recipient = 'all';
+      }
     }
   }
   if (myBuying !== undefined) {
@@ -686,19 +730,24 @@ export function findMyPresentById(presentId) {
   );
 }
 
-export function findAnyPresentById(presentId) {
+// These lists refresh independently. A moved wish may still appear in the
+// previous tab's cache, so use the tab whose card triggered the action.
+export function findAnyPresentById(presentId, tab = null) {
   const idStr = String(presentId);
-  const mine = state.myWishlist.find((p) => String(p.id) === idStr);
-  if (mine) {
-    return { present: mine, source: 'my', ownerName: state.user?.name || '' };
-  }
-  const mySg = state.mySubgroupWishlist.find((p) => String(p.id) === idStr);
-  if (mySg) {
-    return {
-      present: mySg,
-      source: 'my_subgroup',
-      ownerName: getMySubgroup()?.name || t('people.family_fallback'),
-    };
+  if (tab !== 'others-wishlists') {
+    const mine = state.myWishlist.find((p) => String(p.id) === idStr);
+    if (mine) {
+      return { present: mine, source: 'my', ownerName: state.user?.name || '' };
+    }
+    const mySg = state.mySubgroupWishlist.find((p) => String(p.id) === idStr);
+    if (mySg) {
+      return {
+        present: mySg,
+        source: 'my_subgroup',
+        ownerName: getMySubgroup()?.name || t('people.family_fallback'),
+      };
+    }
+    if (tab === 'my-wishlist') return null;
   }
   for (const entry of state.othersWishlists) {
     const presents = Array.isArray(entry.presents) ? entry.presents : [];

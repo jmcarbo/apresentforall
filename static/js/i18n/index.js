@@ -165,14 +165,21 @@ export function tp(baseKey, count, params = null) {
   }
 
   const dict = DICTIONARIES[currentLocale] || DICTIONARIES.en;
-  const candidate = `${baseKey}_${category}`;
-  const key = Object.hasOwn(dict, candidate)
-    ? candidate
-    : Object.hasOwn(dict, `${baseKey}_other`)
-      ? `${baseKey}_other`
-      : Object.hasOwn(DICTIONARIES.en, candidate)
-        ? candidate
-        : `${baseKey}_other`;
+  let key;
+  if (n === 0 && Object.hasOwn(dict, `${baseKey}_zero`)) {
+    key = `${baseKey}_zero`;
+  } else if (n === 0 && Object.hasOwn(DICTIONARIES.en, `${baseKey}_zero`)) {
+    key = `${baseKey}_zero`;
+  } else {
+    const candidate = `${baseKey}_${category}`;
+    key = Object.hasOwn(dict, candidate)
+      ? candidate
+      : Object.hasOwn(dict, `${baseKey}_other`)
+        ? `${baseKey}_other`
+        : Object.hasOwn(DICTIONARIES.en, candidate)
+          ? candidate
+          : `${baseKey}_other`;
+  }
 
   const mergedParams = {
     count: formatNumber(n),

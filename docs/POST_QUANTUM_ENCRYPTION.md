@@ -113,11 +113,11 @@ apfa_pqc_tool decrypt my-export.pqc.json --secret-key my-xwing-keypair.json --ou
 ## 6. Public Inspection & Formal Verification
 
 - **Non-Secret Posture API**: `GET /api/security/pqc` (and the embedded `pqc` object in `GET /api/compliance/legal-notice`) reports active encryption mode, algorithm suite (`X-Wing(ML-KEM-768+X25519)+HKDF-SHA256+XChaCha20-Poly1305`), outbound TLS group (`X25519MLKEM768`), per-group isolation flag, and the full SHA-256 public key fingerprint (`sha256:<64-hex>`) — never exposing raw keys, seeds, or secrets.
-- **Verus Formal Verification (Theorems 52–57)**: [`formal/gift_protocol_proofs.rs`](../formal/gift_protocol_proofs.rs) (`pub mod pqc_proofs`) formally proves:
-  - **Theorem 52**: Hybrid KEM security composition (secure if either classical X25519 or post-quantum ML-KEM-768 holds).
-  - **Theorem 53**: Envelope AAD domain & path binding (cross-scope and cross-path ciphertext transplants are rejected).
-  - **Theorem 54**: Fail-closed startup & downgrade prevention (PQC-enabled `DATA_DIR` cannot silently downgrade to plaintext).
-  - **Theorem 55**: Per-group key isolation & immediate crypto-shredding on group deletion / GDPR Art. 17 erasure while preserving sibling circles.
-  - **Theorem 56**: Keyring manifest integrity, idempotent epoch monotonicity, and rollback prevention.
-  - **Theorem 57**: Post-quantum GDPR Art. 20 encrypted export confidentiality & Art. 15(4) Surprise Shield blindness preservation.
+- **Verus Formal Verification (Theorems 58–63)**: [`formal/gift_protocol_proofs.rs`](../formal/gift_protocol_proofs.rs) (`pub mod pqc_proofs`) formally proves:
+  - **Theorem 58**: Hybrid KEM security composition (secure if either classical X25519 or post-quantum ML-KEM-768 holds).
+  - **Theorem 59**: Envelope AAD domain & path binding (cross-scope and cross-path ciphertext transplants are rejected).
+  - **Theorem 60**: Fail-closed startup & downgrade prevention (PQC-enabled `DATA_DIR` cannot silently downgrade to plaintext).
+  - **Theorem 61**: Per-group key isolation & immediate crypto-shredding on group deletion / GDPR Art. 17 erasure while preserving sibling circles.
+  - **Theorem 62**: Keyring manifest integrity, idempotent epoch monotonicity, and rollback prevention.
+  - **Theorem 63**: Post-quantum GDPR Art. 20 encrypted export confidentiality & Art. 15(4) Surprise Shield blindness preservation.
 - **Executable Verification Suite**: [`tests/formal_pqc_verification.rs`](../tests/formal_pqc_verification.rs) and [`tests/e2e/test_pqc_encryption.py`](../tests/e2e/test_pqc_encryption.py).

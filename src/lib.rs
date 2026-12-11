@@ -44,12 +44,14 @@ use crate::application::budget_service::BudgetService;
 use crate::application::compliance_service::ComplianceService;
 use crate::application::group_service::GroupService;
 use crate::application::group_status_service::GroupStatusService;
+use crate::application::group_transfer_service::GroupTransferService;
 use crate::application::mail_service::MailService;
 use crate::application::metadata_service::MetadataService;
 use crate::application::ports::{
     BudgetRepository, EmailGateway, GroupLock, GroupRepository, PresentRepository, StorageCipher,
 };
 use crate::application::present_service::PresentService;
+use crate::application::search_service::SearchService;
 use crate::config::{AppConfig, MailProviderKind};
 use crate::domain::errors::DomainError;
 use crate::domain::pqc::PqMigrationReport;
@@ -263,6 +265,26 @@ pub fn build_app_runtime(config: &AppConfig) -> Result<AppRuntime, DomainError> 
         group_lock.clone(),
     ));
 
+    let search_service = Arc::new(SearchService::new(
+        group_repo.clone(),
+        present_repo.clone(),
+        user_repo.clone(),
+        group_lock.clone(),
+    ));
+
+    let group_transfer_service = Arc::new(
+        GroupTransferService::new(
+            group_repo.clone(),
+            present_repo.clone(),
+            budget_repo.clone(),
+            user_repo.clone(),
+            group_lock.clone(),
+            id_gen.clone(),
+            clock.clone(),
+        )
+        .with_avatar_repo(avatar_repo.clone()),
+    );
+
     let present_service = Arc::new(
         PresentService::new(
             group_repo.clone(),
@@ -333,11 +355,13 @@ pub fn build_app_runtime(config: &AppConfig) -> Result<AppRuntime, DomainError> 
         avatar_service: avatar_service.clone(),
         group_service,
         group_status_service,
+        group_transfer_service,
         present_service,
         budget_service,
         metadata_service,
         mail_service,
         compliance_service: compliance_service.clone(),
+        search_service,
         cookie_secure: config.cookie_secure,
         allow_private_scrape_urls: config.allow_private_scrape_urls,
         allowed_origin: OriginTuple::from_url_str(&config.google_oauth.redirect_uri),

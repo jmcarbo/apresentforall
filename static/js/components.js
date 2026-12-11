@@ -692,6 +692,30 @@ export function svgIcon(name, size = 16) {
       add('polyline', { points: '17 8 12 3 7 8' });
       add('line', { x1: 12, y1: 3, x2: 12, y2: 15 });
       break;
+    case 'search':
+      add('circle', { cx: 11, cy: 11, r: 8 });
+      add('line', { x1: 21, y1: 21, x2: 16.65, y2: 16.65 });
+      break;
+    case 'sliders':
+      add('line', { x1: 4, y1: 21, x2: 4, y2: 14 });
+      add('line', { x1: 4, y1: 10, x2: 4, y2: 3 });
+      add('line', { x1: 12, y1: 21, x2: 12, y2: 12 });
+      add('line', { x1: 12, y1: 8, x2: 12, y2: 3 });
+      add('line', { x1: 20, y1: 21, x2: 20, y2: 16 });
+      add('line', { x1: 20, y1: 12, x2: 20, y2: 3 });
+      add('line', { x1: 1, y1: 14, x2: 7, y2: 14 });
+      add('line', { x1: 9, y1: 8, x2: 15, y2: 8 });
+      add('line', { x1: 17, y1: 16, x2: 23, y2: 16 });
+      break;
+    case 'x':
+      add('line', { x1: 18, y1: 6, x2: 6, y2: 18 });
+      add('line', { x1: 6, y1: 6, x2: 18, y2: 18 });
+      break;
+    case 'layers':
+      add('polygon', { points: '12 2 2 7 12 12 22 7 12 2' });
+      add('polyline', { points: '2 17 12 22 22 17' });
+      add('polyline', { points: '2 12 12 17 22 12' });
+      break;
     default:
       add('circle', { cx: 12, cy: 12, r: 8 });
   }
@@ -1174,7 +1198,7 @@ function buildStoreLink(safeUrl) {
    Budget Status Helpers (Accessible Color + Icon + Text)
    ========================================================================== */
 
-function normalizeBudgetStatus(rawStatus, budgetCents, committedCents) {
+export function normalizeBudgetStatus(rawStatus, budgetCents, committedCents) {
   if (typeof budgetCents !== 'number' || !Number.isFinite(budgetCents) || budgetCents < 0) {
     return 'unset';
   }
@@ -1583,7 +1607,7 @@ export function buildOtherPresentCard(
   present,
   isBusy = false,
   currency = 'EUR',
-  { canManage = false } = {}
+  { canManage = false, recipientLabel = null } = {}
 ) {
   const safeStoreUrl = sanitizeHttpUrl(present.url);
   const claimedByMe = Boolean(present.claimed_by_me);
@@ -1652,6 +1676,16 @@ export function buildOtherPresentCard(
   }
 
   body.appendChild(statusRow);
+  if (recipientLabel) {
+    body.appendChild(
+      el(
+        'span',
+        { className: 'present-card__recipient-pill' },
+        svgIcon('user', 12),
+        el('span', { text: t('search.meta_for', { name: recipientLabel }) })
+      )
+    );
+  }
   body.appendChild(
     el('h3', {
       className: 'present-card__title',
@@ -1774,7 +1808,12 @@ export const buildGroupPresentCard = buildOtherPresentCard;
  * @param {string} currency
  * @returns {HTMLElement}
  */
-export function buildSubgroupWishlistSection(entry, busyIds, currency = 'EUR') {
+export function buildSubgroupWishlistSection(
+  entry,
+  busyIds,
+  currency = 'EUR',
+  { isAdmin = false } = {}
+) {
   const sg = entry.subgroup || entry;
   const presents = Array.isArray(entry.presents) ? entry.presents : [];
   const availableCount = presents.filter((p) => !p.claimed_by_id && !p.claimed_by_me).length;
@@ -1782,6 +1821,12 @@ export function buildSubgroupWishlistSection(entry, busyIds, currency = 'EUR') {
   const section = el('section', {
     className: 'recipient-section',
     'aria-label': t('others.shared_aria', { name: sg.name }),
+    dataset: {
+      recipientKey: `subgroup:${sg.id}`,
+      recipientKind: 'subgroup',
+      recipientId: String(sg.id),
+      subgroupId: String(sg.id),
+    },
   });
 
   const badges = el('div', { className: 'recipient-header__badges' });
@@ -1852,7 +1897,11 @@ export function buildSubgroupWishlistSection(entry, busyIds, currency = 'EUR') {
   } else {
     const grid = el('div', { className: 'presents-grid' });
     for (const present of presents) {
-      grid.appendChild(buildOtherPresentCard(present, busyIds.has(String(present.id)), currency));
+      grid.appendChild(
+        buildOtherPresentCard(present, busyIds.has(String(present.id)), currency, {
+          canManage: Boolean(present.can_manage ?? isAdmin),
+        })
+      );
     }
     section.appendChild(grid);
   }
@@ -1866,9 +1915,15 @@ export function buildSubgroupWishlistSection(entry, busyIds, currency = 'EUR') {
  * @param {object} entry
  * @param {Set<string>} busyIds
  * @param {string} currency
+ * @param {{ isAdmin?: boolean }} [opts]
  * @returns {HTMLElement}
  */
-export function buildManagedPersonWishlistSection(entry, busyIds, currency = 'EUR') {
+export function buildManagedPersonWishlistSection(
+  entry,
+  busyIds,
+  currency = 'EUR',
+  { isAdmin = false } = {}
+) {
   const person = entry.person || entry;
   const presents = Array.isArray(entry.presents) ? entry.presents : [];
   const availableCount = presents.filter((p) => !p.claimed_by_id && !p.claimed_by_me).length;
@@ -1876,6 +1931,12 @@ export function buildManagedPersonWishlistSection(entry, busyIds, currency = 'EU
   const section = el('section', {
     className: 'recipient-section',
     'aria-label': t('others.person_wishlist_aria', { name: person.name }),
+    dataset: {
+      recipientKey: `person:${person.id}`,
+      recipientKind: 'managed_person',
+      recipientId: String(person.id),
+      personId: String(person.id),
+    },
   });
 
   const badges = el('div', { className: 'recipient-header__badges' });
@@ -1984,7 +2045,11 @@ export function buildManagedPersonWishlistSection(entry, busyIds, currency = 'EU
   } else {
     const grid = el('div', { className: 'presents-grid' });
     for (const present of presents) {
-      grid.appendChild(buildOtherPresentCard(present, busyIds.has(String(present.id)), currency));
+      grid.appendChild(
+        buildOtherPresentCard(present, busyIds.has(String(present.id)), currency, {
+          canManage: Boolean(present.can_manage ?? true),
+        })
+      );
     }
     section.appendChild(grid);
   }
@@ -2015,6 +2080,12 @@ export function buildRecipientSection(
   const section = el('section', {
     className: 'recipient-section',
     'aria-label': t('others.person_wishlist_aria', { name: user.name }),
+    dataset: {
+      recipientKey: `user:${user.id}`,
+      recipientKind: 'account_user',
+      recipientId: String(user.id),
+      userId: String(user.id),
+    },
   });
 
   const badges = el('div', { className: 'recipient-header__badges' });
@@ -2095,7 +2166,7 @@ export function buildRecipientSection(
     for (const present of presents) {
       grid.appendChild(
         buildOtherPresentCard(present, busyIds.has(String(present.id)), currency, {
-          canManage: isAdmin,
+          canManage: Boolean(present.can_manage ?? isAdmin),
         })
       );
     }
@@ -2711,7 +2782,7 @@ export function buildPeopleList(
   managedPersons = [],
   subgroups = [],
   currentUserId = null,
-  { mySubgroupId = null, createdByUserId = null, isAdmin = false } = {}
+  { mySubgroupId = null, createdByUserId = null, isAdmin = false, hideEmptyGroups = false } = {}
 ) {
   const frag = document.createDocumentFragment();
   const isCreatorFallback =
@@ -2857,25 +2928,29 @@ export function buildPeopleList(
         : null
     );
 
-    membersList.appendChild(el('div', { className: 'person-row' }, identity, controls));
+    membersList.appendChild(
+      el('div', { className: 'person-row', dataset: { userId: String(member.id) } }, identity, controls)
+    );
   }
 
-  frag.appendChild(
-    el(
-      'div',
-      { className: 'people-group' },
+  if (!hideEmptyGroups || members.length > 0) {
+    frag.appendChild(
       el(
         'div',
-        { className: 'people-group__header' },
-        el('h3', { className: 'people-group__title', text: t('people.signed_in_heading') }),
-        el('span', {
-          className: 'section-head__count',
-          text: tp('group_bar.member', members.length),
-        })
-      ),
-      membersList
-    )
-  );
+        { className: 'people-group' },
+        el(
+          'div',
+          { className: 'people-group__header' },
+          el('h3', { className: 'people-group__title', text: t('people.signed_in_heading') }),
+          el('span', {
+            className: 'section-head__count',
+            text: tp('group_bar.member', members.length),
+          })
+        ),
+        membersList
+      )
+    );
+  }
 
   // 2. People Without Login (Children & Relatives)
   const managedList = el('div', { className: 'people-group__list' });
@@ -3031,26 +3106,30 @@ export function buildPeopleList(
         actions
       );
 
-      managedList.appendChild(el('div', { className: 'person-row' }, identity, controls));
+      managedList.appendChild(
+        el('div', { className: 'person-row', dataset: { personId: String(person.id) } }, identity, controls)
+      );
     }
   }
 
-  frag.appendChild(
-    el(
-      'div',
-      { className: 'people-group' },
+  if (!hideEmptyGroups || managedPersons.length > 0) {
+    frag.appendChild(
       el(
         'div',
-        { className: 'people-group__header' },
-        el('h3', { className: 'people-group__title', text: t('people.nologin_heading') }),
-        el('span', {
-          className: 'section-head__count',
-          text: tp('people.people_count', managedPersons.length),
-        })
-      ),
-      managedList
-    )
-  );
+        { className: 'people-group' },
+        el(
+          'div',
+          { className: 'people-group__header' },
+          el('h3', { className: 'people-group__title', text: t('people.nologin_heading') }),
+          el('span', {
+            className: 'section-head__count',
+            text: tp('people.people_count', managedPersons.length),
+          })
+        ),
+        managedList
+      )
+    );
+  }
 
   return frag;
 }
@@ -3225,7 +3304,9 @@ export function buildPendingMembersList(
         )
       : null;
 
-    frag.appendChild(el('div', { className: 'person-row' }, identity, controls));
+    frag.appendChild(
+      el('div', { className: 'person-row', dataset: { pendingId: String(pm.id) } }, identity, controls)
+    );
   }
   return frag;
 }
@@ -3647,6 +3728,19 @@ function resolveMissingActionCtaLabel(action, { isAdmin, mailConfigured }) {
  * @param {{ isAdmin: boolean, mailConfigured: boolean }} opts
  * @returns {DocumentFragment}
  */
+export function getLocalizedMissingActionCopy(action) {
+  const count = Number(action?.count) || 0;
+  const formattedCount = formatNumber(count);
+  const hasLocalizedKind = KNOWN_MISSING_ACTION_KINDS.has(action?.kind);
+  const titleText = hasLocalizedKind
+    ? tp(`status.action.${action.kind}.title`, count, { count: formattedCount })
+    : action?.title || '';
+  const descText = hasLocalizedKind
+    ? t(`status.action.${action.kind}.desc`, { count: formattedCount })
+    : action?.description || '';
+  return { titleText, descText, count, formattedCount };
+}
+
 export function buildStatusMissingActions(status, { isAdmin = false, mailConfigured = false } = {}) {
   const frag = document.createDocumentFragment();
   const actions = Array.isArray(status?.missing_actions) ? status.missing_actions : [];
@@ -3686,15 +3780,7 @@ export function buildStatusMissingActions(status, { isAdmin = false, mailConfigu
       severity === 'high' ? 'alert-triangle' : severity === 'low' ? 'sparkles' : 'alert-circle';
     const badgeClass = `status-badge status-badge--priority-${severity}`;
 
-    const count = Number(action.count) || 0;
-    const formattedCount = formatNumber(count);
-    const hasLocalizedKind = KNOWN_MISSING_ACTION_KINDS.has(action.kind);
-    const titleText = hasLocalizedKind
-      ? tp(`status.action.${action.kind}.title`, count, { count: formattedCount })
-      : action.title || '';
-    const descText = hasLocalizedKind
-      ? t(`status.action.${action.kind}.desc`, { count: formattedCount })
-      : action.description || '';
+    const { titleText, descText, count, formattedCount } = getLocalizedMissingActionCopy(action);
 
     const targets = Array.isArray(action.affected_targets) ? action.affected_targets : [];
     const visibleTargets = targets.slice(0, 4);
@@ -5112,32 +5198,42 @@ function buildSubgroupBucketCard(
 /**
  * Build the Families, Subgroups & Members Visual Map cards grid (Band 4).
  * @param {object} status
- * @param {{ isAdmin?: boolean, mailConfigured?: boolean, busyPendingIds?: Set<string> | null }} [opts]
+ * @param {{ preserveOrder?: boolean, hasOtherSubgroups?: boolean | null, isAdmin?: boolean, mailConfigured?: boolean, busyPendingIds?: Map<string, unknown> | Set<string> | null }} [opts]
  * @returns {DocumentFragment}
  */
 export function buildStatusSubgroupsGrid(
   status,
-  { isAdmin = false, mailConfigured = false, busyPendingIds = null } = {}
+  {
+    preserveOrder = false,
+    hasOtherSubgroups = null,
+    isAdmin = false,
+    mailConfigured = false,
+    busyPendingIds = null,
+  } = {}
 ) {
   const frag = document.createDocumentFragment();
   const currency = status?.currency || 'EUR';
   const subgroups = Array.isArray(status?.subgroups) ? status.subgroups : [];
   const unassigned = status?.unassigned || null;
+  const effectiveHasOtherSubgroups =
+    hasOtherSubgroups !== null ? Boolean(hasOtherSubgroups) : subgroups.length > 0;
 
-  // Show viewer's own family first, preserving alphabetical order for the rest
-  const orderedSubgroups = [...subgroups].sort((a, b) => {
-    if (a.is_viewer_subgroup !== b.is_viewer_subgroup) {
-      return a.is_viewer_subgroup ? -1 : 1;
-    }
-    return 0;
-  });
+  // Show viewer's own family first in default order; respect explicit user sort otherwise
+  const orderedSubgroups = preserveOrder
+    ? [...subgroups]
+    : [...subgroups].sort((a, b) => {
+        if (a.is_viewer_subgroup !== b.is_viewer_subgroup) {
+          return a.is_viewer_subgroup ? -1 : 1;
+        }
+        return 0;
+      });
 
   for (const sg of orderedSubgroups) {
     frag.appendChild(
       buildSubgroupBucketCard(sg, {
         isSubgroup: true,
         currency,
-        hasOtherSubgroups: subgroups.length > 0,
+        hasOtherSubgroups: effectiveHasOtherSubgroups,
         isAdmin,
         mailConfigured,
         busyPendingIds,
@@ -5156,7 +5252,7 @@ export function buildStatusSubgroupsGrid(
       buildSubgroupBucketCard(unassigned, {
         isSubgroup: false,
         currency,
-        hasOtherSubgroups: subgroups.length > 0,
+        hasOtherSubgroups: effectiveHasOtherSubgroups,
         isAdmin,
         mailConfigured,
         busyPendingIds,

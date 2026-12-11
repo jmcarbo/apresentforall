@@ -124,6 +124,32 @@ impl GroupRepository for FileGroupRepository {
         .map_err(|e| DomainError::StorageError(format!("task join error: {e}")))?
     }
 
+    async fn find_many_by_ids(&self, ids: &[GroupId]) -> Result<Vec<Group>, DomainError> {
+        if ids.is_empty() {
+            return Ok(Vec::new());
+        }
+        let _guard = self.lock.read().await;
+        let mut paths = Vec::with_capacity(ids.len());
+        let mut seen = std::collections::HashSet::with_capacity(ids.len());
+        for id in ids {
+            if !id.is_valid() || !seen.insert(id.as_str()) {
+                continue;
+            }
+            paths.push(entity_file_path(&self.dir, id.as_str())?);
+        }
+        tokio::task::spawn_blocking(move || {
+            let mut groups = Vec::with_capacity(paths.len());
+            for path in paths {
+                if let Some(group) = read_json::<Group>(&path)? {
+                    groups.push(group);
+                }
+            }
+            Ok(groups)
+        })
+        .await
+        .map_err(|e| DomainError::StorageError(format!("task join error: {e}")))?
+    }
+
     async fn find_by_invite_code(&self, code: &InviteCode) -> Result<Option<Group>, DomainError> {
         let _guard = self.lock.read().await;
         let data_dir = self.data_dir.clone();

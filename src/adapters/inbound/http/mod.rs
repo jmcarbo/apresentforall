@@ -20,7 +20,8 @@ use crate::adapters::inbound::http::csrf::{OriginTuple, csrf_protect};
 use crate::adapters::inbound::http::dto::FlyDeployInfoDto;
 use crate::adapters::inbound::http::error::ApiErrorBody;
 use crate::adapters::inbound::http::handlers::{
-    auth, avatars, budgets, compliance, deploy, groups, health, mail, presents,
+    auth, avatars, budgets, compliance, deploy, group_transfer, groups, health, mail, presents,
+    search,
 };
 use crate::application::auth_service::AuthService;
 use crate::application::avatar_service::AvatarService;
@@ -28,9 +29,11 @@ use crate::application::budget_service::BudgetService;
 use crate::application::compliance_service::ComplianceService;
 use crate::application::group_service::GroupService;
 use crate::application::group_status_service::GroupStatusService;
+use crate::application::group_transfer_service::GroupTransferService;
 use crate::application::mail_service::MailService;
 use crate::application::metadata_service::MetadataService;
 use crate::application::present_service::PresentService;
+use crate::application::search_service::SearchService;
 use crate::domain::avatar::MAX_AVATAR_BYTES;
 
 const CONTENT_SECURITY_POLICY_PROD: &str = "default-src 'self'; script-src 'self'; style-src 'self' 'unsafe-inline'; font-src 'self' data:; img-src 'self' data: https:; connect-src 'self'; object-src 'none'; frame-ancestors 'none'; base-uri 'self'; form-action 'self'";
@@ -44,11 +47,13 @@ pub struct AppState {
     pub avatar_service: Arc<AvatarService>,
     pub group_service: Arc<GroupService>,
     pub group_status_service: Arc<GroupStatusService>,
+    pub group_transfer_service: Arc<GroupTransferService>,
     pub present_service: Arc<PresentService>,
     pub budget_service: Arc<BudgetService>,
     pub metadata_service: Arc<MetadataService>,
     pub mail_service: Arc<MailService>,
     pub compliance_service: Arc<ComplianceService>,
+    pub search_service: Arc<SearchService>,
     pub cookie_secure: bool,
     pub allow_private_scrape_urls: bool,
     pub allowed_origin: Option<OriginTuple>,
@@ -85,15 +90,27 @@ pub fn build_router(state: AppState, static_dir: PathBuf) -> Router {
             post(compliance::export_my_data_encrypted),
         )
         .layer(DefaultBodyLimit::max(16 * 1024));
+    // Body size (MAX_GROUP_IMPORT_BODY_BYTES = 4 MiB) is enforced inside the import handlers via
+    // `axum::body::to_bytes` AFTER authz, Content-Type (415), and rate-limit (429) checks so
+    // unauthorized/rate-limited callers never buffer 4 MiB into RAM.
+    let group_import_routes = Router::new()
+        .route("/groups/import", post(group_transfer::import_new_group))
+        .route(
+            "/groups/{group_id}/import",
+            post(group_transfer::import_into_existing_group),
+        )
+        .layer(DefaultBodyLimit::disable());
 
     let api_routes = Router::new()
         .merge(avatar_upload_routes)
         .merge(resend_invite_routes)
         .merge(pqc_export_routes)
+        .merge(group_import_routes)
         .route("/health", get(health::health))
         .route("/security/pqc", get(compliance::get_pqc_status))
         .route("/deploy/fly-info", get(deploy::fly_info))
         .route("/me", get(auth::me))
+        .route("/search", get(search::global_search))
         .route("/me/avatar", delete(avatars::delete_my_avatar))
         .route("/avatars/{avatar_id}", get(avatars::get_avatar))
         .route("/groups", get(groups::list_groups).post(groups::create_group))
@@ -103,6 +120,10 @@ pub fn build_router(state: AppState, static_dir: PathBuf) -> Router {
             get(groups::get_group)
                 .patch(groups::update_group)
                 .delete(groups::delete_group),
+        )
+        .route(
+            "/groups/{group_id}/export",
+            get(group_transfer::export_group),
         )
         .route(
             "/groups/{group_id}/status",
