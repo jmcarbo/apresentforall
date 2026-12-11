@@ -43,6 +43,15 @@ jobs:
       - run: python3 tests/e2e/test_e2e_full.py
       - run: python3 tests/e2e/test_pqc_encryption.py
 
+      # Playwright 1.62's WebKit no longer reproduces the collapsed dialog.
+      - name: Install WebKit 26.4 in an isolated environment
+        run: |
+          python3 -m venv "$RUNNER_TEMP/dialogs"
+          "$RUNNER_TEMP/dialogs/bin/python" -m pip install playwright==1.59.0
+          "$RUNNER_TEMP/dialogs/bin/python" -m playwright install --with-deps webkit
+
+      - run: $RUNNER_TEMP/dialogs/bin/python tests/e2e/test_webkit_dialogs.py
+
   formal:
     name: Verus proofs
     runs-on: ubuntu-24.04
