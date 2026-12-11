@@ -12,7 +12,7 @@ use crate::domain::avatar::{
 };
 use crate::domain::entities::{Group, User};
 use crate::domain::errors::DomainError;
-use crate::domain::ids::{AvatarId, GroupId, ManagedPersonId, PendingMemberId, UserId};
+use crate::domain::ids::{AvatarId, GroupId, ManagedPersonId, PendingMemberId, SubgroupId, UserId};
 use crate::domain::rules::{build_group_detail_view, ensure_group_admin};
 use crate::domain::views::GroupDetailView;
 
@@ -586,9 +586,93 @@ impl AvatarService {
         self.hydrate_group_detail(&updated_group, actor).await
     }
 
+    /// Any circle member can edit a family. Passing `None` removes its photo without
+    /// touching the avatars of people assigned to it.
+    pub async fn set_subgroup_avatar(
+        &self,
+        actor: &UserId,
+        group_id: &GroupId,
+        subgroup_id: &SubgroupId,
+        raw_bytes: Option<&[u8]>,
+    ) -> Result<GroupDetailView, DomainError> {
+        let sanitized = if let Some(bytes) = raw_bytes {
+            self.check_upload_rate_limit(actor)?;
+            Some(validate_and_strip_avatar(bytes)?)
+        } else {
+            None
+        };
+
+        // Serialize quota credit and blob cleanup with family edits, deletion and import.
+        let _lock = self.group_lock.lock(group_id).await;
+        let group = self
+            .groups
+            .find_by_id(group_id)
+            .await?
+            .ok_or(DomainError::NotFound)?;
+        if !group.is_member(actor) {
+            return Err(DomainError::NotGroupMember);
+        }
+        let subgroup = group
+            .find_subgroup(subgroup_id)
+            .ok_or(DomainError::NotFound)?;
+        let old_id = subgroup.avatar_id.as_ref();
+        let new_id = if let Some(image) = sanitized {
+            let id = self.id_gen.next_avatar_id();
+            self.avatars
+                .save_within_quota(
+                    &id,
+                    image.format,
+                    &image.bytes,
+                    old_id,
+                    MAX_TOTAL_AVATARS,
+                    MAX_AVATAR_STORAGE_BYTES,
+                )
+                .await?;
+            Some(id)
+        } else {
+            None
+        };
+
+        let actor_id = actor.clone();
+        let sg_id = subgroup_id.clone();
+        let replacement = new_id.clone();
+        let updated = self
+            .groups
+            .mutate_group(
+                group_id,
+                Box::new(move |group| {
+                    if !group.is_member(&actor_id) {
+                        return Err(DomainError::NotGroupMember);
+                    }
+                    let subgroup = group
+                        .subgroups
+                        .iter_mut()
+                        .find(|sg| sg.id == sg_id)
+                        .ok_or(DomainError::NotFound)?;
+                    subgroup.avatar_id = replacement;
+                    Ok(())
+                }),
+            )
+            .await;
+
+        // Only retire the previous blob after commit. Roll back the upload on failure.
+        let unused = if updated.is_ok() {
+            old_id
+        } else {
+            new_id.as_ref()
+        };
+        if let Some(id) = unused
+            && old_id != new_id.as_ref()
+            && let Err(err) = self.avatars.delete(id).await
+        {
+            tracing::warn!(avatar_id = %id, error = %err, "failed to delete unused subgroup avatar");
+        }
+        self.hydrate_group_detail(&updated?, actor).await
+    }
+
     /// Serves an avatar strictly to an authenticated viewer who owns it, shares at least one
     /// circle with the avatar's owner, or belongs to the circle owning a group-scoped member,
-    /// pending-member, or managed-person avatar.
+    /// pending-member, managed-person, or subgroup avatar.
     /// Returns uniform `DomainError::NotFound` for unauthorized/cross-group probes (zero IDOR oracle).
     pub async fn get_avatar_for_viewer(
         &self,

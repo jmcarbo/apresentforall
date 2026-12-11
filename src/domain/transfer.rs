@@ -1102,6 +1102,7 @@ fn populate_fresh_group_contents(
             id: new_id,
             name: sg.name.clone(),
             description: sg.description.clone(),
+            avatar_id: None,
             created_by: actor_id.clone(),
             created_at: now,
         });
@@ -1488,6 +1489,7 @@ pub fn plan_merge_import(
                 id: new_id.clone(),
                 name: exp_sg.name.clone(),
                 description: exp_sg.description.clone(),
+                avatar_id: None,
                 created_by: actor.id.clone(),
                 created_at: now,
             });
@@ -2177,6 +2179,7 @@ mod tests {
                 id: SubgroupId::new("sg-1"),
                 name: "Rivera Family".to_owned(),
                 description: "Parents & kids".to_owned(),
+                avatar_id: None,
                 created_by: alice.id.clone(),
                 created_at: now,
             }],
@@ -2373,6 +2376,7 @@ mod tests {
                 id: sg_alice.clone(),
                 name: "Alice Family".to_owned(),
                 description: String::new(),
+                avatar_id: None,
                 created_by: alice.id.clone(),
                 created_at: now,
             }],

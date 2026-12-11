@@ -20786,6 +20786,177 @@ pub mod avatar_proofs {
     }
 }
 
+// ============================================================================
+// SECTION 14: FAMILY PHOTOS AND ASSIGNED AVATAR STACKS (Theorems 52–54)
+// ============================================================================
+pub mod family_photo_proofs {
+    use super::*;
+
+    // Each entry is a subgroup's current avatar ID after validation and quota checks.
+    pub type Photos = Map<SubgroupId, nat>;
+
+    pub open spec fn can_edit(s: SystemState, actor: UserId, group: GroupId, sg: SubgroupId) -> bool {
+        s.groups.contains_key(group) && s.groups[group].members.contains(actor)
+            && s.subgroups.contains_key(sg) && s.subgroups[sg].group_id == group
+    }
+
+    pub open spec fn set_photo(
+        s: SystemState, photos: Photos, actor: UserId, group: GroupId,
+        sg: SubgroupId, replacement: Option<nat>,
+    ) -> Photos {
+        if !can_edit(s, actor, group, sg) {
+            photos
+        } else {
+            match replacement {
+                Some(id) => photos.insert(sg, id),
+                None => photos.remove(sg),
+            }
+        }
+    }
+
+    // GET /avatars/{id} receives only the ID. It needs a live reference in a viewer's group.
+    pub open spec fn can_read(s: SystemState, photos: Photos, viewer: UserId, id: nat) -> bool {
+        exists|sg: SubgroupId| photos.contains_key(sg) && photos[sg] == id
+            && s.subgroups.contains_key(sg)
+            && s.groups.contains_key(s.subgroups[sg].group_id)
+            && s.groups[s.subgroups[sg].group_id].members.contains(viewer)
+    }
+
+    /// Theorem 52. Rejected edits are atomic, and accepted edits preserve every other
+    /// family. A fresh upload becomes readable exactly by the owning group's members.
+    pub proof fn theorem_52_family_photo_isolation(
+        s: SystemState, photos: Photos, actor: UserId, group: GroupId,
+        sg: SubgroupId, replacement: Option<nat>, viewer: UserId,
+    )
+        requires
+            match replacement { Some(id) => !photos.values().contains(id), None => true },
+        ensures
+            ({
+                let next = set_photo(s, photos, actor, group, sg, replacement);
+                &&& (!s.groups.contains_key(group) || !s.groups[group].members.contains(actor)
+                    || !s.subgroups.contains_key(sg) || s.subgroups[sg].group_id != group)
+                    ==> next == photos
+                &&& forall|other: SubgroupId| other != sg ==>
+                    (next.contains_key(other) == photos.contains_key(other)
+                        && (photos.contains_key(other) ==> next[other] == photos[other]))
+                &&& can_edit(s, actor, group, sg) ==> match replacement {
+                    Some(id) => next.contains_key(sg) && next[sg] == id
+                        && (can_read(s, next, viewer, id) == s.groups[group].members.contains(viewer)),
+                    None => !next.contains_key(sg),
+                }
+            }),
+    {
+        let next = set_photo(s, photos, actor, group, sg, replacement);
+        if can_edit(s, actor, group, sg) {
+            if let Some(id) = replacement {
+                assert forall|other: SubgroupId| next.contains_key(other) && next[other] == id
+                    implies other == sg by {
+                    if other != sg {
+                        assert(photos.values().contains(id));
+                    }
+                }
+                assert(next.contains_key(sg) && next[sg] == id);
+            }
+        }
+    }
+
+    /// Theorem 53. Replacing or deleting the sole reference revokes the old URL
+    /// for all viewers, even if physical deletion of the file is delayed.
+    pub proof fn theorem_53_family_photo_revocation(
+        s: SystemState, photos: Photos, actor: UserId, group: GroupId,
+        sg: SubgroupId, replacement: Option<nat>, viewer: UserId,
+    )
+        requires
+            can_edit(s, actor, group, sg),
+            photos.contains_key(sg),
+            forall|other: SubgroupId| photos.contains_key(other) && other != sg
+                ==> photos[other] != photos[sg],
+            replacement != Some(photos[sg]),
+        ensures
+            !can_read(s, set_photo(s, photos, actor, group, sg, replacement), viewer, photos[sg]),
+    {
+        let next = set_photo(s, photos, actor, group, sg, replacement);
+        assert forall|other: SubgroupId| next.contains_key(other)
+            implies next[other] != photos[sg] by {
+            if other != sg {
+                assert(photos.contains_key(other) && next[other] == photos[other]);
+            }
+        }
+    }
+
+    // Each row represents one effective avatar or initials in the group detail response.
+    #[derive(PartialEq, Eq, Structural, Copy, Clone)]
+    pub enum Person {
+        Account(UserId),
+        Managed(ManagedPersonId),
+        Pending(u64),
+    }
+
+    pub type Row = (Person, Option<SubgroupId>);
+
+    #[derive(PartialEq, Eq, Structural, Copy, Clone)]
+    pub enum Mode { Photo, Stack, Emblem }
+
+    pub open spec fn assigned(rows: Seq<Row>, sg: SubgroupId) -> Seq<Row> {
+        rows.filter(|r: Row| r.1 == Some(sg))
+    }
+
+    /// Theorem 54. An arbitrary row is in the fallback iff it belongs to this family.
+    /// No limit on the number of people or requirement for a personal image.
+    pub proof fn theorem_54_family_stack_exact(rows: Seq<Row>, sg: SubgroupId, row: Row)
+        ensures
+            assigned(rows, sg).contains(row) == (rows.contains(row) && row.1 == Some(sg)),
+    {
+        let pred = |r: Row| r.1 == Some(sg);
+        if assigned(rows, sg).contains(row) {
+            rows.lemma_filter_contains_rev(pred, row);
+            rows.lemma_filter_pred(pred, assigned(rows, sg).index_of(row));
+        }
+        if rows.contains(row) && row.1 == Some(sg) {
+            rows.lemma_filter_contains(pred, rows.index_of(row));
+        }
+    }
+
+    /// Executable refinement of the display rule over account + managed + pending
+    /// rows. A failed image load takes the same path as an absent family photo.
+    pub fn exec_family_avatar(
+        rows: &Vec<Row>, sg: SubgroupId, has_photo: bool, load_failed: bool,
+    ) -> (out: (Mode, Vec<Row>))
+        ensures
+            (out.0 == Mode::Photo) == (has_photo && !load_failed),
+            out.1@ == if has_photo && !load_failed { Seq::empty() } else { assigned(rows@, sg) },
+            (out.0 == Mode::Stack) == (out.1.len() > 0),
+            (out.0 == Mode::Emblem) == ((!has_photo || load_failed) && assigned(rows@, sg).len() == 0),
+    {
+        let mut stack = Vec::new();
+        if has_photo && !load_failed {
+            return (Mode::Photo, stack);
+        }
+        let mut i = 0;
+        while i < rows.len()
+            invariant
+                i <= rows.len(),
+                stack@ == assigned(rows@.take(i as int), sg),
+            decreases rows.len() - i,
+        {
+            let row = rows[i];
+            proof {
+                let prefix = rows@.take(i as int);
+                assert(rows@.take(i + 1) =~= prefix.push(row));
+                prefix.lemma_filter_push(row, |r: Row| r.1 == Some(sg));
+            }
+            if let Some(id) = row.1 {
+                if id == sg {
+                    stack.push(row);
+                }
+            }
+            i += 1;
+        }
+        assert(rows@.take(i as int) =~= rows@);
+        (if stack.len() == 0 { Mode::Emblem } else { Mode::Stack }, stack)
+    }
+}
+
 fn main() {
     scenario_individual_privacy();
     scenario_managed_person_visibility();

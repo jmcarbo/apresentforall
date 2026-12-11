@@ -236,6 +236,8 @@ pub struct SubgroupDto {
     pub id: String,
     pub name: String,
     pub description: String,
+    pub avatar_url: Option<String>,
+    pub has_custom_avatar: bool,
     pub member_user_ids: Vec<String>,
     pub managed_person_ids: Vec<String>,
     pub created_by: String,
@@ -248,6 +250,8 @@ impl From<SubgroupView> for SubgroupDto {
             id: sg.id.into_string(),
             name: sg.name,
             description: sg.description,
+            avatar_url: sg.avatar_url,
+            has_custom_avatar: sg.has_custom_avatar,
             member_user_ids: sg
                 .member_user_ids
                 .into_iter()
@@ -1924,6 +1928,7 @@ pub struct SubgroupStatusDto {
     pub id: String,
     pub name: String,
     pub description: String,
+    pub avatar_url: Option<String>,
     pub is_viewer_subgroup: bool,
     pub member_count: usize,
     pub managed_person_count: usize,
@@ -1954,6 +1959,7 @@ impl From<SubgroupStatusView> for SubgroupStatusDto {
             id: v.id.into_string(),
             name: v.name,
             description: v.description,
+            avatar_url: v.avatar_url,
             is_viewer_subgroup: v.is_viewer_subgroup,
             member_count: v.member_count,
             managed_person_count: v.managed_person_count,
