@@ -38,8 +38,6 @@ export default {
     'Liebevoll verpackte Geschenke mit Bindfaden, Zweigen und handgeschriebenen Anhängern auf Leinenpapier',
   'auth.hero_fallback_note': 'Liebevoll verpackt · Geheim bis zum großen Tag',
   'auth.hero_caption': 'Eine Wunschliste pro Person oder Familie. Ein klarer Einkaufs- und Budgetplan für dich.',
-  'auth.footer_selfhost': 'Selbst hosten für Familie oder Team · Dateibasierter Speicher auf persistentem Volume',
-  'auth.deploy_fly': 'Auf Fly.io bereitstellen',
 
   // Auth Errors
   'auth.error.oauth_denied': 'Google-Anmeldung wurde abgebrochen. Du kannst es jederzeit erneut versuchen.',
@@ -291,7 +289,6 @@ export default {
   'modal.close_aria': 'Dialog schließen',
   'modal.cancel': 'Abbrechen',
   'modal.close': 'Schließen',
-  'modal.copy': 'Kopieren',
   'modal.saving': 'Speichern…',
   'modal.save_changes': 'Änderungen speichern',
 
@@ -413,35 +410,6 @@ export default {
   'modal.delete.person_cancel': 'Person behalten',
   'modal.delete.person_confirm': 'Person entfernen',
   'modal.delete.removing': 'Wird entfernt…',
-
-  // Modal: Deploy to Fly.io
-  'modal.fly.title': 'Auf Fly.io bereitstellen',
-  'modal.fly.subtitle':
-    'Starte deine eigene private Instanz auf einer einzelnen Fly Machine mit persistentem /data-Volume.',
-  'modal.fly.opt1_eyebrow': 'Option 1 · Empfohlen',
-  'modal.fly.opt1_title': 'Ein-Klick-Deploy mit GitHub Actions',
-  'modal.fly.opt1_desc':
-    'Forke dieses Repository, hinterlege die drei Secrets unter GitHub Settings → Secrets and variables → Actions und starte den Workflow.',
-  'modal.fly.opt1_cta': 'Fly.io-Workflow öffnen',
-  'modal.fly.new_tab_sr': ' (öffnet in neuem Tab)',
-  'modal.fly.opt2_eyebrow': 'Option 2 · Lokale CLI & OAuth',
-  'modal.fly.opt2_title': 'Instanz konfigurieren',
-  'modal.fly.app_name_label': 'Fly.io App-Name',
-  'modal.fly.region_label': 'Primäre Region',
-  'modal.fly.redirect_label': 'Google OAuth2 Redirect-URI',
-  'modal.fly.redirect_aria': 'Google OAuth2 Redirect-URI kopieren',
-  'modal.fly.redirect_hint': 'Trage diese autorisierte Weiterleitungs-URI in deinem Google Cloud OAuth-2.0-Webclient ein.',
-  'modal.fly.cli_label': 'CLI-Deploy-Befehl',
-  'modal.fly.cli_aria': 'CLI-Deploy-Befehl kopieren',
-  'modal.fly.secrets_title': 'Erforderliche Secrets',
-  'modal.fly.secrets_aria': 'Erforderliche Deployment-Secrets',
-  'modal.fly.storage_note':
-    'Der Einzelmaschinen-Modus (--ha=false) hält Dateisperren auf einem 1-GB-Fly-Volume konsistent.',
-  'modal.fly.err_short': 'Verwende 3–63 Kleinbuchstaben, Ziffern oder Bindestriche.',
-  'modal.fly.err_chars':
-    'Nur Kleinbuchstaben, Ziffern und Bindestriche; muss mit Buchstabe oder Ziffer beginnen und enden.',
-  'modal.fly.copied_redirect': 'Google OAuth2 Redirect-URI kopiert.',
-  'modal.fly.copied_cli': 'CLI-Deploy-Befehl kopiert.',
 
   // Validation & Action Toasts
   'toast.group_load_error': 'Gruppenwunschlisten konnten nicht geladen werden.',
@@ -818,11 +786,6 @@ export default {
   'mail.reminder_sent_with_skipped': '{sent} Erinnerung(en) gesendet, {skipped} übersprungen.',
   'mail.reminder_sent_simple': '{sent} Wunschlisten-Erinnerung(en) gesendet.',
   'mail.reminder_send_error': 'Wunschlisten-Erinnerung konnte nicht gesendet werden.',
-  'mail.fly_status_label': 'E-Mail (Resend)',
-  'mail.fly_status_connected': 'Konfiguriert · {provider}',
-  'mail.fly_status_optional': 'Optional · Nicht eingerichtet',
-  'mail.fly_optional_secrets_title': 'Optionale E-Mail-Secrets (Resend)',
-  'mail.fly_optional_secrets_aria': 'Optionale E-Mail-Secrets (Resend)',
 
   // PR #7: Group Admins & Hide/Unhide Bought Presents
   'role.creator': 'Ersteller/in',
@@ -938,22 +901,6 @@ export default {
   'privacy_center.delete_ack_label':
     'Mir ist bewusst, dass mein Konto, meine Wünsche, Budgets, E-Mail-Protokolle und Einstellungen sofort und unwiderruflich gelöscht werden.',
   'admin.subgroup_revealed_badge': 'Gekaufte Geschenke sichtbar (Admin)',
-  'modal.fly.scope_github': 'GitHub-Actions-Secret',
-  'modal.fly.scope_both': 'GitHub- / Fly-Secret',
-  'modal.fly.scope_required': 'Erforderliches Secret',
-  'modal.fly.scope_optional': 'Optionales Secret',
-  'modal.fly.secret_fly_token_desc':
-    'Fly.io-Organisations-/Konto-Deploy-Token (fly tokens create org -o personal)',
-  'modal.fly.secret_google_id_desc': 'OAuth-2.0-Web-Client-ID aus der Google Cloud Console.',
-  'modal.fly.secret_google_secret_desc': 'OAuth-2.0-Web-Client-Secret passend zu deiner Client-ID.',
-  'modal.fly.secret_resend_key_desc':
-    'Resend-API-Schlüssel für Kreiseinladungen, Einkaufslisten, Erinnerungen und automatische Hinweise.',
-  'modal.fly.secret_mail_from_desc':
-    'Verifizierte Resend-Absenderadresse (z. B. A Present For All <gifts@deinedomain.de>).',
-  'modal.fly.secret_mail_reply_to_desc':
-    'Optionale Reply-To-E-Mail-Adresse für ausgehende Benachrichtigungen.',
-  'modal.fly.secret_app_public_url_desc':
-    'Öffentliche HTTPS-URL für Links in ausgehenden E-Mails.',
 
   // URL Extraction, Currency Guard & Inline Wish Validation
   'composer.required_hint': '* Pflichtfeld',
@@ -1254,18 +1201,9 @@ export default {
   'status.kpi.avg_price_label': 'Ø Katalog-Wunschpreis',
   'status.kpi.avg_price_meta': '{priced} von {total} mit Preis{range} · Budgets bleiben privat',
 
-  // --- Localized Fly Regions, Tab Suffixes, Mail IDs & API Error Codes ---
+  // --- Localized Tab Suffixes, Mail IDs & API Error Codes ---
   'tabs.others.open_suffix_one': 'frei',
   'tabs.others.open_suffix_other': 'frei',
-  'modal.fly.region_iad': 'iad — Ashburn (USA Ost)',
-  'modal.fly.region_ord': 'ord — Chicago',
-  'modal.fly.region_sjc': 'sjc — San José',
-  'modal.fly.region_mad': 'mad — Madrid',
-  'modal.fly.region_lhr': 'lhr — London',
-  'modal.fly.region_fra': 'fra — Frankfurt',
-  'modal.fly.region_ams': 'ams — Amsterdam',
-  'modal.fly.region_nrt': 'nrt — Tokio',
-  'modal.fly.region_syd': 'syd — Sydney',
   'mail.test_id_suffix': ' · ID {id}',
   'mail.invite_id_suffix': ' (Resend-ID {id})',
   'errors.code_not_found': 'Der angeforderte Eintrag wurde nicht gefunden.',

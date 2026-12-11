@@ -590,14 +590,6 @@ export function sendWishlistReminderEmail(groupId, { scope, target_id, note }) {
 }
 
 /* ==========================================================================
-   Self-Hosting / Fly.io Deployment Info
-   ========================================================================== */
-
-export function getFlyDeployInfo() {
-  return request('/api/deploy/fly-info', { method: 'GET', suppressUnauthorized: true });
-}
-
-/* ==========================================================================
    Regulatory Compliance, Consent (CNIL/EDPB/GPC), Legal Notice & GDPR Rights
    ========================================================================== */
 

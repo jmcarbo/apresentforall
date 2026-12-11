@@ -38,8 +38,6 @@ export default {
     'Cadeaux emballés avec ficelle, brins botaniques et étiquettes manuscrites sur papier lin',
   'auth.hero_fallback_note': 'Emballé avec soin · Gardé secret jusqu’au grand jour',
   'auth.hero_caption': 'Une liste par personne ou famille. Un plan d’achats et de budget clair pour vous.',
-  'auth.footer_selfhost': 'Auto-hébergez pour votre famille · Stockage sur fichiers dans un volume persistant',
-  'auth.deploy_fly': 'Déployer sur Fly.io',
 
   // Auth Errors
   'auth.error.oauth_denied': 'La connexion Google a été annulée. Vous pouvez réessayer quand vous voulez.',
@@ -291,7 +289,6 @@ export default {
   'modal.close_aria': 'Fermer la fenêtre',
   'modal.cancel': 'Annuler',
   'modal.close': 'Fermer',
-  'modal.copy': 'Copier',
   'modal.saving': 'Enregistrement…',
   'modal.save_changes': 'Enregistrer',
 
@@ -413,35 +410,6 @@ export default {
   'modal.delete.person_cancel': 'Conserver',
   'modal.delete.person_confirm': 'Supprimer la personne',
   'modal.delete.removing': 'Suppression…',
-
-  // Modal: Deploy to Fly.io
-  'modal.fly.title': 'Déployer sur Fly.io',
-  'modal.fly.subtitle':
-    'Lancez votre propre instance privée sur une Fly Machine unique avec un volume persistant /data.',
-  'modal.fly.opt1_eyebrow': 'Option 1 · Recommandée',
-  'modal.fly.opt1_title': 'Déploiement en un clic via GitHub Actions',
-  'modal.fly.opt1_desc':
-    'Forkez ce dépôt, ajoutez les trois secrets ci-dessous dans GitHub Settings → Secrets and variables → Actions, puis cliquez sur Run workflow.',
-  'modal.fly.opt1_cta': 'Ouvrir le workflow Fly.io',
-  'modal.fly.new_tab_sr': ' (ouvre un nouvel onglet)',
-  'modal.fly.opt2_eyebrow': 'Option 2 · CLI locale & OAuth',
-  'modal.fly.opt2_title': 'Configurer votre instance',
-  'modal.fly.app_name_label': 'Nom de l’app Fly.io',
-  'modal.fly.region_label': 'Région principale',
-  'modal.fly.redirect_label': 'URI de redirection Google OAuth2',
-  'modal.fly.redirect_aria': 'Copier l’URI de redirection Google OAuth2',
-  'modal.fly.redirect_hint': 'Ajoutez cette URI autorisée dans votre client Web Google Cloud OAuth 2.0.',
-  'modal.fly.cli_label': 'Commande CLI de déploiement',
-  'modal.fly.cli_aria': 'Copier la commande CLI',
-  'modal.fly.secrets_title': 'Secrets requis',
-  'modal.fly.secrets_aria': 'Secrets requis pour le déploiement',
-  'modal.fly.storage_note':
-    'Le mode machine unique (--ha=false) garantit la cohérence des verrous fichiers sur un volume Fly de 1 Go.',
-  'modal.fly.err_short': 'Utilisez 3 à 63 lettres minuscules, chiffres ou tirets.',
-  'modal.fly.err_chars':
-    'Utilisez uniquement minuscules, chiffres et tirets ; commencez et terminez par une lettre ou un chiffre.',
-  'modal.fly.copied_redirect': 'URI de redirection OAuth2 copiée.',
-  'modal.fly.copied_cli': 'Commande CLI copiée.',
 
   // Validation & Action Toasts
   'toast.group_load_error': 'Impossible de charger les listes du groupe.',
@@ -818,11 +786,6 @@ export default {
   'mail.reminder_sent_with_skipped': '{sent} rappel(s) envoyé(s), {skipped} ignoré(s).',
   'mail.reminder_sent_simple': '{sent} rappel(s) de souhaits envoyé(s).',
   'mail.reminder_send_error': 'Impossible d’envoyer le rappel de souhaits.',
-  'mail.fly_status_label': 'E-mail (Resend)',
-  'mail.fly_status_connected': 'Configuré · {provider}',
-  'mail.fly_status_optional': 'Facultatif · Non configuré',
-  'mail.fly_optional_secrets_title': 'Secrets e-mail facultatifs (Resend)',
-  'mail.fly_optional_secrets_aria': 'Secrets e-mail facultatifs (Resend)',
 
   // PR #7: Group Admins & Hide/Unhide Bought Presents
   'role.creator': 'Créateur·rice',
@@ -938,22 +901,6 @@ export default {
   'privacy_center.delete_ack_label':
     'Je comprends que cela supprime définitivement et immédiatement mon compte, mes souhaits, budgets, journaux e-mail et préférences, sans retour possible.',
   'admin.subgroup_revealed_badge': 'Cadeaux achetés visibles (Admin)',
-  'modal.fly.scope_github': 'Secret GitHub Actions',
-  'modal.fly.scope_both': 'Secret GitHub / Fly',
-  'modal.fly.scope_required': 'Secret requis',
-  'modal.fly.scope_optional': 'Secret facultatif',
-  'modal.fly.secret_fly_token_desc':
-    'Jeton de déploiement d’organisation/compte Fly.io (fly tokens create org -o personal)',
-  'modal.fly.secret_google_id_desc': 'ID client Web OAuth 2.0 depuis Google Cloud Console.',
-  'modal.fly.secret_google_secret_desc': 'Secret client Web OAuth 2.0 associé à votre ID client.',
-  'modal.fly.secret_resend_key_desc':
-    'Clé API Resend activant les invitations, listes d’achats, rappels et alertes automatiques.',
-  'modal.fly.secret_mail_from_desc':
-    'Adresse d’expéditeur vérifiée sur Resend (ex. A Present For All <gifts@votredomaine.fr>).',
-  'modal.fly.secret_mail_reply_to_desc':
-    'Adresse Reply-To facultative pour les notifications sortantes.',
-  'modal.fly.secret_app_public_url_desc':
-    'Origine HTTPS publique utilisée pour les liens dans les e-mails sortants.',
 
   // URL Extraction, Currency Guard & Inline Wish Validation
   'composer.required_hint': '* Champ obligatoire',
@@ -1254,18 +1201,9 @@ export default {
   'status.kpi.avg_price_label': 'Prix moyen du catalogue',
   'status.kpi.avg_price_meta': '{priced} sur {total} avec prix{range} · Budgets privés',
 
-  // --- Localized Fly Regions, Tab Suffixes, Mail IDs & API Error Codes ---
+  // --- Localized Tab Suffixes, Mail IDs & API Error Codes ---
   'tabs.others.open_suffix_one': 'libre',
   'tabs.others.open_suffix_other': 'libres',
-  'modal.fly.region_iad': 'iad — Ashburn (États-Unis Est)',
-  'modal.fly.region_ord': 'ord — Chicago',
-  'modal.fly.region_sjc': 'sjc — San José',
-  'modal.fly.region_mad': 'mad — Madrid',
-  'modal.fly.region_lhr': 'lhr — Londres',
-  'modal.fly.region_fra': 'fra — Francfort',
-  'modal.fly.region_ams': 'ams — Amsterdam',
-  'modal.fly.region_nrt': 'nrt — Tokyo',
-  'modal.fly.region_syd': 'syd — Sydney',
   'mail.test_id_suffix': ' · ID {id}',
   'mail.invite_id_suffix': ' (ID Resend {id})',
   'errors.code_not_found': 'L’élément demandé est introuvable.',

@@ -163,22 +163,6 @@
   width: 100%;
 }
 
-.btn--fly {
-  flex-shrink: 0;
-  border-color: var(--color-border-strong);
-}
-
-.btn--fly:hover:not(:disabled) {
-  background-color: var(--color-surface);
-  border-color: var(--color-accent-border);
-  box-shadow: var(--shadow-sm);
-}
-
-.btn--fly__icon {
-  color: var(--color-accent);
-  flex-shrink: 0;
-}
-
 /* --- Official Google OAuth2 Sign-In Button --- */
 .btn-google {
   display: inline-flex;
@@ -1576,173 +1560,6 @@ html[data-contrast="high"] .select {
   flex-shrink: 0;
 }
 
-/* --- Deploy to Fly.io Self-Hosting Guide Modal --- */
-.fly-modal__body {
-  padding-block: var(--space-4);
-  gap: var(--space-4);
-}
-
-.fly-section {
-  display: flex;
-  flex-direction: column;
-  gap: var(--space-2);
-}
-
-.fly-section + .fly-section {
-  padding-top: var(--space-4);
-  border-top: 1px solid var(--color-border);
-}
-
-.fly-section__eyebrow {
-  font-size: var(--text-caption);
-  font-weight: 700;
-  letter-spacing: var(--tracking-wide);
-  text-transform: uppercase;
-  color: var(--color-accent);
-}
-
-.fly-section__title {
-  font-family: var(--font-serif);
-  font-size: var(--text-h3);
-  font-weight: 600;
-  color: var(--color-ink);
-}
-
-.fly-section__desc {
-  font-size: var(--text-small);
-  line-height: 1.5;
-  color: var(--color-ink-secondary);
-  max-width: 60ch;
-}
-
-.fly-section__action {
-  padding-top: var(--space-1);
-}
-
-.fly-config-grid {
-  display: grid;
-  grid-template-columns: repeat(2, minmax(0, 1fr));
-  gap: var(--space-4);
-  align-items: start;
-}
-
-.fly-generated-group {
-  display: flex;
-  flex-direction: column;
-  gap: var(--space-3);
-  padding-top: var(--space-1);
-}
-
-.fly-copy-row {
-  display: grid;
-  grid-template-columns: minmax(0, 1fr) auto;
-  gap: var(--space-2);
-  align-items: stretch;
-}
-
-.fly-code-box {
-  display: flex;
-  align-items: center;
-  min-height: var(--touch-target);
-  padding: var(--space-2) var(--space-3);
-  background: var(--color-surface-subtle);
-  border: 1px solid var(--color-border-strong);
-  border-radius: var(--radius-md);
-  font-family: var(--font-mono);
-  font-size: 0.8125rem;
-  line-height: 1.4;
-  color: var(--color-ink);
-  overflow-x: auto;
-  white-space: nowrap;
-  user-select: all;
-  direction: ltr;
-  unicode-bidi: isolate;
-}
-
-.fly-copy-btn {
-  min-width: 88px;
-  flex-shrink: 0;
-}
-
-.fly-secrets-list {
-  list-style: none;
-  margin: 0;
-  padding: 0;
-  display: flex;
-  flex-direction: column;
-  gap: var(--space-2);
-}
-
-.fly-secret-item {
-  display: flex;
-  flex-direction: column;
-  gap: var(--space-1);
-  padding: var(--space-2) var(--space-3);
-  background: var(--color-canvas);
-  border: 1px solid var(--color-border);
-  border-radius: var(--radius-md);
-}
-
-.fly-secret-item__head {
-  display: flex;
-  align-items: center;
-  justify-content: space-between;
-  gap: var(--space-2);
-  flex-wrap: wrap;
-}
-
-.fly-secret-item__name {
-  font-family: var(--font-mono);
-  font-size: var(--text-small);
-  font-weight: 700;
-  color: var(--color-ink);
-  direction: ltr;
-  unicode-bidi: isolate;
-}
-
-.fly-secret-item__scope {
-  display: inline-flex;
-  align-items: center;
-  padding: 2px var(--space-2);
-  border-radius: var(--radius-pill);
-  background: var(--color-surface);
-  border: 1px solid var(--color-border-strong);
-  font-size: var(--text-caption);
-  font-weight: 600;
-  color: var(--color-ink-secondary);
-}
-
-.fly-secret-item__desc {
-  font-size: var(--text-caption);
-  line-height: 1.45;
-  color: var(--color-ink-secondary);
-}
-
-.fly-note {
-  display: flex;
-  align-items: flex-start;
-  gap: var(--space-3);
-  padding: var(--space-3) var(--space-4);
-  background: var(--color-shield-soft);
-  border: 1px solid var(--color-shield-border);
-  border-inline-start: 3px solid var(--color-shield);
-  border-radius: var(--radius-md);
-  color: var(--color-shield);
-}
-
-.fly-note__icon {
-  flex-shrink: 0;
-  margin-top: 2px;
-  color: var(--color-shield);
-}
-
-.fly-note__text {
-  font-size: var(--text-caption);
-  line-height: 1.5;
-  color: var(--color-shield);
-  font-weight: 500;
-}
-
 /* --- Toast Notifications (aria-live="polite") --- */
 .toast-container {
   position: fixed;
@@ -2956,44 +2773,6 @@ html[data-contrast="high"] .select {
   font-weight: 500;
 }
 
-/* --- Deploy to Fly.io: Email Status & Optional Secrets --- */
-.fly-section__head-row {
-  display: flex;
-  align-items: center;
-  justify-content: space-between;
-  gap: var(--space-3);
-  flex-wrap: wrap;
-}
-
-.fly-mail-status {
-  display: inline-flex;
-  align-items: center;
-  gap: var(--space-2);
-  flex-wrap: wrap;
-}
-
-.fly-mail-status__label {
-  font-size: var(--text-caption);
-  font-weight: 700;
-  color: var(--color-ink-secondary);
-}
-
-.fly-optional-secrets {
-  display: flex;
-  flex-direction: column;
-  gap: var(--space-2);
-  padding-top: var(--space-3);
-  margin-top: var(--space-2);
-  border-top: 1px dashed var(--color-border-strong);
-}
-
-.fly-section__subtitle {
-  font-family: var(--font-sans);
-  font-size: var(--text-small);
-  font-weight: 700;
-  color: var(--color-ink);
-}
-
 /* --- Email & Notifications Modal (#modal-mail-settings) --- */
 .mail-modal__body {
   gap: var(--space-5);
@@ -3687,19 +3466,6 @@ html[data-contrast="high"] .select {
     width: 120px;
     height: 120px;
   }
-
-  .fly-config-grid {
-    grid-template-columns: 1fr;
-    gap: var(--space-3);
-  }
-
-  .fly-code-box {
-    white-space: normal;
-    overflow-wrap: anywhere;
-    word-break: break-word;
-    padding: var(--space-3);
-    line-height: 1.45;
-  }
 }
 
 @media (max-width: 480px) {
@@ -3730,18 +3496,6 @@ html[data-contrast="high"] .select {
   .app-header__right .btn:not(.btn--a11y):not(.btn-mail-trigger):not(#btn-logout) {
     padding-inline: var(--space-2);
     font-size: var(--text-caption);
-  }
-
-  .btn--fly {
-    width: 100%;
-  }
-
-  .fly-copy-row {
-    grid-template-columns: 1fr;
-  }
-
-  .fly-copy-btn {
-    width: 100%;
   }
 
   .composer-meta-row--single {

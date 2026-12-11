@@ -7,23 +7,42 @@ set -euo pipefail
 # Provisions (if needed) a single-machine stateful Fly.io app backed by a
 # persistent Fly Volume ("apfa_data" -> "/data"), stages Google OAuth2 secrets
 # (and optional Resend email secrets when configured) via stdin (never exposed
-# in CLI argv or logs), renders a region/app-specific temporary fly.toml,
-# deploys with --remote-only --ha=false, and verifies the live /api/health
-# endpoint.
+# in CLI argv or logs), safely renders a customized temporary fly.toml using a
+# section-aware TOML serializer (validated with tomllib), deploys with
+# --remote-only --ha=false, and verifies the live /api/health endpoint.
 # ==============================================================================
 
 SCRIPT_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
 REPO_ROOT="$(cd "${SCRIPT_DIR}/.." && pwd)"
 
-VOLUME_NAME="apfa_data"
+VOLUME_NAME="${FLY_VOLUME_NAME:-apfa_data}"
 APP_NAME="${FLY_APP_NAME:-apresentforall}"
 REGION="${FLY_REGION:-iad}"
 ORG="${FLY_ORG:-personal}"
 VOLUME_SIZE="${FLY_VOLUME_SIZE_GB:-1}"
-REDIRECT_URI=""
+VOLUME_AUTO_EXTEND_THRESHOLD="${FLY_VOLUME_AUTO_EXTEND_THRESHOLD:-90}"
+VOLUME_AUTO_EXTEND_INCREMENT="${FLY_VOLUME_AUTO_EXTEND_INCREMENT_GB:-1}"
+VOLUME_AUTO_EXTEND_LIMIT="${FLY_VOLUME_AUTO_EXTEND_LIMIT_GB:-}"
+
+VM_MEMORY="${FLY_VM_MEMORY:-256mb}"
+VM_CPU_KIND="${FLY_VM_CPU_KIND:-shared}"
+VM_CPUS="${FLY_VM_CPUS:-1}"
+
+AUTO_STOP_MACHINES="${FLY_AUTO_STOP_MACHINES:-stop}"
+AUTO_START_MACHINES="${FLY_AUTO_START_MACHINES:-true}"
+MIN_MACHINES_RUNNING="${FLY_MIN_MACHINES_RUNNING:-0}"
+CONCURRENCY_SOFT_LIMIT="${FLY_CONCURRENCY_SOFT_LIMIT:-50}"
+CONCURRENCY_HARD_LIMIT="${FLY_CONCURRENCY_HARD_LIMIT:-100}"
+
+RUST_LOG_VALUE="${RUST_LOG:-apresentforall=info,tower_http=info}"
+DEPLOY_REPO_URL_VALUE="${DEPLOY_REPO_URL:-}"
+MAIL_PROVIDER_VALUE="${MAIL_PROVIDER:-}"
+RESEND_API_BASE_URL_VALUE="${RESEND_API_BASE_URL:-}"
+
+REDIRECT_URI="${GOOGLE_REDIRECT_URI:-}"
 DRY_RUN=false
 CHECK_ENV=false
-SKIP_HEALTH_CHECK=false
+SKIP_HEALTH_CHECK="${SKIP_HEALTH_CHECK:-false}"
 
 HEALTH_CHECK_MAX_ATTEMPTS="${HEALTH_CHECK_MAX_ATTEMPTS:-12}"
 HEALTH_CHECK_INTERVAL_SECS="${HEALTH_CHECK_INTERVAL_SECS:-5}"
@@ -44,39 +63,72 @@ Usage: ./scripts/deploy_fly.sh [OPTIONS]
 Idempotently provision and deploy "A Present For All" to Fly.io (single machine + persistent volume).
 
 Options:
-  --app <name>            Fly.io app name (default: $FLY_APP_NAME or apresentforall)
-  --region <code3>        3-letter Fly.io region code (default: $FLY_REGION or iad)
-  --org <slug>            Fly.io organization slug (default: $FLY_ORG or personal)
-  --volume-size <gb>      Persistent volume size in GB, 1..500 (default: 1)
-  --redirect-uri <url>    HTTPS Google OAuth2 callback URL
-                          (default: https://<app>.fly.dev/auth/google/callback)
-  --dry-run               Validate inputs and print planned commands without invoking flyctl
-  --check-env             Validate inputs and report required secret status (SET/MISSING)
-  --skip-health-check     Skip post-deploy HTTP /api/health verification
-  -h, --help              Show this help message and exit
+  --app <name>                           Fly.io app name (default: $FLY_APP_NAME or apresentforall)
+  --region <code3>                       3-letter Fly.io region code (default: $FLY_REGION or iad)
+  --org <slug>                           Fly.io organization slug (default: $FLY_ORG or personal)
+  --volume-name <name>                   Persistent volume name, 1-30 [a-z0-9_] (default: $FLY_VOLUME_NAME or apfa_data)
+  --volume-size <gb>                     Initial persistent volume size in GB, 1..500 (default: $FLY_VOLUME_SIZE_GB or 1)
+  --volume-auto-extend-threshold <pct>   Auto-extend threshold %, 0..99 (default: $FLY_VOLUME_AUTO_EXTEND_THRESHOLD or 90)
+  --volume-auto-extend-increment <gb>    Auto-extend increment in GB, 1..500 (default: $FLY_VOLUME_AUTO_EXTEND_INCREMENT_GB or 1)
+  --volume-auto-extend-limit <gb>        Max auto-extend ceiling in GB, >= volume-size, <= 500
+                                         (default: $FLY_VOLUME_AUTO_EXTEND_LIMIT_GB or min(volume-size + 1, 500))
+  --vm-memory <size>                     VM RAM: 256mb|512mb|1gb|2gb|4gb|8gb|16gb (default: $FLY_VM_MEMORY or 256mb)
+  --vm-cpu-kind <kind>                   VM CPU kind: shared|performance (default: $FLY_VM_CPU_KIND or shared)
+  --vm-cpus <n>                          VM vCPUs: 1|2|4|8 (default: $FLY_VM_CPUS or 1)
+  --auto-stop-machines <mode>            Idle stop behavior: stop|suspend|off (default: $FLY_AUTO_STOP_MACHINES or stop)
+  --auto-start-machines <bool>           Auto-start on HTTP traffic: true|false (default: $FLY_AUTO_START_MACHINES or true)
+  --min-machines-running <n>             Minimum running machines: 0|1 (default: $FLY_MIN_MACHINES_RUNNING or 0)
+  --concurrency-soft-limit <n>           HTTP request soft concurrency limit, 1..10000 (default: 50)
+  --concurrency-hard-limit <n>           HTTP request hard concurrency limit, >= soft limit (default: 100)
+  --redirect-uri <url>                   HTTPS Google OAuth2 callback URL
+                                         (default: $GOOGLE_REDIRECT_URI or https://<app>.fly.dev/auth/google/callback)
+  --rust-log <filter>                    tracing RUST_LOG filter (default: $RUST_LOG or apresentforall=info,tower_http=info)
+  --deploy-repo-url <url>                Optional HTTPS GitHub repo URL for DEPLOY_REPO_URL
+  --mail-provider <mode>                 Optional mail provider override: resend|disabled (default: auto)
+  --resend-api-base-url <url>            Optional HTTPS Resend API base URL (e.g. regional endpoint)
+  --dry-run                              Validate inputs and print planned commands without invoking flyctl
+  --check-env                            Validate inputs and report required secret status (SET/MISSING)
+  --skip-health-check                    Skip post-deploy HTTP /api/health verification
+  -h, --help                             Show this help message and exit
 
 Required Environment Variables (never printed to stdout/stderr):
-  FLY_API_TOKEN           Fly.io API / deploy token
-  GOOGLE_CLIENT_ID        Google OAuth 2.0 Web Client ID
-  GOOGLE_CLIENT_SECRET    Google OAuth 2.0 Web Client Secret
+  FLY_API_TOKEN                          Fly.io API / deploy token
+  GOOGLE_CLIENT_ID                       Google OAuth 2.0 Web Client ID
+  GOOGLE_CLIENT_SECRET                   Google OAuth 2.0 Web Client Secret
 
 Optional Email (Resend) Environment Variables (never printed to stdout/stderr):
-  RESEND_API_KEY              Resend API key (enables optional transactional email notifications)
-  MAIL_FROM                   Sender address, e.g. 'A Present For All <gifts@yourdomain.com>'
-  MAIL_REPLY_TO               Optional Reply-To email address
-  APP_PUBLIC_URL              Optional public app base URL for email links
-                              (omitted when unset so the app derives it from GOOGLE_REDIRECT_URI or FLY_APP_NAME)
+  RESEND_API_KEY                         Resend API key (enables optional transactional email notifications)
+  MAIL_PROVIDER                          Optional explicit override: resend or disabled
+  MAIL_FROM                              Sender address, e.g. 'A Present For All <gifts@yourdomain.com>'
+  MAIL_REPLY_TO                          Optional Reply-To email address
+  APP_PUBLIC_URL                         Optional public HTTPS origin for email links
+  RESEND_API_BASE_URL                    Optional HTTPS Resend API endpoint override
 
-Optional Environment Variables:
-  FLYCTL_BIN                  Override flyctl binary path (defaults to flyctl, fallback: fly)
-  HEALTH_CHECK_URL            Override health check URL (default: https://<app>.fly.dev/api/health)
-  HEALTH_CHECK_MAX_ATTEMPTS   Health check retry count, >= 1 (default: 12)
-  HEALTH_CHECK_INTERVAL_SECS  Seconds between health check retries, >= 1 (default: 5)
+Optional Legal / Compliance Environment Variables (rendered into fly.toml [env]):
+  LEGAL_OPERATOR_NAME                    Legal name of individual/organization operating the instance
+  LEGAL_OPERATOR_ADDRESS                 Summonable postal address (DDG §5 / LSSI-CE / LCEN)
+  LEGAL_CONTACT_EMAIL                    Contact email for legal notices, DSAR, and accessibility feedback
+  LEGAL_DPO_EMAIL                        Optional Data Protection Officer email
+  LEGAL_REGISTER_INFO                    Optional commercial register details
+  LEGAL_VAT_ID                           Optional VAT / tax ID
+  LEGAL_JURISDICTION                     Governing legal jurisdiction notice
+  LEGAL_PRIVACY_POLICY_VERSION           Active privacy policy version tag (bumping prompts re-consent)
+
+Optional Operational Environment Variables:
+  FLYCTL_BIN                             Override flyctl binary path (defaults to flyctl, fallback: fly)
+  SKIP_HEALTH_CHECK                      true|false (default: false)
+  HEALTH_CHECK_URL                       Override health check URL (default: https://<app>.fly.dev/api/health)
+  HEALTH_CHECK_MAX_ATTEMPTS              Health check retry count, >= 1 (default: 12)
+  HEALTH_CHECK_INTERVAL_SECS             Seconds between health check retries, >= 1 (default: 5)
 EOF
 }
 
 log_info() {
     printf '[INFO] %s\n' "$*"
+}
+
+log_warn() {
+    printf '[WARN] %s\n' "$*" >&2
 }
 
 log_error() {
@@ -90,6 +142,17 @@ require_arg_value() {
         log_error "Option ${flag} requires a value."
         exit 2
     fi
+}
+
+has_control_chars() {
+    local val="$1"
+    # Check CR/LF directly and use a trailing sentinel because $(...) strips trailing newlines.
+    if [[ "$val" == *$'\n'* || "$val" == *$'\r'* ]]; then
+        return 0
+    fi
+    local ctrl
+    ctrl="$(printf '%s' "$val" | LC_ALL=C tr -dc '\000-\037\177'; printf 'x')"
+    [[ "$ctrl" != "x" ]]
 }
 
 parse_args() {
@@ -110,14 +173,94 @@ parse_args() {
                 ORG="$2"
                 shift 2
                 ;;
+            --volume-name)
+                require_arg_value "$1" "$#"
+                VOLUME_NAME="$2"
+                shift 2
+                ;;
             --volume-size)
                 require_arg_value "$1" "$#"
                 VOLUME_SIZE="$2"
                 shift 2
                 ;;
+            --volume-auto-extend-threshold)
+                require_arg_value "$1" "$#"
+                VOLUME_AUTO_EXTEND_THRESHOLD="$2"
+                shift 2
+                ;;
+            --volume-auto-extend-increment)
+                require_arg_value "$1" "$#"
+                VOLUME_AUTO_EXTEND_INCREMENT="$2"
+                shift 2
+                ;;
+            --volume-auto-extend-limit)
+                require_arg_value "$1" "$#"
+                VOLUME_AUTO_EXTEND_LIMIT="$2"
+                shift 2
+                ;;
+            --vm-memory)
+                require_arg_value "$1" "$#"
+                VM_MEMORY="$2"
+                shift 2
+                ;;
+            --vm-cpu-kind)
+                require_arg_value "$1" "$#"
+                VM_CPU_KIND="$2"
+                shift 2
+                ;;
+            --vm-cpus)
+                require_arg_value "$1" "$#"
+                VM_CPUS="$2"
+                shift 2
+                ;;
+            --auto-stop-machines)
+                require_arg_value "$1" "$#"
+                AUTO_STOP_MACHINES="$2"
+                shift 2
+                ;;
+            --auto-start-machines)
+                require_arg_value "$1" "$#"
+                AUTO_START_MACHINES="$2"
+                shift 2
+                ;;
+            --min-machines-running)
+                require_arg_value "$1" "$#"
+                MIN_MACHINES_RUNNING="$2"
+                shift 2
+                ;;
+            --concurrency-soft-limit)
+                require_arg_value "$1" "$#"
+                CONCURRENCY_SOFT_LIMIT="$2"
+                shift 2
+                ;;
+            --concurrency-hard-limit)
+                require_arg_value "$1" "$#"
+                CONCURRENCY_HARD_LIMIT="$2"
+                shift 2
+                ;;
             --redirect-uri)
                 require_arg_value "$1" "$#"
                 REDIRECT_URI="$2"
+                shift 2
+                ;;
+            --rust-log)
+                require_arg_value "$1" "$#"
+                RUST_LOG_VALUE="$2"
+                shift 2
+                ;;
+            --deploy-repo-url)
+                require_arg_value "$1" "$#"
+                DEPLOY_REPO_URL_VALUE="$2"
+                shift 2
+                ;;
+            --mail-provider)
+                require_arg_value "$1" "$#"
+                MAIL_PROVIDER_VALUE="$2"
+                shift 2
+                ;;
+            --resend-api-base-url)
+                require_arg_value "$1" "$#"
+                RESEND_API_BASE_URL_VALUE="$2"
                 shift 2
                 ;;
             --dry-run)
@@ -149,7 +292,177 @@ parse_args() {
     fi
 }
 
+vm_memory_to_mb() {
+    case "$1" in
+        256mb) printf '256' ;;
+        512mb) printf '512' ;;
+        1gb)   printf '1024' ;;
+        2gb)   printf '2048' ;;
+        4gb)   printf '4096' ;;
+        8gb)   printf '8192' ;;
+        16gb)  printf '16384' ;;
+        *)     return 1 ;;
+    esac
+}
+
+extract_https_origin() {
+    local url="$1"
+    if [[ "$url" =~ ^(https://[A-Za-z0-9.-]+(:[0-9]{1,5})?)(/.*)?$ ]]; then
+        printf '%s' "${BASH_REMATCH[1]}"
+        return 0
+    fi
+    return 1
+}
+
+validate_strict_https_url() {
+    local url="$1"
+    local allow_query="$2"
+    local re
+    if [[ "$allow_query" == "true" ]]; then
+        # RFC 6749 §3.1.2: forbid '#' fragments; enforce non-empty DNS labels + valid port 1..65535
+        re='^https://([A-Za-z0-9]([A-Za-z0-9-]*[A-Za-z0-9])?(\.[A-Za-z0-9]([A-Za-z0-9-]*[A-Za-z0-9])?)*\.?)(:([0-9]{1,5}))?(/[A-Za-z0-9._~:/?@!%+=,-]*)?$'
+    else
+        re='^https://([A-Za-z0-9]([A-Za-z0-9-]*[A-Za-z0-9])?(\.[A-Za-z0-9]([A-Za-z0-9-]*[A-Za-z0-9])?)*\.?)(:([0-9]{1,5}))?(/[A-Za-z0-9._~/-]*)?$'
+    fi
+    if [[ ! "$url" =~ $re ]]; then
+        return 1
+    fi
+    local host="${BASH_REMATCH[1]}"
+    local port="${BASH_REMATCH[6]:-}"
+    # Reject empty/dot-only hostnames
+    local clean_host="${host%.}"
+    if [[ -z "$clean_host" || "$clean_host" == *..* ]]; then
+        return 1
+    fi
+    if [[ -n "$port" ]]; then
+        if [[ "$port" =~ ^0 ]] || (( 10#$port < 1 || 10#$port > 65535 )); then
+            return 1
+        fi
+    fi
+    return 0
+}
+
+is_public_resend_host() {
+    local host="$1"
+    # Must contain at least one dot (rejects localhost, metadata, 2130706433, 0x7f000001, single-label intranet)
+    if [[ -z "$host" || "$host" != *.* ]]; then
+        return 1
+    fi
+    # Block loopback, mDNS, and Fly.io private 6PN / Flycast suffixes
+    case "$host" in
+        localhost|*.localhost|*.local|*.internal|*.flycast)
+            return 1
+            ;;
+    esac
+    # Reject non-canonical / octal / hex / short numeric IPv4 literals (e.g. 0177.0.0.1, 0x7f.0.0.1, 127.1)
+    if [[ "$host" =~ ^([0-9]+|0x[0-9a-f]+)(\.([0-9]+|0x[0-9a-f]+))*$ ]]; then
+        local ipv4_re='^([0-9]|[1-9][0-9]|1[0-9]{2}|2[0-4][0-9]|25[0-5])\.([0-9]|[1-9][0-9]|1[0-9]{2}|2[0-4][0-9]|25[0-5])\.([0-9]|[1-9][0-9]|1[0-9]{2}|2[0-4][0-9]|25[0-5])\.([0-9]|[1-9][0-9]|1[0-9]{2}|2[0-4][0-9]|25[0-5])$'
+        if [[ ! "$host" =~ $ipv4_re ]]; then
+            return 1
+        fi
+        local o1="${BASH_REMATCH[1]}"
+        local o2="${BASH_REMATCH[2]}"
+        local o3="${BASH_REMATCH[3]}"
+        # Block unspecified (0/8), RFC1918 (10/8, 172.16/12, 192.168/16), CGNAT (100.64/10),
+        # loopback (127/8), link-local (169.254/16), IETF/TEST-NET/benchmark/multicast/reserved
+        if (( o1 == 0 || o1 == 10 || o1 == 127 || o1 >= 224 )); then
+            return 1
+        fi
+        if (( o1 == 100 && o2 >= 64 && o2 <= 127 )); then
+            return 1
+        fi
+        if (( o1 == 169 && o2 == 254 )); then
+            return 1
+        fi
+        if (( o1 == 172 && o2 >= 16 && o2 <= 31 )); then
+            return 1
+        fi
+        if (( o1 == 192 && (o2 == 168 || (o2 == 0 && (o3 == 0 || o3 == 2))) )); then
+            return 1
+        fi
+        if (( o1 == 198 && (o2 == 18 || o2 == 19 || (o2 == 51 && o3 == 100)) )); then
+            return 1
+        fi
+        if (( o1 == 203 && o2 == 0 && o3 == 113 )); then
+            return 1
+        fi
+        if command -v python3 >/dev/null 2>&1; then
+            if ! python3 -c 'import ipaddress, sys; ip = ipaddress.ip_address(sys.argv[1]); sys.exit(0 if ip.is_global else 1)' "$host"; then
+                return 1
+            fi
+        fi
+    fi
+    return 0
+}
+
+trim_ascii_ws() {
+    local s="$1"
+    s="${s#"${s%%[![:space:]]*}"}"
+    s="${s%"${s##*[![:space:]]}"}"
+    printf '%s' "$s"
+}
+
+validate_production_security_invariants() {
+    # Hard-block insecure debug/test-only variables in production Fly.io deployments.
+    # Trims whitespace (matching src/config.rs) and enforces strict allowlists.
+    local val_norm
+    if [[ -n "${ALLOW_PRIVATE_SCRAPE_URLS:-}" ]]; then
+        if has_control_chars "$ALLOW_PRIVATE_SCRAPE_URLS"; then
+            log_error "ALLOW_PRIVATE_SCRAPE_URLS contains invalid control characters."
+            exit 2
+        fi
+        val_norm="$(trim_ascii_ws "$ALLOW_PRIVATE_SCRAPE_URLS" | tr '[:upper:]' '[:lower:]')"
+        case "$val_norm" in
+            ""|0|false|no|off) ;;
+            *)
+                log_error "ALLOW_PRIVATE_SCRAPE_URLS cannot be enabled for production Fly.io deployments (SSRF & CSP invariant)."
+                exit 2
+                ;;
+        esac
+    fi
+
+    if [[ -n "${MAIL_ALLOW_LOCAL_ENDPOINT:-}" ]]; then
+        if has_control_chars "$MAIL_ALLOW_LOCAL_ENDPOINT"; then
+            log_error "MAIL_ALLOW_LOCAL_ENDPOINT contains invalid control characters."
+            exit 2
+        fi
+        val_norm="$(trim_ascii_ws "$MAIL_ALLOW_LOCAL_ENDPOINT" | tr '[:upper:]' '[:lower:]')"
+        case "$val_norm" in
+            ""|0|false|no|off) ;;
+            *)
+                log_error "MAIL_ALLOW_LOCAL_ENDPOINT cannot be enabled for production Fly.io deployments."
+                exit 2
+                ;;
+        esac
+    fi
+
+    if [[ -n "${COOKIE_SECURE:-}" ]]; then
+        if has_control_chars "$COOKIE_SECURE"; then
+            log_error "COOKIE_SECURE contains invalid control characters."
+            exit 2
+        fi
+        val_norm="$(trim_ascii_ws "$COOKIE_SECURE" | tr '[:upper:]' '[:lower:]')"
+        case "$val_norm" in
+            ""|1|true|yes|on) ;;
+            *)
+                log_error "COOKIE_SECURE cannot be disabled for production Fly.io deployments (HTTPS cookies & HSTS invariant)."
+                exit 2
+                ;;
+        esac
+    fi
+
+    local oauth_var
+    for oauth_var in GOOGLE_AUTH_URL GOOGLE_TOKEN_URL GOOGLE_USERINFO_URL; do
+        if [[ -n "${!oauth_var:-}" ]]; then
+            log_error "${oauth_var} cannot be overridden in production Fly.io deployments (OAuth endpoint integrity invariant)."
+            exit 2
+        fi
+    done
+}
+
 validate_inputs() {
+    validate_production_security_invariants
+
     local app_re='^[a-z0-9][a-z0-9-]{1,61}[a-z0-9]$'
     if [[ ! "$APP_NAME" =~ $app_re ]]; then
         log_error "Invalid --app name '${APP_NAME}'. Must match ${app_re} (3-63 lowercase DNS characters)."
@@ -168,21 +481,166 @@ validate_inputs() {
         exit 2
     fi
 
+    local vol_name_re='^[a-z0-9_]{1,30}$'
+    if [[ ! "$VOLUME_NAME" =~ $vol_name_re ]]; then
+        log_error "Invalid --volume-name '${VOLUME_NAME}'. Must match ${vol_name_re} (1-30 lowercase letters, digits, underscores)."
+        exit 2
+    fi
+
     local pos_int_re='^[1-9][0-9]*$'
+    local nonneg_int_re='^(0|[1-9][0-9]*)$'
     if [[ ! "$VOLUME_SIZE" =~ $pos_int_re ]] || (( VOLUME_SIZE < 1 || VOLUME_SIZE > 500 )); then
         log_error "Invalid --volume-size '${VOLUME_SIZE}'. Must be an integer between 1 and 500 (GB)."
         exit 2
     fi
 
-    if [[ "$REDIRECT_URI" == *$'\n'* || "$REDIRECT_URI" == *$'\r'* ]]; then
-        log_error "Invalid --redirect-uri: must not contain newline or carriage return characters."
+    if [[ ! "$VOLUME_AUTO_EXTEND_THRESHOLD" =~ $nonneg_int_re ]] || (( VOLUME_AUTO_EXTEND_THRESHOLD < 0 || VOLUME_AUTO_EXTEND_THRESHOLD > 99 )); then
+        log_error "Invalid --volume-auto-extend-threshold '${VOLUME_AUTO_EXTEND_THRESHOLD}'. Must be an integer between 0 and 99."
         exit 2
     fi
 
-    local redirect_re='^https://[A-Za-z0-9.-]+(:[0-9]{1,5})?(/[A-Za-z0-9._~:/?#@!%+=,-]*)?$'
-    if [[ ! "$REDIRECT_URI" =~ $redirect_re ]]; then
-        log_error "Invalid --redirect-uri '${REDIRECT_URI}'. Must be a valid https:// URL without spaces or shell metacharacters."
+    if [[ ! "$VOLUME_AUTO_EXTEND_INCREMENT" =~ $pos_int_re ]] || (( VOLUME_AUTO_EXTEND_INCREMENT < 1 || VOLUME_AUTO_EXTEND_INCREMENT > 500 )); then
+        log_error "Invalid --volume-auto-extend-increment '${VOLUME_AUTO_EXTEND_INCREMENT}'. Must be an integer between 1 and 500 (GB)."
         exit 2
+    fi
+
+    if [[ -z "$VOLUME_AUTO_EXTEND_LIMIT" ]]; then
+        VOLUME_AUTO_EXTEND_LIMIT=$(( VOLUME_SIZE + 1 ))
+        if (( VOLUME_AUTO_EXTEND_LIMIT > 500 )); then
+            VOLUME_AUTO_EXTEND_LIMIT=500
+        fi
+    else
+        if [[ ! "$VOLUME_AUTO_EXTEND_LIMIT" =~ $pos_int_re ]] || (( VOLUME_AUTO_EXTEND_LIMIT < 1 || VOLUME_AUTO_EXTEND_LIMIT > 500 )); then
+            log_error "Invalid --volume-auto-extend-limit '${VOLUME_AUTO_EXTEND_LIMIT}'. Must be an integer between 1 and 500 (GB)."
+            exit 2
+        fi
+        if (( VOLUME_AUTO_EXTEND_LIMIT < VOLUME_SIZE )); then
+            log_error "Invalid --volume-auto-extend-limit (${VOLUME_AUTO_EXTEND_LIMIT} GB): must be >= --volume-size (${VOLUME_SIZE} GB)."
+            exit 2
+        fi
+    fi
+
+    local mem_mb
+    if ! mem_mb="$(vm_memory_to_mb "$VM_MEMORY")"; then
+        log_error "Invalid --vm-memory '${VM_MEMORY}'. Allowed values: 256mb, 512mb, 1gb, 2gb, 4gb, 8gb, 16gb."
+        exit 2
+    fi
+
+    case "$VM_CPU_KIND" in
+        shared|performance) ;;
+        *)
+            log_error "Invalid --vm-cpu-kind '${VM_CPU_KIND}'. Allowed values: shared, performance."
+            exit 2
+            ;;
+    esac
+
+    case "$VM_CPUS" in
+        1|2|4|8) ;;
+        *)
+            log_error "Invalid --vm-cpus '${VM_CPUS}'. Allowed values: 1, 2, 4, 8."
+            exit 2
+            ;;
+    esac
+
+    if [[ "$VM_CPU_KIND" == "shared" ]]; then
+        local min_mb=$(( VM_CPUS * 256 ))
+        local max_mb=$(( VM_CPUS * 2048 ))
+        if (( mem_mb < min_mb || mem_mb > max_mb )); then
+            log_error "Invalid Fly.io VM ratio: shared ${VM_CPUS} vCPU requires memory between ${min_mb}MB and ${max_mb}MB (got ${VM_MEMORY})."
+            exit 2
+        fi
+    else
+        local min_mb=$(( VM_CPUS * 2048 ))
+        local max_mb=$(( VM_CPUS * 8192 ))
+        if (( mem_mb < min_mb || mem_mb > max_mb )); then
+            log_error "Invalid Fly.io VM ratio: performance ${VM_CPUS} vCPU requires memory between ${min_mb}MB and ${max_mb}MB (got ${VM_MEMORY})."
+            exit 2
+        fi
+    fi
+
+    case "$AUTO_STOP_MACHINES" in
+        stop|suspend|off) ;;
+        *)
+            log_error "Invalid --auto-stop-machines '${AUTO_STOP_MACHINES}'. Allowed values: stop, suspend, off."
+            exit 2
+            ;;
+    esac
+
+    case "$AUTO_START_MACHINES" in
+        true|false) ;;
+        *)
+            log_error "Invalid --auto-start-machines '${AUTO_START_MACHINES}'. Allowed values: true, false."
+            exit 2
+            ;;
+    esac
+
+    case "$MIN_MACHINES_RUNNING" in
+        0|1) ;;
+        *)
+            log_error "Invalid --min-machines-running '${MIN_MACHINES_RUNNING}'. Stateful single-volume mode (--ha=false) allows only 0 or 1."
+            exit 2
+            ;;
+    esac
+
+    if [[ "$AUTO_STOP_MACHINES" != "off" && "$AUTO_START_MACHINES" == "false" && "$MIN_MACHINES_RUNNING" == "0" ]]; then
+        log_error "Invalid machine lifecycle combination: auto_stop_machines='${AUTO_STOP_MACHINES}' with auto_start_machines=false and min_machines_running=0 would lock out incoming traffic after idle stop."
+        exit 2
+    fi
+
+    if [[ ! "$CONCURRENCY_SOFT_LIMIT" =~ $pos_int_re ]] || (( CONCURRENCY_SOFT_LIMIT < 1 || CONCURRENCY_SOFT_LIMIT > 10000 )); then
+        log_error "Invalid --concurrency-soft-limit '${CONCURRENCY_SOFT_LIMIT}'. Must be an integer between 1 and 10000."
+        exit 2
+    fi
+
+    if [[ ! "$CONCURRENCY_HARD_LIMIT" =~ $pos_int_re ]] || (( CONCURRENCY_HARD_LIMIT < 1 || CONCURRENCY_HARD_LIMIT > 10000 )); then
+        log_error "Invalid --concurrency-hard-limit '${CONCURRENCY_HARD_LIMIT}'. Must be an integer between 1 and 10000."
+        exit 2
+    fi
+
+    if (( CONCURRENCY_HARD_LIMIT < CONCURRENCY_SOFT_LIMIT )); then
+        log_error "Invalid --concurrency-hard-limit (${CONCURRENCY_HARD_LIMIT}): must be >= --concurrency-soft-limit (${CONCURRENCY_SOFT_LIMIT})."
+        exit 2
+    fi
+
+    case "$SKIP_HEALTH_CHECK" in
+        true|false) ;;
+        *)
+            log_error "Invalid SKIP_HEALTH_CHECK '${SKIP_HEALTH_CHECK}'. Allowed values: true, false."
+            exit 2
+            ;;
+    esac
+
+    if has_control_chars "$REDIRECT_URI"; then
+        log_error "Invalid --redirect-uri: must not contain control characters or newlines."
+        exit 2
+    fi
+
+    if ! validate_strict_https_url "$REDIRECT_URI" "true"; then
+        log_error "Invalid --redirect-uri '${REDIRECT_URI}'. Must be a valid https:// URL with valid hostname/port and no fragment (#), spaces, or shell metacharacters."
+        exit 2
+    fi
+
+    if [[ -n "${HEALTH_CHECK_URL:-}" ]]; then
+        if has_control_chars "$HEALTH_CHECK_URL"; then
+            log_error "Invalid HEALTH_CHECK_URL: must not contain control characters or newlines."
+            exit 2
+        fi
+        local hc_valid=false
+        if validate_strict_https_url "$HEALTH_CHECK_URL" "true"; then
+            hc_valid=true
+        elif [[ "${GITHUB_ACTIONS:-}" != "true" ]]; then
+            local hc_local_re='^http://(127\.0\.0\.1|localhost)(:([0-9]{1,5}))?(/[A-Za-z0-9._~:/?@!%+=,-]*)?$'
+            if [[ "$HEALTH_CHECK_URL" =~ $hc_local_re ]]; then
+                local hc_port="${BASH_REMATCH[3]:-}"
+                if [[ -z "$hc_port" ]] || ( [[ ! "$hc_port" =~ ^0 ]] && (( 10#$hc_port >= 1 && 10#$hc_port <= 65535 )) ); then
+                    hc_valid=true
+                fi
+            fi
+        fi
+        if [[ "$hc_valid" != "true" ]]; then
+            log_error "Invalid HEALTH_CHECK_URL '${HEALTH_CHECK_URL}'. Must be a valid https:// URL (local http://127.0.0.1 or http://localhost is only permitted outside CI)."
+            exit 2
+        fi
     fi
 
     if [[ ! "$HEALTH_CHECK_MAX_ATTEMPTS" =~ $pos_int_re ]]; then
@@ -194,7 +652,118 @@ validate_inputs() {
         log_error "Invalid HEALTH_CHECK_INTERVAL_SECS '${HEALTH_CHECK_INTERVAL_SECS}'. Must match ${pos_int_re}."
         exit 2
     fi
+
+    local rust_log_re='^[A-Za-z0-9_=,.:/-]+$'
+    if [[ -z "$RUST_LOG_VALUE" ]] || (( ${#RUST_LOG_VALUE} > 512 )) || has_control_chars "$RUST_LOG_VALUE" || [[ ! "$RUST_LOG_VALUE" =~ $rust_log_re ]]; then
+        log_error "Invalid --rust-log / RUST_LOG value. Must be 1-512 chars matching ${rust_log_re}."
+        exit 2
+    fi
+
+    if [[ -n "$DEPLOY_REPO_URL_VALUE" ]]; then
+        if has_control_chars "$DEPLOY_REPO_URL_VALUE" || ! validate_strict_https_url "$DEPLOY_REPO_URL_VALUE" "false"; then
+            log_error "Invalid --deploy-repo-url / DEPLOY_REPO_URL '${DEPLOY_REPO_URL_VALUE}'. Must be a clean https:// URL with no credentials, query, or fragment."
+            exit 2
+        fi
+    fi
+
+    if [[ -n "$MAIL_PROVIDER_VALUE" ]]; then
+        local mp_lower
+        mp_lower="$(printf '%s' "$MAIL_PROVIDER_VALUE" | tr '[:upper:]' '[:lower:]')"
+        case "$mp_lower" in
+            resend|disabled)
+                MAIL_PROVIDER_VALUE="$mp_lower"
+                ;;
+            *)
+                log_error "Invalid --mail-provider / MAIL_PROVIDER '${MAIL_PROVIDER_VALUE}'. Allowed values: resend, disabled."
+                exit 2
+                ;;
+        esac
+    fi
+
+    if [[ -n "$RESEND_API_BASE_URL_VALUE" ]]; then
+        if has_control_chars "$RESEND_API_BASE_URL_VALUE" || ! validate_strict_https_url "$RESEND_API_BASE_URL_VALUE" "false"; then
+            log_error "Invalid --resend-api-base-url / RESEND_API_BASE_URL. Must be a clean https:// URL with valid hostname/port and no credentials, query, or fragment."
+            exit 2
+        fi
+        local resend_host
+        resend_host="$(printf '%s' "$RESEND_API_BASE_URL_VALUE" | sed -E 's|^https://([^/:]+).*|\1|' | tr '[:upper:]' '[:lower:]')"
+        # Strip trailing DNS root dot(s) before host validation
+        while [[ "$resend_host" == *. ]]; do
+            resend_host="${resend_host%.}"
+        done
+        if ! is_public_resend_host "$resend_host"; then
+            log_error "Invalid RESEND_API_BASE_URL host '${resend_host}': loopback, private, internal, and non-global hosts are forbidden in production."
+            exit 2
+        fi
+        if [[ "$resend_host" != "api.resend.com" && "$resend_host" != *.resend.com ]]; then
+            log_warn "RESEND_API_BASE_URL targets non-Resend host '${resend_host}'; verify this endpoint is trusted before sending RESEND_API_KEY."
+        fi
+    fi
+
+    validate_legal_values
 }
+
+validate_legal_values() {
+    local pairs=(
+        "LEGAL_OPERATOR_NAME:200"
+        "LEGAL_OPERATOR_ADDRESS:400"
+        "LEGAL_CONTACT_EMAIL:254"
+        "LEGAL_DPO_EMAIL:254"
+        "LEGAL_REGISTER_INFO:300"
+        "LEGAL_VAT_ID:100"
+        "LEGAL_JURISDICTION:400"
+        "LEGAL_PRIVACY_POLICY_VERSION:64"
+    )
+    local pair var_name max_len val
+    for pair in "${pairs[@]}"; do
+        var_name="${pair%%:*}"
+        max_len="${pair##*:}"
+        val="${!var_name:-}"
+        if [[ -z "$val" ]]; then
+            continue
+        fi
+        if has_control_chars "$val"; then
+            log_error "Environment variable ${var_name} must not contain control characters or newlines."
+            exit 2
+        fi
+        if (( ${#val} > max_len )); then
+            log_error "Environment variable ${var_name} exceeds maximum length of ${max_len} characters."
+            exit 2
+        fi
+    done
+
+    local email_re='^[^[:space:]@]+@[^[:space:]@]+\.[^[:space:]@]+$'
+    local email_var
+    for email_var in LEGAL_CONTACT_EMAIL LEGAL_DPO_EMAIL; do
+        val="${!email_var:-}"
+        if [[ -n "$val" && ! "$val" =~ $email_re ]]; then
+            log_error "Environment variable ${email_var} must be a valid email address."
+            exit 2
+        fi
+    done
+}
+
+# Authoritative list of all env vars that may be read/staged as Fly secrets.
+SECRET_ENV_VARS=(
+    FLY_API_TOKEN
+    GOOGLE_CLIENT_ID
+    GOOGLE_CLIENT_SECRET
+    RESEND_API_KEY
+    MAIL_FROM
+    MAIL_REPLY_TO
+    APP_PUBLIC_URL
+)
+
+LEGAL_ENV_VARS=(
+    LEGAL_OPERATOR_NAME
+    LEGAL_OPERATOR_ADDRESS
+    LEGAL_CONTACT_EMAIL
+    LEGAL_DPO_EMAIL
+    LEGAL_REGISTER_INFO
+    LEGAL_VAT_ID
+    LEGAL_JURISDICTION
+    LEGAL_PRIVACY_POLICY_VERSION
+)
 
 check_secrets_status() {
     local missing=0
@@ -221,22 +790,50 @@ check_optional_mail_status() {
     done
 }
 
+check_optional_legal_status() {
+    local var_name
+    for var_name in "${LEGAL_ENV_VARS[@]}"; do
+        if [[ -n "${!var_name:-}" ]]; then
+            printf '  %-30s SET (custom)\n' "${var_name}:"
+        else
+            printf '  %-30s DEFAULT (fly.toml / optional)\n' "${var_name}:"
+        fi
+    done
+}
+
 validate_secret_values() {
     local var_name val
-    for var_name in \
-        FLY_API_TOKEN \
-        GOOGLE_CLIENT_ID \
-        GOOGLE_CLIENT_SECRET \
-        RESEND_API_KEY \
-        MAIL_FROM \
-        MAIL_REPLY_TO \
-        APP_PUBLIC_URL; do
+    for var_name in "${SECRET_ENV_VARS[@]}"; do
         val="${!var_name:-}"
-        if [[ "$val" == *$'\n'* || "$val" == *$'\r'* ]]; then
-            log_error "Environment variable ${var_name} must not contain newline or carriage return characters."
+        if [[ -z "$val" ]]; then
+            continue
+        fi
+        if has_control_chars "$val"; then
+            log_error "Environment variable ${var_name} must not contain control characters, newline, or carriage return."
             exit 2
         fi
     done
+
+    if [[ -n "${RESEND_API_KEY:-}" ]]; then
+        # Mirrors src/config.rs: printable ASCII only (0x21..=0x7E)
+        if [[ -n "$(printf '%s' "$RESEND_API_KEY" | LC_ALL=C tr -d '\041-\176')" ]]; then
+            log_error "Environment variable RESEND_API_KEY must contain printable non-whitespace ASCII characters only."
+            exit 2
+        fi
+    fi
+
+    if [[ -n "${APP_PUBLIC_URL:-}" ]]; then
+        if ! validate_strict_https_url "$APP_PUBLIC_URL" "false"; then
+            log_error "Environment variable APP_PUBLIC_URL must be a clean https:// URL without credentials, query, or fragment."
+            exit 2
+        fi
+        local pub_origin="" redir_origin=""
+        pub_origin="$(extract_https_origin "$APP_PUBLIC_URL" || true)"
+        redir_origin="$(extract_https_origin "$REDIRECT_URI" || true)"
+        if [[ -n "$pub_origin" && -n "$redir_origin" && "$pub_origin" != "$redir_origin" ]]; then
+            log_warn "APP_PUBLIC_URL origin differs from GOOGLE_REDIRECT_URI origin; ensure GOOGLE_REDIRECT_URI matches your custom domain once DNS/TLS is active so OAuth callbacks and CSRF origin checks align."
+        fi
+    fi
 }
 
 emit_secrets_payload() {
@@ -297,8 +894,6 @@ list_active_volume_regions() {
             --arg name "$vol_name" \
             'if type != "array" then error("expected JSON array") else [.[] | select(.name == $name and ((.state // "") | ascii_downcase) != "destroyed") | .region] | unique | sort | .[] end'
         local rc=$?
-        # jq -e returns exit code 0 when output is non-empty, or 4 when empty sequence with no values.
-        # Validate explicitly that jq succeeded on valid array JSON without failing on empty match.
         if [[ "$rc" -eq 0 || "$rc" -eq 4 ]]; then
             return 0
         fi
@@ -335,6 +930,13 @@ for r in regions:
     return 1
 }
 
+toml_escape_string() {
+    local s="$1"
+    s="${s//\\/\\\\}"
+    s="${s//\"/\\\"}"
+    printf '"%s"' "$s"
+}
+
 generate_deploy_fly_toml() {
     local template_path="${REPO_ROOT}/fly.toml"
     if [[ ! -f "$template_path" ]]; then
@@ -342,36 +944,320 @@ generate_deploy_fly_toml() {
         exit 1
     fi
 
-    local auto_extend_limit=$(( VOLUME_SIZE + 1 ))
-    if (( auto_extend_limit > 500 )); then
-        auto_extend_limit=500
+    TMP_FLY_TOML="$(umask 077 && mktemp "${REPO_ROOT}/.tmp-fly-XXXXXX.toml")"
+
+    if command -v python3 >/dev/null 2>&1; then
+        TEMPLATE_PATH="$template_path" \
+        OUTPUT_PATH="$TMP_FLY_TOML" \
+        RENDER_APP_NAME="$APP_NAME" \
+        RENDER_REGION="$REGION" \
+        RENDER_VOLUME_NAME="$VOLUME_NAME" \
+        RENDER_VOLUME_SIZE="$VOLUME_SIZE" \
+        RENDER_VOLUME_THRESHOLD="$VOLUME_AUTO_EXTEND_THRESHOLD" \
+        RENDER_VOLUME_INCREMENT="$VOLUME_AUTO_EXTEND_INCREMENT" \
+        RENDER_VOLUME_LIMIT="$VOLUME_AUTO_EXTEND_LIMIT" \
+        RENDER_VM_MEMORY="$VM_MEMORY" \
+        RENDER_VM_CPU_KIND="$VM_CPU_KIND" \
+        RENDER_VM_CPUS="$VM_CPUS" \
+        RENDER_AUTO_STOP="$AUTO_STOP_MACHINES" \
+        RENDER_AUTO_START="$AUTO_START_MACHINES" \
+        RENDER_MIN_MACHINES="$MIN_MACHINES_RUNNING" \
+        RENDER_SOFT_LIMIT="$CONCURRENCY_SOFT_LIMIT" \
+        RENDER_HARD_LIMIT="$CONCURRENCY_HARD_LIMIT" \
+        RENDER_RUST_LOG="$RUST_LOG_VALUE" \
+        RENDER_DEPLOY_REPO_URL="$DEPLOY_REPO_URL_VALUE" \
+        RENDER_MAIL_PROVIDER="$MAIL_PROVIDER_VALUE" \
+        RENDER_RESEND_API_BASE_URL="$RESEND_API_BASE_URL_VALUE" \
+        RENDER_LEGAL_OPERATOR_NAME="${LEGAL_OPERATOR_NAME:-}" \
+        RENDER_LEGAL_OPERATOR_ADDRESS="${LEGAL_OPERATOR_ADDRESS:-}" \
+        RENDER_LEGAL_CONTACT_EMAIL="${LEGAL_CONTACT_EMAIL:-}" \
+        RENDER_LEGAL_DPO_EMAIL="${LEGAL_DPO_EMAIL:-}" \
+        RENDER_LEGAL_REGISTER_INFO="${LEGAL_REGISTER_INFO:-}" \
+        RENDER_LEGAL_VAT_ID="${LEGAL_VAT_ID:-}" \
+        RENDER_LEGAL_JURISDICTION="${LEGAL_JURISDICTION:-}" \
+        RENDER_LEGAL_PRIVACY_POLICY_VERSION="${LEGAL_PRIVACY_POLICY_VERSION:-}" \
+        python3 - <<'PY'
+import json
+import os
+import re
+import sys
+
+def toml_str(val: str) -> str:
+    # JSON string escaping matches TOML v1.0 basic strings for control-char-free UTF-8.
+    return json.dumps(val, ensure_ascii=False)
+
+template_path = os.environ["TEMPLATE_PATH"]
+output_path = os.environ["OUTPUT_PATH"]
+
+top_updates = {
+    "app": toml_str(os.environ["RENDER_APP_NAME"]),
+    "primary_region": toml_str(os.environ["RENDER_REGION"]),
+}
+
+env_updates = {
+    "RUST_LOG": toml_str(os.environ["RENDER_RUST_LOG"]),
+}
+optional_env_map = [
+    ("DEPLOY_REPO_URL", "RENDER_DEPLOY_REPO_URL"),
+    ("MAIL_PROVIDER", "RENDER_MAIL_PROVIDER"),
+    ("RESEND_API_BASE_URL", "RENDER_RESEND_API_BASE_URL"),
+    ("LEGAL_OPERATOR_NAME", "RENDER_LEGAL_OPERATOR_NAME"),
+    ("LEGAL_OPERATOR_ADDRESS", "RENDER_LEGAL_OPERATOR_ADDRESS"),
+    ("LEGAL_CONTACT_EMAIL", "RENDER_LEGAL_CONTACT_EMAIL"),
+    ("LEGAL_DPO_EMAIL", "RENDER_LEGAL_DPO_EMAIL"),
+    ("LEGAL_REGISTER_INFO", "RENDER_LEGAL_REGISTER_INFO"),
+    ("LEGAL_VAT_ID", "RENDER_LEGAL_VAT_ID"),
+    ("LEGAL_JURISDICTION", "RENDER_LEGAL_JURISDICTION"),
+    ("LEGAL_PRIVACY_POLICY_VERSION", "RENDER_LEGAL_PRIVACY_POLICY_VERSION"),
+]
+for toml_key, env_key in optional_env_map:
+    val = os.environ.get(env_key, "")
+    if val != "":
+        env_updates[toml_key] = toml_str(val)
+
+section_updates = {
+    "": top_updates,
+    "env": env_updates,
+    "mounts": {
+        "source": toml_str(os.environ["RENDER_VOLUME_NAME"]),
+        "initial_size": toml_str(f"{os.environ['RENDER_VOLUME_SIZE']}gb"),
+        "auto_extend_size_threshold": os.environ["RENDER_VOLUME_THRESHOLD"],
+        "auto_extend_size_increment": toml_str(f"{os.environ['RENDER_VOLUME_INCREMENT']}gb"),
+        "auto_extend_size_limit": toml_str(f"{os.environ['RENDER_VOLUME_LIMIT']}gb"),
+    },
+    "http_service": {
+        "auto_stop_machines": toml_str(os.environ["RENDER_AUTO_STOP"]),
+        "auto_start_machines": os.environ["RENDER_AUTO_START"],
+        "min_machines_running": os.environ["RENDER_MIN_MACHINES"],
+    },
+    "http_service.concurrency": {
+        "soft_limit": os.environ["RENDER_SOFT_LIMIT"],
+        "hard_limit": os.environ["RENDER_HARD_LIMIT"],
+    },
+    "vm": {
+        "memory": toml_str(os.environ["RENDER_VM_MEMORY"]),
+        "cpu_kind": toml_str(os.environ["RENDER_VM_CPU_KIND"]),
+        "cpus": os.environ["RENDER_VM_CPUS"],
+    },
+}
+
+seen_env_keys = set()
+section_header_re = re.compile(r"^\s*\[{1,2}\s*([A-Za-z0-9_.-]+)\s*\]{1,2}\s*(?:#.*)?$")
+kv_re = re.compile(r"^([ \t]*)([A-Za-z0-9_-]+)([ \t]*=[ \t]*).*$")
+
+with open(template_path, "r", encoding="utf-8") as fh:
+    lines = fh.readlines()
+
+out_lines = []
+current_section = ""
+
+def flush_missing_env_keys() -> None:
+    missing = [(k, v) for k, v in env_updates.items() if k not in seen_env_keys]
+    if not missing:
+        return
+    # Insert missing keys right before any trailing blank lines at the end of [env]
+    trailing_blanks = []
+    while out_lines and out_lines[-1].strip() == "":
+        trailing_blanks.append(out_lines.pop())
+    for k, v in missing:
+        out_lines.append(f"  {k} = {v}\n")
+        seen_env_keys.add(k)
+    while trailing_blanks:
+        out_lines.append(trailing_blanks.pop())
+
+for line in lines:
+    m_sec = section_header_re.match(line)
+    if m_sec:
+        if current_section == "env":
+            flush_missing_env_keys()
+        current_section = m_sec.group(1)
+        out_lines.append(line)
+        continue
+
+    updates = section_updates.get(current_section)
+    if updates:
+        m_kv = kv_re.match(line)
+        if m_kv:
+            indent, key, eq = m_kv.group(1), m_kv.group(2), m_kv.group(3)
+            if key in updates:
+                out_lines.append(f"{indent}{key}{eq}{updates[key]}\n")
+                if current_section == "env":
+                    seen_env_keys.add(key)
+                continue
+
+    out_lines.append(line)
+
+if current_section == "env":
+    flush_missing_env_keys()
+
+rendered = "".join(out_lines)
+
+try:
+    import tomllib
+    parsed = tomllib.loads(rendered)
+    assert parsed.get("app") == os.environ["RENDER_APP_NAME"]
+    assert parsed.get("primary_region") == os.environ["RENDER_REGION"]
+    env_tbl = parsed.get("env", {})
+    assert env_tbl.get("HOST") == "0.0.0.0", "Locked invariant violated: HOST"
+    assert env_tbl.get("PORT") == "8080", "Locked invariant violated: PORT"
+    assert env_tbl.get("DATA_DIR") == "/data", "Locked invariant violated: DATA_DIR"
+    assert env_tbl.get("STATIC_DIR") == "/app/static", "Locked invariant violated: STATIC_DIR"
+    assert env_tbl.get("COOKIE_SECURE") == "true", "Locked invariant violated: COOKIE_SECURE"
+    assert env_tbl.get("ALLOW_PRIVATE_SCRAPE_URLS") == "false", "Locked invariant violated: ALLOW_PRIVATE_SCRAPE_URLS"
+except ImportError:
+    pass
+except Exception as exc:
+    sys.stderr.write(f"[ERROR] Rendered fly.toml failed TOML validation: {exc}\n")
+    sys.exit(1)
+
+with open(output_path, "w", encoding="utf-8") as fh:
+    fh.write(rendered)
+PY
+        return 0
     fi
-    TMP_FLY_TOML="$(mktemp "${REPO_ROOT}/.tmp-fly-XXXXXX.toml")"
-    sed -E \
-        -e "s|^app = \".*\"|app = \"${APP_NAME}\"|" \
-        -e "s|^primary_region = \".*\"|primary_region = \"${REGION}\"|" \
-        -e "s|^([[:space:]]*)initial_size = \".*\"|\\1initial_size = \"${VOLUME_SIZE}gb\"|" \
-        -e "s|^([[:space:]]*)auto_extend_size_limit = \".*\"|\\1auto_extend_size_limit = \"${auto_extend_limit}gb\"|" \
-        "$template_path" > "$TMP_FLY_TOML"
+
+    # Pure-Bash fallback (no sed — immune to & / | / \ metacharacters)
+    local current_section="" line trimmed key next_section
+    local env_keys_emitted="|"
+
+    bash_env_value_for_key() {
+        case "$1" in
+            RUST_LOG) printf '%s' "$RUST_LOG_VALUE" ;;
+            DEPLOY_REPO_URL) printf '%s' "$DEPLOY_REPO_URL_VALUE" ;;
+            MAIL_PROVIDER) printf '%s' "$MAIL_PROVIDER_VALUE" ;;
+            RESEND_API_BASE_URL) printf '%s' "$RESEND_API_BASE_URL_VALUE" ;;
+            LEGAL_OPERATOR_NAME) printf '%s' "${LEGAL_OPERATOR_NAME:-}" ;;
+            LEGAL_OPERATOR_ADDRESS) printf '%s' "${LEGAL_OPERATOR_ADDRESS:-}" ;;
+            LEGAL_CONTACT_EMAIL) printf '%s' "${LEGAL_CONTACT_EMAIL:-}" ;;
+            LEGAL_DPO_EMAIL) printf '%s' "${LEGAL_DPO_EMAIL:-}" ;;
+            LEGAL_REGISTER_INFO) printf '%s' "${LEGAL_REGISTER_INFO:-}" ;;
+            LEGAL_VAT_ID) printf '%s' "${LEGAL_VAT_ID:-}" ;;
+            LEGAL_JURISDICTION) printf '%s' "${LEGAL_JURISDICTION:-}" ;;
+            LEGAL_PRIVACY_POLICY_VERSION) printf '%s' "${LEGAL_PRIVACY_POLICY_VERSION:-}" ;;
+        esac
+    }
+
+    flush_missing_bash_env_keys() {
+        local ek ev
+        for ek in \
+            RUST_LOG \
+            DEPLOY_REPO_URL \
+            MAIL_PROVIDER \
+            RESEND_API_BASE_URL \
+            LEGAL_OPERATOR_NAME \
+            LEGAL_OPERATOR_ADDRESS \
+            LEGAL_CONTACT_EMAIL \
+            LEGAL_DPO_EMAIL \
+            LEGAL_REGISTER_INFO \
+            LEGAL_VAT_ID \
+            LEGAL_JURISDICTION \
+            LEGAL_PRIVACY_POLICY_VERSION
+        do
+            ev="$(bash_env_value_for_key "$ek")"
+            if [[ -n "$ev" && "$env_keys_emitted" != *"|${ek}|"* ]]; then
+                printf '  %s = %s\n' "$ek" "$(toml_escape_string "$ev")"
+                env_keys_emitted+="${ek}|"
+            fi
+        done
+    }
+
+    {
+        while IFS= read -r line || [[ -n "$line" ]]; do
+            trimmed="${line#"${line%%[![:space:]]*}"}"
+            if [[ "$trimmed" =~ ^\[{1,2}[[:space:]]*([A-Za-z0-9_.-]+)[[:space:]]*\]{1,2} ]]; then
+                next_section="${BASH_REMATCH[1]}"
+                if [[ "$current_section" == "env" ]]; then
+                    flush_missing_bash_env_keys
+                fi
+                current_section="$next_section"
+                printf '%s\n' "$line"
+                continue
+            fi
+
+            if [[ "$trimmed" =~ ^([A-Za-z0-9_]+)[[:space:]]*= ]]; then
+                key="${BASH_REMATCH[1]}"
+                if [[ "$current_section" == "" ]]; then
+                    case "$key" in
+                        app) printf 'app = %s\n' "$(toml_escape_string "$APP_NAME")"; continue ;;
+                        primary_region) printf 'primary_region = %s\n' "$(toml_escape_string "$REGION")"; continue ;;
+                    esac
+                elif [[ "$current_section" == "env" ]]; then
+                    local replacement
+                    replacement="$(bash_env_value_for_key "$key")"
+                    if [[ -n "$replacement" ]]; then
+                        printf '  %s = %s\n' "$key" "$(toml_escape_string "$replacement")"
+                        env_keys_emitted+="${key}|"
+                        continue
+                    fi
+                elif [[ "$current_section" == "mounts" ]]; then
+                    case "$key" in
+                        source) printf '  source = %s\n' "$(toml_escape_string "$VOLUME_NAME")"; continue ;;
+                        initial_size) printf '  initial_size = "%sgb"\n' "$VOLUME_SIZE"; continue ;;
+                        auto_extend_size_threshold) printf '  auto_extend_size_threshold = %s\n' "$VOLUME_AUTO_EXTEND_THRESHOLD"; continue ;;
+                        auto_extend_size_increment) printf '  auto_extend_size_increment = "%sgb"\n' "$VOLUME_AUTO_EXTEND_INCREMENT"; continue ;;
+                        auto_extend_size_limit) printf '  auto_extend_size_limit = "%sgb"\n' "$VOLUME_AUTO_EXTEND_LIMIT"; continue ;;
+                    esac
+                elif [[ "$current_section" == "http_service" ]]; then
+                    case "$key" in
+                        auto_stop_machines) printf '  auto_stop_machines = %s\n' "$(toml_escape_string "$AUTO_STOP_MACHINES")"; continue ;;
+                        auto_start_machines) printf '  auto_start_machines = %s\n' "$AUTO_START_MACHINES"; continue ;;
+                        min_machines_running) printf '  min_machines_running = %s\n' "$MIN_MACHINES_RUNNING"; continue ;;
+                    esac
+                elif [[ "$current_section" == "http_service.concurrency" ]]; then
+                    case "$key" in
+                        soft_limit) printf '    soft_limit = %s\n' "$CONCURRENCY_SOFT_LIMIT"; continue ;;
+                        hard_limit) printf '    hard_limit = %s\n' "$CONCURRENCY_HARD_LIMIT"; continue ;;
+                    esac
+                elif [[ "$current_section" == "vm" ]]; then
+                    case "$key" in
+                        memory) printf '  memory = %s\n' "$(toml_escape_string "$VM_MEMORY")"; continue ;;
+                        cpu_kind) printf '  cpu_kind = %s\n' "$(toml_escape_string "$VM_CPU_KIND")"; continue ;;
+                        cpus) printf '  cpus = %s\n' "$VM_CPUS"; continue ;;
+                    esac
+                fi
+            fi
+
+            printf '%s\n' "$line"
+        done < "$template_path"
+
+        if [[ "$current_section" == "env" ]]; then
+            flush_missing_bash_env_keys
+        fi
+    } > "$TMP_FLY_TOML"
+}
+
+print_target_config() {
+    printf '  App name:      %s\n' "$APP_NAME"
+    printf '  Region:        %s\n' "$REGION"
+    printf '  Organization:  %s\n' "$ORG"
+    printf '  Volume:        %s (%s GB -> /data, threshold %s%%, increment %s GB, max auto-extend %s GB)\n' \
+        "$VOLUME_NAME" "$VOLUME_SIZE" "$VOLUME_AUTO_EXTEND_THRESHOLD" "$VOLUME_AUTO_EXTEND_INCREMENT" "$VOLUME_AUTO_EXTEND_LIMIT"
+    printf '  VM sizing:     %s, %s CPU x%s\n' "$VM_MEMORY" "$VM_CPU_KIND" "$VM_CPUS"
+    printf '  Lifecycle:     auto_stop=%s, auto_start=%s, min_machines_running=%s\n' \
+        "$AUTO_STOP_MACHINES" "$AUTO_START_MACHINES" "$MIN_MACHINES_RUNNING"
+    printf '  Concurrency:   soft_limit=%s, hard_limit=%s\n' "$CONCURRENCY_SOFT_LIMIT" "$CONCURRENCY_HARD_LIMIT"
+    printf '  Redirect URI:  %s\n' "$REDIRECT_URI"
+    printf '  RUST_LOG:      %s\n' "$RUST_LOG_VALUE"
+    printf '  Mail provider: %s\n' "${MAIL_PROVIDER_VALUE:-auto}"
+    if [[ -n "$RESEND_API_BASE_URL_VALUE" ]]; then
+        printf '  Resend URL:    %s\n' "$RESEND_API_BASE_URL_VALUE"
+    fi
+    if [[ -n "$DEPLOY_REPO_URL_VALUE" ]]; then
+        printf '  Repo URL:      %s\n' "$DEPLOY_REPO_URL_VALUE"
+    fi
 }
 
 print_dry_run_plan() {
     local health_url="${HEALTH_CHECK_URL:-https://${APP_NAME}.fly.dev/api/health}"
-    local auto_extend_limit=$(( VOLUME_SIZE + 1 ))
-    if (( auto_extend_limit > 500 )); then
-        auto_extend_limit=500
-    fi
     log_info "Dry-run mode enabled: no flyctl or network commands will be executed."
     log_info "Target configuration:"
-    printf '  App name:      %s\n' "$APP_NAME"
-    printf '  Region:        %s\n' "$REGION"
-    printf '  Organization:  %s\n' "$ORG"
-    printf '  Volume:        %s (%s GB -> /data, max auto-extend %s GB)\n' "$VOLUME_NAME" "$VOLUME_SIZE" "$auto_extend_limit"
-    printf '  Redirect URI:  %s\n' "$REDIRECT_URI"
+    print_target_config
     log_info "Required environment secrets (values are never printed):"
     check_secrets_status || true
     log_info "Optional email (Resend) secrets (values are never printed):"
     check_optional_mail_status
+    log_info "Optional legal / compliance [env] overrides (values are never printed):"
+    check_optional_legal_status
 
     local secret_preview="GOOGLE_CLIENT_ID=<REDACTED>\\nGOOGLE_CLIENT_SECRET=<REDACTED>\\nGOOGLE_REDIRECT_URI=${REDIRECT_URI}\\n"
     local mail_staged=false
@@ -406,12 +1292,14 @@ print_dry_run_plan() {
         printf '     # Optional Resend email secrets not configured (email notifications disabled)\n'
     fi
     printf '  3. printf '\''%s'\'' | flyctl secrets import --app %s --stage\n' "$secret_preview" "$APP_NAME"
-    printf '  4. Generate temporary fly.toml with app="%s", primary_region="%s", initial_size="%sgb", auto_extend_size_limit="%sgb"\n' "$APP_NAME" "$REGION" "$VOLUME_SIZE" "$auto_extend_limit"
+    printf '  4. Generate temporary fly.toml with app="%s", primary_region="%s", source="%s", initial_size="%sgb", auto_extend_size_limit="%sgb", memory="%s", cpu_kind="%s", cpus=%s, auto_stop_machines="%s", min_machines_running=%s\n' \
+        "$APP_NAME" "$REGION" "$VOLUME_NAME" "$VOLUME_SIZE" "$VOLUME_AUTO_EXTEND_LIMIT" \
+        "$VM_MEMORY" "$VM_CPU_KIND" "$VM_CPUS" "$AUTO_STOP_MACHINES" "$MIN_MACHINES_RUNNING"
     printf '     flyctl deploy --config <generated-fly.toml> --dockerfile Dockerfile --app %s --remote-only --ha=false --yes\n' "$APP_NAME"
     if [[ "$SKIP_HEALTH_CHECK" == "true" ]]; then
         printf '  5. Health check skipped (--skip-health-check)\n'
     else
-        printf '  5. curl -fsS %s (with retries)\n' "$health_url"
+        printf '  5. curl -fsS %s (with retries: max=%s, interval=%ss)\n' "$health_url" "$HEALTH_CHECK_MAX_ATTEMPTS" "$HEALTH_CHECK_INTERVAL_SECS"
     fi
 }
 
@@ -442,11 +1330,7 @@ main() {
 
     if [[ "$CHECK_ENV" == "true" ]]; then
         log_info "Configuration inputs validated successfully."
-        printf '  App name:      %s\n' "$APP_NAME"
-        printf '  Region:        %s\n' "$REGION"
-        printf '  Organization:  %s\n' "$ORG"
-        printf '  Volume:        %s (%s GB)\n' "$VOLUME_NAME" "$VOLUME_SIZE"
-        printf '  Redirect URI:  %s\n' "$REDIRECT_URI"
+        print_target_config
         log_info "Required environment secrets:"
         local required_ok=true
         if ! check_secrets_status; then
@@ -454,6 +1338,8 @@ main() {
         fi
         log_info "Optional email (Resend) secrets:"
         check_optional_mail_status
+        log_info "Optional legal / compliance [env] overrides:"
+        check_optional_legal_status
         if [[ "$required_ok" == "true" ]]; then
             validate_secret_values
             log_info "All required environment secrets are SET."
@@ -477,6 +1363,8 @@ main() {
     fi
     log_info "Optional email (Resend) secrets:"
     check_optional_mail_status
+    log_info "Optional legal / compliance [env] overrides:"
+    check_optional_legal_status
     if [[ "$deploy_required_ok" != "true" ]]; then
         log_error "Missing one or more required secrets (FLY_API_TOKEN, GOOGLE_CLIENT_ID, GOOGLE_CLIENT_SECRET)."
         exit 1
@@ -546,7 +1434,7 @@ main() {
     fi
     emit_secrets_payload | "$flyctl" secrets import --app "$APP_NAME" --stage
 
-    # 4. Generate temporary fly.toml with target app, primary_region, and initial_size,
+    # 4. Generate temporary fly.toml with customized [env], [mounts], [http_service], and [[vm]],
     #    then deploy single-machine stateful app (--ha=false prevents volume split-brain)
     generate_deploy_fly_toml
     log_info "Deploying '${APP_NAME}' to region '${REGION}' (--remote-only --ha=false)..."
@@ -567,22 +1455,27 @@ main() {
 
     # 6. Post-deploy summary
     local app_url="https://${APP_NAME}.fly.dev"
+    local oauth_origin
+    oauth_origin="$(extract_https_origin "$REDIRECT_URI" || printf '%s' "$app_url")"
     printf '\n'
     printf '==============================================================================\n'
     printf 'Deployment complete: A Present For All\n'
     printf '==============================================================================\n'
     printf 'Live App URL:                       %s\n' "$app_url"
-    printf 'Health Check Endpoint:              %s/api/health\n' "$app_url"
+    printf 'Health Check Endpoint:              %s\n' "${HEALTH_CHECK_URL:-${app_url}/api/health}"
     printf 'Primary Region:                     %s\n' "$REGION"
-    printf 'Persistent Volume:                  %s -> /data (%s GB)\n' "$VOLUME_NAME" "$VOLUME_SIZE"
-    if [[ -n "${RESEND_API_KEY:-}" ]]; then
+    printf 'Persistent Volume:                  %s -> /data (%s GB, auto-extend max %s GB)\n' "$VOLUME_NAME" "$VOLUME_SIZE" "$VOLUME_AUTO_EXTEND_LIMIT"
+    printf 'VM Sizing & Lifecycle:              %s, %s CPU x%s (auto_stop=%s, min_running=%s)\n' "$VM_MEMORY" "$VM_CPU_KIND" "$VM_CPUS" "$AUTO_STOP_MACHINES" "$MIN_MACHINES_RUNNING"
+    if [[ "$MAIL_PROVIDER_VALUE" == "disabled" ]]; then
+        printf 'Email Notifications (Resend):       Disabled (MAIL_PROVIDER=disabled)\n'
+    elif [[ -n "${RESEND_API_KEY:-}" ]]; then
         printf 'Email Notifications (Resend):       ENABLED\n'
     else
         printf 'Email Notifications (Resend):       Disabled (optional; set RESEND_API_KEY to enable)\n'
     fi
     printf '\n'
     printf 'Google Cloud Console OAuth 2.0 Settings (must match exactly):\n'
-    printf '  Authorized JavaScript Origin:     %s\n' "$app_url"
+    printf '  Authorized JavaScript Origin:     %s\n' "$oauth_origin"
     printf '  Authorized Redirect URI:          %s\n' "$REDIRECT_URI"
     printf '==============================================================================\n'
 }
