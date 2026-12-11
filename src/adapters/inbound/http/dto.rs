@@ -55,11 +55,14 @@ pub struct FlyDeployInfoDto {
     pub oauth_configured: bool,
     pub mail_configured: bool,
     pub mail_provider: String,
+    pub pqc_enabled: bool,
+    pub pqc_mode: String,
     pub required_secrets: Vec<FlySecretSpecDto>,
     pub optional_secrets: Vec<FlySecretSpecDto>,
 }
 
 impl FlyDeployInfoDto {
+    #[allow(clippy::too_many_arguments)]
     pub fn new(
         deploy_repo_url: &str,
         fly_app_name: Option<String>,
@@ -67,6 +70,8 @@ impl FlyDeployInfoDto {
         oauth_configured: bool,
         mail_configured: bool,
         mail_provider: String,
+        pqc_enabled: bool,
+        pqc_mode: String,
     ) -> Self {
         let repo_url = sanitize_deploy_repo_url(Some(deploy_repo_url));
         let workflow_url = format!("{repo_url}/actions/workflows/fly-deploy.yml");
@@ -89,6 +94,8 @@ impl FlyDeployInfoDto {
             oauth_configured,
             mail_configured,
             mail_provider,
+            pqc_enabled,
+            pqc_mode,
             required_secrets: vec![
                 FlySecretSpecDto {
                     name: "FLY_API_TOKEN",
@@ -107,6 +114,11 @@ impl FlyDeployInfoDto {
                 },
             ],
             optional_secrets: vec![
+                FlySecretSpecDto {
+                    name: "PQ_MASTER_KEY",
+                    scope: "Fly.io / GitHub Actions",
+                    description: "32-byte base64url/hex master secret enabling NIST FIPS 203 ML-KEM-768 + X25519 post-quantum encryption at rest and per-group crypto-shredding.",
+                },
                 FlySecretSpecDto {
                     name: "RESEND_API_KEY",
                     scope: "Fly.io / GitHub Actions",
@@ -463,6 +475,10 @@ pub struct GroupDetailDto {
     pub subgroups: Vec<SubgroupDto>,
     pub managed_persons: Vec<ManagedPersonDto>,
     pub created_at: DateTime<Utc>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub pqc_key_id: Option<String>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub pqc_key_fingerprint: Option<String>,
 }
 
 impl From<GroupDetailView> for GroupDetailDto {
@@ -492,6 +508,8 @@ impl From<GroupDetailView> for GroupDetailDto {
                 .map(ManagedPersonDto::from)
                 .collect(),
             created_at: g.created_at,
+            pqc_key_id: g.pqc_key_id,
+            pqc_key_fingerprint: g.pqc_key_fingerprint,
         }
     }
 }
@@ -598,6 +616,7 @@ pub struct GroupDeleteResultDto {
     pub deleted_subgroups: usize,
     pub deleted_managed_persons: usize,
     pub deleted_avatars: usize,
+    pub group_key_shredded: bool,
 }
 
 impl From<GroupDeleteResultView> for GroupDeleteResultDto {
@@ -610,6 +629,7 @@ impl From<GroupDeleteResultView> for GroupDeleteResultDto {
             deleted_subgroups: v.deleted_subgroups,
             deleted_managed_persons: v.deleted_managed_persons,
             deleted_avatars: v.deleted_avatars,
+            group_key_shredded: v.group_key_shredded,
         }
     }
 }
@@ -1387,6 +1407,7 @@ pub struct LegalNoticeDto {
     pub mail_retention_max_entries: usize,
     pub consent_ttl_days: i64,
     pub cookies: Vec<CookieDisclosureDto>,
+    pub pqc: crate::domain::pqc::PqCryptoPostureView,
 }
 
 impl From<LegalNoticeView> for LegalNoticeDto {
@@ -1409,7 +1430,44 @@ impl From<LegalNoticeView> for LegalNoticeDto {
             mail_retention_max_entries: v.mail_retention_max_entries,
             consent_ttl_days: v.consent_ttl_days,
             cookies: v.cookies.into_iter().map(CookieDisclosureDto::from).collect(),
+            pqc: v.pqc,
         }
+    }
+}
+
+#[derive(Debug, Serialize)]
+pub struct PqCryptoPostureResponse {
+    pub pqc: crate::domain::pqc::PqCryptoPostureView,
+}
+
+#[derive(Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct ExportEncryptedRequest {
+    pub mode: crate::domain::pqc::PqExportMode,
+    #[serde(default)]
+    pub passphrase: Option<String>,
+    #[serde(default)]
+    pub recipient_public_key_b64: Option<String>,
+}
+
+impl Drop for ExportEncryptedRequest {
+    fn drop(&mut self) {
+        if let Some(ref mut passphrase) = self.passphrase {
+            zeroize::Zeroize::zeroize(passphrase);
+        }
+    }
+}
+
+impl std::fmt::Debug for ExportEncryptedRequest {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.debug_struct("ExportEncryptedRequest")
+            .field("mode", &self.mode)
+            .field("passphrase", &self.passphrase.as_ref().map(|_| "[REDACTED]"))
+            .field(
+                "recipient_public_key_b64",
+                &self.recipient_public_key_b64.as_ref().map(|s| s.len()),
+            )
+            .finish()
     }
 }
 

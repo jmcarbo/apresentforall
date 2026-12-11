@@ -65,7 +65,9 @@ struct UserInfoResponse {
 
 impl GoogleOAuthGateway {
     pub fn new(config: GoogleOAuthConfig) -> Result<Self, DomainError> {
+        let tls_config = crate::adapters::outbound::crypto::tls_pq::build_pq_tls_client_config()?;
         let http = reqwest::Client::builder()
+            .use_preconfigured_tls(tls_config)
             .timeout(Duration::from_secs(10))
             .build()
             .map_err(|e| {

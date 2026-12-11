@@ -312,6 +312,7 @@ async fn full_end_to_end_http_api_privacy_oauth_pkce_and_coordination() {
         },
         mail: MailConfig::default(),
         legal: LegalConfig::default(),
+        pqc: Default::default(),
     };
 
     let app = build_app(&config).unwrap();
@@ -867,6 +868,7 @@ async fn fly_deploy_info_returns_public_metadata_and_never_leaks_secrets() {
         },
         mail: MailConfig::default(),
         legal: LegalConfig::default(),
+        pqc: Default::default(),
     };
 
     let local_app = build_app(&local_config).unwrap();
@@ -939,6 +941,7 @@ async fn fly_deploy_info_returns_public_metadata_and_never_leaks_secrets() {
         },
         mail: MailConfig::default(),
         legal: LegalConfig::default(),
+        pqc: Default::default(),
     };
 
     let fly_app = build_app(&fly_config).unwrap();
@@ -994,6 +997,7 @@ async fn prices_budgets_optional_emails_children_and_subgroups_end_to_end() {
         },
         mail: MailConfig::default(),
         legal: LegalConfig::default(),
+        pqc: Default::default(),
     };
 
     let app = build_app(&config).unwrap();
@@ -1790,6 +1794,7 @@ async fn safe_group_deletion_http_api_authorization_surprise_shield_csrf_and_dis
         },
         mail: MailConfig::default(),
         legal: LegalConfig::default(),
+        pqc: Default::default(),
     };
     let app = build_app(&config).unwrap();
 
@@ -2520,6 +2525,7 @@ async fn extract_url_endpoint_auth_csrf_validation_share_text_and_rate_limit() {
         },
         mail: MailConfig::default(),
         legal: LegalConfig::default(),
+        pqc: Default::default(),
     };
     let app = build_app(&config).unwrap();
 

@@ -675,8 +675,28 @@ export function saveComplianceConsent({ preferences, external_media, locale = nu
   });
 }
 
+export function getPqcStatus() {
+  return request('/api/security/pqc', {
+    method: 'GET',
+    suppressUnauthorized: true,
+  });
+}
+
 export function exportMyData() {
   return request('/api/compliance/export', { method: 'GET' });
+}
+
+export function exportMyDataEncrypted({ mode, passphrase = null, recipient_public_key_b64 = null }) {
+  const body = { mode };
+  if (mode === 'passphrase') {
+    body.passphrase = String(passphrase || '');
+  } else if (mode === 'recipient_public_key') {
+    body.recipient_public_key_b64 = String(recipient_public_key_b64 || '').trim();
+  }
+  return request('/api/compliance/export-encrypted', {
+    method: 'POST',
+    json: body,
+  });
 }
 
 export function eraseMyAccount(confirm = 'DELETE MY ACCOUNT') {

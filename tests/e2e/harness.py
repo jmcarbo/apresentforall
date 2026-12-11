@@ -76,6 +76,7 @@ class RustAppServer:
         client_id: str = "test-google-client-id",
         client_secret: str = "test-google-client-secret",
         port: int | None = None,
+        extra_env: dict[str, str] | None = None,
     ) -> None:
         self.binary = ensure_rust_binary()
         self.data_dir = Path(data_dir)
@@ -86,6 +87,7 @@ class RustAppServer:
         self.oauth_userinfo_url = oauth_userinfo_url
         self.client_id = client_id
         self.client_secret = client_secret
+        self.extra_env = dict(extra_env) if extra_env else {}
         self.proc: subprocess.Popen[bytes] | None = None
         self.log_path = self.data_dir / "rust-server.log"
 
@@ -112,6 +114,8 @@ class RustAppServer:
                 "RUST_LOG": "apresentforall=info,tower_http=info",
             }
         )
+        if self.extra_env:
+            env.update(self.extra_env)
         log_file = open(self.log_path, "ab")
         self.proc = subprocess.Popen(
             [str(self.binary)],

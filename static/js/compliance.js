@@ -66,6 +66,9 @@ const cDom = {
   legalOperatorUnconfiguredImprint: document.getElementById('legal-operator-unconfigured-imprint'),
   legalSubprocessorBlock: document.getElementById('legal-subprocessor-block'),
   legalSubprocessorText: document.getElementById('legal-subprocessor-text'),
+  legalPqcText: document.getElementById('legal-pqc-text'),
+  legalPqcFpRow: document.getElementById('legal-pqc-fp-row'),
+  legalPqcFingerprint: document.getElementById('legal-pqc-fingerprint'),
   legalCookieTbody: document.getElementById('legal-cookie-tbody'),
   legalOperatorDl: document.getElementById('legal-operator-dl'),
 
@@ -74,8 +77,20 @@ const cDom = {
   privacyStatusPrefs: document.getElementById('privacy-status-prefs'),
   privacyStatusMedia: document.getElementById('privacy-status-media'),
   privacyDataGpcBadge: document.getElementById('privacy-data-gpc-badge'),
+  privacyPqcModeBadge: document.getElementById('privacy-pqc-mode-badge'),
+  privacyPqcGroupBadge: document.getElementById('privacy-pqc-group-badge'),
+  privacyPqcTlsBadge: document.getElementById('privacy-pqc-tls-badge'),
+  privacyPqcDesc: document.getElementById('privacy-pqc-desc'),
+  privacyPqcFpRow: document.getElementById('privacy-pqc-fp-row'),
+  privacyPqcFingerprint: document.getElementById('privacy-pqc-fingerprint'),
   btnPrivacyManageCookies: document.getElementById('btn-privacy-manage-cookies'),
   btnExportMyData: document.getElementById('btn-export-my-data'),
+  formExportPqc: document.getElementById('form-export-pqc'),
+  pqcAdvancedDetails: document.getElementById('pqc-advanced-details'),
+  pqcExportError: document.getElementById('pqc-export-error'),
+  inputExportPqcPassphrase: document.getElementById('input-export-pqc-passphrase'),
+  inputExportPqcPubkey: document.getElementById('input-export-pqc-pubkey'),
+  btnExportMyDataPqc: document.getElementById('btn-export-my-data-pqc'),
   inputEraseAccountConfirm: document.getElementById('input-erase-account-confirm'),
   inputEraseAccountAck: document.getElementById('input-erase-account-ack'),
   btnConfirmEraseAccount: document.getElementById('btn-confirm-erase-account'),
@@ -471,6 +486,26 @@ export function renderLegalModalDynamicContent() {
     }
   }
 
+  // Live Post-Quantum Encryption disclosure (NIST FIPS 203 ML-KEM-768 + X25519)
+  const pqc = info.pqc && typeof info.pqc === 'object' ? info.pqc : null;
+  if (cDom.legalPqcText) {
+    if (pqc?.enabled) {
+      const modeKey = pqc.strict_mode
+        ? 'legal.privacy.pqc_enabled_strict'
+        : 'legal.privacy.pqc_enabled_hybrid';
+      cDom.legalPqcText.textContent = t(modeKey, {
+        suite: pqc.algorithm_suite || 'X-Wing(ML-KEM-768+X25519)+HKDF-SHA256+XChaCha20-Poly1305',
+      });
+    } else {
+      cDom.legalPqcText.textContent = t('legal.privacy.pqc_disabled');
+    }
+  }
+  if (cDom.legalPqcFpRow && cDom.legalPqcFingerprint) {
+    const fp = pqc?.enabled && pqc.active_public_key_fingerprint ? String(pqc.active_public_key_fingerprint) : '';
+    cDom.legalPqcFpRow.hidden = !fp;
+    cDom.legalPqcFingerprint.textContent = fp;
+  }
+
   // Cookie & Storage Inventory table
   if (cDom.legalCookieTbody) {
     cDom.legalCookieTbody.replaceChildren();
@@ -596,6 +631,7 @@ export async function refreshLegalNoticeForLocale(locale = getLocale()) {
     if (notice && typeof notice === 'object') {
       setLegalNotice(notice);
       renderLegalModalDynamicContent();
+      renderPrivacyDataStatus();
     }
   } catch {
     // Keep last loaded legal notice on transient failure
@@ -630,6 +666,42 @@ export function renderPrivacyDataStatus() {
   if (cDom.privacyDataGpcBadge) {
     cDom.privacyDataGpcBadge.hidden = !gpc;
   }
+
+  // Post-Quantum Encryption posture (loaded via Legal Notice / GET /api/security/pqc)
+  const pqc = state.legalNotice?.pqc && typeof state.legalNotice.pqc === 'object'
+    ? state.legalNotice.pqc
+    : null;
+  if (cDom.privacyPqcModeBadge) {
+    if (pqc?.enabled) {
+      cDom.privacyPqcModeBadge.textContent = t(
+        pqc.strict_mode ? 'privacy_center.pqc_mode_strict' : 'privacy_center.pqc_mode_hybrid'
+      );
+      cDom.privacyPqcModeBadge.className = 'status-badge status-badge--shield';
+    } else {
+      cDom.privacyPqcModeBadge.textContent = t('privacy_center.pqc_mode_disabled');
+      cDom.privacyPqcModeBadge.className = 'status-badge status-badge--neutral';
+    }
+  }
+  if (cDom.privacyPqcGroupBadge) {
+    cDom.privacyPqcGroupBadge.hidden = !(pqc?.enabled && pqc?.group_key_isolation);
+  }
+  if (cDom.privacyPqcTlsBadge) {
+    cDom.privacyPqcTlsBadge.hidden = pqc?.outbound_tls_pq_kx === false;
+  }
+  if (cDom.privacyPqcDesc) {
+    if (pqc?.enabled) {
+      cDom.privacyPqcDesc.textContent = t('privacy_center.pqc_desc_enabled', {
+        suite: pqc.algorithm_suite || 'X-Wing(ML-KEM-768+X25519)+HKDF-SHA256+XChaCha20-Poly1305',
+      });
+    } else {
+      cDom.privacyPqcDesc.textContent = t('privacy_center.pqc_desc_disabled');
+    }
+  }
+  if (cDom.privacyPqcFpRow && cDom.privacyPqcFingerprint) {
+    const fp = pqc?.enabled && pqc.active_public_key_fingerprint ? String(pqc.active_public_key_fingerprint) : '';
+    cDom.privacyPqcFpRow.hidden = !fp;
+    cDom.privacyPqcFingerprint.textContent = fp;
+  }
 }
 
 function syncEraseAccountButtonState() {
@@ -641,9 +713,44 @@ function syncEraseAccountButtonState() {
   cDom.btnConfirmEraseAccount.disabled = !(exactMatch && acked);
 }
 
+function clearPqcExportError() {
+  if (cDom.pqcExportError) {
+    cDom.pqcExportError.textContent = '';
+    cDom.pqcExportError.hidden = true;
+  }
+  for (const input of [cDom.inputExportPqcPassphrase, cDom.inputExportPqcPubkey]) {
+    if (!input) continue;
+    input.removeAttribute('aria-invalid');
+    if (input.getAttribute('aria-describedby') === 'pqc-export-error') {
+      input.removeAttribute('aria-describedby');
+    }
+  }
+}
+
+function setPqcExportError(message, targetInput = null) {
+  clearPqcExportError();
+  if (cDom.pqcExportError) {
+    cDom.pqcExportError.textContent = message;
+    cDom.pqcExportError.hidden = false;
+  }
+  if (targetInput) {
+    targetInput.setAttribute('aria-invalid', 'true');
+    targetInput.setAttribute('aria-describedby', 'pqc-export-error');
+    targetInput.focus();
+  }
+}
+
+function resetPqcExportForm() {
+  if (cDom.inputExportPqcPassphrase) cDom.inputExportPqcPassphrase.value = '';
+  if (cDom.inputExportPqcPubkey) cDom.inputExportPqcPubkey.value = '';
+  if (cDom.pqcAdvancedDetails) cDom.pqcAdvancedDetails.open = false;
+  clearPqcExportError();
+}
+
 export function openPrivacyDataModal() {
   if (!cDom.modalPrivacyData) return;
   renderPrivacyDataStatus();
+  resetPqcExportForm();
   if (cDom.inputEraseAccountConfirm) cDom.inputEraseAccountConfirm.value = '';
   if (cDom.inputEraseAccountAck) cDom.inputEraseAccountAck.checked = false;
   syncEraseAccountButtonState();
@@ -677,6 +784,58 @@ async function handleExportMyData() {
   } finally {
     cDom.btnExportMyData.disabled = false;
     cDom.btnExportMyData.textContent = t('privacy_center.export_btn');
+  }
+}
+
+async function handleExportMyDataEncrypted() {
+  if (!cDom.btnExportMyDataPqc) return;
+  clearPqcExportError();
+  const pubkey = (cDom.inputExportPqcPubkey?.value || '').trim();
+  const passphrase = cDom.inputExportPqcPassphrase?.value || '';
+
+  if (pubkey && passphrase) {
+    const msg = t('privacy_center.pqc_export_both_error');
+    setPqcExportError(msg, cDom.inputExportPqcPassphrase);
+    notify(msg, 'error');
+    return;
+  }
+  if (!pubkey && passphrase.trim().length < 12) {
+    const msg = t('privacy_center.pqc_passphrase_short_error');
+    setPqcExportError(msg, cDom.inputExportPqcPassphrase);
+    notify(msg, 'error');
+    return;
+  }
+
+  cDom.btnExportMyDataPqc.disabled = true;
+  cDom.btnExportMyDataPqc.textContent = t('privacy_center.pqc_exporting');
+
+  try {
+    const payload = pubkey
+      ? { mode: 'recipient_public_key', recipient_public_key_b64: pubkey }
+      : { mode: 'passphrase', passphrase };
+    const bundle = await api.exportMyDataEncrypted(payload);
+    const blob = new Blob([JSON.stringify(bundle, null, 2)], { type: 'application/json' });
+    const url = URL.createObjectURL(blob);
+    const link = document.createElement('a');
+    link.href = url;
+    link.download = 'apresentforall-data-export.pqc.json';
+    document.body.appendChild(link);
+    link.click();
+    link.remove();
+    window.setTimeout(() => URL.revokeObjectURL(url), 1000);
+    notify(t('privacy_center.pqc_export_success'), 'success');
+    announce(t('privacy_center.pqc_export_success'));
+  } catch (err) {
+    const msg =
+      getLocale() === 'en'
+        ? err.message || t('privacy_center.pqc_export_error')
+        : api.localizeApiError(err, 'privacy_center.pqc_export_error');
+    setPqcExportError(msg, pubkey ? cDom.inputExportPqcPubkey : cDom.inputExportPqcPassphrase);
+    notify(msg, 'error');
+  } finally {
+    if (cDom.inputExportPqcPassphrase) cDom.inputExportPqcPassphrase.value = '';
+    cDom.btnExportMyDataPqc.disabled = false;
+    cDom.btnExportMyDataPqc.textContent = t('privacy_center.pqc_export_btn');
   }
 }
 
@@ -873,6 +1032,23 @@ export function bindComplianceEvents({ onConsentVisualChange, onAccountErased } 
   // Privacy & My Data Center actions
   if (cDom.btnExportMyData) {
     cDom.btnExportMyData.addEventListener('click', handleExportMyData);
+  }
+  if (cDom.formExportPqc) {
+    cDom.formExportPqc.addEventListener('submit', (event) => {
+      event.preventDefault();
+      handleExportMyDataEncrypted();
+    });
+  } else if (cDom.btnExportMyDataPqc) {
+    cDom.btnExportMyDataPqc.addEventListener('click', handleExportMyDataEncrypted);
+  }
+  if (cDom.inputExportPqcPassphrase) {
+    cDom.inputExportPqcPassphrase.addEventListener('input', clearPqcExportError);
+  }
+  if (cDom.inputExportPqcPubkey) {
+    cDom.inputExportPqcPubkey.addEventListener('input', clearPqcExportError);
+  }
+  if (cDom.modalPrivacyData) {
+    cDom.modalPrivacyData.addEventListener('close', resetPqcExportForm);
   }
   if (cDom.inputEraseAccountConfirm) {
     cDom.inputEraseAccountConfirm.addEventListener('input', syncEraseAccountButtonState);

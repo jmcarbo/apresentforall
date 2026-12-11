@@ -1304,4 +1304,45 @@ export default {
     'Une invitation vient d’être envoyée à {name}. Veuillez patienter {seconds} secondes avant de renvoyer.',
   'admin.pending_resend_cooldown_generic':
     'Une invitation a été envoyée récemment à {name}. Veuillez patienter un instant avant de renvoyer.',
+
+  // Chiffrement post-quantique (NIST FIPS 203 ML-KEM-768 + X25519 / IETF X-Wing)
+  'group_bar.pqc_isolated_badge': 'Clé PQ isolée',
+  'group_bar.pqc_isolated_tooltip':
+    'Ce cercle est chiffré avec sa propre paire de clés post-quantiques X-Wing isolée ({kid} · {fp}), détruite cryptographiquement lors de la suppression.',
+  'legal.privacy.pqc_title': 'Chiffrement post-quantique (NIST FIPS 203)',
+  'legal.privacy.pqc_disabled':
+    'Le chiffrement au repos est actuellement en mode fichiers en clair. Les connexions sortantes OAuth et e-mail utilisent TLS 1.3 hybride post-quantique (X25519MLKEM768) et des sauvegardes chiffrées hors ligne sont disponibles dans « Mes Données & Vie Privée ».',
+  'legal.privacy.pqc_enabled_hybrid':
+    'Les données au repos sont protégées par chiffrement hybride post-quantique ({suite}), clés isolées par cercle avec effacement cryptographique à la suppression, et TLS 1.3 post-quantique sortant (X25519MLKEM768).',
+  'legal.privacy.pqc_enabled_strict':
+    'Le chiffrement post-quantique strict est activé ({suite}) : les fichiers non chiffrés sont refusés, chaque cercle possède sa propre clé effaçable cryptographiquement et les connexions sortantes utilisent TLS 1.3 post-quantique (X25519MLKEM768).',
+  'legal.privacy.pqc_fp_label': 'Empreinte de la clé active :',
+  'privacy_center.pqc_heading': 'Chiffrement post-quantique',
+  'privacy_center.pqc_mode_disabled': 'Stockage : Mode fichiers en clair',
+  'privacy_center.pqc_mode_hybrid': 'Stockage : Hybride post-quantique (ML-KEM-768 + X25519)',
+  'privacy_center.pqc_mode_strict': 'Stockage : Hybride post-quantique strict',
+  'privacy_center.pqc_group_isolation_on': 'Isolation par cercle et effacement cryptographique',
+  'privacy_center.pqc_tls_on': 'TLS 1.3 post-quantique sortant (X25519MLKEM768)',
+  'privacy_center.pqc_desc_disabled':
+    'Le chiffrement du stockage au repos est désactivé sur cette instance. Les liaisons OAuth et e-mail sortantes négocient TLS 1.3 hybride post-quantique et vous pouvez télécharger une sauvegarde chiffrée ci-dessous.',
+  'privacy_center.pqc_desc_enabled':
+    'Vos cercles, souhaits, budgets privés, sessions et avatars sont chiffrés sur disque avec {suite}. Chaque cercle utilise sa propre clé isolée, détruite cryptographiquement lors de sa suppression.',
+  'privacy_center.pqc_fp_label': 'Empreinte de clé X-Wing active :',
+  'privacy_center.pqc_export_title': 'Télécharger une sauvegarde chiffrée post-quantique (.pqc.json)',
+  'privacy_center.pqc_export_desc':
+    'Scelle votre export RGPD avec NIST FIPS 203 ML-KEM-768 + X25519 (IETF X-Wing), Argon2id et XChaCha20-Poly1305 pour une récupération hors ligne. Le Bouclier Surprise est préservé.',
+  'privacy_center.pqc_passphrase_label': 'Phrase secrète de sauvegarde (12+ caractères)',
+  'privacy_center.pqc_passphrase_placeholder': 'Saisissez au moins 12 caractères…',
+  'privacy_center.pqc_pubkey_toggle': 'Avancé : sceller avec votre propre clé publique X-Wing',
+  'privacy_center.pqc_pubkey_label': 'Clé publique X-Wing destinataire (base64, 1 216 octets)',
+  'privacy_center.pqc_pubkey_placeholder':
+    'Collez la clé publique base64 générée par apfa_pqc_tool keygen…',
+  'privacy_center.pqc_export_btn': 'Télécharger la sauvegarde chiffrée (.pqc.json)',
+  'privacy_center.pqc_exporting': 'Scellement post-quantique en cours…',
+  'privacy_center.pqc_export_success': 'Votre sauvegarde chiffrée post-quantique a été téléchargée.',
+  'privacy_center.pqc_export_error': 'Impossible de créer votre sauvegarde chiffrée pour le moment.',
+  'privacy_center.pqc_export_both_error':
+    'Veuillez fournir soit une phrase secrète soit une clé publique X-Wing, pas les deux.',
+  'privacy_center.pqc_passphrase_short_error':
+    'Veuillez saisir une phrase secrète d’au moins 12 caractères.',
 };

@@ -1302,4 +1302,45 @@ export default {
     'تم إرسال دعوة للتو إلى {name}. يرجى الانتظار {seconds} من الثواني قبل إعادة الإرسال.',
   'admin.pending_resend_cooldown_generic':
     'تم إرسال دعوة مؤخرًا إلى {name}. يرجى الانتظار قليلًا قبل إعادة الإرسال.',
+
+  // التشفير ما بعد الكمومي (NIST FIPS 203 ML-KEM-768 + X25519 / IETF X-Wing)
+  'group_bar.pqc_isolated_badge': 'مفتاح ما بعد كمومي معزول',
+  'group_bar.pqc_isolated_tooltip':
+    'هذه الدائرة مشفّرة بزوج مفاتيح \u2066X-Wing\u2069 ما بعد كمومي معزول خاص بها (\u2066{kid}\u2069 · \u2066{fp}\u2069) ويُتلف تشفيريًا عند الحذف.',
+  'legal.privacy.pqc_title': 'التشفير ما بعد الكمومي (\u2066NIST FIPS 203\u2069)',
+  'legal.privacy.pqc_disabled':
+    'تشفير التخزين الساكن يعمل حاليًا بوضع الملفات العادية. تستخدم اتصالات \u2066OAuth\u2069 والبريد الصادرة بروتوكول \u2066TLS 1.3\u2069 الهجين ما بعد الكمومي (\u2066X25519MLKEM768\u2069)، وتتوفر النسخ الاحتياطية المشفّرة دون اتصال في «بياناتي وخصوصيتي».',
+  'legal.privacy.pqc_enabled_hybrid':
+    'البيانات المخزّنة محمية بتشفير هجين ما بعد كمومي (\u2066{suite}\u2069)، مع مفاتيح معزولة لكل دائرة وإتلاف تشفيري عند الحذف، واتصالات \u2066TLS 1.3\u2069 صادرة ما بعد كمومية (\u2066X25519MLKEM768\u2069).',
+  'legal.privacy.pqc_enabled_strict':
+    'التشفير ما بعد الكمومي الصارم مفعّل (\u2066{suite}\u2069): تُرفض الملفات غير المشفّرة، ولكل دائرة زوج مفاتيح معزول قابل للإتلاف التشفيري، وتستخدم الاتصالات الصادرة \u2066TLS 1.3\u2069 ما بعد كمومي (\u2066X25519MLKEM768\u2069).',
+  'legal.privacy.pqc_fp_label': 'بصمة المفتاح النشط:',
+  'privacy_center.pqc_heading': 'التشفير ما بعد الكمومي',
+  'privacy_center.pqc_mode_disabled': 'التخزين: وضع الملفات العادية',
+  'privacy_center.pqc_mode_hybrid': 'التخزين: هجين ما بعد كمومي (\u2066ML-KEM-768 + X25519\u2069)',
+  'privacy_center.pqc_mode_strict': 'التخزين: هجين ما بعد كمومي صارم',
+  'privacy_center.pqc_group_isolation_on': 'عزل مفاتيح لكل دائرة وإتلاف تشفيري',
+  'privacy_center.pqc_tls_on': 'اتصال \u2066TLS 1.3\u2069 صادر ما بعد كمومي (\u2066X25519MLKEM768\u2069)',
+  'privacy_center.pqc_desc_disabled':
+    'تشفير التخزين الساكن معطّل على هذا الخادم. تتفاوض اتصالات \u2066OAuth\u2069 والبريد الصادرة على \u2066TLS 1.3\u2069 هجين ما بعد كمومي، ولا يزال بإمكانك تنزيل نسخة احتياطية مشفّرة أدناه.',
+  'privacy_center.pqc_desc_enabled':
+    'دوائرك وأمنياتك وميزانياتك الخاصة وجلساتك وصورك الرمزية مشفّرة على القرص باستخدام \u2066{suite}\u2069. لكل دائرة هدايا زوج مفاتيح معزول يُتلف تشفيريًا فور حذفها.',
+  'privacy_center.pqc_fp_label': 'بصمة مفتاح \u2066X-Wing\u2069 النشط:',
+  'privacy_center.pqc_export_title': 'تنزيل نسخة احتياطية مشفّرة ما بعد كموميًا (\u2066.pqc.json\u2069)',
+  'privacy_center.pqc_export_desc':
+    'يُشفّر تصدير \u2066GDPR\u2069 الخاص بك باستخدام \u2066NIST FIPS 203 ML-KEM-768 + X25519 (IETF X-Wing)\u2069 و\u2066Argon2id\u2069 و\u2066XChaCha20-Poly1305\u2069 للاستعادة دون اتصال. يبقى درع المفاجأة محفوظًا.',
+  'privacy_center.pqc_passphrase_label': 'عبارة مرور النسخة الاحتياطية (12 حرفًا على الأقل)',
+  'privacy_center.pqc_passphrase_placeholder': 'أدخل 12 حرفًا على الأقل…',
+  'privacy_center.pqc_pubkey_toggle': 'متقدم: التشفير بمفتاح \u2066X-Wing\u2069 العام الخاص بك بدلًا من ذلك',
+  'privacy_center.pqc_pubkey_label': 'مفتاح \u2066X-Wing\u2069 العام للمستلم (\u2066base64\u2069، 1,216 بايت)',
+  'privacy_center.pqc_pubkey_placeholder':
+    'ألصق المفتاح العام بصيغة \u2066base64\u2069 المُنشأ عبر \u2066apfa_pqc_tool keygen\u2069…',
+  'privacy_center.pqc_export_btn': 'تنزيل النسخة المشفّرة (\u2066.pqc.json\u2069)',
+  'privacy_center.pqc_exporting': 'جارٍ تشفير النسخة ما بعد الكمومية…',
+  'privacy_center.pqc_export_success': 'تم تنزيل نسختك الاحتياطية المشفّرة ما بعد كموميًا.',
+  'privacy_center.pqc_export_error': 'تعذر إنشاء نسختك الاحتياطية المشفّرة الآن.',
+  'privacy_center.pqc_export_both_error':
+    'يرجى إدخال عبارة مرور أو مفتاح \u2066X-Wing\u2069 عام، وليس كليهما معًا.',
+  'privacy_center.pqc_passphrase_short_error':
+    'يرجى إدخال عبارة مرور لا تقل عن 12 حرفًا.',
 };

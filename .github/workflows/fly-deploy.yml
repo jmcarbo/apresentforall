@@ -66,10 +66,13 @@ jobs:
           GOOGLE_CLIENT_ID: ${{ secrets.GOOGLE_CLIENT_ID }}
           GOOGLE_CLIENT_SECRET: ${{ secrets.GOOGLE_CLIENT_SECRET }}
           RESEND_API_KEY: ${{ secrets.RESEND_API_KEY }}
-          # Optional email / public URL config (Repository Variables preferred; legacy Actions Secrets fallback)
+          PQ_MASTER_KEY: ${{ secrets.PQ_MASTER_KEY }}
+          PQ_PREVIOUS_MASTER_KEY: ${{ secrets.PQ_PREVIOUS_MASTER_KEY }}
+          # Optional email / public URL / Post-Quantum mode config (Repository Variables preferred; legacy Actions Secrets fallback)
           MAIL_FROM: ${{ vars.MAIL_FROM || secrets.MAIL_FROM }}
           MAIL_REPLY_TO: ${{ vars.MAIL_REPLY_TO || secrets.MAIL_REPLY_TO }}
           APP_PUBLIC_URL: ${{ vars.APP_PUBLIC_URL || secrets.APP_PUBLIC_URL }}
+          PQ_ENCRYPTION_MODE: ${{ vars.PQ_ENCRYPTION_MODE || secrets.PQ_ENCRYPTION_MODE }}
           # Optional multi-country Legal Notice / Impressum / Privacy / DPO overrides (Repository Variables or Secrets)
           LEGAL_OPERATOR_NAME: ${{ vars.LEGAL_OPERATOR_NAME || secrets.LEGAL_OPERATOR_NAME }}
           LEGAL_OPERATOR_ADDRESS: ${{ vars.LEGAL_OPERATOR_ADDRESS || secrets.LEGAL_OPERATOR_ADDRESS }}

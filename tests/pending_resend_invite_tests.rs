@@ -374,6 +374,7 @@ async fn build_test_app(
         fly_region: None,
         mail,
         legal: LegalConfig::default(),
+        pqc: Default::default(),
         google_oauth: GoogleOAuthConfig {
             client_id: "test-client-id".to_owned(),
             client_secret: "test-client-secret".to_owned(),

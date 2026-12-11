@@ -38,6 +38,7 @@ RUST_LOG_VALUE="${RUST_LOG:-apresentforall=info,tower_http=info}"
 DEPLOY_REPO_URL_VALUE="${DEPLOY_REPO_URL:-}"
 MAIL_PROVIDER_VALUE="${MAIL_PROVIDER:-}"
 RESEND_API_BASE_URL_VALUE="${RESEND_API_BASE_URL:-}"
+PQ_ENCRYPTION_MODE_VALUE="${PQ_ENCRYPTION_MODE:-}"
 
 REDIRECT_URI="${GOOGLE_REDIRECT_URI:-}"
 DRY_RUN=false
@@ -86,6 +87,7 @@ Options:
   --deploy-repo-url <url>                Optional HTTPS GitHub repo URL for DEPLOY_REPO_URL
   --mail-provider <mode>                 Optional mail provider override: resend|disabled (default: auto)
   --resend-api-base-url <url>            Optional HTTPS Resend API base URL (e.g. regional endpoint)
+  --pq-encryption-mode <mode>            Optional Post-Quantum storage mode: disabled|pq-hybrid|pq-hybrid-strict (default: auto)
   --dry-run                              Validate inputs and print planned commands without invoking flyctl
   --check-env                            Validate inputs and report required secret status (SET/MISSING)
   --skip-health-check                    Skip post-deploy HTTP /api/health verification
@@ -95,6 +97,11 @@ Required Environment Variables (never printed to stdout/stderr):
   FLY_API_TOKEN                          Fly.io API / deploy token
   GOOGLE_CLIENT_ID                       Google OAuth 2.0 Web Client ID
   GOOGLE_CLIENT_SECRET                   Google OAuth 2.0 Web Client Secret
+
+Optional Post-Quantum Encryption Environment Variables (never printed to stdout/stderr):
+  PQ_MASTER_KEY                          32-byte master key (64 hex, 44 std base64, or 43 base64url) for X-Wing ML-KEM-768+X25519
+  PQ_PREVIOUS_MASTER_KEY                 Optional previous 32-byte master key during zero-downtime keyring re-wrap
+  PQ_ENCRYPTION_MODE                     Optional mode override: disabled|pq-hybrid|pq-hybrid-strict (rendered into fly.toml [env])
 
 Optional Email (Resend) Environment Variables (never printed to stdout/stderr):
   RESEND_API_KEY                         Resend API key (enables optional transactional email notifications)
@@ -265,6 +272,11 @@ parse_args() {
             --resend-api-base-url)
                 require_arg_value "$1" "$#"
                 RESEND_API_BASE_URL_VALUE="$2"
+                shift 2
+                ;;
+            --pq-encryption-mode)
+                require_arg_value "$1" "$#"
+                PQ_ENCRYPTION_MODE_VALUE="$2"
                 shift 2
                 ;;
             --dry-run)
@@ -459,6 +471,14 @@ validate_production_security_invariants() {
     for oauth_var in GOOGLE_AUTH_URL GOOGLE_TOKEN_URL GOOGLE_USERINFO_URL; do
         if [[ -n "${!oauth_var:-}" ]]; then
             log_error "${oauth_var} cannot be overridden in production Fly.io deployments (OAuth endpoint integrity invariant)."
+            exit 2
+        fi
+    done
+
+    local pq_rotate_var
+    for pq_rotate_var in PQ_ROTATE_KEY_ON_STARTUP PQ_ROTATE_ON_STARTUP; do
+        if [[ -n "${!pq_rotate_var:-}" ]]; then
+            log_error "${pq_rotate_var} is forbidden in production deployments (use idempotent PQ_KEY_EPOCH instead)."
             exit 2
         fi
     done
@@ -704,6 +724,27 @@ validate_inputs() {
         fi
     fi
 
+    if [[ -n "$PQ_ENCRYPTION_MODE_VALUE" ]]; then
+        if has_control_chars "$PQ_ENCRYPTION_MODE_VALUE"; then
+            log_error "Invalid --pq-encryption-mode / PQ_ENCRYPTION_MODE: must not contain control characters."
+            exit 2
+        fi
+        local pqm_norm
+        pqm_norm="$(trim_ascii_ws "$PQ_ENCRYPTION_MODE_VALUE" | tr '[:upper:]' '[:lower:]')"
+        case "$pqm_norm" in
+            "")
+                PQ_ENCRYPTION_MODE_VALUE=""
+                ;;
+            disabled|pq-hybrid|pq-hybrid-strict)
+                PQ_ENCRYPTION_MODE_VALUE="$pqm_norm"
+                ;;
+            *)
+                log_error "Invalid --pq-encryption-mode / PQ_ENCRYPTION_MODE '${PQ_ENCRYPTION_MODE_VALUE}'. Allowed values: disabled, pq-hybrid, pq-hybrid-strict."
+                exit 2
+                ;;
+        esac
+    fi
+
     normalize_optional_config_vars
     validate_legal_values
 }
@@ -793,8 +834,75 @@ is_valid_mail_from() {
     is_valid_ascii_email "$val"
 }
 
+is_valid_pqc_master_key() {
+    local key="$1"
+    # Mirrors src/config.rs::parse_pqc_master_key:
+    # strictly 32-byte key encoded as 64 hex chars, 44 padded std base64, or 43 unpadded base64url,
+    # with zero whitespace/control chars and non-degenerate byte entropy (not all identical bytes).
+    if [[ -z "$key" ]] || has_control_chars "$key"; then
+        return 1
+    fi
+    if [[ -n "$(printf '%s' "$key" | LC_ALL=C tr -d '\041-\176')" ]]; then
+        return 1
+    fi
+    local fmt=""
+    local hex_re='^[0-9A-Fa-f]{64}$'
+    local b64_re='^[A-Za-z0-9+/]{42}[AEIMQUYcgkosw048]=$'
+    local b64u_re='^[A-Za-z0-9_-]{42}[AEIMQUYcgkosw048]$'
+    if [[ "$key" =~ $hex_re ]]; then
+        fmt="hex"
+    elif [[ "$key" =~ $b64_re ]]; then
+        fmt="b64"
+    elif [[ "$key" =~ $b64u_re ]]; then
+        fmt="b64u"
+    else
+        return 1
+    fi
+
+    if command -v python3 >/dev/null 2>&1; then
+        # Pass key via stdin (never CLI argv!) to verify decoded length == 32 and non-degenerate bytes
+        printf '%s' "$key" | python3 -c '
+import base64, sys
+fmt = sys.argv[1]
+s = sys.stdin.read()
+try:
+    if fmt == "hex":
+        raw = bytes.fromhex(s)
+    elif fmt == "b64":
+        raw = base64.b64decode(s, validate=True)
+    else:
+        raw = base64.urlsafe_b64decode(s + "=")
+except Exception:
+    sys.exit(1)
+sys.exit(0 if len(raw) == 32 and len(set(raw)) > 1 else 1)
+' "$fmt"
+        return $?
+    fi
+
+    # Pure-Bash degeneracy check fallback
+    if [[ "$fmt" == "hex" ]]; then
+        local lower pair repeated="" i
+        lower="$(printf '%s' "$key" | tr '[:upper:]' '[:lower:]')"
+        pair="${lower:0:2}"
+        for (( i = 0; i < 32; i++ )); do
+            repeated+="$pair"
+        done
+        if [[ "$lower" == "$repeated" ]]; then
+            return 1
+        fi
+    else
+        # Reject all-zero or single-character base64/base64url encodings
+        local c0="${key:0:1}" stripped
+        stripped="${key%=}"
+        if [[ -z "${stripped//"$c0"/}" ]]; then
+            return 1
+        fi
+    fi
+    return 0
+}
+
 normalize_optional_config_vars() {
-    # Normalize ONLY the 11 non-credential config vars (NEVER credentials like API keys/OAuth secrets).
+    # Normalize ONLY the 11 non-credential config vars (NEVER credentials like API keys/OAuth/PQ secrets).
     # Rejects control characters FIRST (so embedded CR/LF/TAB still fail), then trims ASCII spaces so
     # whitespace-only values from GitHub's Variables UI are treated cleanly as unset (matching src/config.rs).
     local var_name val trimmed
@@ -861,6 +969,8 @@ SECRET_ENV_VARS=(
     MAIL_FROM
     MAIL_REPLY_TO
     APP_PUBLIC_URL
+    PQ_MASTER_KEY
+    PQ_PREVIOUS_MASTER_KEY
 )
 
 LEGAL_ENV_VARS=(
@@ -895,6 +1005,17 @@ check_optional_mail_status() {
             printf '  %-22s SET\n' "${var_name}:"
         else
             printf '  %-22s NOT SET (optional)\n' "${var_name}:"
+        fi
+    done
+}
+
+check_optional_pqc_status() {
+    local var_name
+    for var_name in PQ_MASTER_KEY PQ_PREVIOUS_MASTER_KEY; do
+        if [[ -n "${!var_name:-}" ]]; then
+            printf '  %-24s SET\n' "${var_name}:"
+        else
+            printf '  %-24s NOT SET (optional)\n' "${var_name}:"
         fi
     done
 }
@@ -957,6 +1078,37 @@ validate_secret_values() {
             log_warn "APP_PUBLIC_URL origin differs from GOOGLE_REDIRECT_URI origin; ensure GOOGLE_REDIRECT_URI matches your custom domain once DNS/TLS is active so OAuth callbacks and CSRF origin checks align."
         fi
     fi
+
+    if [[ -n "${PQ_MASTER_KEY:-}" ]]; then
+        if ! is_valid_pqc_master_key "$PQ_MASTER_KEY"; then
+            log_error "Environment variable PQ_MASTER_KEY must be a valid non-degenerate 32-byte key (64 hex chars, 44 padded standard base64, or 43 unpadded base64url; no whitespace)."
+            exit 2
+        fi
+    fi
+
+    if [[ -n "${PQ_PREVIOUS_MASTER_KEY:-}" ]]; then
+        if [[ -z "${PQ_MASTER_KEY:-}" ]]; then
+            log_error "PQ_PREVIOUS_MASTER_KEY cannot be set without PQ_MASTER_KEY."
+            exit 2
+        fi
+        if ! is_valid_pqc_master_key "$PQ_PREVIOUS_MASTER_KEY"; then
+            log_error "Environment variable PQ_PREVIOUS_MASTER_KEY must be a valid non-degenerate 32-byte key (64 hex chars, 44 padded standard base64, or 43 unpadded base64url; no whitespace)."
+            exit 2
+        fi
+        if [[ "$PQ_ENCRYPTION_MODE_VALUE" == "disabled" ]]; then
+            log_error "PQ_PREVIOUS_MASTER_KEY cannot be combined with PQ_ENCRYPTION_MODE=disabled."
+            exit 2
+        fi
+    fi
+
+    if [[ ( "$PQ_ENCRYPTION_MODE_VALUE" == "pq-hybrid" || "$PQ_ENCRYPTION_MODE_VALUE" == "pq-hybrid-strict" ) && -z "${PQ_MASTER_KEY:-}" ]]; then
+        log_error "PQ_ENCRYPTION_MODE='${PQ_ENCRYPTION_MODE_VALUE}' requires PQ_MASTER_KEY to be set (fail-closed invariant)."
+        exit 2
+    fi
+
+    if [[ "$PQ_ENCRYPTION_MODE_VALUE" == "disabled" && -n "${PQ_MASTER_KEY:-}" ]]; then
+        log_warn "PQ_MASTER_KEY is set while PQ_ENCRYPTION_MODE=disabled; post-quantum encryption at rest will remain disabled."
+    fi
 }
 
 emit_secrets_payload() {
@@ -974,6 +1126,12 @@ emit_secrets_payload() {
     fi
     if [[ -n "${APP_PUBLIC_URL:-}" ]]; then
         printf 'APP_PUBLIC_URL=%s\n' "$APP_PUBLIC_URL"
+    fi
+    if [[ -n "${PQ_MASTER_KEY:-}" ]]; then
+        printf 'PQ_MASTER_KEY=%s\n' "$PQ_MASTER_KEY"
+    fi
+    if [[ -n "${PQ_PREVIOUS_MASTER_KEY:-}" ]]; then
+        printf 'PQ_PREVIOUS_MASTER_KEY=%s\n' "$PQ_PREVIOUS_MASTER_KEY"
     fi
 }
 
@@ -1091,6 +1249,7 @@ generate_deploy_fly_toml() {
         RENDER_DEPLOY_REPO_URL="$DEPLOY_REPO_URL_VALUE" \
         RENDER_MAIL_PROVIDER="$MAIL_PROVIDER_VALUE" \
         RENDER_RESEND_API_BASE_URL="$RESEND_API_BASE_URL_VALUE" \
+        RENDER_PQ_ENCRYPTION_MODE="$PQ_ENCRYPTION_MODE_VALUE" \
         RENDER_LEGAL_OPERATOR_NAME="${LEGAL_OPERATOR_NAME:-}" \
         RENDER_LEGAL_OPERATOR_ADDRESS="${LEGAL_OPERATOR_ADDRESS:-}" \
         RENDER_LEGAL_CONTACT_EMAIL="${LEGAL_CONTACT_EMAIL:-}" \
@@ -1124,6 +1283,7 @@ optional_env_map = [
     ("DEPLOY_REPO_URL", "RENDER_DEPLOY_REPO_URL"),
     ("MAIL_PROVIDER", "RENDER_MAIL_PROVIDER"),
     ("RESEND_API_BASE_URL", "RENDER_RESEND_API_BASE_URL"),
+    ("PQ_ENCRYPTION_MODE", "RENDER_PQ_ENCRYPTION_MODE"),
     ("LEGAL_OPERATOR_NAME", "RENDER_LEGAL_OPERATOR_NAME"),
     ("LEGAL_OPERATOR_ADDRESS", "RENDER_LEGAL_OPERATOR_ADDRESS"),
     ("LEGAL_CONTACT_EMAIL", "RENDER_LEGAL_CONTACT_EMAIL"),
@@ -1249,6 +1409,7 @@ PY
             DEPLOY_REPO_URL) printf '%s' "$DEPLOY_REPO_URL_VALUE" ;;
             MAIL_PROVIDER) printf '%s' "$MAIL_PROVIDER_VALUE" ;;
             RESEND_API_BASE_URL) printf '%s' "$RESEND_API_BASE_URL_VALUE" ;;
+            PQ_ENCRYPTION_MODE) printf '%s' "$PQ_ENCRYPTION_MODE_VALUE" ;;
             LEGAL_OPERATOR_NAME) printf '%s' "${LEGAL_OPERATOR_NAME:-}" ;;
             LEGAL_OPERATOR_ADDRESS) printf '%s' "${LEGAL_OPERATOR_ADDRESS:-}" ;;
             LEGAL_CONTACT_EMAIL) printf '%s' "${LEGAL_CONTACT_EMAIL:-}" ;;
@@ -1267,6 +1428,7 @@ PY
             DEPLOY_REPO_URL \
             MAIL_PROVIDER \
             RESEND_API_BASE_URL \
+            PQ_ENCRYPTION_MODE \
             LEGAL_OPERATOR_NAME \
             LEGAL_OPERATOR_ADDRESS \
             LEGAL_CONTACT_EMAIL \
@@ -1362,6 +1524,7 @@ print_target_config() {
     printf '  Redirect URI:  %s\n' "$REDIRECT_URI"
     printf '  RUST_LOG:      %s\n' "$RUST_LOG_VALUE"
     printf '  Mail provider: %s\n' "${MAIL_PROVIDER_VALUE:-auto}"
+    printf '  PQ storage:    %s\n' "${PQ_ENCRYPTION_MODE_VALUE:-auto}"
     if [[ -n "$RESEND_API_BASE_URL_VALUE" ]]; then
         printf '  Resend URL:    %s\n' "$RESEND_API_BASE_URL_VALUE"
     fi
@@ -1377,6 +1540,8 @@ print_dry_run_plan() {
     print_target_config
     log_info "Required environment secrets (values are never printed):"
     check_secrets_status || true
+    log_info "Optional post-quantum encryption secrets (values are never printed):"
+    check_optional_pqc_status
     log_info "Optional email (Resend) secrets (values are never printed):"
     check_optional_mail_status
     log_info "Optional legal / compliance [env] overrides (values are never printed):"
@@ -1384,6 +1549,7 @@ print_dry_run_plan() {
 
     local secret_preview="GOOGLE_CLIENT_ID=<REDACTED>\\nGOOGLE_CLIENT_SECRET=<REDACTED>\\nGOOGLE_REDIRECT_URI=${REDIRECT_URI}\\n"
     local mail_staged=false
+    local pqc_staged=false
     if [[ -n "${RESEND_API_KEY:-}" ]]; then
         secret_preview+="RESEND_API_KEY=<REDACTED>\\n"
         mail_staged=true
@@ -1400,6 +1566,14 @@ print_dry_run_plan() {
         secret_preview+="APP_PUBLIC_URL=<REDACTED>\\n"
         mail_staged=true
     fi
+    if [[ -n "${PQ_MASTER_KEY:-}" ]]; then
+        secret_preview+="PQ_MASTER_KEY=<REDACTED>\\n"
+        pqc_staged=true
+    fi
+    if [[ -n "${PQ_PREVIOUS_MASTER_KEY:-}" ]]; then
+        secret_preview+="PQ_PREVIOUS_MASTER_KEY=<REDACTED>\\n"
+        pqc_staged=true
+    fi
 
     printf '\nPlanned commands:\n'
     printf '  1. flyctl status --app %s --json\n' "$APP_NAME"
@@ -1413,6 +1587,9 @@ print_dry_run_plan() {
         printf '     # Optional Resend email secrets will be staged via stdin (values redacted)\n'
     else
         printf '     # Optional Resend email secrets not configured (email notifications disabled)\n'
+    fi
+    if [[ "$pqc_staged" == "true" ]]; then
+        printf '     # Optional Post-Quantum Encryption secrets will be staged via stdin (values redacted)\n'
     fi
     printf '  3. printf '\''%s'\'' | flyctl secrets import --app %s --stage\n' "$secret_preview" "$APP_NAME"
     printf '  4. Generate temporary fly.toml with app="%s", primary_region="%s", source="%s", initial_size="%sgb", auto_extend_size_limit="%sgb", memory="%s", cpu_kind="%s", cpus=%s, auto_stop_machines="%s", min_machines_running=%s\n' \
@@ -1459,6 +1636,8 @@ main() {
         if ! check_secrets_status; then
             required_ok=false
         fi
+        log_info "Optional post-quantum encryption secrets:"
+        check_optional_pqc_status
         log_info "Optional email (Resend) secrets:"
         check_optional_mail_status
         log_info "Optional legal / compliance [env] overrides:"
@@ -1484,6 +1663,8 @@ main() {
     if ! check_secrets_status; then
         deploy_required_ok=false
     fi
+    log_info "Optional post-quantum encryption secrets:"
+    check_optional_pqc_status
     log_info "Optional email (Resend) secrets:"
     check_optional_mail_status
     log_info "Optional legal / compliance [env] overrides:"
@@ -1536,22 +1717,28 @@ main() {
     fi
 
     # 3. Stage runtime secrets via stdin (never exposed in process argv or logs)
-    local staged_mail_keys=()
+    local staged_optional_keys=()
     if [[ -n "${RESEND_API_KEY:-}" ]]; then
-        staged_mail_keys+=("RESEND_API_KEY")
+        staged_optional_keys+=("RESEND_API_KEY")
     fi
     if [[ -n "${MAIL_FROM:-}" ]]; then
-        staged_mail_keys+=("MAIL_FROM")
+        staged_optional_keys+=("MAIL_FROM")
     fi
     if [[ -n "${MAIL_REPLY_TO:-}" ]]; then
-        staged_mail_keys+=("MAIL_REPLY_TO")
+        staged_optional_keys+=("MAIL_REPLY_TO")
     fi
     if [[ -n "${APP_PUBLIC_URL:-}" ]]; then
-        staged_mail_keys+=("APP_PUBLIC_URL")
+        staged_optional_keys+=("APP_PUBLIC_URL")
+    fi
+    if [[ -n "${PQ_MASTER_KEY:-}" ]]; then
+        staged_optional_keys+=("PQ_MASTER_KEY")
+    fi
+    if [[ -n "${PQ_PREVIOUS_MASTER_KEY:-}" ]]; then
+        staged_optional_keys+=("PQ_PREVIOUS_MASTER_KEY")
     fi
 
-    if (( ${#staged_mail_keys[@]} > 0 )); then
-        log_info "Staging OAuth2 + optional Resend email secrets (${staged_mail_keys[*]}) via stdin for '${APP_NAME}' (redirect URI: ${REDIRECT_URI})..."
+    if (( ${#staged_optional_keys[@]} > 0 )); then
+        log_info "Staging OAuth2 + optional secrets (${staged_optional_keys[*]}) via stdin for '${APP_NAME}' (redirect URI: ${REDIRECT_URI})..."
     else
         log_info "Staging OAuth2 secrets via stdin for '${APP_NAME}' (redirect URI: ${REDIRECT_URI})..."
     fi
@@ -1595,6 +1782,13 @@ main() {
         printf 'Email Notifications (Resend):       ENABLED\n'
     else
         printf 'Email Notifications (Resend):       Disabled (optional; set RESEND_API_KEY to enable)\n'
+    fi
+    if [[ "$PQ_ENCRYPTION_MODE_VALUE" == "disabled" ]]; then
+        printf 'Post-Quantum Storage (X-Wing):      Disabled (PQ_ENCRYPTION_MODE=disabled)\n'
+    elif [[ -n "${PQ_MASTER_KEY:-}" ]]; then
+        printf 'Post-Quantum Storage (X-Wing):      ENABLED (%s)\n' "${PQ_ENCRYPTION_MODE_VALUE:-pq-hybrid}"
+    else
+        printf 'Post-Quantum Storage (X-Wing):      Disabled (optional; set PQ_MASTER_KEY to enable)\n'
     fi
     printf '\n'
     printf 'Google Cloud Console OAuth 2.0 Settings (must match exactly):\n'

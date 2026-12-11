@@ -499,6 +499,8 @@ pub fn build_group_detail_view(
         subgroups,
         managed_persons,
         created_at: group.created_at,
+        pqc_key_id: None,
+        pqc_key_fingerprint: None,
     }
 }
 

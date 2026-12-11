@@ -1,12 +1,13 @@
-use std::collections::HashMap;
-use std::sync::Arc;
+use std::collections::{HashMap, VecDeque};
+use std::sync::{Arc, Mutex};
 
-use chrono::Duration;
+use chrono::{DateTime, Duration, Utc};
+use zeroize::Zeroizing;
 
 use crate::application::ports::{
     AvatarRepository, BudgetRepository, Clock, ConsentRepository, GroupLock, GroupRepository,
-    MailActivityRepository, MailPreferencesRepository, PresentRepository, SessionRepository,
-    UserRepository,
+    MailActivityRepository, MailPreferencesRepository, PqExportPermit, PresentRepository,
+    SessionRepository, UserRepository,
 };
 use crate::config::LegalConfig;
 use crate::domain::entities::{
@@ -25,6 +26,12 @@ use crate::domain::views::{
     DsarGroupMembershipView, DsarManagedPersonView, DsarProfileView, DsarSubgroupView,
     ExportedSessionView, LegalNoticeView,
 };
+
+/// Maximum encrypted GDPR exports per user inside `PQ_EXPORT_RATE_WINDOW_SECS` (5 per 5 minutes).
+const PQ_EXPORT_MAX_PER_USER_WINDOW: usize = 5;
+const PQ_EXPORT_RATE_WINDOW_SECS: i64 = 5 * 60;
+/// Hard cap on tracked per-user rate-limit buckets to prevent unbounded memory growth.
+const MAX_TRACKED_EXPORT_RATE_LIMIT_USERS: usize = 10_000;
 
 pub fn user_consent_subject_key(user_id: &UserId) -> String {
     format!("user:{}", user_id.as_str())
@@ -57,6 +64,9 @@ pub struct ComplianceService {
     mail_subprocessor_name: Option<String>,
     mail_retention_max_entries: usize,
     avatars: Option<Arc<dyn AvatarRepository>>,
+    storage_cipher: Option<Arc<dyn crate::application::ports::StorageCipher>>,
+    pq_export_sealer: Option<Arc<dyn crate::application::ports::PqExportSealer>>,
+    pq_export_rate_buckets: Mutex<HashMap<UserId, VecDeque<DateTime<Utc>>>>,
 }
 
 impl ComplianceService {
@@ -95,12 +105,124 @@ impl ComplianceService {
             mail_subprocessor_name,
             mail_retention_max_entries,
             avatars: None,
+            storage_cipher: None,
+            pq_export_sealer: None,
+            pq_export_rate_buckets: Mutex::new(HashMap::new()),
         }
     }
 
     pub fn with_avatar_repo(mut self, avatars: Arc<dyn AvatarRepository>) -> Self {
         self.avatars = Some(avatars);
         self
+    }
+
+    pub fn with_storage_cipher(
+        mut self,
+        cipher: Arc<dyn crate::application::ports::StorageCipher>,
+    ) -> Self {
+        self.storage_cipher = Some(cipher);
+        self
+    }
+
+    pub fn with_pq_export_sealer(
+        mut self,
+        sealer: Arc<dyn crate::application::ports::PqExportSealer>,
+    ) -> Self {
+        self.pq_export_sealer = Some(sealer);
+        self
+    }
+
+    /// Returns strictly non-secret public post-quantum cryptographic posture metadata.
+    pub fn get_pqc_posture(&self) -> crate::domain::pqc::PqCryptoPostureView {
+        self.storage_cipher
+            .as_ref()
+            .map(|c| c.posture())
+            .unwrap_or_else(crate::domain::pqc::PqCryptoPostureView::disabled)
+    }
+
+    /// Validates sealing credentials, enforces both the server-wide concurrency permit AND the
+    /// bounded per-user sliding-window rate limit BEFORE running DSAR disk I/O, and returns
+    /// `(permit, DsarExportView)` with GDPR Art. 15(4) Surprise Shield blindness strictly enforced.
+    pub async fn prepare_encrypted_export(
+        &self,
+        user_id: &UserId,
+        params: &crate::domain::pqc::PqExportSealParams,
+    ) -> Result<(PqExportPermit, DsarExportView), DomainError> {
+        let sealer = self.pq_export_sealer.as_ref().ok_or_else(|| {
+            DomainError::StorageError("post-quantum export sealer is not configured".to_owned())
+        })?;
+        match params {
+            crate::domain::pqc::PqExportSealParams::Passphrase(p) => {
+                crate::domain::pqc::validate_export_passphrase(p)?;
+            }
+            crate::domain::pqc::PqExportSealParams::RecipientPublicKey(pk) => {
+                crate::domain::pqc::validate_xwing_public_key_len(pk)?;
+            }
+        }
+        // Fail fast before doing any DSAR filesystem reads when Argon2id capacity is saturated.
+        let permit = sealer.try_acquire_slot()?;
+        self.check_and_record_pq_export_rate_limit(user_id)?;
+
+        // Strictly reuse `export_my_data` to guarantee GDPR Art. 15(4) Surprise Shield blindness!
+        let export_view = self.export_my_data(user_id).await?;
+        Ok((permit, export_view))
+    }
+
+    /// Seals already-serialized canonical DSAR JSON bytes under the acquired concurrency permit.
+    pub async fn seal_prepared_export(
+        &self,
+        permit: PqExportPermit,
+        plaintext_json: Zeroizing<Vec<u8>>,
+        exported_at: DateTime<Utc>,
+        params: crate::domain::pqc::PqExportSealParams,
+    ) -> Result<crate::domain::pqc::PqEncryptedExportBundleView, DomainError> {
+        let sealer = self.pq_export_sealer.as_ref().ok_or_else(|| {
+            DomainError::StorageError("post-quantum export sealer is not configured".to_owned())
+        })?;
+        sealer
+            .seal_dsar_export(permit, plaintext_json, exported_at, params)
+            .await
+    }
+
+    fn check_and_record_pq_export_rate_limit(&self, user_id: &UserId) -> Result<(), DomainError> {
+        let now = self.clock.now();
+        let cutoff = now - Duration::seconds(PQ_EXPORT_RATE_WINDOW_SECS);
+        let mut buckets = self
+            .pq_export_rate_buckets
+            .lock()
+            .unwrap_or_else(|e| e.into_inner());
+
+        // Evict stale entries opportunistically to keep memory strictly bounded.
+        if buckets.len() >= MAX_TRACKED_EXPORT_RATE_LIMIT_USERS {
+            buckets.retain(|_, q| {
+                while q.front().is_some_and(|t| *t < cutoff) {
+                    q.pop_front();
+                }
+                !q.is_empty()
+            });
+            if buckets.len() >= MAX_TRACKED_EXPORT_RATE_LIMIT_USERS
+                && !buckets.contains_key(user_id)
+                && let Some(evict_key) = buckets
+                    .iter()
+                    .min_by_key(|(_, q)| q.back().copied())
+                    .map(|(k, _)| k.clone())
+            {
+                buckets.remove(&evict_key);
+            }
+        }
+
+        let history = buckets.entry(user_id.clone()).or_default();
+        while history.front().is_some_and(|t| *t < cutoff) {
+            history.pop_front();
+        }
+        if history.len() >= PQ_EXPORT_MAX_PER_USER_WINDOW {
+            return Err(DomainError::RateLimited(
+                "Too many encrypted export requests. Please wait a few minutes and try again."
+                    .to_owned(),
+            ));
+        }
+        history.push_back(now);
+        Ok(())
     }
 
     pub fn get_legal_notice(
@@ -158,6 +280,7 @@ impl ComplianceService {
                     same_site: "Lax".to_owned(),
                 },
             ],
+            pqc: self.get_pqc_posture(),
         }
     }
 

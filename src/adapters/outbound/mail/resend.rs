@@ -113,7 +113,9 @@ impl ResendEmailGateway {
             _ => None,
         };
 
+        let tls_config = crate::adapters::outbound::crypto::tls_pq::build_pq_tls_client_config()?;
         let client = reqwest::Client::builder()
+            .use_preconfigured_tls(tls_config)
             .connect_timeout(CONNECT_TIMEOUT)
             .timeout(REQUEST_TIMEOUT)
             .redirect(Policy::none())

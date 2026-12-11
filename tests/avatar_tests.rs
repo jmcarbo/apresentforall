@@ -249,6 +249,7 @@ fn make_config(temp_data: &TempDir, temp_static: &TempDir, idp_base: &str) -> Ap
         },
         mail: MailConfig::default(),
         legal: LegalConfig::default(),
+        pqc: Default::default(),
     }
 }
 

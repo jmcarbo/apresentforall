@@ -338,6 +338,7 @@ fn build_test_app(data_dir: &TempDir, idp_base: &str, resend_base: &str) -> Rout
             allow_local_endpoint: true,
         },
         legal: LegalConfig::default(),
+        pqc: Default::default(),
     };
     build_app(&config).unwrap()
 }

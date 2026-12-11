@@ -1,49 +1,86 @@
 use std::fs;
 use std::path::{Path, PathBuf};
+use std::sync::Arc;
+use std::time::SystemTime;
 
 use async_trait::async_trait;
 use chrono::{DateTime, Utc};
 use tokio::sync::RwLock;
 
+use crate::adapters::outbound::crypto::storage_cipher::PassthroughStorageCipher;
 use crate::adapters::outbound::fs::storage::{
-    atomic_write_json, delete_file, delete_file_if_exists, ensure_dir, entity_file_path, read_json,
+    atomic_write_json_with_cipher, delete_file, delete_file_if_exists, ensure_dir,
+    entity_file_path, read_json_with_cipher,
 };
-use crate::application::ports::ConsentRepository;
+use crate::application::ports::{ConsentRepository, StorageCipher};
 use crate::domain::entities::ConsentRecord;
 use crate::domain::errors::DomainError;
+use crate::domain::pqc::KeyScope;
 
 /// Default hard cap on persisted anonymous visitor consent files (`anon__*.json`) to protect
 /// small persistent volumes against unauthenticated disk-exhaustion floods.
 /// Authenticated `user__*.json` records are NEVER evicted by this cap.
 pub const DEFAULT_MAX_ANON_CONSENTS: usize = 10_000;
 
+/// Threshold above which encrypted anonymous consent eviction uses filesystem mtime ordering
+/// instead of decrypting all anonymous records (eliminates unauthenticated KEM CPU DoS at 10k cap).
+const ENCRYPTED_FAST_EVICT_THRESHOLD: usize = 256;
+
 /// Supports `"user:"` / `"anon:"` (5 bytes) + full 128-char identifier + safety margin.
 const MAX_SUBJECT_KEY_LEN: usize = 136;
 
-/// Plain-file JSON repository for GDPR/ePrivacy/GPC consent audit records.
+/// File repository for GDPR/ePrivacy/GPC consent audit records (`KeyScope::Instance`).
 /// Stores each record at `<data_dir>/consents/<encoded_subject_key>.json` with `0600` permissions,
 /// atomic write-temp-and-rename, bounded anonymous-record eviction, and `RwLock` synchronization.
 pub struct FileConsentRepository {
+    data_dir: PathBuf,
     dir: PathBuf,
     max_anon_consents: usize,
+    cipher: Arc<dyn StorageCipher>,
     lock: RwLock<()>,
 }
 
 impl FileConsentRepository {
     pub fn new(data_dir: impl Into<PathBuf>) -> Result<Self, DomainError> {
         let dir_buf = data_dir.into();
-        Self::with_max_anon_consents(&dir_buf, DEFAULT_MAX_ANON_CONSENTS)
+        Self::with_max_anon_consents_and_cipher(
+            &dir_buf,
+            DEFAULT_MAX_ANON_CONSENTS,
+            Arc::new(PassthroughStorageCipher),
+        )
+    }
+
+    pub fn with_cipher(
+        data_dir: impl Into<PathBuf>,
+        cipher: Arc<dyn StorageCipher>,
+    ) -> Result<Self, DomainError> {
+        let dir_buf = data_dir.into();
+        Self::with_max_anon_consents_and_cipher(&dir_buf, DEFAULT_MAX_ANON_CONSENTS, cipher)
     }
 
     pub fn with_max_anon_consents(
         data_dir: &Path,
         max_anon_consents: usize,
     ) -> Result<Self, DomainError> {
+        Self::with_max_anon_consents_and_cipher(
+            data_dir,
+            max_anon_consents,
+            Arc::new(PassthroughStorageCipher),
+        )
+    }
+
+    pub fn with_max_anon_consents_and_cipher(
+        data_dir: &Path,
+        max_anon_consents: usize,
+        cipher: Arc<dyn StorageCipher>,
+    ) -> Result<Self, DomainError> {
         let dir = data_dir.join("consents");
         ensure_dir(&dir)?;
         Ok(Self {
+            data_dir: data_dir.to_path_buf(),
             dir,
             max_anon_consents: max_anon_consents.max(1),
+            cipher,
             lock: RwLock::new(()),
         })
     }
@@ -91,15 +128,19 @@ fn encode_subject_key(subject_key: &str) -> Result<String, DomainError> {
 }
 
 /// Enforces `max_anon_consents` before creating a new `anon__*.json` file:
-/// 1. Prunes expired `anon__*.json` records (`expires_at <= now`).
-/// 2. If still at or above `max_anon_consents`, evicts the oldest `anon__*.json` records by
-///    `updated_at` ascending until strictly `< max_anon_consents`.
+/// - When PQC encryption is active and the anonymous pool exceeds `ENCRYPTED_FAST_EVICT_THRESHOLD`,
+///   evicts oldest `anon__*.json` files by filesystem `mtime` ascending without decrypting all
+///   10,000 files (defeating unauthenticated ML-KEM CPU DoS!).
+/// - Otherwise prunes expired `anon__*.json` records first, then evicts oldest by `updated_at`.
+/// - Under active PQC, NEVER deletes files solely due to a cryptographic/strict-mode failure.
 ///
 /// SECURITY / INTEGRITY INVARIANT: NEVER touches or evicts authenticated `user__*.json` files.
 fn enforce_anon_consent_cap(
+    data_dir: &Path,
     dir: &Path,
     max_anon_consents: usize,
     now: DateTime<Utc>,
+    cipher: &dyn StorageCipher,
 ) -> Result<(), DomainError> {
     if !dir.exists() {
         return Ok(());
@@ -112,7 +153,7 @@ fn enforce_anon_consent_cap(
         ))
     })?;
 
-    let mut anon_paths: Vec<PathBuf> = Vec::new();
+    let mut anon_entries: Vec<(SystemTime, String, PathBuf)> = Vec::new();
     for entry in entries {
         let entry = match entry {
             Ok(e) => e,
@@ -126,39 +167,52 @@ fn enforce_anon_consent_cap(
             }
         };
         let path = entry.path();
-        if !path.is_file() {
+        let Ok(meta) = fs::symlink_metadata(&path) else {
+            continue;
+        };
+        if !meta.file_type().is_file() {
             continue;
         }
         let Some(file_name) = path.file_name().and_then(|s| s.to_str()) else {
             continue;
         };
         if file_name.starts_with("anon__") && file_name.ends_with(".json") {
-            anon_paths.push(path);
+            let mtime = meta.modified().unwrap_or(SystemTime::UNIX_EPOCH);
+            anon_entries.push((mtime, file_name.to_owned(), path));
         }
     }
 
-    if anon_paths.len() < max_anon_consents {
+    if anon_entries.len() < max_anon_consents {
+        return Ok(());
+    }
+
+    // Fast DoS-proof mtime eviction path for large encrypted anonymous consent pools
+    if cipher.mode().is_enabled() && anon_entries.len() > ENCRYPTED_FAST_EVICT_THRESHOLD {
+        anon_entries.sort_by(|a, b| a.0.cmp(&b.0).then_with(|| a.1.cmp(&b.1)));
+        let to_evict = anon_entries.len() - (max_anon_consents - 1);
+        for (_, _, path) in anon_entries.into_iter().take(to_evict) {
+            delete_file(&path)?;
+        }
         return Ok(());
     }
 
     // Pass 1: prune expired anonymous records first
     let mut active_anons: Vec<(DateTime<Utc>, String, PathBuf)> = Vec::new();
-    for path in anon_paths {
-        match read_json::<ConsentRecord>(&path) {
+    for (_, name, path) in anon_entries {
+        match read_json_with_cipher::<ConsentRecord>(data_dir, &path, cipher, &KeyScope::Instance) {
             Ok(Some(existing)) => {
                 if existing.is_expired(now) {
                     delete_file(&path)?;
                 } else {
-                    let name = path
-                        .file_name()
-                        .and_then(|s| s.to_str())
-                        .unwrap_or("")
-                        .to_owned();
                     active_anons.push((existing.updated_at, name, path));
                 }
             }
             Ok(None) => {}
             Err(err) => {
+                if cipher.mode().is_enabled() {
+                    // Never silently destroy records on a crypto/strict-mode failure!
+                    return Err(err);
+                }
                 tracing::warn!(
                     path = %path.display(),
                     error = %err,
@@ -190,22 +244,39 @@ impl ConsentRepository for FileConsentRepository {
             return Ok(None);
         };
         let _guard = self.lock.read().await;
-        tokio::task::spawn_blocking(move || read_json::<ConsentRecord>(&path))
-            .await
-            .map_err(|e| DomainError::StorageError(format!("task join error: {e}")))?
+        let data_dir = self.data_dir.clone();
+        let cipher = self.cipher.clone();
+        tokio::task::spawn_blocking(move || {
+            read_json_with_cipher::<ConsentRecord>(
+                &data_dir,
+                &path,
+                cipher.as_ref(),
+                &KeyScope::Instance,
+            )
+        })
+        .await
+        .map_err(|e| DomainError::StorageError(format!("task join error: {e}")))?
     }
 
     async fn save(&self, record: &ConsentRecord) -> Result<(), DomainError> {
         let path = self.subject_file_path(&record.subject_key)?;
         let _guard = self.lock.write().await;
+        let data_dir = self.data_dir.clone();
         let dir = self.dir.clone();
+        let cipher = self.cipher.clone();
         let max_anon = self.max_anon_consents;
         let cloned = record.clone();
         tokio::task::spawn_blocking(move || {
             if cloned.subject_key.starts_with("anon:") && !path.exists() {
-                enforce_anon_consent_cap(&dir, max_anon, cloned.updated_at)?;
+                enforce_anon_consent_cap(&data_dir, &dir, max_anon, cloned.updated_at, cipher.as_ref())?;
             }
-            atomic_write_json(&path, &cloned)
+            atomic_write_json_with_cipher(
+                &data_dir,
+                &path,
+                &cloned,
+                cipher.as_ref(),
+                &KeyScope::Instance,
+            )
         })
         .await
         .map_err(|e| DomainError::StorageError(format!("task join error: {e}")))?
@@ -223,7 +294,9 @@ impl ConsentRepository for FileConsentRepository {
 
     async fn prune_expired(&self, now: DateTime<Utc>) -> Result<usize, DomainError> {
         let _guard = self.lock.write().await;
+        let data_dir = self.data_dir.clone();
         let dir = self.dir.clone();
+        let cipher = self.cipher.clone();
         tokio::task::spawn_blocking(move || -> Result<usize, DomainError> {
             if !dir.exists() {
                 return Ok(0);
@@ -250,7 +323,10 @@ impl ConsentRepository for FileConsentRepository {
                     }
                 };
                 let path = entry.path();
-                if !path.is_file() {
+                let Ok(meta) = fs::symlink_metadata(&path) else {
+                    continue;
+                };
+                if !meta.file_type().is_file() {
                     continue;
                 }
                 let Some(file_name) = path.file_name().and_then(|s| s.to_str()) else {
@@ -260,7 +336,12 @@ impl ConsentRepository for FileConsentRepository {
                     continue;
                 }
 
-                match read_json::<ConsentRecord>(&path) {
+                match read_json_with_cipher::<ConsentRecord>(
+                    &data_dir,
+                    &path,
+                    cipher.as_ref(),
+                    &KeyScope::Instance,
+                ) {
                     Ok(Some(record)) => {
                         if record.is_expired(now) {
                             delete_file(&path)?;
@@ -419,7 +500,6 @@ mod tests {
         ))
         .await
         .unwrap();
-        // Record 03 was expired (even though its updated_at was newer than 04), so 03 is pruned and 04 survives!
         assert!(
             repo.find("anon:00000000000000000000000000000003")
                 .await
@@ -447,8 +527,15 @@ mod tests {
         let now = Utc::now();
         let future = now + Duration::days(180);
 
-        // Unprefixed and spoofed keys are strictly rejected (prevents collision with `user:alice`)
-        for bad_key in ["user__alice", "anon__abc", "alice", "other:alice", "user:", "anon:", "user:a:b"] {
+        for bad_key in [
+            "user__alice",
+            "anon__abc",
+            "alice",
+            "other:alice",
+            "user:",
+            "anon:",
+            "user:a:b",
+        ] {
             assert!(
                 repo.save(&sample_record(bad_key, now, future))
                     .await
@@ -457,7 +544,6 @@ mod tests {
             );
         }
 
-        // Full 128-character UserId under `user:` prefix succeeds
         let long_uid = format!("user:{}", "a".repeat(128));
         repo.save(&sample_record(&long_uid, now, future))
             .await

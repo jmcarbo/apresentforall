@@ -79,10 +79,19 @@ pub fn build_router(state: AppState, static_dir: PathBuf) -> Router {
         )
         .layer(DefaultBodyLimit::max(8 * 1024));
 
+    let pqc_export_routes = Router::new()
+        .route(
+            "/compliance/export-encrypted",
+            post(compliance::export_my_data_encrypted),
+        )
+        .layer(DefaultBodyLimit::max(16 * 1024));
+
     let api_routes = Router::new()
         .merge(avatar_upload_routes)
         .merge(resend_invite_routes)
+        .merge(pqc_export_routes)
         .route("/health", get(health::health))
+        .route("/security/pqc", get(compliance::get_pqc_status))
         .route("/deploy/fly-info", get(deploy::fly_info))
         .route("/me", get(auth::me))
         .route("/me/avatar", delete(avatars::delete_my_avatar))

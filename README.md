@@ -102,7 +102,17 @@ Deploy **A Present For All** to Fly.io as an HTTPS-enforced, single-machine (`--
 - **Tiny actual disk usage (< 1 MB for typical circles)**: ~500 bytes per plain JSON file, product images are linked by URL (never stored on disk), expired sessions and stale temp files are pruned automatically on startup and every 6 hours, and built-in domain quotas bound growth (`500` presents/group, `100` members/group, `50` groups/user).
 - **Lean runtime**: Runs on a `256mb` `shared-cpu-1x` Fly Machine (~15 MB RSS for the stripped `7.7 MB` Rust binary, `153 MB` container image) with `auto_stop_machines = "stop"` so idle compute scales to zero.
 
-See the complete guides in [`docs/GOOGLE_CLOUD_SETUP.md`](docs/GOOGLE_CLOUD_SETUP.md) (step-by-step Google Cloud & OAuth 2.0 setup), [`docs/DEPLOY_FLY.md`](docs/DEPLOY_FLY.md) (Fly.io token setup, persistent volume architecture, `LEGAL_*` operator config, and backup/restore commands), [`docs/EMAIL_RESEND_SETUP.md`](docs/EMAIL_RESEND_SETUP.md) (optional Resend email notifications), and [`docs/COMPLIANCE_AND_ACCESSIBILITY.md`](docs/COMPLIANCE_AND_ACCESSIBILITY.md) (multi-country privacy compliance, 6-locale i18n/RTL, WCAG 2.2 AA / EAA accessibility, and Verus Theorems 30–37).
+See the complete guides in [`docs/GOOGLE_CLOUD_SETUP.md`](docs/GOOGLE_CLOUD_SETUP.md) (step-by-step Google Cloud & OAuth 2.0 setup), [`docs/DEPLOY_FLY.md`](docs/DEPLOY_FLY.md) (Fly.io token setup, persistent volume architecture, `LEGAL_*` operator config, and backup/restore commands), [`docs/POST_QUANTUM_ENCRYPTION.md`](docs/POST_QUANTUM_ENCRYPTION.md) (NIST FIPS 203 ML-KEM-768 + X25519 X-Wing storage encryption, per-group key isolation & crypto-shredding, outbound PQ TLS 1.3, and `apfa_pqc_tool`), [`docs/EMAIL_RESEND_SETUP.md`](docs/EMAIL_RESEND_SETUP.md) (optional Resend email notifications), and [`docs/COMPLIANCE_AND_ACCESSIBILITY.md`](docs/COMPLIANCE_AND_ACCESSIBILITY.md) (multi-country privacy compliance, 6-locale i18n/RTL, WCAG 2.2 AA / EAA accessibility, and Verus Theorems 30–37).
+
+## Post-Quantum Hybrid Encryption (Optional, Fail-Closed)
+
+Protect every plain-file record at rest, outbound OAuth/Resend TLS 1.3 handshakes, and offline GDPR Art. 20 exports against "Harvest Now, Decrypt Later" quantum threats using 100% pure-Rust cryptography:
+
+- **At-Rest X-Wing Hybrid Envelopes (`APFAPQ01`)**: Combines NIST FIPS 203 **`ML-KEM-768`** + **`X25519`** (IETF X-Wing) + **`HKDF-SHA256`** + **`XChaCha20-Poly1305`** across all 9 storage collections (`users`, `groups`, `presents`, `sessions`, `budgets`, `mail_prefs`, `mail_logs`, `consents`, `avatars`).
+- **Per-Group Key Isolation & Crypto-Shredding**: Each gift circle gets an isolated X-Wing keypair (`pq_keys/groups/<group_id>.json`) for its `groups/`, `presents/`, and `budgets/` records. Deleting a circle (or solo-group GDPR Art. 17 erasure) immediately zero-overwrites, fsyncs, and unlinks that circle's key—cryptographically shredding all backups of that circle while leaving sibling circles untouched.
+- **Outbound Post-Quantum TLS 1.3**: Pure-Rust **`X25519MLKEM768`** (`0x11EC`) key exchange on `rustls` + `ring` with transparent 1-RTT classical fallback for Google OAuth2 and Resend API calls.
+- **Post-Quantum Encrypted GDPR Art. 20 Exports**: Download `.pqc.json` archives sealed with `Argon2id` + X-Wing (passphrase mode) or a personal 1,216-byte X-Wing public key, decrypted offline with `apfa_pqc_tool` while preserving Art. 15(4) Surprise Shield blindness.
+- **Setup & Rotation Guide**: Generate a key with `cargo run --bin apfa_pqc_tool -- generate-master-key`, configure `PQ_MASTER_KEY` (and optional `PQ_ENCRYPTION_MODE` / `PQ_PREVIOUS_MASTER_KEY` / `PQ_KEY_EPOCH`), and inspect non-secret status at `GET /api/security/pqc`. See [`docs/POST_QUANTUM_ENCRYPTION.md`](docs/POST_QUANTUM_ENCRYPTION.md).
 
 ## Third-Party Email (Resend — Optional)
 
@@ -128,7 +138,7 @@ Both `./scripts/deploy_fly.sh` (via stdin `flyctl secrets import --stage` / `fly
 
 ## Verification & Proofs
 
-### 1. Verus Formal Verification (57 Verified, 0 Errors)
+### 1. Verus Formal Verification (Theorems 1–57)
 
 ```bash
 ./scripts/verify_formal.sh

@@ -1,29 +1,45 @@
 use std::fs;
 use std::path::PathBuf;
+use std::sync::Arc;
 
 use async_trait::async_trait;
 use chrono::{DateTime, Utc};
 use tokio::sync::RwLock;
 
+use crate::adapters::outbound::crypto::storage_cipher::PassthroughStorageCipher;
 use crate::adapters::outbound::fs::storage::{
-    atomic_write_json, delete_file, ensure_dir, entity_file_path, read_json,
+    atomic_write_json_with_cipher, delete_file, ensure_dir, entity_file_path,
+    read_json_with_cipher,
 };
-use crate::application::ports::SessionRepository;
+use crate::application::ports::{SessionRepository, StorageCipher};
 use crate::domain::entities::Session;
 use crate::domain::errors::DomainError;
 use crate::domain::ids::{SessionId, UserId};
+use crate::domain::pqc::KeyScope;
 
 pub struct FileSessionRepository {
+    data_dir: PathBuf,
     dir: PathBuf,
+    cipher: Arc<dyn StorageCipher>,
     lock: RwLock<()>,
 }
 
 impl FileSessionRepository {
     pub fn new(data_dir: impl Into<PathBuf>) -> Result<Self, DomainError> {
-        let dir = data_dir.into().join("sessions");
+        Self::with_cipher(data_dir, Arc::new(PassthroughStorageCipher))
+    }
+
+    pub fn with_cipher(
+        data_dir: impl Into<PathBuf>,
+        cipher: Arc<dyn StorageCipher>,
+    ) -> Result<Self, DomainError> {
+        let data_dir = data_dir.into();
+        let dir = data_dir.join("sessions");
         ensure_dir(&dir)?;
         Ok(Self {
+            data_dir,
             dir,
+            cipher,
             lock: RwLock::new(()),
         })
     }
@@ -36,10 +52,14 @@ impl SessionRepository for FileSessionRepository {
             return Ok(None);
         }
         let _guard = self.lock.read().await;
+        let data_dir = self.data_dir.clone();
+        let cipher = self.cipher.clone();
         let path = entity_file_path(&self.dir, id.as_str())?;
-        tokio::task::spawn_blocking(move || read_json::<Session>(&path))
-            .await
-            .map_err(|e| DomainError::StorageError(format!("task join error: {e}")))?
+        tokio::task::spawn_blocking(move || {
+            read_json_with_cipher::<Session>(&data_dir, &path, cipher.as_ref(), &KeyScope::Instance)
+        })
+        .await
+        .map_err(|e| DomainError::StorageError(format!("task join error: {e}")))?
     }
 
     async fn save(&self, session: &Session) -> Result<(), DomainError> {
@@ -49,11 +69,21 @@ impl SessionRepository for FileSessionRepository {
             ));
         }
         let _guard = self.lock.write().await;
+        let data_dir = self.data_dir.clone();
+        let cipher = self.cipher.clone();
         let path = entity_file_path(&self.dir, session.id.as_str())?;
         let cloned = session.clone();
-        tokio::task::spawn_blocking(move || atomic_write_json(&path, &cloned))
-            .await
-            .map_err(|e| DomainError::StorageError(format!("task join error: {e}")))?
+        tokio::task::spawn_blocking(move || {
+            atomic_write_json_with_cipher(
+                &data_dir,
+                &path,
+                &cloned,
+                cipher.as_ref(),
+                &KeyScope::Instance,
+            )
+        })
+        .await
+        .map_err(|e| DomainError::StorageError(format!("task join error: {e}")))?
     }
 
     async fn delete(&self, id: &SessionId) -> Result<(), DomainError> {
@@ -76,7 +106,9 @@ impl SessionRepository for FileSessionRepository {
             return Ok(Vec::new());
         }
         let _guard = self.lock.read().await;
+        let data_dir = self.data_dir.clone();
         let dir = self.dir.clone();
+        let cipher = self.cipher.clone();
         let target_user = user_id.clone();
         tokio::task::spawn_blocking(move || -> Result<Vec<Session>, DomainError> {
             if !dir.exists() {
@@ -104,7 +136,10 @@ impl SessionRepository for FileSessionRepository {
                     }
                 };
                 let path = entry.path();
-                if !path.is_file() {
+                let Ok(meta) = fs::symlink_metadata(&path) else {
+                    continue;
+                };
+                if !meta.file_type().is_file() {
                     continue;
                 }
                 let Some(file_name) = path.file_name().and_then(|s| s.to_str()) else {
@@ -114,7 +149,12 @@ impl SessionRepository for FileSessionRepository {
                     continue;
                 }
 
-                match read_json::<Session>(&path) {
+                match read_json_with_cipher::<Session>(
+                    &data_dir,
+                    &path,
+                    cipher.as_ref(),
+                    &KeyScope::Instance,
+                ) {
                     Ok(Some(session))
                         if session.user_id == target_user && !session.is_expired(now) =>
                     {
@@ -122,6 +162,9 @@ impl SessionRepository for FileSessionRepository {
                     }
                     Ok(_) => {}
                     Err(err) => {
+                        if cipher.mode().is_strict() {
+                            return Err(err);
+                        }
                         tracing::warn!(
                             path = %path.display(),
                             error = %err,
@@ -140,7 +183,9 @@ impl SessionRepository for FileSessionRepository {
 
     async fn prune_expired(&self, now: DateTime<Utc>) -> Result<usize, DomainError> {
         let _guard = self.lock.write().await;
+        let data_dir = self.data_dir.clone();
         let dir = self.dir.clone();
+        let cipher = self.cipher.clone();
         tokio::task::spawn_blocking(move || -> Result<usize, DomainError> {
             if !dir.exists() {
                 return Ok(0);
@@ -167,7 +212,10 @@ impl SessionRepository for FileSessionRepository {
                     }
                 };
                 let path = entry.path();
-                if !path.is_file() {
+                let Ok(meta) = fs::symlink_metadata(&path) else {
+                    continue;
+                };
+                if !meta.file_type().is_file() {
                     continue;
                 }
                 let Some(file_name) = path.file_name().and_then(|s| s.to_str()) else {
@@ -177,7 +225,12 @@ impl SessionRepository for FileSessionRepository {
                     continue;
                 }
 
-                match read_json::<Session>(&path) {
+                match read_json_with_cipher::<Session>(
+                    &data_dir,
+                    &path,
+                    cipher.as_ref(),
+                    &KeyScope::Instance,
+                ) {
                     Ok(Some(session)) => {
                         if session.is_expired(now) {
                             delete_file(&path)?;
@@ -206,7 +259,9 @@ impl SessionRepository for FileSessionRepository {
             return Ok(0);
         }
         let _guard = self.lock.write().await;
+        let data_dir = self.data_dir.clone();
         let dir = self.dir.clone();
+        let cipher = self.cipher.clone();
         let target_user = user_id.clone();
         tokio::task::spawn_blocking(move || -> Result<usize, DomainError> {
             if !dir.exists() {
@@ -234,7 +289,10 @@ impl SessionRepository for FileSessionRepository {
                     }
                 };
                 let path = entry.path();
-                if !path.is_file() {
+                let Ok(meta) = fs::symlink_metadata(&path) else {
+                    continue;
+                };
+                if !meta.file_type().is_file() {
                     continue;
                 }
                 let Some(file_name) = path.file_name().and_then(|s| s.to_str()) else {
@@ -244,7 +302,12 @@ impl SessionRepository for FileSessionRepository {
                     continue;
                 }
 
-                match read_json::<Session>(&path) {
+                match read_json_with_cipher::<Session>(
+                    &data_dir,
+                    &path,
+                    cipher.as_ref(),
+                    &KeyScope::Instance,
+                ) {
                     Ok(Some(session)) => {
                         if session.user_id == target_user {
                             delete_file(&path)?;
@@ -253,6 +316,11 @@ impl SessionRepository for FileSessionRepository {
                     }
                     Ok(None) => {}
                     Err(err) => {
+                        // During GDPR Art. 17 erasure under active PQC, fail closed on crypto/strict errors
+                        // so we never silently leave behind an active session belonging to the erased user.
+                        if cipher.mode().is_enabled() {
+                            return Err(err);
+                        }
                         tracing::warn!(
                             path = %path.display(),
                             error = %err,
