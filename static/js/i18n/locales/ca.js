@@ -38,8 +38,6 @@ export default {
     'Regals embolicats amb cordill, branquillons botànics i etiquetes manuscrites sobre paper de lli',
   'auth.hero_fallback_note': 'Embolicat amb estima · En secret fins al gran dia',
   'auth.hero_caption': 'Una llista de desitjos per persona o família. Un pla clar de compres i pressupost per a tu.',
-  'auth.footer_selfhost': 'Autoallotja’l per a la teva família o equip · Emmagatzematge en fitxers en volum persistent',
-  'auth.deploy_fly': 'Desplega a Fly.io',
 
   // Auth Errors
   'auth.error.oauth_denied': 'S’ha cancel·lat l’inici de sessió amb Google. Pots tornar-ho a provar quan vulguis.',
@@ -291,7 +289,6 @@ export default {
   'modal.close_aria': 'Tanca el diàleg',
   'modal.cancel': 'Cancel·la',
   'modal.close': 'Tanca',
-  'modal.copy': 'Copia',
   'modal.saving': 'Desant…',
   'modal.save_changes': 'Desa els Canvis',
 
@@ -413,35 +410,6 @@ export default {
   'modal.delete.person_cancel': 'Conserva la persona',
   'modal.delete.person_confirm': 'Elimina la persona',
   'modal.delete.removing': 'Eliminant…',
-
-  // Modal: Deploy to Fly.io
-  'modal.fly.title': 'Desplega a Fly.io',
-  'modal.fly.subtitle':
-    'Inicia la teva pròpia instància privada en una Fly Machine amb un volum persistent a /data.',
-  'modal.fly.opt1_eyebrow': 'Opció 1 · Recomanada',
-  'modal.fly.opt1_title': 'Desplegament en un clic amb GitHub Actions',
-  'modal.fly.opt1_desc':
-    'Fes fork d’aquest repositori, afegeix els tres secrets a sota a GitHub Settings → Secrets and variables → Actions i fes clic a Run workflow.',
-  'modal.fly.opt1_cta': 'Obre el flux de desplegament a Fly.io',
-  'modal.fly.new_tab_sr': ' (s’obre en una pestanya nova)',
-  'modal.fly.opt2_eyebrow': 'Opció 2 · CLI local i OAuth',
-  'modal.fly.opt2_title': 'Configura la teva instància',
-  'modal.fly.app_name_label': 'Nom de l’app a Fly.io',
-  'modal.fly.region_label': 'Regió principal',
-  'modal.fly.redirect_label': 'URI de redirecció Google OAuth2',
-  'modal.fly.redirect_aria': 'Copia l’URI de redirecció Google OAuth2',
-  'modal.fly.redirect_hint': 'Afegeix aquesta URI de redirecció autoritzada al teu client web Google Cloud OAuth 2.0.',
-  'modal.fly.cli_label': 'Ordre de desplegament CLI',
-  'modal.fly.cli_aria': 'Copia l’ordre de desplegament CLI',
-  'modal.fly.secrets_title': 'Secrets requerits',
-  'modal.fly.secrets_aria': 'Secrets requerits per al desplegament',
-  'modal.fly.storage_note':
-    'El mode d’una sola màquina (--ha=false) manté els bloquejos de fitxers coherents en un volum Fly d’1 GB.',
-  'modal.fly.err_short': 'Utilitza de 3 a 63 lletres minúscules, números o guions.',
-  'modal.fly.err_chars':
-    'Utilitza només minúscules, números i guions; comença i acaba amb una lletra o número.',
-  'modal.fly.copied_redirect': 'URI de redirecció OAuth2 copiada al porta-retalls.',
-  'modal.fly.copied_cli': 'Ordre CLI copiada al porta-retalls.',
 
   // Validation & Action Toasts
   'toast.group_load_error': 'No s’han pogut carregar les llistes del grup.',
@@ -818,11 +786,6 @@ export default {
   'mail.reminder_sent_with_skipped': 'S’han enviat {sent} recordatori(s), {skipped} omès/omesos.',
   'mail.reminder_sent_simple': 'S’han enviat {sent} recordatori(s) de desitjos.',
   'mail.reminder_send_error': 'No s’ha pogut enviar el recordatori de desitjos.',
-  'mail.fly_status_label': 'Correu (Resend)',
-  'mail.fly_status_connected': 'Configurat · {provider}',
-  'mail.fly_status_optional': 'Opcional · No configurat',
-  'mail.fly_optional_secrets_title': 'Secrets opcionals de correu (Resend)',
-  'mail.fly_optional_secrets_aria': 'Secrets opcionals de correu (Resend)',
 
   // PR #7: Group Admins & Hide/Unhide Bought Presents
   'role.creator': 'Creador/a',
@@ -938,22 +901,6 @@ export default {
   'privacy_center.delete_ack_label':
     'Entenc que això esborra permanentment i immediatament el meu compte, desitjos, pressupostos, registres de correu i preferències, i no es pot desfer.',
   'admin.subgroup_revealed_badge': 'Regals comprats visibles (Admin)',
-  'modal.fly.scope_github': 'Secret de GitHub Actions',
-  'modal.fly.scope_both': 'Secret de GitHub / Fly',
-  'modal.fly.scope_required': 'Secret obligatori',
-  'modal.fly.scope_optional': 'Secret opcional',
-  'modal.fly.secret_fly_token_desc':
-    'Token de desplegament d’organització/compte de Fly.io (fly tokens create org -o personal)',
-  'modal.fly.secret_google_id_desc': 'ID de client web OAuth 2.0 de Google Cloud Console.',
-  'modal.fly.secret_google_secret_desc': 'Secret de client web OAuth 2.0 vinculat al teu ID de client.',
-  'modal.fly.secret_resend_key_desc':
-    'Clau API de Resend per activar invitacions, llistes de compres, recordatoris i alertes automàtiques.',
-  'modal.fly.secret_mail_from_desc':
-    'Adreça de remitent verificada a Resend (p. ex. A Present For All <gifts@elteudomini.com>).',
-  'modal.fly.secret_mail_reply_to_desc':
-    'Adreça Reply-To opcional per a les notificacions sortints.',
-  'modal.fly.secret_app_public_url_desc':
-    'Origen HTTPS públic utilitzat per als enllaços dels correus sortints.',
 
   // URL Extraction, Currency Guard & Inline Wish Validation
   'composer.required_hint': '* Camp obligatori',
@@ -1254,18 +1201,9 @@ export default {
   'status.kpi.avg_price_label': 'Preu mitjà de catàleg',
   'status.kpi.avg_price_meta': '{priced} de {total} amb preu{range} · Pressupostos privats',
 
-  // --- Localized Fly Regions, Tab Suffixes, Mail IDs & API Error Codes ---
+  // --- Localized Tab Suffixes, Mail IDs & API Error Codes ---
   'tabs.others.open_suffix_one': 'lliure',
   'tabs.others.open_suffix_other': 'lliures',
-  'modal.fly.region_iad': 'iad — Ashburn (EUA Est)',
-  'modal.fly.region_ord': 'ord — Chicago',
-  'modal.fly.region_sjc': 'sjc — San José',
-  'modal.fly.region_mad': 'mad — Madrid',
-  'modal.fly.region_lhr': 'lhr — Londres',
-  'modal.fly.region_fra': 'fra — Frankfurt',
-  'modal.fly.region_ams': 'ams — Amsterdam',
-  'modal.fly.region_nrt': 'nrt — Tòquio',
-  'modal.fly.region_syd': 'syd — Sydney',
   'mail.test_id_suffix': ' · ID {id}',
   'mail.invite_id_suffix': ' (ID de Resend {id})',
   'errors.code_not_found': 'No s’ha pogut trobar l’element sol·licitat.',

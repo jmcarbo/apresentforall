@@ -9,7 +9,7 @@ Exercises the REAL compiled Rust server against:
   - Three independent user browser contexts (Alice Rivera = Organizer, Bob Chen = Member, Carol Patel = Member)
 
 Verifies all 10 end-to-end scenarios:
-  1. Resend Configured Server Boot + Status + Deploy-to-Fly Modal (Configured badge & optional Resend secrets)
+  1. Resend Configured Server Boot + Status API + Clean Auth UI (Fly.io UI removed & /api/deploy/fly-info verified)
   2. Sign-in (Alice) + Mail & Notifications Modal + Test Email Delivery (Bearer auth, Idempotency-Key, HTML/text, activity log)
   3. Circle Creation + Email Invite + Deep-Link `/?invite=` Auto-Fill + `MemberJoined` Auto-Email
   4. Wishlist Creation + Auto `WishAdded` Email + Non-Login Contact Quick-Pick Invite (Grandma Elena)
@@ -329,14 +329,20 @@ def run_third_party_mail_suite() -> dict[str, Any]:
                 browser = launch_chromium(p, headless=True)
 
                 # ==============================================================
-                # 1. Resend Configured Server Boot + Status + Deploy-to-Fly Modal
+                # 1. Resend Configured Server Boot + Status API + Clean Auth UI
                 # ==============================================================
                 ctx_alice = create_context(browser, {"width": 1440, "height": 900})
                 page_alice = ctx_alice.new_page()
                 err_alice = PageErrorTracker(page_alice, "alice-desktop")
 
                 page_alice.goto(rust_server.base_url, wait_until="networkidle")
-                page_alice.wait_for_selector("#btn-deploy-fly", state="visible", timeout=10000)
+                page_alice.wait_for_selector("#btn-google-signin", state="visible", timeout=10000)
+                assert page_alice.locator("#btn-deploy-fly").count() == 0, (
+                    "#btn-deploy-fly must be removed from the app UI"
+                )
+                assert page_alice.locator("#modal-deploy-fly").count() == 0, (
+                    "#modal-deploy-fly must be removed from the app UI"
+                )
 
                 fly_status_code, fly_info = api_get_json(page_alice, f"{rust_server.base_url}/api/deploy/fly-info")
                 assert fly_status_code == 200
@@ -346,24 +352,11 @@ def run_third_party_mail_suite() -> dict[str, Any]:
                 opt_secret_names = {s["name"] for s in fly_info.get("optional_secrets", [])}
                 for expected_secret in ("RESEND_API_KEY", "MAIL_FROM", "MAIL_REPLY_TO", "APP_PUBLIC_URL"):
                     assert expected_secret in opt_secret_names, f"Missing optional secret {expected_secret}"
-
-                page_alice.click("#btn-deploy-fly")
-                page_alice.wait_for_selector("#modal-deploy-fly[open]", state="visible", timeout=10000)
-                fly_badge_text = page_alice.locator("#fly-mail-status-badge").inner_text().strip()
-                assert "Configured" in fly_badge_text and "Resend" in fly_badge_text, (
-                    f"Expected Configured · Resend badge, got: {fly_badge_text}"
-                )
-                opt_list_text = page_alice.locator("#fly-optional-secrets-list").inner_text()
-                for secret_name in ("RESEND_API_KEY", "MAIL_FROM", "MAIL_REPLY_TO", "APP_PUBLIC_URL"):
-                    assert secret_name in opt_list_text, f"Missing {secret_name} in Deploy modal"
-                assert_no_horizontal_overflow(page_alice, "deploy-to-fly-modal")
-                page_alice.click('#modal-deploy-fly [data-close-modal="modal-deploy-fly"]')
-                page_alice.wait_for_selector("#modal-deploy-fly[open]", state="hidden", timeout=10000)
                 err_alice.assert_clean()
 
                 record_pass(
-                    "1. Resend Configured Server Boot + Status + Deploy-to-Fly Modal",
-                    f"Badge='{fly_badge_text}', optional secrets={sorted(opt_secret_names)}",
+                    "1. Resend Configured Server Boot + Status API + Clean Auth UI",
+                    f"mail_configured=True, Fly UI removed, optional secrets={sorted(opt_secret_names)}",
                 )
 
                 # ==============================================================
@@ -1094,11 +1087,13 @@ def run_third_party_mail_suite() -> dict[str, Any]:
                 err_dis = PageErrorTracker(page_dis, "disabled-mode")
 
                 page_dis.goto(disabled_server.base_url, wait_until="networkidle")
-                page_dis.click("#btn-deploy-fly")
-                page_dis.wait_for_selector("#modal-deploy-fly[open]", state="visible", timeout=10000)
-                dis_fly_badge = page_dis.locator("#fly-mail-status-badge").inner_text().strip()
-                assert "Not configured" in dis_fly_badge, f"Expected Not configured badge: {dis_fly_badge}"
-                page_dis.click('#modal-deploy-fly [data-close-modal="modal-deploy-fly"]')
+                assert page_dis.locator("#btn-deploy-fly").count() == 0
+                assert page_dis.locator("#modal-deploy-fly").count() == 0
+                dis_fly_status, dis_fly_info = api_get_json(
+                    page_dis, f"{disabled_server.base_url}/api/deploy/fly-info"
+                )
+                assert dis_fly_status == 200
+                assert dis_fly_info["mail_configured"] is False, f"Expected mail_configured=False: {dis_fly_info}"
 
                 sign_in_via_google_oauth(page_dis, disabled_server.base_url, "alice", "Alice Rivera")
                 page_dis.wait_for_selector("#mail-status-dot.mail-status-dot--off", state="attached", timeout=10000)

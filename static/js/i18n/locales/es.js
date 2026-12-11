@@ -38,8 +38,6 @@ export default {
     'Regalos envueltos con cordel, ramitas botánicas y etiquetas escritas a mano sobre papel de lino',
   'auth.hero_fallback_note': 'Envuelto con cariño · En secreto hasta el gran día',
   'auth.hero_caption': 'Una lista de deseos por persona o familia. Un plan claro de compras y presupuesto para ti.',
-  'auth.footer_selfhost': 'Autoalójalo para tu familia o equipo · Almacenamiento en archivos en volumen persistente',
-  'auth.deploy_fly': 'Desplegar en Fly.io',
 
   // Auth Errors
   'auth.error.oauth_denied': 'Se canceló el inicio de sesión con Google. Puedes intentarlo de nuevo cuando quieras.',
@@ -291,7 +289,6 @@ export default {
   'modal.close_aria': 'Cerrar diálogo',
   'modal.cancel': 'Cancelar',
   'modal.close': 'Cerrar',
-  'modal.copy': 'Copiar',
   'modal.saving': 'Guardando…',
   'modal.save_changes': 'Guardar Cambios',
 
@@ -413,35 +410,6 @@ export default {
   'modal.delete.person_cancel': 'Mantener persona',
   'modal.delete.person_confirm': 'Eliminar persona',
   'modal.delete.removing': 'Eliminando…',
-
-  // Modal: Deploy to Fly.io
-  'modal.fly.title': 'Desplegar en Fly.io',
-  'modal.fly.subtitle':
-    'Lanza tu propia instancia privada en una Fly Machine con volumen persistente en /data.',
-  'modal.fly.opt1_eyebrow': 'Opción 1 · Recomendada',
-  'modal.fly.opt1_title': 'Despliegue en un clic con GitHub Actions',
-  'modal.fly.opt1_desc':
-    'Haz fork de este repositorio, añade los tres secretos abajo en GitHub Settings → Secrets and variables → Actions y pulsa Run workflow.',
-  'modal.fly.opt1_cta': 'Abrir flujo de despliegue en Fly.io',
-  'modal.fly.new_tab_sr': ' (se abre en una pestaña nueva)',
-  'modal.fly.opt2_eyebrow': 'Opción 2 · CLI local y OAuth',
-  'modal.fly.opt2_title': 'Configura tu instancia',
-  'modal.fly.app_name_label': 'Nombre de app en Fly.io',
-  'modal.fly.region_label': 'Región principal',
-  'modal.fly.redirect_label': 'URI de redirección Google OAuth2',
-  'modal.fly.redirect_aria': 'Copiar URI de redirección Google OAuth2',
-  'modal.fly.redirect_hint': 'Añade esta URI de redirección autorizada en tu cliente web Google Cloud OAuth 2.0.',
-  'modal.fly.cli_label': 'Comando de despliegue CLI',
-  'modal.fly.cli_aria': 'Copiar comando de despliegue CLI',
-  'modal.fly.secrets_title': 'Secretos requeridos',
-  'modal.fly.secrets_aria': 'Secretos requeridos para el despliegue',
-  'modal.fly.storage_note':
-    'El modo de una sola máquina (--ha=false) mantiene los bloqueos de archivos coherentes en un volumen Fly de 1 GB.',
-  'modal.fly.err_short': 'Usa entre 3 y 63 letras minúsculas, números o guiones.',
-  'modal.fly.err_chars':
-    'Usa solo minúsculas, números y guiones; empieza y termina con una letra o número.',
-  'modal.fly.copied_redirect': 'URI de redirección OAuth2 copiada al portapapeles.',
-  'modal.fly.copied_cli': 'Comando CLI copiado al portapapeles.',
 
   // Validation & Action Toasts
   'toast.group_load_error': 'No se pudieron cargar las listas del grupo.',
@@ -818,11 +786,6 @@ export default {
   'mail.reminder_sent_with_skipped': 'Se enviaron {sent} recordatorio(s), {skipped} omitido(s).',
   'mail.reminder_sent_simple': 'Se enviaron {sent} recordatorio(s) de deseos.',
   'mail.reminder_send_error': 'No se pudo enviar el recordatorio de deseos.',
-  'mail.fly_status_label': 'Correo (Resend)',
-  'mail.fly_status_connected': 'Configurado · {provider}',
-  'mail.fly_status_optional': 'Opcional · No configurado',
-  'mail.fly_optional_secrets_title': 'Secretos opcionales de correo (Resend)',
-  'mail.fly_optional_secrets_aria': 'Secretos opcionales de correo (Resend)',
 
   // PR #7: Group Admins & Hide/Unhide Bought Presents
   'role.creator': 'Creador/a',
@@ -938,22 +901,6 @@ export default {
   'privacy_center.delete_ack_label':
     'Entiendo que esto elimina permanentemente y de inmediato mi cuenta, deseos, presupuestos, registros de correo y preferencias, y no se puede deshacer.',
   'admin.subgroup_revealed_badge': 'Regalos comprados visibles (Admin)',
-  'modal.fly.scope_github': 'Secreto de GitHub Actions',
-  'modal.fly.scope_both': 'Secreto de GitHub / Fly',
-  'modal.fly.scope_required': 'Secreto obligatorio',
-  'modal.fly.scope_optional': 'Secreto opcional',
-  'modal.fly.secret_fly_token_desc':
-    'Token de despliegue de organización/cuenta de Fly.io (fly tokens create org -o personal)',
-  'modal.fly.secret_google_id_desc': 'ID de cliente web OAuth 2.0 de Google Cloud Console.',
-  'modal.fly.secret_google_secret_desc': 'Secreto de cliente web OAuth 2.0 emparejado con tu ID de cliente.',
-  'modal.fly.secret_resend_key_desc':
-    'Clave API de Resend para enviar invitaciones, listas de compras, recordatorios y alertas automáticas.',
-  'modal.fly.secret_mail_from_desc':
-    'Dirección de remitente verificada en Resend (p. ej. A Present For All <gifts@tudominio.com>).',
-  'modal.fly.secret_mail_reply_to_desc':
-    'Dirección Reply-To opcional para notificaciones salientes.',
-  'modal.fly.secret_app_public_url_desc':
-    'Origen HTTPS público usado para los enlaces dentro de los correos salientes.',
 
   // URL Extraction, Currency Guard & Inline Wish Validation
   'composer.required_hint': '* Campo obligatorio',
@@ -1254,18 +1201,9 @@ export default {
   'status.kpi.avg_price_label': 'Precio medio de catálogo',
   'status.kpi.avg_price_meta': '{priced} de {total} con precio{range} · Presupuestos privados',
 
-  // --- Localized Fly Regions, Tab Suffixes, Mail IDs & API Error Codes ---
+  // --- Localized Tab Suffixes, Mail IDs & API Error Codes ---
   'tabs.others.open_suffix_one': 'libre',
   'tabs.others.open_suffix_other': 'libres',
-  'modal.fly.region_iad': 'iad — Ashburn (EE. UU. Este)',
-  'modal.fly.region_ord': 'ord — Chicago',
-  'modal.fly.region_sjc': 'sjc — San José',
-  'modal.fly.region_mad': 'mad — Madrid',
-  'modal.fly.region_lhr': 'lhr — Londres',
-  'modal.fly.region_fra': 'fra — Fráncfort',
-  'modal.fly.region_ams': 'ams — Ámsterdam',
-  'modal.fly.region_nrt': 'nrt — Tokio',
-  'modal.fly.region_syd': 'syd — Sídney',
   'mail.test_id_suffix': ' · ID {id}',
   'mail.invite_id_suffix': ' (ID de Resend {id})',
   'errors.code_not_found': 'No se pudo encontrar el elemento solicitado.',

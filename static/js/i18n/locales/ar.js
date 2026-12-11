@@ -38,8 +38,6 @@ export default {
     'هدايا مغلفة بعناية بالخيط وأغصان نباتية وبطاقات مكتوبة بخط اليد على ورق الكتان',
   'auth.hero_fallback_note': 'مغلّفة بعناية · سرّية حتى يوم المناسبة',
   'auth.hero_caption': 'قائمة أمنيات لكل شخص أو عائلة. وخطة تسوّق وميزانية واضحة لك.',
-  'auth.footer_selfhost': 'استضفه ذاتيًا لعائلتك أو فريقك · تخزين ملفات على وحدة تخزين دائمة',
-  'auth.deploy_fly': 'النشر على Fly.io',
 
   // Auth Errors
   'auth.error.oauth_denied': 'تم إلغاء تسجيل الدخول عبر Google. يمكنك المحاولة مجددًا في أي وقت.',
@@ -291,7 +289,6 @@ export default {
   'modal.close_aria': 'إغلاق النافذة',
   'modal.cancel': 'إلغاء',
   'modal.close': 'إغلاق',
-  'modal.copy': 'نسخ',
   'modal.saving': 'جارٍ الحفظ…',
   'modal.save_changes': 'حفظ التغييرات',
 
@@ -413,35 +410,6 @@ export default {
   'modal.delete.person_cancel': 'الإبقاء عليه',
   'modal.delete.person_confirm': 'إزالة الشخص',
   'modal.delete.removing': 'جارٍ الإزالة…',
-
-  // Modal: Deploy to Fly.io
-  'modal.fly.title': 'النشر على Fly.io',
-  'modal.fly.subtitle':
-    'شغّل نسختك الخاصة على آلة Fly واحدة مع وحدة تخزين دائمة في /data.',
-  'modal.fly.opt1_eyebrow': 'الخيار 1 · موصى به',
-  'modal.fly.opt1_title': 'النشر بنقرة واحدة عبر GitHub Actions',
-  'modal.fly.opt1_desc':
-    'انسخ المستودع، وأضف الأسرار الثلاثة أدناه في GitHub Settings → Secrets and variables → Actions ثم شغّل سير العمل.',
-  'modal.fly.opt1_cta': 'فتح سير عمل النشر على Fly.io',
-  'modal.fly.new_tab_sr': ' (يفتح في تبويب جديد)',
-  'modal.fly.opt2_eyebrow': 'الخيار 2 · سطر الأوامر وإعداد OAuth',
-  'modal.fly.opt2_title': 'إعداد نسختك',
-  'modal.fly.app_name_label': 'اسم التطبيق على Fly.io',
-  'modal.fly.region_label': 'المنطقة الرئيسية',
-  'modal.fly.redirect_label': 'رابط إعادة التوجيه Google OAuth2',
-  'modal.fly.redirect_aria': 'نسخ رابط إعادة التوجيه Google OAuth2',
-  'modal.fly.redirect_hint': 'أضف هذا الرابط المصرّح به في إعدادات Google Cloud OAuth 2.0 Web Client.',
-  'modal.fly.cli_label': 'أمر النشر عبر سطر الأوامر',
-  'modal.fly.cli_aria': 'نسخ أمر النشر عبر سطر الأوامر',
-  'modal.fly.secrets_title': 'الأسرار المطلوبة',
-  'modal.fly.secrets_aria': 'الأسرار المطلوبة للنشر',
-  'modal.fly.storage_note':
-    'الوضع أحادي الآلة (--ha=false) يحافظ على تناسق أقفال الملفات على وحدة Fly بحجم 1 غيغابايت.',
-  'modal.fly.err_short': 'استخدم 3 إلى 63 حرفًا إنجليزيًا صغيرًا أو رقمًا أو شرطة.',
-  'modal.fly.err_chars':
-    'أحرف صغيرة وأرقام وشرطات فقط؛ يجب أن يبدأ وينتهي بحرف أو رقم.',
-  'modal.fly.copied_redirect': 'تم نسخ رابط إعادة التوجيه OAuth2.',
-  'modal.fly.copied_cli': 'تم نسخ أمر النشر.',
 
   // Validation & Action Toasts
   'toast.group_load_error': 'تعذّر تحميل قوائم المجموعة.',
@@ -818,11 +786,6 @@ export default {
   'mail.reminder_sent_with_skipped': 'تم إرسال {sent} تذكير(ات)، وتخطي {skipped}.',
   'mail.reminder_sent_simple': 'تم إرسال {sent} تذكير(ات) بقائمة الأمنيات.',
   'mail.reminder_send_error': 'تعذر إرسال تذكير قائمة الأمنيات.',
-  'mail.fly_status_label': 'البريد الإلكتروني (Resend)',
-  'mail.fly_status_connected': 'مُهيأ · {provider}',
-  'mail.fly_status_optional': 'اختياري · غير مُهيأ',
-  'mail.fly_optional_secrets_title': 'أسرار البريد الاختيارية (Resend)',
-  'mail.fly_optional_secrets_aria': 'أسرار البريد الاختيارية (Resend)',
 
   // PR #7: Group Admins & Hide/Unhide Bought Presents
   'role.creator': 'المنشئ',
@@ -938,22 +901,6 @@ export default {
   'privacy_center.delete_ack_label':
     'أفهم أن هذا الإجراء يمحو حسابي وأمنياتي وميزانياتي وسجلات بريدي وتفضيلاتي فورًا وبشكل دائم ولا يمكن التراجع عنه.',
   'admin.subgroup_revealed_badge': 'الهدايا المشتراة ظاهرة (مشرف)',
-  'modal.fly.scope_github': 'سر GitHub Actions',
-  'modal.fly.scope_both': 'سر GitHub / Fly',
-  'modal.fly.scope_required': 'سر مطلوب',
-  'modal.fly.scope_optional': 'سر اختياري',
-  'modal.fly.secret_fly_token_desc':
-    'رمز نشر المؤسسة/الحساب في Fly.io (fly tokens create org -o personal)',
-  'modal.fly.secret_google_id_desc': 'معرّف عميل الويب OAuth 2.0 من Google Cloud Console.',
-  'modal.fly.secret_google_secret_desc': 'سر عميل الويب OAuth 2.0 المرتبط بمعرّف العميل الخاص بك.',
-  'modal.fly.secret_resend_key_desc':
-    'مفتاح API لـ Resend لتفعيل دعوات الدائرة وقوائم التسوق والتذكيرات والتنبيهات التلقائية.',
-  'modal.fly.secret_mail_from_desc':
-    'عنوان مُرسل موثّق في Resend (مثال: A Present For All <gifts@yourdomain.com>).',
-  'modal.fly.secret_mail_reply_to_desc':
-    'عنوان Reply-To اختياري للإشعارات الصادرة.',
-  'modal.fly.secret_app_public_url_desc':
-    'الأصل العام عبر HTTPS المستخدم للروابط داخل رسائل البريد الصادرة.',
 
   // URL Extraction, Currency Guard & Inline Wish Validation
   'composer.required_hint': '* حقل مطلوب',
@@ -1254,18 +1201,9 @@ export default {
   'status.kpi.avg_price_label': 'متوسط سعر الكتالوج',
   'status.kpi.avg_price_meta': 'مسعّر {priced} من {total}{range} · الميزانيات تبقى خاصة',
 
-  // --- Localized Fly Regions, Tab Suffixes, Mail IDs & API Error Codes ---
+  // --- Localized Tab Suffixes, Mail IDs & API Error Codes ---
   'tabs.others.open_suffix_one': 'متاحة',
   'tabs.others.open_suffix_other': 'متاحة',
-  'modal.fly.region_iad': 'iad — آشبورن (شرق الولايات المتحدة)',
-  'modal.fly.region_ord': 'ord — شيكاغو',
-  'modal.fly.region_sjc': 'sjc — سان خوسيه',
-  'modal.fly.region_mad': 'mad — مدريد',
-  'modal.fly.region_lhr': 'lhr — لندن',
-  'modal.fly.region_fra': 'fra — فرانكفورت',
-  'modal.fly.region_ams': 'ams — أمستردام',
-  'modal.fly.region_nrt': 'nrt — طوكيو',
-  'modal.fly.region_syd': 'syd — سيدني',
   'mail.test_id_suffix': ' · المعرّف {id}',
   'mail.invite_id_suffix': ' (معرّف Resend‏ {id})',
   'errors.code_not_found': 'تعذّر العثور على العنصر المطلوب.',

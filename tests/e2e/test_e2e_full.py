@@ -192,7 +192,7 @@ def run_e2e_suite() -> dict[str, Any]:
             browser = launch_chromium(p, headless=True)
 
             # ------------------------------------------------------------------
-            # 1. Unauthenticated Landing Page + Deploy to Fly.io Modal (Desktop)
+            # 1. Unauthenticated Landing Page + Clean Footer (Desktop)
             # ------------------------------------------------------------------
             ctx_alice = create_context(browser, {"width": 1440, "height": 900})
             page_alice = ctx_alice.new_page()
@@ -208,10 +208,26 @@ def run_e2e_suite() -> dict[str, Any]:
                 }""",
                 timeout=10000,
             )
-            page_alice.wait_for_selector("#btn-deploy-fly", state="visible", timeout=10000)
-            deploy_btn_box = page_alice.locator("#btn-deploy-fly").bounding_box()
-            assert deploy_btn_box is not None and deploy_btn_box["height"] >= 44, (
-                f"Expected #btn-deploy-fly height >= 44px (Fitts's Law), got {deploy_btn_box}"
+            assert page_alice.locator("#btn-deploy-fly").count() == 0, (
+                "#btn-deploy-fly must be removed from the landing UI"
+            )
+            assert page_alice.locator("#modal-deploy-fly").count() == 0, (
+                "#modal-deploy-fly must be removed from the DOM"
+            )
+            assert page_alice.locator(".auth-footer__inner").count() == 0, (
+                ".auth-footer__inner must be removed from the DOM"
+            )
+            desktop_footer_links = page_alice.locator("footer.auth-footer .legal-footer__link")
+            assert desktop_footer_links.count() >= 5, "Expected legal links in clean .auth-footer"
+            footer_tops = []
+            for idx in range(desktop_footer_links.count()):
+                box = desktop_footer_links.nth(idx).bounding_box()
+                assert box is not None and box["height"] >= 44, (
+                    f"Expected desktop legal footer link #{idx} height >= 44px, got {box}"
+                )
+                footer_tops.append(box["y"])
+            assert max(footer_tops) - min(footer_tops) <= 4, (
+                f"Expected desktop .auth-footer legal links on a single row, got y={footer_tops}"
             )
             assert_no_horizontal_overflow(page_alice, "landing-desktop")
             assert_all_visible_images_loaded(page_alice, "landing-desktop")
@@ -221,56 +237,18 @@ def run_e2e_suite() -> dict[str, Any]:
             take_clean_screenshot(page_alice, shot_landing, full_page=True)
             results["screenshots"].append(str(shot_landing))
 
-            with page_alice.expect_response(
-                lambda r: r.url.endswith("/api/deploy/fly-info") and r.status == 200,
-                timeout=10000,
-            ) as fly_info_resp_info:
-                page_alice.click("#btn-deploy-fly")
-            fly_info_raw = fly_info_resp_info.value.text()
+            # Backend /api/deploy/fly-info endpoint stays backwards-compatible and never leaks OAuth secrets
+            fly_info_resp = page_alice.request.get(f"{rust_server.base_url}/api/deploy/fly-info")
+            assert fly_info_resp.status == 200, f"Unexpected /api/deploy/fly-info status: {fly_info_resp.status}"
+            fly_info_raw = fly_info_resp.text()
             for secret_val in (rust_server.client_id, rust_server.client_secret):
                 assert secret_val not in fly_info_raw, (
                     f"SECURITY VIOLATION! Test secret leaked in /api/deploy/fly-info: {secret_val!r}"
                 )
 
-            page_alice.wait_for_selector("#modal-deploy-fly[open]", state="visible", timeout=10000)
-            gh_href = page_alice.locator("#btn-fly-github-deploy").get_attribute("href") or ""
-            assert gh_href.endswith("/actions/workflows/fly-deploy.yml"), (
-                f"Unexpected workflow href: {gh_href!r}"
-            )
-            page_alice.fill("#input-fly-app-name", "family-gifts-2026")
-            page_alice.select_option("#select-fly-region", "mad")
-            assert (
-                page_alice.locator("#fly-redirect-uri-preview").inner_text().strip()
-                == "https://family-gifts-2026.fly.dev/auth/google/callback"
-            )
-            assert (
-                page_alice.locator("#fly-cli-preview").inner_text().strip()
-                == "./scripts/deploy_fly.sh --app family-gifts-2026 --region mad"
-            )
-            secrets_text = page_alice.locator("#fly-secrets-list").inner_text()
-            for expected_secret_name in ("FLY_API_TOKEN", "GOOGLE_CLIENT_ID", "GOOGLE_CLIENT_SECRET"):
-                assert expected_secret_name in secrets_text
-            modal_full_text = page_alice.locator("#modal-deploy-fly").inner_text()
-            for secret_val in (rust_server.client_id, rust_server.client_secret):
-                assert secret_val not in modal_full_text
-            assert_no_horizontal_overflow(page_alice, "desktop-deploy-fly-modal")
-
-            shot_fly_desktop = shots_dir / "12_desktop_deploy_fly_modal.png"
-            take_clean_screenshot(page_alice, shot_fly_desktop, full_page=False)
-            results["screenshots"].append(str(shot_fly_desktop))
-
-            page_alice.fill("#input-fly-app-name", "Bad_Name!")
-            page_alice.wait_for_selector("#fly-app-name-error", state="visible", timeout=5000)
-            assert page_alice.locator("#btn-copy-fly-redirect").is_disabled()
-            assert page_alice.locator("#btn-copy-fly-cli").is_disabled()
-            page_alice.fill("#input-fly-app-name", "family-gifts-2026")
-            page_alice.wait_for_selector("#fly-app-name-error", state="hidden", timeout=5000)
-            page_alice.click("#btn-close-deploy-fly")
-            page_alice.wait_for_selector("#modal-deploy-fly[open]", state="hidden", timeout=5000)
-
             record_pass(
-                "1. Unauthenticated Landing Page + Deploy to Fly.io Modal (Desktop)",
-                f"Hero illustration loaded, #btn-deploy-fly={deploy_btn_box['height']:.1f}px>=44px, Fly modal verified, 0 errors",
+                "1. Unauthenticated Landing Page + Clean Footer (Desktop)",
+                f"Hero illustration loaded, Fly.io UI removed, {desktop_footer_links.count()} single-row legal links >=44px, /api/deploy/fly-info clean, 0 errors",
             )
 
             # ------------------------------------------------------------------
@@ -1178,34 +1156,34 @@ def run_e2e_suite() -> dict[str, Any]:
             page_bob.keyboard.press("Home")
             assert page_bob.locator("#tab-my-wishlist").get_attribute("aria-selected") == "true"
 
-            # Mobile viewport (390x844) checks across Landing, Fly Modal & ALL 5 workspace tabs
+            # Mobile viewport (390x844) checks across Landing & ALL 5 workspace tabs
             ctx_mobile = create_context(browser, {"width": 390, "height": 844})
             page_mobile = ctx_mobile.new_page()
             err_mobile = PageErrorTracker(page_mobile, "mobile-390")
             page_mobile.goto(rust_server.base_url, wait_until="networkidle")
             accept_cookies_if_shown(page_mobile)
             page_mobile.wait_for_selector("#btn-google-signin", state="visible", timeout=10000)
-            page_mobile.wait_for_selector("#btn-deploy-fly", state="visible", timeout=10000)
-            mobile_deploy_box = page_mobile.locator("#btn-deploy-fly").bounding_box()
-            assert mobile_deploy_box is not None and mobile_deploy_box["height"] >= 44
+            assert page_mobile.locator("#btn-deploy-fly").count() == 0, (
+                "#btn-deploy-fly must be removed from the mobile landing UI"
+            )
+            assert page_mobile.locator("#modal-deploy-fly").count() == 0, (
+                "#modal-deploy-fly must be removed from the DOM"
+            )
+            assert page_mobile.locator(".auth-footer__inner").count() == 0, (
+                ".auth-footer__inner must be removed from the DOM"
+            )
+            mobile_footer_links = page_mobile.locator("footer.auth-footer .legal-footer__link")
+            assert mobile_footer_links.count() >= 5
+            for idx in range(mobile_footer_links.count()):
+                box = mobile_footer_links.nth(idx).bounding_box()
+                assert box is not None and box["height"] >= 44, (
+                    f"Expected mobile legal footer link #{idx} height >= 44px, got {box}"
+                )
             assert_no_horizontal_overflow(page_mobile, "mobile-landing")
             assert_all_visible_images_loaded(page_mobile, "mobile-landing")
             shot_m_land = shots_dir / "08_mobile_landing.png"
             take_clean_screenshot(page_mobile, shot_m_land, full_page=True)
             results["screenshots"].append(str(shot_m_land))
-
-            with page_mobile.expect_response(
-                lambda r: r.url.endswith("/api/deploy/fly-info") and r.status == 200,
-                timeout=10000,
-            ):
-                page_mobile.click("#btn-deploy-fly")
-            page_mobile.wait_for_selector("#modal-deploy-fly[open]", state="visible", timeout=10000)
-            assert_no_horizontal_overflow(page_mobile, "mobile-deploy-fly-modal")
-            shot_m_fly = shots_dir / "13_mobile_deploy_fly_modal.png"
-            take_clean_screenshot(page_mobile, shot_m_fly, full_page=False)
-            results["screenshots"].append(str(shot_m_fly))
-            page_mobile.click("#btn-close-deploy-fly")
-            page_mobile.wait_for_selector("#modal-deploy-fly[open]", state="hidden", timeout=5000)
 
             sign_in_via_google_oauth(page_mobile, rust_server.base_url, "bob", "Bob Chen")
             accept_cookies_if_shown(page_mobile)

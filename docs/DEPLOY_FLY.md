@@ -77,24 +77,53 @@ Quick checklist if you already have a Google Cloud project:
 ## Option A: 1-Click Deploy via GitHub Actions
 
 1. Fork this repository to your own GitHub account, then open the **Actions** tab and click **"I understand my workflows, go ahead and enable them"** if workflows are paused on the new fork.
-2. Go to **Settings → Secrets and variables → Actions → New repository secret** and add:
-   - `FLY_API_TOKEN`
-   - `GOOGLE_CLIENT_ID`
-   - `GOOGLE_CLIENT_SECRET`
-3. Click the **Deploy to Fly.io** button in `README.md` (or open **Actions → Deploy to Fly.io → Run workflow**).
-4. Fill in the workflow inputs:
-   - `app_name`: Choose a globally unique name (e.g. `my-family-presents`).
-   - `region`: Pick the closest region (`iad`, `ord`, `sjc`, `mad`, `lhr`, `fra`, `ams`, `nrt`, `syd`).
-   - `volume_size_gb`: `1` (default).
-   - `fly_org`: `personal` (or your org slug).
-   - `dry_run`: Check `true` first if you want to preview the exact commands safely without mutating Fly.io resources!
-5. Click **Run workflow**. When finished, check the **Job Summary** for your live URL, health check endpoint, and exact Google OAuth 2.0 callback URI.
+2. Go to **Settings → Secrets and variables → Actions → Secrets → New repository secret** and add your sensitive credentials (strictly `secrets.*` only — never stored in plain variables or printed in logs):
+   - **Required**: `FLY_API_TOKEN`, `GOOGLE_CLIENT_ID`, `GOOGLE_CLIENT_SECRET`
+   - **Optional (email)**: `RESEND_API_KEY`
+3. *(Recommended for repeatable deploys)* Go to **Settings → Secrets and variables → Actions → Variables → New repository variable** to save your non-secret persistent defaults (app name, region, VM/volume sizing, custom domain, Resend sender, and `LEGAL_*` compliance details — see the full table below).
+4. Click the **Deploy to Fly.io** button in `README.md` (or open **Actions → Deploy to Fly.io → Run workflow**).
+5. Optionally override any of the **14 per-run workflow inputs** (leaving a string blank `""` or a dropdown set to `default` automatically falls back to your saved Repository Variables `vars.*`, and then to safe script defaults — so manual runs never accidentally clobber your saved variables):
+
+| Workflow Input (`workflow_dispatch`) | Repository Variable Fallback (`vars.*`) | Default | Purpose |
+| --- | --- | --- | --- |
+| `app_name` | `FLY_APP_NAME` | `apresentforall` | Globally unique Fly.io app name (`3–63` lowercase alphanumeric/hyphen). |
+| `region` | `FLY_REGION` | `iad` | Primary Fly.io region (22 global/data-residency choices: `iad`, `ewr`, `ord`, `dfw`, `sjc`, `lax`, `sea`, `yul`, `yyz`, `gru`, `mad`, `lhr`, `cdg`, `fra`, `ams`, `arn`, `waw`, `jnb`, `bom`, `sin`, `nrt`, `syd`). |
+| `fly_org` | `FLY_ORG` | `personal` | Fly.io organization slug (`fly orgs list`). |
+| `volume_size_gb` | `FLY_VOLUME_SIZE_GB` | `1` | Initial persistent volume size in GB (`1–500`). |
+| `volume_auto_extend_limit_gb` | `FLY_VOLUME_AUTO_EXTEND_LIMIT_GB` | `min(size+1, 500)` | Maximum auto-extend ceiling in GB (`>= volume_size_gb`, `<= 500`). |
+| `vm_memory` | `FLY_VM_MEMORY` | `256mb` | Machine RAM (`256mb`, `512mb`, `1gb`, `2gb`, `4gb`, `8gb`, `16gb` — validated against Fly.io CPU/RAM ratios). |
+| `vm_cpu_kind` | `FLY_VM_CPU_KIND` | `shared` | Machine CPU tier (`shared` or `performance`). |
+| `vm_cpus` | `FLY_VM_CPUS` | `1` | Machine vCPU count (`1`, `2`, `4`, `8`). |
+| `auto_stop_machines` | `FLY_AUTO_STOP_MACHINES` | `stop` | Idle behavior: `stop` (scale-to-zero), `suspend`, or `off` (always on). |
+| `min_machines_running` | `FLY_MIN_MACHINES_RUNNING` | `0` | Minimum running machines: `0` (scale-to-zero) or `1` (always warm). Capped at `1` to enforce single-machine volume exclusivity. |
+| `redirect_uri` | `GOOGLE_REDIRECT_URI` | `https://<app>.fly.dev/auth/google/callback` | Custom HTTPS Google OAuth2 callback URI (for custom domains). |
+| `rust_log` | `RUST_LOG` | `apresentforall=info,tower_http=info` | Tracing filter (`RUST_LOG`) written to `fly.toml [env]`. |
+| `skip_health_check` | `SKIP_HEALTH_CHECK` | `false` | Skip post-deploy `GET /api/health` polling. |
+| `dry_run` | *(input only)* | `false` | Validate inputs and print planned commands without mutating Fly.io resources. |
+
+### Additional Repository Variables (`vars.*`)
+
+For advanced customization without cluttering the Run Workflow form, configure any of these optional **Repository Variables** under **Settings → Secrets and variables → Actions → Variables**:
+
+| Category | Repository Variables (`vars.*`) | Default | Notes |
+| --- | --- | --- | --- |
+| **Volume & Storage** | `FLY_VOLUME_NAME`, `FLY_VOLUME_AUTO_EXTEND_THRESHOLD`, `FLY_VOLUME_AUTO_EXTEND_INCREMENT_GB` | `apfa_data`, `90`, `1` | Volume name (`1–30` `[a-z0-9_]`), auto-extend threshold (`0–99%`), and increment (`1–500` GB). |
+| **HTTP Scaling & Concurrency** | `FLY_AUTO_START_MACHINES`, `FLY_CONCURRENCY_SOFT_LIMIT`, `FLY_CONCURRENCY_HARD_LIMIT` | `true`, `50`, `100` | `auto_stop=stop\|suspend` with `min_machines_running=0` requires `FLY_AUTO_START_MACHINES=true` (guarded to prevent idle lockout). |
+| **Health Checks** | `HEALTH_CHECK_URL`, `HEALTH_CHECK_MAX_ATTEMPTS`, `HEALTH_CHECK_INTERVAL_SECS` | `https://<app>.fly.dev/api/health`, `12`, `5` | Override health check endpoint (HTTPS; useful with custom domains) and retry timing. |
+| **Email & Public URL** | `MAIL_FROM`, `MAIL_REPLY_TO`, `APP_PUBLIC_URL`, `MAIL_PROVIDER`, `RESEND_API_BASE_URL`, `DEPLOY_REPO_URL` | *(unset / auto)* | `MAIL_FROM`, `MAIL_REPLY_TO`, and `APP_PUBLIC_URL` also fall back to legacy `secrets.*` for backwards compatibility. `MAIL_PROVIDER` accepts `resend` or `disabled`. `RESEND_API_BASE_URL` must be a public `https://` URL. |
+| **Legal / Compliance (`fly.toml [env]`)** | `LEGAL_OPERATOR_NAME`, `LEGAL_OPERATOR_ADDRESS`, `LEGAL_CONTACT_EMAIL`, `LEGAL_DPO_EMAIL`, `LEGAL_REGISTER_INFO`, `LEGAL_VAT_ID`, `LEGAL_JURISDICTION`, `LEGAL_PRIVACY_POLICY_VERSION` | Safe placeholders in `fly.toml` | Rendered declaratively into `fly.toml [env]` using a validated TOML serializer. |
+
+> **Fly.io Precedence (`fly secrets` vs `fly.toml [env]`):** Fly Secrets always take precedence over `[env]` entries in `fly.toml`. If you previously set `LEGAL_*` variables via manual `fly secrets import` and now manage them through GitHub Repository Variables (`vars.LEGAL_*`), run `fly secrets unset LEGAL_OPERATOR_NAME ... --app <your-app-name>` once so the declarative `[env]` values take effect.
+>
+> **Production Security Invariants:** Container invariants (`HOST=0.0.0.0`, `PORT=8080`, `DATA_DIR=/data`, `STATIC_DIR=/app/static`) and test/debug-only switches (`ALLOW_PRIVATE_SCRAPE_URLS`, `MAIL_ALLOW_LOCAL_ENDPOINT`, `COOKIE_SECURE=false`, `GOOGLE_AUTH_URL`, `GOOGLE_TOKEN_URL`, `GOOGLE_USERINFO_URL`) are intentionally locked or hard-blocked in `scripts/deploy_fly.sh` and excluded from `.github/workflows/fly-deploy.yml`.
+
+6. Click **Run workflow**. When finished, check the **Job Summary** for your live URL, VM & volume sizing, Legal Notice status, health check endpoint, and exact Google OAuth 2.0 callback URI.
 
 ---
 
 ## Option B: Local CLI Deploy (`./scripts/deploy_fly.sh`)
 
-The deployment script is fully idempotent: it creates the app and `apfa_data` volume only if they do not already exist, stages secrets without printing them, deploys with `--remote-only --ha=false`, and verifies `/api/health`.
+The deployment script is fully idempotent: it creates the app and persistent volume only if they do not already exist, stages secrets via stdin without printing them, renders a validated temporary `fly.toml`, deploys with `--remote-only --ha=false`, and verifies `/api/health`.
 
 1. Export your secrets without saving them into shell history (never commit them):
    ```bash
@@ -114,10 +143,12 @@ The deployment script is fully idempotent: it creates the app and `apfa_data` vo
      --app my-family-presents \
      --region iad \
      --org personal \
-     --volume-size 1
+     --volume-size 1 \
+     --vm-memory 256mb \
+     --auto-stop-machines stop
    ```
 
-Run `./scripts/deploy_fly.sh --help` to see all options (`--redirect-uri`, `--skip-health-check`, `FLYCTL_BIN`, etc.).
+Run `./scripts/deploy_fly.sh --help` to see all CLI flags and environment variables (`--volume-name`, `--volume-auto-extend-*`, `--vm-memory`, `--vm-cpu-kind`, `--vm-cpus`, `--auto-stop-machines`, `--auto-start-machines`, `--min-machines-running`, `--concurrency-*-limit`, `--redirect-uri`, `--rust-log`, `--mail-provider`, `--resend-api-base-url`, `--deploy-repo-url`, `--skip-health-check`, `LEGAL_*`, `FLYCTL_BIN`, etc.).
 
 ---
 
@@ -185,7 +216,9 @@ For public or multi-region deployments (EU/EEA GDPR Art. 13, German DDG § 5 *Im
 | `LEGAL_REGISTER_INFO` *(optional)* | *(unset)* | Commercial register court/number (e.g., German *Handelsregister* under DDG § 5 for commercial operators). |
 | `LEGAL_VAT_ID` *(optional)* | *(unset)* | Commercial VAT identification number (e.g., *USt-IdNr.* under DDG § 5 / EU VAT Directive). |
 
-Before launching publicly, either edit these values directly under `[env]` in `fly.toml` or override them at runtime via `fly secrets import` (alongside optional Resend email secrets from [`docs/EMAIL_RESEND_SETUP.md`](./EMAIL_RESEND_SETUP.md)):
+Before launching publicly, configure these values via **GitHub Actions Repository Variables** (`vars.LEGAL_*` — automatically rendered into `fly.toml [env]` by `.github/workflows/fly-deploy.yml`), pass them as environment variables to `./scripts/deploy_fly.sh`, or edit `[env]` directly in `fly.toml`.
+
+If you prefer overriding them manually at runtime with `fly secrets import`, note that Fly Secrets always take precedence over `fly.toml [env]` (so if you later switch to `vars.LEGAL_*`, run `fly secrets unset LEGAL_* --app <your-app-name>` once):
 
 ```bash
 fly secrets import --app my-family-presents --stage <<'EOF'

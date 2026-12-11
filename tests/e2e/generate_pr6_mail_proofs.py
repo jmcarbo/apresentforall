@@ -3,7 +3,7 @@ PR #6 Third-Party Email Capabilities (Resend) — HD Walkthrough Video, 3x2 Stor
 
 Generates publication-grade visual evidence (zero browser DOM overlays, crisp Pillow captions BELOW frames):
   1. proofs/demo_third_party_mail.mp4 (1280x800 H.264) & proofs/demo_third_party_mail.webm (VP9)
-     Smooth multi-user walkthrough covering Deploy-to-Fly Resend status, Mail & Notifications + Test Email,
+     Smooth multi-user walkthrough covering Clean Landing & Resend status, Mail & Notifications + Test Email,
      Email Invite -> Bob /?invite= deep-link -> Join -> MemberJoined, Organizer Wishlist Reminder,
      Bob's Shopping List export, Live Chromium-rendered HTML emails from Mock Resend, and Surprise Shield
      buyer alert isolation (Bob sees Claimed Wish Updated; Alice sees ZERO trace).
@@ -394,7 +394,7 @@ def build_storyboard_3x2(frames: list[tuple[str, str, str, Path]], out_path: Pat
     _draw_header(
         sheet,
         "PR #6 · Third-Party Email Capabilities (Resend) — Multi-User Storyboard",
-        "Zero browser overlays · Deploy Status → Mail Settings & Test Email → /?invite= Deep-Link → Organizer Reminder → Live HTML Email → Surprise Shield",
+        "Zero browser overlays · Clean Landing → Mail Settings & Test Email → /?invite= Deep-Link → Organizer Reminder → Live HTML Email → Surprise Shield",
         "6 LIVE CHROMIUM FRAMES · 1280×800",
     )
     draw = ImageDraw.Draw(sheet)
@@ -752,7 +752,7 @@ def main() -> None:
             browser = launch_chromium(p, headless=True)
 
             # ------------------------------------------------------------------
-            # Recorded Context 1 (Alice, 1280x800): Deploy Modal -> Sign-in -> Mail Settings
+            # Recorded Context 1 (Alice, 1280x800): Clean Landing -> Sign-in -> Mail Settings
             # + Test Email -> Create Circle -> Send Email Invite -> Setup -> Reminder -> Edit Claimed Wish
             # ------------------------------------------------------------------
             vid_alice_dir = vid_dir / "alice"
@@ -766,14 +766,14 @@ def main() -> None:
             err_alice = PageErrorTracker(page_alice, "alice-proof")
             alice_t0 = time.monotonic()
 
-            # Scene 1: Landing -> Deploy to Fly.io modal showing live Resend Configured status
+            # Scene 1: Clean Auth Landing Page (Fly.io UI removed) + live /api/deploy/fly-info Resend status check
             page_alice.goto(rust_server.base_url, wait_until="networkidle")
-            page_alice.wait_for_selector("#btn-deploy-fly", state="visible", timeout=10000)
+            page_alice.wait_for_selector("#btn-google-signin", state="visible", timeout=10000)
+            assert page_alice.locator("#btn-deploy-fly").count() == 0
+            assert page_alice.locator("#modal-deploy-fly").count() == 0
+            fly_info_resp = page_alice.request.get(f"{rust_server.base_url}/api/deploy/fly-info")
+            assert fly_info_resp.status == 200 and fly_info_resp.json().get("mail_configured") is True
             seg1_start = max(0.0, time.monotonic() - alice_t0 - 0.1)
-            page_alice.wait_for_timeout(600)
-            page_alice.click("#btn-deploy-fly")
-            page_alice.wait_for_selector("#modal-deploy-fly[open]", state="visible", timeout=10000)
-            page_alice.locator("#fly-mail-status-badge").scroll_into_view_if_needed()
             page_alice.wait_for_timeout(1200)
 
             f1 = raw_shots_dir / "frame1_deploy_resend.png"
@@ -781,14 +781,12 @@ def main() -> None:
             storyboard_frames.append(
                 (
                     "STEP 1",
-                    "Deploy to Fly.io · Live Resend Status",
-                    "Configured badge + optional Resend secrets (RESEND_API_KEY, MAIL_FROM)",
+                    "Clean Landing · Resend Mail Ready",
+                    "Clean guest landing (Fly.io UI removed) · /api/deploy/fly-info mail_configured=true",
                     f1,
                 )
             )
-            page_alice.wait_for_timeout(600)
-            page_alice.click('#modal-deploy-fly [data-close-modal="modal-deploy-fly"]')
-            page_alice.wait_for_selector("#modal-deploy-fly[open]", state="hidden", timeout=10000)
+            page_alice.wait_for_timeout(400)
             seg1_end = time.monotonic() - alice_t0
 
             # Alice signs in via Google OAuth2 (cut OAuth boilerplate from final reel for crisp pacing)

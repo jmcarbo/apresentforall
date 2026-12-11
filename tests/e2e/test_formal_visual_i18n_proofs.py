@@ -5,7 +5,7 @@ Empirically verifies every precondition and postcondition of Verus Theorems 40-4
 against the LIVE Rust server + real Chromium rendering engine across:
   - ALL 6 locales: en, es, ca, fr, de, ar (true dir="rtl")
   - ALL 5 viewports: 1440x900, 1280x800, 1200x800, 1024x768, 390x844
-  - Landing page, ALL 5 Workspace Tabs, Active Group Bar, Fly.io Modal, Privacy Modal, A11y Modes
+  - Landing page, ALL 5 Workspace Tabs, Active Group Bar, Clean Guest Landing, Privacy Modal, A11y Modes
 
 Also generates publication-grade visual proof plates:
   1. proofs/pr11_proof_1_desktop_single_row_header_and_5_tabs_6locales.png
@@ -69,11 +69,12 @@ ALL_TABS = [
     "tab-group-status",
 ]
 
-# Dynamic raw i18n key leak pattern matching all namespaces in en.js
+# Dynamic raw i18n key leak pattern matching all active namespaces in en.js plus removed fly/self_host guards
 RAW_KEY_LEAK_RE = re.compile(
     r"\b(?:tabs|status|group_bar|my_wishlist|others|buying|budget|people|admin|mail|modal|"
     r"onboarding|header|brand|boot|app|errors|cookie|legal|privacy_center|a11y|sr|toast|"
-    r"composer|delete_group|auth|meta)\.[a-z0-9_]+(?:\.[a-z0-9_]+)*\b"
+    r"composer|delete_group|auth|meta|skip|shield|present|footer|danger|role|media_gate|"
+    r"avatar|fly|self_host)\.[a-z0-9_]+(?:\.[a-z0-9_]+)*\b"
 )
 UNRESOLVED_PLACEHOLDER_RE = re.compile(r"\{[A-Za-z][A-Za-z0-9_]*\}")
 
@@ -499,7 +500,7 @@ def build_proof_2(
     canvas = Image.new("RGB", (2100, 1480), "#FAF7F2")
     _draw_header(
         canvas,
-        "Visual Proof 2 — High-Contrast AAA, Mobile 390px Envelope, Fly.io i18n & Verus Formal Matrix",
+        "Visual Proof 2 — High-Contrast AAA, Mobile 390px Envelope, Clean Guest Landing i18n & Verus Formal Matrix",
         "Machine-Verified Verus Theorems 38-48 + Static Rust Witness + Live 6-Locale Chromium Geometry & WCAG 2.2 AA/AAA Audit",
         "VERUS + RUST + CHROMIUM PASS",
         "#2C436E",
@@ -510,8 +511,8 @@ def build_proof_2(
         badge=("WCAG AAA >= 7:1", "#246342"),
     )
     _paste_panel(
-        canvas, shots["fly_ca"], (1062, 114, 1690, 760),
-        "2. Fly.io Modal (Catalan) — Localized Regions & Storage Note",
+        canvas, shots["guest_landing_ca"], (1062, 114, 1690, 760),
+        "2. Clean Guest Landing (Catalan) — Fly.io UI Removed, Single-Row Legal Footer",
         badge=("0 ENGLISH LEAKS", "#B8421B"),
     )
     _paste_panel(
@@ -709,36 +710,31 @@ def run_formal_prover() -> dict[str, Any]:
                         check_no_i18n_leaks(pa, tab_id, loc)
                 print("  [PASS] Theorem 40-42 (All 5 Tabs × 6 Locales = 30 views): 0 raw i18n keys, 0 unresolved placeholders")
 
-                # 5. Theorem 41 & B2/M1: Verify Deploy-to-Fly modal in Catalan AND post-fetch dynamic locale switch (ca -> es)
+                # 5. Theorem 41 & Clean Auth UI: Verify Fly.io deploy UI is removed and Landing/Legal Modal re-localizes cleanly (ca -> es)
                 ctx_guest = create_context(browser, viewport={"width": 1280, "height": 800})
                 pg = ctx_guest.new_page()
-                tg = PageErrorTracker(pg, "guest-fly")
+                tg = PageErrorTracker(pg, "guest-landing")
                 pg.goto(server.base_url, wait_until="networkidle")
                 switch_locale(pg, "ca")
                 if pg.locator("#btn-cookie-reject").is_visible():
                     pg.click("#btn-cookie-reject")
                     pg.wait_for_timeout(120)
-                pg.click("#btn-deploy-fly")
-                pg.wait_for_selector("#modal-deploy-fly[open]")
-                fly_note_ca = pg.locator("#fly-storage-note").inner_text()
-                assert "Single-machine stateful mode" not in fly_note_ca, f"English Fly storage note leaked in ca: {fly_note_ca}"
-                fly_iad_ca = pg.locator('#select-fly-region option[value="iad"]').inner_text()
-                assert "EUA Est" in fly_iad_ca, f"English Fly region leaked in ca: {fly_iad_ca}"
-                check_no_i18n_leaks(pg, "modal-deploy-fly", "ca")
-                shots["fly_ca"] = tmp / "fly_ca.png"
-                take_clean_screenshot(pg, shots["fly_ca"], full_page=False, scroll_top=False)
-                pg.click('[data-close-modal="modal-deploy-fly"]')
-                # Dynamically switch locale AFTER /api/deploy/fly-info fetch and re-open modal
+                assert pg.locator("#btn-deploy-fly").count() == 0, "#btn-deploy-fly must be removed from the app UI"
+                assert pg.locator("#modal-deploy-fly").count() == 0, "#modal-deploy-fly must be removed from the DOM"
+                assert pg.locator(".auth-footer__inner").count() == 0, ".auth-footer__inner must be removed from the DOM"
+                check_no_i18n_leaks(pg, "landing-auth-clean", "ca")
+                shots["guest_landing_ca"] = tmp / "guest_landing_ca.png"
+                take_clean_screenshot(pg, shots["guest_landing_ca"], full_page=True, scroll_top=True)
+                pg.click('footer.auth-footer [data-open-legal="privacy"]')
+                pg.wait_for_selector("#modal-legal[open]")
+                check_no_i18n_leaks(pg, "modal-legal-guest", "ca")
+                pg.click('[data-close-modal="modal-legal"]')
+                # Dynamically switch locale ca -> es and verify zero leaks
                 switch_locale(pg, "es")
-                pg.click("#btn-deploy-fly")
-                pg.wait_for_selector("#modal-deploy-fly[open]")
-                fly_iad_es = pg.locator('#select-fly-region option[value="iad"]').inner_text()
-                assert "EE. UU. Este" in fly_iad_es, f"Fly region froze in old locale after ca->es switch: {fly_iad_es}"
-                check_no_i18n_leaks(pg, "modal-deploy-fly-post-switch", "es")
-                pg.click('[data-close-modal="modal-deploy-fly"]')
+                check_no_i18n_leaks(pg, "landing-auth-clean-post-switch", "es")
                 tg.assert_clean()
                 ctx_guest.close()
-                print("  [PASS] Fly.io Modal i18n (B2/M1/M8): Localized storage_note & 9 region labels verified in ca AND after dynamic ca->es switch")
+                print("  [PASS] Guest Landing & Legal i18n: Fly.io UI removed, clean auth footer & dynamic ca->es switch verified with 0 leaks")
 
                 # 6. Theorem 46: Prove RTL Mirroring Symmetry (en vs ar)
                 rtl_proof = verify_rtl_mirroring_symmetry(pa)

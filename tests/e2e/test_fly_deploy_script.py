@@ -80,18 +80,21 @@ if len(argv) >= 2 and argv[0] == "secrets" and argv[1] == "import":
     stdin_data = sys.stdin.read()
 
 config_contents = None
+config_mode = None
 if argv and argv[0] == "deploy" and "--config" in argv:
     idx = argv.index("--config")
     if idx + 1 < len(argv):
         cfg_path = Path(argv[idx + 1])
         if cfg_path.is_file():
             config_contents = cfg_path.read_text(encoding="utf-8")
+            config_mode = cfg_path.stat().st_mode & 0o777
 
 record = {
     "argv": argv,
     "cwd": os.getcwd(),
     "stdin": stdin_data,
     "config_contents": config_contents,
+    "config_mode": config_mode,
 }
 with log_file.open("a", encoding="utf-8") as fh:
     fh.write(json.dumps(record) + "\n")
@@ -860,15 +863,585 @@ class TestFlyDeployScript(unittest.TestCase):
 
     def test_workflow_passes_optional_resend_secrets_without_echoing(self) -> None:
         workflow = WORKFLOW_FILE.read_text(encoding="utf-8")
-        for secret_var in ("RESEND_API_KEY", "MAIL_FROM", "MAIL_REPLY_TO", "APP_PUBLIC_URL"):
+        # Sensitive secrets MUST come strictly from secrets.* (never vars.*)
+        for strict_secret in ("FLY_API_TOKEN", "GOOGLE_CLIENT_ID", "GOOGLE_CLIENT_SECRET", "RESEND_API_KEY"):
             self.assertIn(
-                f"{secret_var}: ${{{{ secrets.{secret_var} }}}}",
+                f"{strict_secret}: ${{{{ secrets.{strict_secret} }}}}",
                 workflow,
-                f"Expected fly-deploy.yml to pass optional secret {secret_var} via step env",
+                f"Expected fly-deploy.yml to pass strict secret {strict_secret} via secrets.* only",
             )
-            # Ensure none of the optional mail secrets are echoed or referenced inside run: blocks
-            self.assertNotIn(f"${secret_var}", workflow)
-            self.assertNotIn(f"${{{secret_var}}}", workflow)
+            self.assertNotIn(f"vars.{strict_secret}", workflow)
+            self.assertNotIn(f"${strict_secret}", workflow)
+            self.assertNotIn(f"${{{strict_secret}}}", workflow)
+
+        # Non-secret optional email/public URL vars prefer vars.* with legacy secrets.* fallback
+        for compat_var in ("MAIL_FROM", "MAIL_REPLY_TO", "APP_PUBLIC_URL"):
+            self.assertIn(
+                f"{compat_var}: ${{{{ vars.{compat_var} || secrets.{compat_var} }}}}",
+                workflow,
+                f"Expected fly-deploy.yml to support vars.{compat_var} || secrets.{compat_var}",
+            )
+            self.assertNotIn(f"${compat_var}", workflow)
+            self.assertNotIn(f"${{{compat_var}}}", workflow)
+
+    def test_workflow_dispatch_inputs_budget_and_zero_run_interpolation(self) -> None:
+        import re
+
+        workflow = WORKFLOW_FILE.read_text(encoding="utf-8")
+        lines = workflow.splitlines()
+
+        # Count workflow_dispatch inputs (GitHub platform max is 25; we target <= 25, currently 14)
+        in_inputs = False
+        input_names = []
+        for line in lines:
+            if re.match(r"^    inputs:\s*$", line):
+                in_inputs = True
+                continue
+            if in_inputs:
+                if line and not line.startswith("      "):
+                    break
+                m = re.match(r"^      ([a-z0-9_]+):\s*$", line)
+                if m:
+                    input_names.append(m.group(1))
+        self.assertGreaterEqual(len(input_names), 14, f"Expected >= 14 workflow_dispatch inputs, got {input_names}")
+        self.assertLessEqual(len(input_names), 25, f"Exceeded GitHub 25-input limit: {input_names}")
+
+        # Verify every expected persistent Repository Variable is forwarded via env:
+        expected_vars = [
+            "FLY_APP_NAME",
+            "FLY_REGION",
+            "FLY_ORG",
+            "FLY_VOLUME_NAME",
+            "FLY_VOLUME_SIZE_GB",
+            "FLY_VOLUME_AUTO_EXTEND_THRESHOLD",
+            "FLY_VOLUME_AUTO_EXTEND_INCREMENT_GB",
+            "FLY_VOLUME_AUTO_EXTEND_LIMIT_GB",
+            "FLY_VM_MEMORY",
+            "FLY_VM_CPU_KIND",
+            "FLY_VM_CPUS",
+            "FLY_AUTO_STOP_MACHINES",
+            "FLY_AUTO_START_MACHINES",
+            "FLY_MIN_MACHINES_RUNNING",
+            "FLY_CONCURRENCY_SOFT_LIMIT",
+            "FLY_CONCURRENCY_HARD_LIMIT",
+            "GOOGLE_REDIRECT_URI",
+            "RUST_LOG",
+            "DEPLOY_REPO_URL",
+            "MAIL_PROVIDER",
+            "RESEND_API_BASE_URL",
+            "SKIP_HEALTH_CHECK",
+            "HEALTH_CHECK_URL",
+            "HEALTH_CHECK_MAX_ATTEMPTS",
+            "HEALTH_CHECK_INTERVAL_SECS",
+            "LEGAL_OPERATOR_NAME",
+            "LEGAL_OPERATOR_ADDRESS",
+            "LEGAL_CONTACT_EMAIL",
+            "LEGAL_DPO_EMAIL",
+            "LEGAL_REGISTER_INFO",
+            "LEGAL_VAT_ID",
+            "LEGAL_JURISDICTION",
+            "LEGAL_PRIVACY_POLICY_VERSION",
+        ]
+        for var_name in expected_vars:
+            self.assertIn(f"vars.{var_name}", workflow, f"Missing vars.{var_name} in fly-deploy.yml")
+
+        # Verify dangerous / container-invariant vars are NEVER exposed in fly-deploy.yml
+        for forbidden in (
+            "ALLOW_PRIVATE_SCRAPE_URLS",
+            "MAIL_ALLOW_LOCAL_ENDPOINT",
+            "COOKIE_SECURE",
+            "GOOGLE_AUTH_URL",
+            "GOOGLE_TOKEN_URL",
+            "GOOGLE_USERINFO_URL",
+            "vars.DATA_DIR",
+            "vars.STATIC_DIR",
+            "vars.HOST",
+            "vars.PORT",
+        ):
+            self.assertNotIn(forbidden, workflow, f"Dangerous/locked variable {forbidden} must NOT be in fly-deploy.yml")
+
+        # Verify ZERO ${{ ... }} expressions inside any `run: |` block (prevents shell injection)
+        in_run_block = False
+        run_indent = 0
+        for idx, line in enumerate(lines, start=1):
+            if re.match(r"^\s*run:\s*\|", line):
+                in_run_block = True
+                run_indent = len(line) - len(line.lstrip())
+                continue
+            if in_run_block:
+                if line.strip() and (len(line) - len(line.lstrip())) <= run_indent:
+                    in_run_block = False
+                    continue
+                self.assertNotIn(
+                    "${{",
+                    line,
+                    f"Shell injection risk: found ${{{{ expression inside run: block on line {idx}: {line}",
+                )
+
+    def test_new_infra_legal_mail_flags_and_tomllib_escaping(self) -> None:
+        import tomllib
+
+        special_operator = 'Rivera & Sons | "Gifting" \\ Co. — España'
+        special_address = 'Calle Mayor 12, 2º "B" & Anexo, 28013 Madrid'
+        special_jurisdiction = "EU/EEA (GDPR) & Spain (LSSI-CE)"
+
+        proc, records = self._run(
+            [
+                "--app",
+                "custom-gifts",
+                "--region",
+                "mad",
+                "--org",
+                "acme-org",
+                "--volume-name",
+                "custom_vol_1",
+                "--volume-size",
+                "4",
+                "--volume-auto-extend-threshold",
+                "85",
+                "--volume-auto-extend-increment",
+                "2",
+                "--volume-auto-extend-limit",
+                "10",
+                "--vm-memory",
+                "512mb",
+                "--vm-cpu-kind",
+                "shared",
+                "--vm-cpus",
+                "2",
+                "--auto-stop-machines",
+                "suspend",
+                "--auto-start-machines",
+                "true",
+                "--min-machines-running",
+                "1",
+                "--concurrency-soft-limit",
+                "40",
+                "--concurrency-hard-limit",
+                "80",
+                "--rust-log",
+                "apresentforall=debug,tower_http=warn",
+                "--deploy-repo-url",
+                "https://github.com/acme/custom-gifts",
+                "--mail-provider",
+                "resend",
+                "--resend-api-base-url",
+                "https://api.eu.resend.com",
+                "--skip-health-check",
+            ],
+            include_secrets=True,
+            extra_env={
+                "RESEND_API_KEY": TEST_RESEND_API_KEY,
+                "LEGAL_OPERATOR_NAME": special_operator,
+                "LEGAL_OPERATOR_ADDRESS": special_address,
+                "LEGAL_CONTACT_EMAIL": "legal@acme.example",
+                "LEGAL_DPO_EMAIL": "dpo@acme.example",
+                "LEGAL_REGISTER_INFO": "HRB 12345 B (Amtsgericht Berlin)",
+                "LEGAL_VAT_ID": "DE123456789",
+                "LEGAL_JURISDICTION": special_jurisdiction,
+                "LEGAL_PRIVACY_POLICY_VERSION": "2026-12-11",
+            },
+        )
+        self.assertEqual(proc.returncode, 0, f"Deploy failed:\nstdout={proc.stdout}\nstderr={proc.stderr}")
+        self._assert_no_secrets_leaked(proc, records)
+
+        deploy_recs = [r for r in records if r["argv"] and r["argv"][0] == "deploy"]
+        self.assertEqual(len(deploy_recs), 1)
+        toml_text = deploy_recs[0].get("config_contents", "")
+        self.assertTrue(toml_text, "Expected rendered fly.toml content")
+
+        parsed = tomllib.loads(toml_text)
+        self.assertEqual(parsed["app"], "custom-gifts")
+        self.assertEqual(parsed["primary_region"], "mad")
+        self.assertEqual(parsed["mounts"]["source"], "custom_vol_1")
+        self.assertEqual(parsed["mounts"]["destination"], "/data")
+        self.assertEqual(parsed["mounts"]["initial_size"], "4gb")
+        self.assertEqual(parsed["mounts"]["auto_extend_size_threshold"], 85)
+        self.assertEqual(parsed["mounts"]["auto_extend_size_increment"], "2gb")
+        self.assertEqual(parsed["mounts"]["auto_extend_size_limit"], "10gb")
+        self.assertEqual(parsed["vm"][0]["memory"], "512mb")
+        self.assertEqual(parsed["vm"][0]["cpu_kind"], "shared")
+        self.assertEqual(parsed["vm"][0]["cpus"], 2)
+        self.assertEqual(parsed["http_service"]["auto_stop_machines"], "suspend")
+        self.assertEqual(parsed["http_service"]["auto_start_machines"], True)
+        self.assertEqual(parsed["http_service"]["min_machines_running"], 1)
+        self.assertEqual(parsed["http_service"]["concurrency"]["soft_limit"], 40)
+        self.assertEqual(parsed["http_service"]["concurrency"]["hard_limit"], 80)
+
+        env_tbl = parsed["env"]
+        self.assertEqual(env_tbl["RUST_LOG"], "apresentforall=debug,tower_http=warn")
+        self.assertEqual(env_tbl["DEPLOY_REPO_URL"], "https://github.com/acme/custom-gifts")
+        self.assertEqual(env_tbl["MAIL_PROVIDER"], "resend")
+        self.assertEqual(env_tbl["RESEND_API_BASE_URL"], "https://api.eu.resend.com")
+        self.assertEqual(env_tbl["LEGAL_OPERATOR_NAME"], special_operator)
+        self.assertEqual(env_tbl["LEGAL_OPERATOR_ADDRESS"], special_address)
+        self.assertEqual(env_tbl["LEGAL_CONTACT_EMAIL"], "legal@acme.example")
+        self.assertEqual(env_tbl["LEGAL_DPO_EMAIL"], "dpo@acme.example")
+        self.assertEqual(env_tbl["LEGAL_REGISTER_INFO"], "HRB 12345 B (Amtsgericht Berlin)")
+        self.assertEqual(env_tbl["LEGAL_VAT_ID"], "DE123456789")
+        self.assertEqual(env_tbl["LEGAL_JURISDICTION"], special_jurisdiction)
+        self.assertEqual(env_tbl["LEGAL_PRIVACY_POLICY_VERSION"], "2026-12-11")
+        # Container invariants MUST remain locked
+        self.assertEqual(env_tbl["HOST"], "0.0.0.0")
+        self.assertEqual(env_tbl["PORT"], "8080")
+        self.assertEqual(env_tbl["DATA_DIR"], "/data")
+        self.assertEqual(env_tbl["STATIC_DIR"], "/app/static")
+        self.assertEqual(env_tbl["COOKIE_SECURE"], "true")
+
+    def test_validation_guards_reject_unsafe_or_invalid_combinations(self) -> None:
+        invalid_cases = [
+            # Single-machine stateful cap
+            ("min_machines_gt_1", ["--min-machines-running", "2"], {}),
+            # Auto-stop with auto-start disabled locks out idle app
+            ("auto_stop_lockout", ["--auto-stop-machines", "stop", "--auto-start-machines", "false"], {}),
+            # Volume extend limit < initial size
+            ("vol_limit_lt_size", ["--volume-size", "5", "--volume-auto-extend-limit", "3"], {}),
+            # Concurrency hard < soft
+            ("concurrency_hard_lt_soft", ["--concurrency-soft-limit", "80", "--concurrency-hard-limit", "40"], {}),
+            # Invalid Fly.io VM CPU/RAM combinations
+            ("perf_256mb", ["--vm-cpu-kind", "performance", "--vm-cpus", "1", "--vm-memory", "256mb"], {}),
+            ("shared_1cpu_4gb", ["--vm-cpu-kind", "shared", "--vm-cpus", "1", "--vm-memory", "4gb"], {}),
+            # Invalid mail provider / private Resend endpoint
+            ("bad_mail_provider", ["--mail-provider", "smtp"], {}),
+            ("http_resend_url", ["--resend-api-base-url", "http://api.resend.com"], {}),
+            ("private_resend_url", ["--resend-api-base-url", "https://127.0.0.1:8443"], {}),
+            ("metadata_resend_url", ["--resend-api-base-url", "https://169.254.169.254/latest"], {}),
+            # Hard-blocked dangerous debug-only env vars
+            ("block_ssrf_bypass", [], {"ALLOW_PRIVATE_SCRAPE_URLS": "true"}),
+            ("block_local_mail_bypass", [], {"MAIL_ALLOW_LOCAL_ENDPOINT": "true"}),
+            ("block_insecure_cookie", [], {"COOKIE_SECURE": "false"}),
+            ("block_google_auth_override", [], {"GOOGLE_AUTH_URL": "https://evil.example/auth"}),
+            ("block_google_token_override", [], {"GOOGLE_TOKEN_URL": "https://evil.example/token"}),
+            ("block_google_userinfo_override", [], {"GOOGLE_USERINFO_URL": "https://evil.example/userinfo"}),
+            # Control chars in LEGAL_* vars
+            ("legal_newline_injection", [], {"LEGAL_OPERATOR_NAME": "Evil\n[env]\nCOOKIE_SECURE = 'false'"}),
+        ]
+        for label, extra_args, extra_env in invalid_cases:
+            with self.subTest(case=label):
+                if self.log_file.exists():
+                    self.log_file.unlink()
+                proc, records = self._run(
+                    ["--app", "apresentforall", "--region", "iad", "--skip-health-check", *extra_args],
+                    include_secrets=True,
+                    extra_env=extra_env,
+                )
+                self.assertNotEqual(
+                    proc.returncode,
+                    0,
+                    f"Expected non-zero exit for invalid case {label}, stdout={proc.stdout}, stderr={proc.stderr}",
+                )
+                self.assertEqual(records, [], f"flyctl must not be called for invalid case {label}")
+                self._assert_no_secrets_leaked(proc, records)
+
+    def test_google_redirect_uri_from_env_and_mail_provider_disabled(self) -> None:
+        import tomllib
+
+        proc, records = self._run(
+            ["--app", "family-app", "--region", "fra", "--skip-health-check"],
+            include_secrets=True,
+            extra_env={
+                "GOOGLE_REDIRECT_URI": "https://gifts.family.example/auth/google/callback",
+                "RESEND_API_KEY": TEST_RESEND_API_KEY,
+                "MAIL_PROVIDER": "disabled",
+            },
+        )
+        self.assertEqual(proc.returncode, 0, f"stderr={proc.stderr}")
+        secrets_rec = [r for r in records if r["argv"][:2] == ["secrets", "import"]][0]
+        self.assertIn("GOOGLE_REDIRECT_URI=https://gifts.family.example/auth/google/callback\n", secrets_rec["stdin"])
+        deploy_rec = [r for r in records if r["argv"] and r["argv"][0] == "deploy"][0]
+        # Verify TMP_FLY_TOML was created with strict 0600 (no group/other bits)
+        self.assertIsNotNone(deploy_rec.get("config_mode"))
+        self.assertEqual(deploy_rec["config_mode"] & 0o077, 0, f"Expected 0600 mode, got {oct(deploy_rec['config_mode'])}")
+        parsed = tomllib.loads(deploy_rec["config_contents"])
+        self.assertEqual(parsed["env"]["MAIL_PROVIDER"], "disabled")
+        self.assertIn("Disabled (MAIL_PROVIDER=disabled)", proc.stdout)
+
+    def test_extended_ssrf_whitespace_invariants_and_ci_health_url_guards(self) -> None:
+        invalid_cases = [
+            # Whitespace-padded, uppercase, numeric, and bogus security-invariant bypass attempts
+            ("cookie_false_padded", [], {"COOKIE_SECURE": " FALSE "}),
+            ("cookie_zero", [], {"COOKIE_SECURE": "0"}),
+            ("cookie_bogus", [], {"COOKIE_SECURE": "maybe"}),
+            ("private_scrape_padded", [], {"ALLOW_PRIVATE_SCRAPE_URLS": " true "}),
+            ("private_scrape_bogus", [], {"ALLOW_PRIVATE_SCRAPE_URLS": "enabled"}),
+            ("local_mail_padded", [], {"MAIL_ALLOW_LOCAL_ENDPOINT": " 1 "}),
+            ("local_mail_bogus", [], {"MAIL_ALLOW_LOCAL_ENDPOINT": "yes_please"}),
+            # Extended RESEND_API_BASE_URL SSRF bypasses
+            ("resend_127_0_0_2", ["--resend-api-base-url", "https://127.0.0.2"], {}),
+            ("resend_127_1", ["--resend-api-base-url", "https://127.1"], {}),
+            ("resend_0_0_0_1", ["--resend-api-base-url", "https://0.0.0.1"], {}),
+            ("resend_localhost_dot", ["--resend-api-base-url", "https://localhost."], {}),
+            ("resend_sub_localhost", ["--resend-api-base-url", "https://evil.localhost"], {}),
+            ("resend_fly_internal", ["--resend-api-base-url", "https://app.internal"], {}),
+            ("resend_flycast", ["--resend-api-base-url", "https://app.flycast"], {}),
+            ("resend_mdns_local", ["--resend-api-base-url", "https://svc.local"], {}),
+            ("resend_cgnat", ["--resend-api-base-url", "https://100.64.0.1"], {}),
+            ("resend_decimal_ip", ["--resend-api-base-url", "https://2130706433"], {}),
+            ("resend_hex_ip", ["--resend-api-base-url", "https://0x7f000001"], {}),
+            ("resend_octal_ip", ["--resend-api-base-url", "https://0177.0.0.1"], {}),
+            ("resend_port_zero", ["--resend-api-base-url", "https://api.resend.com:0"], {}),
+            ("resend_port_overflow", ["--resend-api-base-url", "https://api.resend.com:99999"], {}),
+            # RFC 6749 forbids '#' fragments in OAuth redirect URIs
+            ("redirect_fragment", ["--redirect-uri", "https://app.example.com/auth/google/callback#frag"], {}),
+            ("redirect_port_overflow", ["--redirect-uri", "https://app.example.com:99999/auth/google/callback"], {}),
+            # Plaintext http:// health check URL forbidden when GITHUB_ACTIONS=true
+            ("ci_http_health_url", [], {"GITHUB_ACTIONS": "true", "HEALTH_CHECK_URL": "http://127.0.0.1:8080/api/health"}),
+        ]
+        for label, extra_args, extra_env in invalid_cases:
+            with self.subTest(case=label):
+                if self.log_file.exists():
+                    self.log_file.unlink()
+                proc, records = self._run(
+                    ["--app", "apresentforall", "--region", "iad", "--skip-health-check", *extra_args],
+                    include_secrets=True,
+                    extra_env=extra_env,
+                )
+                self.assertNotEqual(proc.returncode, 0, f"Expected failure for {label}; stdout={proc.stdout}")
+                self.assertEqual(records, [], f"flyctl must not be called for {label}")
+                self._assert_no_secrets_leaked(proc, records)
+
+    def test_pure_bash_toml_fallback_matches_python_renderer_and_escapes_special_chars(self) -> None:
+        import shutil
+        import tomllib
+
+        # Build a restricted PATH containing required POSIX tools + jq, intentionally EXCLUDING python3
+        no_py_bin = self.tmp_path / "no_python_bin"
+        no_py_bin.mkdir(exist_ok=True)
+        for tool in ("bash", "cat", "chmod", "cp", "dirname", "env", "jq", "mktemp", "printf", "rm", "sed", "tr", "uname", "mkdir"):
+            found = shutil.which(tool)
+            if found:
+                target = no_py_bin / tool
+                if not target.exists():
+                    target.symlink_to(found)
+        # Note: mock flyctl uses `#!/usr/bin/env python3`, so give mock flyctl an explicit python3 shebang copy
+        real_python = shutil.which("python3")
+        self.assertIsNotNone(real_python)
+        mock_flyctl_abs = self.tmp_path / "mock_flyctl_abs.py"
+        mock_flyctl_abs.write_text(
+            MOCK_FLYCTL_SCRIPT.replace("#!/usr/bin/env python3", f"#!{real_python}", 1),
+            encoding="utf-8",
+        )
+        mock_flyctl_abs.chmod(0o755)
+
+        special_operator = 'Rivera & Sons | "Gifting" \\ Co. — España'
+        special_address = 'Calle Mayor 12, 2º "B" & Anexo, 28013 Madrid'
+
+        env = {
+            "PATH": str(no_py_bin),
+            "FLYCTL_BIN": str(mock_flyctl_abs),
+            "MOCK_FLYCTL_LOG": str(self.log_file),
+            "FLY_API_TOKEN": TEST_FLY_TOKEN,
+            "GOOGLE_CLIENT_ID": TEST_GOOGLE_CLIENT_ID,
+            "GOOGLE_CLIENT_SECRET": TEST_GOOGLE_CLIENT_SECRET,
+            "LEGAL_OPERATOR_NAME": special_operator,
+            "LEGAL_OPERATOR_ADDRESS": special_address,
+            "LEGAL_CONTACT_EMAIL": "legal@acme.example",
+            "LEGAL_DPO_EMAIL": "dpo@acme.example",
+            "LEGAL_REGISTER_INFO": "HRB 99999 B",
+            "LEGAL_VAT_ID": "DE999999999",
+            "LEGAL_JURISDICTION": "EU/EEA & Spain",
+            "LEGAL_PRIVACY_POLICY_VERSION": "2026-12-11",
+        }
+        proc = subprocess.run(
+            [
+                str(DEPLOY_SCRIPT),
+                "--app",
+                "bash-fallback-app",
+                "--region",
+                "mad",
+                "--volume-name",
+                "bash_vol",
+                "--volume-size",
+                "3",
+                "--volume-auto-extend-threshold",
+                "0",
+                "--volume-auto-extend-increment",
+                "2",
+                "--volume-auto-extend-limit",
+                "8",
+                "--vm-memory",
+                "16gb",
+                "--vm-cpu-kind",
+                "performance",
+                "--vm-cpus",
+                "8",
+                "--auto-stop-machines",
+                "off",
+                "--auto-start-machines",
+                "false",
+                "--min-machines-running",
+                "1",
+                "--concurrency-soft-limit",
+                "30",
+                "--concurrency-hard-limit",
+                "60",
+                "--rust-log",
+                "apresentforall=debug",
+                "--deploy-repo-url",
+                "https://github.com/acme/bash-fallback",
+                "--mail-provider",
+                "disabled",
+                "--skip-health-check",
+            ],
+            cwd=str(REPO_ROOT),
+            env=env,
+            capture_output=True,
+            text=True,
+            check=False,
+        )
+        self.assertEqual(proc.returncode, 0, f"Pure-Bash fallback failed:\nstdout={proc.stdout}\nstderr={proc.stderr}")
+        records = [json.loads(line) for line in self.log_file.read_text(encoding="utf-8").splitlines() if line.strip()]
+        deploy_rec = [r for r in records if r["argv"] and r["argv"][0] == "deploy"][0]
+        self.assertEqual(deploy_rec["config_mode"] & 0o077, 0)
+        parsed = tomllib.loads(deploy_rec["config_contents"])
+        self.assertEqual(parsed["app"], "bash-fallback-app")
+        self.assertEqual(parsed["primary_region"], "mad")
+        self.assertEqual(parsed["mounts"]["source"], "bash_vol")
+        self.assertEqual(parsed["mounts"]["initial_size"], "3gb")
+        self.assertEqual(parsed["mounts"]["auto_extend_size_threshold"], 0)
+        self.assertEqual(parsed["mounts"]["auto_extend_size_increment"], "2gb")
+        self.assertEqual(parsed["mounts"]["auto_extend_size_limit"], "8gb")
+        self.assertEqual(parsed["vm"][0]["memory"], "16gb")
+        self.assertEqual(parsed["vm"][0]["cpu_kind"], "performance")
+        self.assertEqual(parsed["vm"][0]["cpus"], 8)
+        self.assertEqual(parsed["http_service"]["auto_stop_machines"], "off")
+        self.assertEqual(parsed["http_service"]["auto_start_machines"], False)
+        self.assertEqual(parsed["http_service"]["min_machines_running"], 1)
+        self.assertEqual(parsed["http_service"]["concurrency"]["soft_limit"], 30)
+        self.assertEqual(parsed["http_service"]["concurrency"]["hard_limit"], 60)
+        self.assertEqual(parsed["env"]["LEGAL_OPERATOR_NAME"], special_operator)
+        self.assertEqual(parsed["env"]["LEGAL_OPERATOR_ADDRESS"], special_address)
+        self.assertEqual(parsed["env"]["LEGAL_REGISTER_INFO"], "HRB 99999 B")
+        self.assertEqual(parsed["env"]["LEGAL_VAT_ID"], "DE999999999")
+        self.assertEqual(parsed["env"]["DEPLOY_REPO_URL"], "https://github.com/acme/bash-fallback")
+        self.assertEqual(parsed["env"]["MAIL_PROVIDER"], "disabled")
+        self.assertEqual(parsed["env"]["COOKIE_SECURE"], "true")
+
+    def test_edge_cases_check_env_legal_custom_volume_500gb_clamp_and_origin_warn(self) -> None:
+        import tomllib
+
+        # 1. --check-env reports LEGAL_* as SET (custom) without echoing raw values
+        secret_like_legal = "UniqueLegalName-DoNotEcho-98765"
+        proc_chk, _ = self._run(
+            ["--app", "apresentforall", "--region", "iad", "--check-env"],
+            include_secrets=True,
+            extra_env={"LEGAL_OPERATOR_NAME": secret_like_legal},
+        )
+        self.assertEqual(proc_chk.returncode, 0, proc_chk.stderr)
+        self.assertIn("LEGAL_OPERATOR_NAME", proc_chk.stdout)
+        self.assertIn("SET (custom)", proc_chk.stdout)
+        self.assertNotIn(secret_like_legal, proc_chk.stdout + proc_chk.stderr)
+
+        # 2. --volume-size 500 clamps default auto-extend limit to 500gb + custom --volume-name + origin mismatch [WARN]
+        if self.log_file.exists():
+            self.log_file.unlink()
+        proc_500, recs_500 = self._run(
+            [
+                "--app",
+                "big-circle",
+                "--region",
+                "iad",
+                "--volume-name",
+                "custom_data_vol",
+                "--volume-size",
+                "500",
+                "--skip-health-check",
+            ],
+            include_secrets=True,
+            extra_env={"APP_PUBLIC_URL": "https://gifts.custom-domain.example"},
+        )
+        self.assertEqual(proc_500.returncode, 0, proc_500.stderr)
+        self.assertIn("APP_PUBLIC_URL origin differs from GOOGLE_REDIRECT_URI origin", proc_500.stderr)
+        self.assertNotIn("https://gifts.custom-domain.example", proc_500.stdout + proc_500.stderr)
+        vol_create = [r for r in recs_500 if r["argv"][:2] == ["volumes", "create"]][0]
+        self.assertEqual(vol_create["argv"][2], "custom_data_vol")
+        deploy_rec = [r for r in recs_500 if r["argv"] and r["argv"][0] == "deploy"][0]
+        parsed = tomllib.loads(deploy_rec["config_contents"])
+        self.assertEqual(parsed["mounts"]["initial_size"], "500gb")
+        self.assertEqual(parsed["mounts"]["auto_extend_size_limit"], "500gb")
+
+        # 3. Split-brain check with custom --volume-name aborts when active volume exists in another region
+        if self.log_file.exists():
+            self.log_file.unlink()
+        proc_sb, recs_sb = self._run(
+            [
+                "--app",
+                "big-circle",
+                "--region",
+                "mad",
+                "--volume-name",
+                "custom_data_vol",
+                "--skip-health-check",
+            ],
+            include_secrets=True,
+            extra_env={
+                "MOCK_APP_EXISTS": "true",
+                "MOCK_VOLUMES_JSON": json.dumps(
+                    [{"id": "vol_1", "name": "custom_data_vol", "region": "iad", "state": "created"}]
+                ),
+            },
+        )
+        self.assertNotEqual(proc_sb.returncode, 0)
+        self.assertEqual([r for r in recs_sb if r["argv"][:2] == ["volumes", "create"]], [])
+
+    def test_workflow_summary_handles_overflow_volume_and_invalid_redirect_safely(self) -> None:
+        workflow = WORKFLOW_FILE.read_text(encoding="utf-8")
+        # Ensure 16gb is present in vm_memory workflow_dispatch options
+        self.assertIn("          - 16gb\n", workflow)
+
+        # Extract the bash script from the `Write deployment summary` step and execute it directly
+        marker = "      - name: Write deployment summary"
+        idx = workflow.index(marker)
+        run_idx = workflow.index("        run: |\n", idx)
+        raw_lines = workflow[run_idx + len("        run: |\n") :].splitlines()
+        script_lines = []
+        for line in raw_lines:
+            if line and not line.startswith("          "):
+                break
+            script_lines.append(line[10:] if line.startswith("          ") else "")
+        summary_script = "\n".join(script_lines) + "\n"
+
+        summary_file = self.tmp_path / "step_summary.md"
+        env = {
+            "PATH": os.environ.get("PATH", "/usr/bin:/bin"),
+            "GITHUB_STEP_SUMMARY": str(summary_file),
+            "INPUT_APP_NAME": "safe-app",
+            "VAR_FLY_APP_NAME": "",
+            "INPUT_REGION": "mad",
+            "VAR_FLY_REGION": "",
+            "INPUT_FLY_ORG": "personal",
+            "VAR_FLY_ORG": "",
+            "VAR_FLY_VOLUME_NAME": "apfa_data",
+            "INPUT_VOLUME_SIZE_GB": "999999999999999999999",
+            "VAR_FLY_VOLUME_SIZE_GB": "",
+            "INPUT_VOLUME_AUTO_EXTEND_LIMIT_GB": "",
+            "VAR_FLY_VOLUME_AUTO_EXTEND_LIMIT_GB": "",
+            "INPUT_VM_MEMORY": "16gb",
+            "VAR_FLY_VM_MEMORY": "",
+            "INPUT_VM_CPU_KIND": "performance",
+            "VAR_FLY_VM_CPU_KIND": "",
+            "INPUT_VM_CPUS": "8",
+            "VAR_FLY_VM_CPUS": "",
+            "INPUT_AUTO_STOP_MACHINES": "off",
+            "VAR_FLY_AUTO_STOP_MACHINES": "",
+            "INPUT_MIN_MACHINES_RUNNING": "1",
+            "VAR_FLY_MIN_MACHINES_RUNNING": "",
+            "INPUT_REDIRECT_URI": "https://bad.example/cb#frag",
+            "VAR_GOOGLE_REDIRECT_URI": "",
+            "VAR_HEALTH_CHECK_URL": "http://127.0.0.1/api/health",
+            "VAR_LEGAL_CONFIGURED": "false",
+            "DRY_RUN": "true",
+            "DEPLOY_OUTCOME": "failure",
+        }
+        proc = subprocess.run(["bash", "-c", summary_script], env=env, capture_output=True, text=True, check=False)
+        self.assertEqual(proc.returncode, 0, f"Summary script failed: stderr={proc.stderr}")
+        summary_md = summary_file.read_text(encoding="utf-8")
+        self.assertIn("`(invalid) GB`, auto-extend cap `(invalid) GB`", summary_md)
+        self.assertIn("| **Authorized Redirect URI** | `(invalid)` |", summary_md)
+        self.assertIn("| **Authorized JavaScript Origin** | `(invalid)` |", summary_md)
+        self.assertIn("- **Health Check:** (invalid)", summary_md)
+        self.assertNotIn("bad.example", summary_md)
+        self.assertNotIn("127.0.0.1", summary_md)
 
 
 if __name__ == "__main__":
