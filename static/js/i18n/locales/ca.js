@@ -1326,6 +1326,51 @@ export default {
   'admin.pending_resend_cooldown_generic':
     'S’ha enviat una invitació fa poc a {name}. Espera un moment abans de reenviar-la.',
 
+  // Xifratge postquàntic (NIST FIPS 203 ML-KEM-768 + X25519 / IETF X-Wing)
+  'group_bar.pqc_isolated_badge': 'Clau postquàntica aïllada',
+  'group_bar.pqc_isolated_tooltip':
+    'Aquest cercle està xifrat amb el seu propi parell de claus postquàntiques X-Wing aïllat ({kid} · {fp}) i s’esborra criptogràficament en eliminar-lo.',
+  'legal.privacy.pqc_title': 'Xifratge postquàntic (NIST FIPS 203)',
+  'legal.privacy.pqc_disabled':
+    'Aquest servidor emmagatzema les dades en text pla.',
+  'legal.privacy.pqc_enabled_hybrid':
+    'El servidor xifra les dades emmagatzemades amb {suite}. Cada cercle té una clau pròpia que el servidor destrueix quan s’elimina el cercle.',
+  'legal.privacy.pqc_enabled_strict':
+    'El mode estricte exigeix el xifratge amb {suite} i rebutja els fitxers sense xifrar. Cada cercle té una clau pròpia que el servidor destrueix quan s’elimina el cercle.',
+  'legal.privacy.pqc_tls':
+    'Les connexions amb Google OAuth i Resend donen prioritat a X25519MLKEM768 amb TLS 1.3 i poden fer servir l’intercanvi de claus clàssic.',
+  'legal.privacy.pqc_fp_label': 'Empremta de la clau activa:',
+  'privacy_center.pqc_heading': 'Xifratge postquàntic',
+  'privacy_center.pqc_mode_disabled': 'Emmagatzematge: Mode text pla',
+  'privacy_center.pqc_mode_hybrid': 'Emmagatzematge: Híbrid postquàntic (ML-KEM-768 + X25519)',
+  'privacy_center.pqc_mode_strict': 'Emmagatzematge: Híbrid postquàntic estricte',
+  'privacy_center.pqc_group_isolation_on': 'Aïllament per cercle i esborrat criptogràfic',
+  'privacy_center.pqc_tls_on': 'TLS 1.3 sortint prioritza X25519MLKEM768',
+  'privacy_center.pqc_desc_disabled':
+    'El xifratge en repòs està desactivat. Pots descarregar una còpia xifrada a continuació.',
+  'privacy_center.pqc_migration_incomplete':
+    'El servidor xifra els registres nous. Alguns registres antics encara poden estar en text pla.',
+  'privacy_center.pqc_desc_enabled':
+    'Els teus cercles, desitjos, pressupostos privats, sessions i avatars estan xifrats al disc amb {suite}. Cada cercle usa la seva pròpia clau aïllada que es destrueix criptogràficament en eliminar-lo.',
+  'privacy_center.pqc_fp_label': 'Empremta de clau X-Wing activa:',
+  'privacy_center.pqc_export_title': 'Descarrega una còpia xifrada postquàntica (.pqc.json)',
+  'privacy_center.pqc_export_desc':
+    'El servidor rep la teva frase de pas o clau pública per xifrar la còpia. Desa la frase de pas o la clau privada en un lloc segur. La necessitaràs per desxifrar el fitxer amb apfa_pqc_tool.',
+  'privacy_center.pqc_passphrase_label': 'Frase de pas de la còpia (12–256 caràcters)',
+  'privacy_center.pqc_passphrase_placeholder': 'Introdueix almenys 12 caràcters…',
+  'privacy_center.pqc_pubkey_toggle': 'Avançat: segella amb la teva clau pública X-Wing',
+  'privacy_center.pqc_pubkey_label': 'Clau pública X-Wing destinatària (base64, 1.216 bytes)',
+  'privacy_center.pqc_pubkey_placeholder':
+    'Enganxa la clau pública base64 generada per apfa_pqc_tool keygen…',
+  'privacy_center.pqc_export_btn': 'Descarrega la còpia xifrada (.pqc.json)',
+  'privacy_center.pqc_exporting': 'Segellant la còpia postquàntica…',
+  'privacy_center.pqc_export_success': 'La teva còpia xifrada postquàntica s’ha descarregat.',
+  'privacy_center.pqc_export_error': 'No s’ha pogut crear la còpia xifrada ara mateix.',
+  'privacy_center.pqc_export_both_error':
+    'Indica una frase de pas o una clau pública X-Wing, no totes dues.',
+  'privacy_center.pqc_passphrase_length_error':
+    'Introdueix una frase de pas de 12 a 256 caràcters que no contingui només espais.',
+
   // Global Search & Universal List Controls
   'search.header_btn': "Cerca",
   'search.header_aria': "Cerca-ho tot (Ctrl+K)",

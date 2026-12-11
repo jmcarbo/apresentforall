@@ -129,7 +129,15 @@ Deploy **A Present For All** to Fly.io as an HTTPS-enforced, single-machine (`--
 - **Tiny actual disk usage (< 1 MB for typical circles)**: ~500 bytes per plain JSON file, product images are linked by URL (never stored on disk), expired sessions and stale temp files are pruned automatically on startup and every 6 hours, and built-in domain quotas bound growth (`500` presents/group, `100` members/group, `50` groups/user).
 - **Lean runtime**: Runs on a `256mb` `shared-cpu-1x` Fly Machine (~15 MB RSS for the stripped `7.7 MB` Rust binary, `153 MB` container image) with `auto_stop_machines = "stop"` so idle compute scales to zero.
 
-See the complete guides in [`docs/GOOGLE_CLOUD_SETUP.md`](docs/GOOGLE_CLOUD_SETUP.md) (step-by-step Google Cloud & OAuth 2.0 setup), [`docs/DEPLOY_FLY.md`](docs/DEPLOY_FLY.md) (Fly.io token setup, persistent volume architecture, `LEGAL_*` operator config, and backup/restore commands), [`docs/EMAIL_RESEND_SETUP.md`](docs/EMAIL_RESEND_SETUP.md) (optional Resend email notifications), and [`docs/COMPLIANCE_AND_ACCESSIBILITY.md`](docs/COMPLIANCE_AND_ACCESSIBILITY.md) (multi-country privacy compliance, 6-locale i18n/RTL, WCAG 2.2 AA / EAA accessibility, and Verus Theorems 30–37).
+See the complete guides in [`docs/GOOGLE_CLOUD_SETUP.md`](docs/GOOGLE_CLOUD_SETUP.md) (step-by-step Google Cloud & OAuth 2.0 setup), [`docs/DEPLOY_FLY.md`](docs/DEPLOY_FLY.md) (Fly.io token setup, persistent volume architecture, `LEGAL_*` operator config, and backup/restore commands), [`docs/POST_QUANTUM_ENCRYPTION.md`](docs/POST_QUANTUM_ENCRYPTION.md) (NIST FIPS 203 ML-KEM-768 + X25519 X-Wing storage encryption, per-group key isolation & crypto-shredding, outbound PQ TLS 1.3, and `apfa_pqc_tool`), [`docs/EMAIL_RESEND_SETUP.md`](docs/EMAIL_RESEND_SETUP.md) (optional Resend email notifications), and [`docs/COMPLIANCE_AND_ACCESSIBILITY.md`](docs/COMPLIANCE_AND_ACCESSIBILITY.md) (multi-country privacy compliance, 6-locale i18n/RTL, WCAG 2.2 AA / EAA accessibility, and Verus Theorems 30–37).
+
+## Optional post-quantum encryption
+
+The server can encrypt all nine collections with X-Wing (ML-KEM-768 and X25519), HKDF-SHA256 and XChaCha20-Poly1305. Each circle has its own key for groups, presents and budgets. Deleting a circle removes its live key. **Backups containing the old keyring can still be decrypted with the matching master key.**
+
+Google OAuth and Resend offer hybrid TLS 1.3 with classical fallback. Users can also download encrypted personal exports and decrypt them offline with `apfa_pqc_tool`.
+
+Read the [setup, migration and recovery guide](docs/POST_QUANTUM_ENCRYPTION.md) before enabling storage encryption. For an existing volume, back up the data and keys, migrate once in `pq-hybrid` on a trusted volume and verify completion before switching to `pq-hybrid-strict`.
 
 ## Third-Party Email (Resend — Optional)
 
@@ -155,7 +163,7 @@ Both `./scripts/deploy_fly.sh` (via stdin `flyctl secrets import --stage` / `fly
 
 ## Verification & Proofs
 
-[CI](.github/workflows/ci.yml) runs on pull requests and every push to `main`, including merges. It runs two independent jobs with read-only repository access. One runs Clippy, Rust tests, workflow checks, mocked Fly deployment tests and the Origins and full Playwright suites. The other verifies the Verus proofs. Deployment remains manual.
+[CI](.github/workflows/ci.yml) runs on pull requests and every push to `main`, including merges. It runs two independent jobs with read-only repository access. One runs Clippy, Rust tests, workflow checks, mocked Fly deployment tests and the Origins, full application and encrypted export Playwright suites. The other verifies the Verus proofs. Deployment remains manual.
 
 ### 1. Verus Formal Verification
 
@@ -174,6 +182,8 @@ Formally proves in [`formal/gift_protocol_proofs.rs`](formal/gift_protocol_proof
 - Checked executable refinement (`ExecSystemState`)
 - CI success in the two-job model (Theorem 57). Both jobs must be nonempty and every step must succeed. [Workflow tests](tests/e2e/test_ci_workflow.py) check the job names, required commands and unconditional execution against the YAML. GitHub scheduling and branch protection are outside the model.
 - Family photo permissions, isolation and revocation, with an executable model of the photo, complete member stack and empty family states (Theorems 58–60)
+
+- The encryption model covers key validation, path binding, startup, group isolation, epoch transitions and export admission (Theorems 61–66). See [verification scope](docs/POST_QUANTUM_ENCRYPTION.md#verification-scope).
 
 ### 2. Rust Unit, Concurrency, SSRF, CSRF & API Integration Tests
 

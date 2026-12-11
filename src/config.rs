@@ -2,11 +2,17 @@ use std::env;
 use std::fmt;
 use std::path::PathBuf;
 
+use base64::Engine;
+use base64::engine::general_purpose::{STANDARD as BASE64_STD, URL_SAFE_NO_PAD as BASE64_URL};
 use url::Url;
+use zeroize::Zeroizing;
 
 use crate::adapters::outbound::oauth::google::{
     DEFAULT_GOOGLE_AUTH_URL, DEFAULT_GOOGLE_REDIRECT_URI, DEFAULT_GOOGLE_TOKEN_URL,
     DEFAULT_GOOGLE_USERINFO_URL, GoogleOAuthConfig,
+};
+use crate::domain::pqc::{
+    PQC_MASTER_KEY_BYTES, PQC_MAX_INSTANCE_KEYRING_KEYS, PqEncryptionMode,
 };
 use crate::domain::rules::validate_optional_email;
 
@@ -130,6 +136,93 @@ impl MailConfig {
     }
 }
 
+/// Post-quantum encryption-at-rest and keyring lifecycle configuration.
+///
+/// SECURITY INVARIANT:
+/// - `master_key` and `previous_master_key` are wrapped in `Zeroizing<[u8; 32]>` and redacted in `Debug`.
+/// - `config_error` records any invalid `PQ_ENCRYPTION_MODE`, malformed key, or invalid `PQ_KEY_EPOCH`
+///   so `build_app_runtime` fails closed rather than silently downgrading to plaintext.
+#[derive(Clone, PartialEq, Eq)]
+pub struct PqcConfig {
+    pub mode: PqEncryptionMode,
+    pub master_key: Option<Zeroizing<[u8; PQC_MASTER_KEY_BYTES]>>,
+    pub previous_master_key: Option<Zeroizing<[u8; PQC_MASTER_KEY_BYTES]>>,
+    pub key_epoch: u32,
+    pub migrate_on_startup: bool,
+    pub reencrypt_retired_on_startup: bool,
+    pub config_error: Option<String>,
+}
+
+impl Default for PqcConfig {
+    fn default() -> Self {
+        Self {
+            mode: PqEncryptionMode::Disabled,
+            master_key: None,
+            previous_master_key: None,
+            key_epoch: 1,
+            migrate_on_startup: false,
+            reencrypt_retired_on_startup: false,
+            config_error: None,
+        }
+    }
+}
+
+impl fmt::Debug for PqcConfig {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        f.debug_struct("PqcConfig")
+            .field("mode", &self.mode)
+            .field("master_key", &self.master_key.as_ref().map(|_| "[REDACTED]"))
+            .field(
+                "previous_master_key",
+                &self.previous_master_key.as_ref().map(|_| "[REDACTED]"),
+            )
+            .field("key_epoch", &self.key_epoch)
+            .field("migrate_on_startup", &self.migrate_on_startup)
+            .field(
+                "reencrypt_retired_on_startup",
+                &self.reencrypt_retired_on_startup,
+            )
+            .field("config_error", &self.config_error)
+            .finish()
+    }
+}
+
+impl PqcConfig {
+    /// Validates that the configuration is internally consistent and safe to boot.
+    pub fn validate(&self) -> Result<(), String> {
+        if let Some(ref err) = self.config_error {
+            return Err(err.clone());
+        }
+        if self.mode.is_enabled() && self.master_key.is_none() {
+            return Err(format!(
+                "PQ_ENCRYPTION_MODE={} requires a valid 32-byte PQ_MASTER_KEY",
+                self.mode.as_str()
+            ));
+        }
+        if self.previous_master_key.is_some() && self.master_key.is_none() {
+            return Err(
+                "PQ_PREVIOUS_MASTER_KEY requires PQ_MASTER_KEY to be configured".to_owned(),
+            );
+        }
+        if !self.mode.is_enabled()
+            && (self.previous_master_key.is_some() || self.key_epoch > 1 || self.migrate_on_startup)
+        {
+            return Err("Key rotation and migration require enabled PQ encryption".to_owned());
+        }
+        if self.reencrypt_retired_on_startup && !self.migrate_on_startup {
+            return Err(
+                "PQ_REENCRYPT_RETIRED_ON_STARTUP requires PQ_MIGRATE_ON_STARTUP".to_owned(),
+            );
+        }
+        if self.key_epoch == 0 || (self.key_epoch as usize) > PQC_MAX_INSTANCE_KEYRING_KEYS {
+            return Err(format!(
+                "PQ_KEY_EPOCH must be between 1 and {PQC_MAX_INSTANCE_KEYRING_KEYS}"
+            ));
+        }
+        Ok(())
+    }
+}
+
 #[derive(Debug, Clone)]
 pub struct AppConfig {
     pub host: String,
@@ -144,11 +237,20 @@ pub struct AppConfig {
     pub google_oauth: GoogleOAuthConfig,
     pub mail: MailConfig,
     pub legal: LegalConfig,
+    pub pqc: PqcConfig,
 }
 
 impl AppConfig {
     pub fn from_env() -> Self {
-        Self::from_lookup(|key| env::var(key).ok())
+        Self::from_lookup(|key| match env::var(key) {
+            Ok(value) => Some(value),
+            // Preserve malformed PQ settings as invalid input. Treating a non-UTF-8
+            // key as unset could silently create an unencrypted data directory.
+            Err(env::VarError::NotUnicode(value)) if key.starts_with("PQ_") => {
+                Some(value.to_string_lossy().into_owned())
+            }
+            Err(_) => None,
+        })
     }
 
     pub fn from_lookup(get: impl Fn(&str) -> Option<String>) -> Self {
@@ -287,6 +389,8 @@ impl AppConfig {
             .unwrap_or_else(|| DEFAULT_PRIVACY_POLICY_VERSION.to_owned()),
         };
 
+        let pqc = parse_pqc_config(&get);
+
         Self {
             host,
             port,
@@ -300,11 +404,189 @@ impl AppConfig {
             google_oauth,
             mail,
             legal,
+            pqc,
         }
     }
 
     pub fn bind_addr(&self) -> String {
         format!("{}:{}", self.host, self.port)
+    }
+}
+
+fn parse_pqc_config(get: &impl Fn(&str) -> Option<String>) -> PqcConfig {
+    let mut errors: Vec<String> = Vec::new();
+
+    let raw_master = get("PQ_MASTER_KEY").map(Zeroizing::new);
+    let master_key = match raw_master.as_deref() {
+        Some(s) if !s.is_empty() => match parse_pqc_master_key(s) {
+            Ok(key) => Some(key),
+            Err(err) => {
+                errors.push(format!("invalid PQ_MASTER_KEY: {err}"));
+                None
+            }
+        },
+        _ => None,
+    };
+
+    let raw_prev = get("PQ_PREVIOUS_MASTER_KEY").map(Zeroizing::new);
+    let previous_master_key = match raw_prev.as_deref() {
+        Some(s) if !s.is_empty() => match parse_pqc_master_key(s) {
+            Ok(key) => Some(key),
+            Err(err) => {
+                errors.push(format!("invalid PQ_PREVIOUS_MASTER_KEY: {err}"));
+                None
+            }
+        },
+        _ => None,
+    };
+
+    let mode = match non_empty(get, "PQ_ENCRYPTION_MODE") {
+        Some(raw) => match PqEncryptionMode::parse_strict(&raw) {
+            Some(parsed) => parsed,
+            None => {
+                errors.push(
+                    "unsupported PQ_ENCRYPTION_MODE, expected 'disabled', 'pq-hybrid', or 'pq-hybrid-strict'".to_owned(),
+                );
+                PqEncryptionMode::Disabled
+            }
+        },
+        None => {
+            if master_key.is_some() {
+                PqEncryptionMode::PqHybrid
+            } else {
+                PqEncryptionMode::Disabled
+            }
+        }
+    };
+
+    let key_epoch = match non_empty(get, "PQ_KEY_EPOCH") {
+        Some(raw) => match raw.parse::<u32>() {
+            Ok(v) if v >= 1 && (v as usize) <= PQC_MAX_INSTANCE_KEYRING_KEYS => v,
+            _ => {
+                errors.push(format!(
+                    "invalid PQ_KEY_EPOCH, expected integer 1..={PQC_MAX_INSTANCE_KEYRING_KEYS}"
+                ));
+                1
+            }
+        },
+        None => 1,
+    };
+
+    let mut startup_flag = |name: &str, default| {
+        let Some(raw) = non_empty(get, name) else {
+            return default;
+        };
+        parse_optional_bool(Some(raw)).unwrap_or_else(|| {
+            errors.push(format!("{name} must be true or false"));
+            default
+        })
+    };
+    // Strict restarts must not silently bless plaintext as authenticated records.
+    let migrate_on_startup = startup_flag("PQ_MIGRATE_ON_STARTUP", mode == PqEncryptionMode::PqHybrid);
+    let reencrypt_retired_on_startup = startup_flag("PQ_REENCRYPT_RETIRED_ON_STARTUP", false);
+
+    if mode.is_enabled() && master_key.is_none() && errors.is_empty() {
+        errors.push(format!(
+            "PQ_ENCRYPTION_MODE={} requires a valid 32-byte PQ_MASTER_KEY",
+            mode.as_str()
+        ));
+    }
+    if previous_master_key.is_some() && master_key.is_none() && errors.is_empty() {
+        errors.push("PQ_PREVIOUS_MASTER_KEY requires PQ_MASTER_KEY to be configured".to_owned());
+    }
+
+    PqcConfig {
+        mode,
+        master_key,
+        previous_master_key,
+        key_epoch,
+        migrate_on_startup,
+        reencrypt_retired_on_startup,
+        config_error: if errors.is_empty() {
+            None
+        } else {
+            Some(errors.join("; "))
+        },
+    }
+}
+
+/// Strictly decodes a 32-byte (256-bit) `PQ_MASTER_KEY` / `PQ_PREVIOUS_MASTER_KEY` from:
+/// - 64-char hex (`[0-9a-fA-F]{64}`),
+/// - 44-char canonical standard base64 (`[A-Za-z0-9+/]{43}=`), or
+/// - 43-char canonical URL-safe unpadded base64 (`[A-Za-z0-9_-]{43}`).
+///
+/// Rejects whitespace, control chars, mixed alphabets, non-canonical trailing bits,
+/// wrong decoded length, and degenerate all-equal-byte keys (e.g. all-zeros).
+pub fn parse_pqc_master_key(raw: &str) -> Result<Zeroizing<[u8; PQC_MASTER_KEY_BYTES]>, String> {
+    if raw.is_empty()
+        || raw
+            .bytes()
+            .any(|b| !b.is_ascii() || b.is_ascii_control() || b.is_ascii_whitespace())
+    {
+        return Err("must contain strictly printable non-whitespace ASCII".to_owned());
+    }
+
+    let decoded: Zeroizing<Vec<u8>> = if raw.len() == 64 && raw.bytes().all(|b| b.is_ascii_hexdigit()) {
+        let mut out = Zeroizing::new(Vec::with_capacity(PQC_MASTER_KEY_BYTES));
+        let bytes = raw.as_bytes();
+        for pair in bytes.as_chunks::<2>().0 {
+            let hi = hex_nibble(pair[0]).ok_or_else(|| "invalid hex digit".to_owned())?;
+            let lo = hex_nibble(pair[1]).ok_or_else(|| "invalid hex digit".to_owned())?;
+            out.push((hi << 4) | lo);
+        }
+        out
+    } else if raw.len() == 44
+        && raw.ends_with('=')
+        && raw[..43]
+            .bytes()
+            .all(|b| b.is_ascii_alphanumeric() || b == b'+' || b == b'/')
+    {
+        Zeroizing::new(
+            BASE64_STD
+                .decode(raw.as_bytes())
+                .map_err(|_| "invalid canonical base64 encoding".to_owned())?,
+        )
+    } else if raw.len() == 43
+        && raw
+            .bytes()
+            .all(|b| b.is_ascii_alphanumeric() || b == b'-' || b == b'_')
+    {
+        Zeroizing::new(
+            BASE64_URL
+                .decode(raw.as_bytes())
+                .map_err(|_| "invalid canonical base64url encoding".to_owned())?,
+        )
+    } else {
+        return Err(
+            "expected 64-char hex, 44-char standard base64, or 43-char base64url (32 raw bytes)"
+                .to_owned(),
+        );
+    };
+
+    if decoded.len() != PQC_MASTER_KEY_BYTES {
+        return Err(format!(
+            "decoded key must be exactly {PQC_MASTER_KEY_BYTES} bytes"
+        ));
+    }
+
+    let mut key = Zeroizing::new([0u8; PQC_MASTER_KEY_BYTES]);
+    key.copy_from_slice(&decoded);
+
+    // Reject degenerate all-zero or single-repeated-byte keys.
+    let first = key[0];
+    if key.iter().all(|&b| b == first) {
+        return Err("master key must not be all-zero or a single repeated byte".to_owned());
+    }
+
+    Ok(key)
+}
+
+fn hex_nibble(b: u8) -> Option<u8> {
+    match b {
+        b'0'..=b'9' => Some(b - b'0'),
+        b'a'..=b'f' => Some(b - b'a' + 10),
+        b'A'..=b'F' => Some(b - b'A' + 10),
+        _ => None,
     }
 }
 
@@ -831,5 +1113,136 @@ mod tests {
             ("LEGAL_CONTACT_EMAIL", "privacy@acme.de"),
         ]));
         assert!(!missing_address.legal.is_configured());
+    }
+
+    #[test]
+    fn pqc_config_parses_hex_b64_b64url_and_redacts_debug() {
+        let hex_key = "0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef";
+        let cfg = AppConfig::from_lookup(lookup_from(&[("PQ_MASTER_KEY", hex_key)]));
+        assert!(cfg.pqc.validate().is_ok());
+        assert_eq!(cfg.pqc.mode, PqEncryptionMode::PqHybrid);
+        assert!(cfg.pqc.master_key.is_some());
+        let dbg = format!("{:?}", cfg.pqc);
+        assert!(!dbg.contains(hex_key));
+        assert!(dbg.contains("[REDACTED]"));
+
+        let cfg_strict = AppConfig::from_lookup(lookup_from(&[
+            ("PQ_MASTER_KEY", hex_key),
+            ("PQ_ENCRYPTION_MODE", "pq-hybrid-strict"),
+        ]));
+        assert!(cfg_strict.pqc.validate().is_ok());
+        assert_eq!(cfg_strict.pqc.mode, PqEncryptionMode::PqHybridStrict);
+        assert!(!cfg_strict.pqc.migrate_on_startup);
+        assert!(cfg.pqc.migrate_on_startup);
+        let explicit = AppConfig::from_lookup(lookup_from(&[
+            ("PQ_MASTER_KEY", hex_key),
+            ("PQ_ENCRYPTION_MODE", "pq-hybrid-strict"),
+            ("PQ_MIGRATE_ON_STARTUP", "true"),
+        ]));
+        assert!(explicit.pqc.migrate_on_startup);
+
+        // Standard padded base64 (44 chars) and unpadded base64url (43 chars)
+        let raw_bytes: Vec<u8> = (10u8..42u8).collect();
+        let std_b64 = BASE64_STD.encode(&raw_bytes);
+        let url_b64 = BASE64_URL.encode(&raw_bytes);
+        let cfg_b64 = AppConfig::from_lookup(lookup_from(&[
+            ("PQ_MASTER_KEY", &std_b64),
+            ("PQ_PREVIOUS_MASTER_KEY", &url_b64),
+            ("PQ_ENCRYPTION_MODE", "pq-hybrid"),
+            ("PQ_KEY_EPOCH", "3"),
+        ]));
+        assert!(cfg_b64.pqc.validate().is_ok());
+        assert_eq!(cfg_b64.pqc.mode, PqEncryptionMode::PqHybrid);
+        assert_eq!(cfg_b64.pqc.key_epoch, 3);
+        assert_eq!(
+            cfg_b64.pqc.master_key.as_ref().unwrap().as_slice(),
+            raw_bytes.as_slice()
+        );
+        assert_eq!(
+            cfg_b64.pqc.previous_master_key.as_ref().unwrap().as_slice(),
+            raw_bytes.as_slice()
+        );
+    }
+
+    #[test]
+    fn pqc_settings_reject_invalid_or_ineffective_migration_and_rotation() {
+        let key = "0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef";
+        for name in [
+            "PQ_MIGRATE_ON_STARTUP",
+            "PQ_REENCRYPT_RETIRED_ON_STARTUP",
+            "PQ_ENCRYPTION_MODE",
+            "PQ_KEY_EPOCH",
+        ] {
+            let config = AppConfig::from_lookup(lookup_from(&[("PQ_MASTER_KEY", key), (name, key)]));
+            let error = config.pqc.validate().unwrap_err();
+            assert!(error.contains(name));
+            assert!(!error.contains(key));
+        }
+
+        for settings in [
+            vec![("PQ_KEY_EPOCH", "2")],
+            vec![
+                ("PQ_MASTER_KEY", key),
+                ("PQ_ENCRYPTION_MODE", "disabled"),
+                ("PQ_PREVIOUS_MASTER_KEY", key),
+            ],
+            vec![
+                ("PQ_MASTER_KEY", key),
+                ("PQ_MIGRATE_ON_STARTUP", "false"),
+                ("PQ_REENCRYPT_RETIRED_ON_STARTUP", "true"),
+            ],
+        ] {
+            let cfg = AppConfig::from_lookup(lookup_from(&settings));
+            assert!(cfg.pqc.validate().is_err());
+        }
+
+        let enabled = AppConfig::from_lookup(lookup_from(&[
+            ("PQ_MASTER_KEY", key),
+            ("PQ_REENCRYPT_RETIRED_ON_STARTUP", "true"),
+        ]));
+        assert!(enabled.pqc.validate().is_ok());
+        assert!(enabled.pqc.migrate_on_startup);
+        assert!(enabled.pqc.reencrypt_retired_on_startup);
+    }
+
+    #[test]
+    fn pqc_config_fails_closed_on_invalid_keys_modes_and_epochs() {
+        // Default disabled without PQ_MASTER_KEY
+        let default_cfg = AppConfig::from_lookup(lookup_from(&[]));
+        assert!(default_cfg.pqc.validate().is_ok());
+        assert_eq!(default_cfg.pqc.mode, PqEncryptionMode::Disabled);
+
+        // Strict/hybrid without key fails closed
+        let no_key =
+            AppConfig::from_lookup(lookup_from(&[("PQ_ENCRYPTION_MODE", "pq-hybrid-strict")]));
+        assert!(no_key.pqc.validate().is_err());
+
+        // Unknown mode fails closed
+        let bad_mode = AppConfig::from_lookup(lookup_from(&[("PQ_ENCRYPTION_MODE", "quantum-magic")]));
+        assert!(bad_mode.pqc.validate().is_err());
+
+        // Degenerate all-zero, repeated-byte, padded-whitespace, and short keys fail closed
+        for bad_key in [
+            "0000000000000000000000000000000000000000000000000000000000000000",
+            "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa",
+            " 0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef ",
+            "deadbeef",
+        ] {
+            let cfg = AppConfig::from_lookup(lookup_from(&[("PQ_MASTER_KEY", bad_key)]));
+            assert!(
+                cfg.pqc.validate().is_err(),
+                "expected bad PQ_MASTER_KEY to fail closed: {bad_key}"
+            );
+        }
+
+        // Epoch bounds: 0 or > 64 rejected
+        let hex_key = "0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef";
+        for bad_epoch in ["0", "65", "abc"] {
+            let cfg = AppConfig::from_lookup(lookup_from(&[
+                ("PQ_MASTER_KEY", hex_key),
+                ("PQ_KEY_EPOCH", bad_epoch),
+            ]));
+            assert!(cfg.pqc.validate().is_err());
+        }
     }
 }

@@ -73,6 +73,7 @@ pub struct GroupService {
     clock: Arc<dyn Clock>,
     mail: Option<Arc<MailService>>,
     avatars: Option<Arc<dyn AvatarRepository>>,
+    storage_cipher: Option<Arc<dyn crate::application::ports::StorageCipher>>,
 }
 
 impl GroupService {
@@ -96,6 +97,7 @@ impl GroupService {
             clock,
             mail: None,
             avatars: None,
+            storage_cipher: None,
         }
     }
 
@@ -106,6 +108,14 @@ impl GroupService {
 
     pub fn with_avatar_repo(mut self, avatars: Arc<dyn AvatarRepository>) -> Self {
         self.avatars = Some(avatars);
+        self
+    }
+
+    pub fn with_storage_cipher(
+        mut self,
+        cipher: Arc<dyn crate::application::ports::StorageCipher>,
+    ) -> Self {
+        self.storage_cipher = Some(cipher);
         self
     }
 
@@ -1129,7 +1139,17 @@ impl GroupService {
         } else {
             0
         };
+        let had_group_key = self
+            .storage_cipher
+            .as_ref()
+            .and_then(|c| c.group_key_info(group_id))
+            .is_some();
         self.groups.delete(group_id).await?;
+        let group_key_shredded = had_group_key
+            && self
+                .storage_cipher
+                .as_ref()
+                .is_some_and(|c| c.group_key_info(group_id).is_none());
 
         if let Some(ref mail) = self.mail {
             mail.spawn_notify_group_deleted(group.clone(), actor.clone(), members_for_mail);
@@ -1143,6 +1163,7 @@ impl GroupService {
             deleted_subgroups,
             deleted_managed_persons,
             deleted_avatars,
+            group_key_shredded,
         })
     }
 
@@ -1638,6 +1659,7 @@ impl GroupService {
                 .unwrap_or_else(|| "Unknown".to_owned()),
         };
 
-        Ok(build_group_detail_view(group, actor, &users, creator_name))
+        let key = self.storage_cipher.as_ref().and_then(|c| c.group_key_info(&group.id));
+        Ok(build_group_detail_view(group, actor, &users, creator_name).with_key_info(key))
     }
 }

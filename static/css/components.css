@@ -4257,6 +4257,143 @@ html[data-contrast="high"] .select {
   flex: 1 1 220px;
 }
 
+.privacy-section--shield {
+  background: var(--color-shield-soft);
+  border-color: var(--color-shield-border);
+  border-inline-start: 4px solid var(--color-shield);
+}
+
+.privacy-status-chips .status-badge,
+.group-pqc-badge {
+  white-space: normal;
+  max-width: 100%;
+  flex-shrink: 1;
+  flex-wrap: wrap;
+  overflow-wrap: anywhere;
+  text-align: start;
+}
+
+.legal-callout__meta {
+  margin-block-start: var(--space-2);
+  margin-block-end: 0;
+  margin-inline: 0;
+  font-size: var(--text-caption);
+  color: var(--color-ink-secondary);
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: var(--space-2);
+}
+
+.pqc-fp-code {
+  font-family: var(--font-mono);
+  font-size: var(--text-caption);
+  color: var(--color-shield);
+  background: var(--color-surface);
+  border: 1px solid var(--color-border);
+  border-radius: var(--radius-sm);
+  padding: var(--space-1) var(--space-2);
+  word-break: break-all;
+  direction: ltr;
+  unicode-bidi: isolate;
+}
+
+.group-pqc-badge {
+  display: inline-flex;
+  align-items: center;
+  gap: var(--space-1);
+}
+
+.pqc-fp-inline {
+  font-family: var(--font-mono);
+  font-size: 0.75rem;
+  direction: ltr;
+  unicode-bidi: isolate;
+}
+
+.pqc-export-box {
+  display: flex;
+  flex-direction: column;
+  gap: var(--space-3);
+  margin-block-start: var(--space-2);
+  padding: var(--space-4);
+  background: var(--color-surface);
+  border: 1px solid var(--color-border);
+  border-radius: var(--radius-md);
+}
+
+.pqc-export-box .btn {
+  white-space: normal;
+  text-align: center;
+  padding-block: var(--space-2);
+  max-width: 100%;
+}
+
+.pqc-export-box__title {
+  margin: 0;
+  font-size: var(--text-body);
+  font-weight: 600;
+  color: var(--color-ink);
+}
+
+.pqc-advanced-details {
+  border: 1px solid var(--color-border);
+  border-radius: var(--radius-sm);
+  padding: var(--space-2) var(--space-3);
+  background: var(--color-canvas);
+}
+
+.pqc-advanced-details__summary {
+  cursor: pointer;
+  min-height: var(--touch-target);
+  display: flex;
+  align-items: center;
+  gap: var(--space-2);
+  list-style: none;
+  font-size: var(--text-small);
+  font-weight: 500;
+  color: var(--color-ink-secondary);
+}
+
+.pqc-advanced-details__summary::-webkit-details-marker {
+  display: none;
+}
+
+.pqc-advanced-details__chevron {
+  flex-shrink: 0;
+  transition: transform var(--duration-fast) var(--ease-out);
+}
+
+.pqc-advanced-details[open] .pqc-advanced-details__chevron {
+  transform: rotate(90deg);
+}
+
+[dir="rtl"] .pqc-advanced-details[open] .pqc-advanced-details__chevron {
+  transform: scaleX(-1) rotate(90deg);
+}
+
+.pqc-advanced-details__body {
+  margin-block-start: var(--space-2);
+}
+
+.input--mono {
+  font-family: var(--font-mono);
+  font-size: var(--text-caption);
+  word-break: break-all;
+}
+
+@media (max-width: 768px) {
+  .input--mono {
+    font-size: 1rem;
+  }
+}
+
+@media (max-width: 480px) {
+  .pqc-export-box .btn {
+    width: 100%;
+  }
+}
+
 /* ==========================================================================
    COPPA / GDPR Art. 8 Minor Safeguards in Managed Person Modal
    ========================================================================== */

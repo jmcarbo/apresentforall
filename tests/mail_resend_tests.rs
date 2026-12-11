@@ -429,6 +429,7 @@ async fn resend_all_nine_email_flows_retry_csrf_preferences_and_surprise_shield(
             allow_local_endpoint: true,
         },
         legal: LegalConfig::default(),
+        pqc: Default::default(),
     };
 
     let app = build_app(&config).unwrap();
@@ -454,7 +455,13 @@ async fn resend_all_nine_email_flows_retry_csrf_preferences_and_surprise_shield(
         .collect();
     assert_eq!(
         opt_names,
-        vec!["RESEND_API_KEY", "MAIL_FROM", "MAIL_REPLY_TO", "APP_PUBLIC_URL"]
+        vec![
+            "PQ_MASTER_KEY",
+            "RESEND_API_KEY",
+            "MAIL_FROM",
+            "MAIL_REPLY_TO",
+            "APP_PUBLIC_URL"
+        ]
     );
 
     // Login Alice (organizer), Bob, Carol, Dave
@@ -1217,6 +1224,7 @@ async fn disabled_mail_mode_runs_gracefully_and_returns_400_on_manual_sends() {
         },
         mail: MailConfig::default(),
         legal: LegalConfig::default(),
+        pqc: Default::default(),
     };
 
     let app = build_app(&config).unwrap();

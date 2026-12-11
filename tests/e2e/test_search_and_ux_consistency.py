@@ -968,6 +968,13 @@ def run_prover() -> None:
                         f"() => document.getElementById('group-select')?.value === '{tiny_gid}'",
                         timeout=10000,
                     )
+                    # The group selector changes before encrypted records finish loading.
+                    # Start the focus check only once the destination has rendered.
+                    alice.wait_for_selector(
+                        f'#panel-my-wishlist [data-present-id="{tiny_wish_ids[0]}"]',
+                        state="visible",
+                        timeout=10000,
+                    )
                     # Wait 100ms to prove closeModal() did NOT steal focus back to #btn-global-search!
                     alice.wait_for_timeout(100)
                     deep_check = alice.evaluate(

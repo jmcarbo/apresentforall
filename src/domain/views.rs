@@ -8,6 +8,7 @@ use crate::domain::entities::{
 use crate::domain::ids::{
     AvatarId, GroupId, InviteCode, ManagedPersonId, PendingMemberId, PresentId, SubgroupId, UserId,
 };
+use crate::domain::pqc::PqCryptoPostureView;
 
 /// Projection of a present for its recipient (individual or subgroup co-member).
 ///
@@ -245,6 +246,20 @@ pub struct GroupDetailView {
     pub subgroups: Vec<SubgroupView>,
     pub managed_persons: Vec<ManagedPersonView>,
     pub created_at: DateTime<Utc>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub pqc_key_id: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub pqc_key_fingerprint: Option<String>,
+}
+
+impl GroupDetailView {
+    pub fn with_key_info(mut self, key: Option<crate::domain::pqc::PqGroupKeyInfoView>) -> Self {
+        if let Some(info) = key {
+            self.pqc_key_id = Some(info.key_id);
+            self.pqc_key_fingerprint = Some(info.public_key_fingerprint);
+        }
+        self
+    }
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
@@ -295,6 +310,8 @@ pub struct GroupDeleteResultView {
     pub deleted_managed_persons: usize,
     #[serde(default)]
     pub deleted_avatars: usize,
+    #[serde(default)]
+    pub group_key_shredded: bool,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
@@ -446,6 +463,8 @@ pub struct LegalNoticeView {
     pub mail_retention_max_entries: usize,
     pub consent_ttl_days: i64,
     pub cookies: Vec<CookieDisclosureView>,
+    #[serde(default = "PqCryptoPostureView::disabled")]
+    pub pqc: PqCryptoPostureView,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]

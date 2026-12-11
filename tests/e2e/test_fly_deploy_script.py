@@ -95,6 +95,7 @@ record = {
     "stdin": stdin_data,
     "config_contents": config_contents,
     "config_mode": config_mode,
+    "inherited_keys": [k for k in ("PQ_MASTER_KEY", "PQ_PREVIOUS_MASTER_KEY") if k in os.environ],
 }
 with log_file.open("a", encoding="utf-8") as fh:
     fh.write(json.dumps(record) + "\n")
@@ -1642,6 +1643,191 @@ class TestFlyDeployScript(unittest.TestCase):
             "LEGAL_PRIVACY_POLICY_VERSION",
         ):
             self.assertEqual(parsed_full["env"][k], full_11[k])
+
+    def test_pqc_secrets_modes_fail_closed_pure_bash_and_workflow_guards(self) -> None:
+        import base64
+        import shutil
+        import tomllib
+
+        pq_hex = "0123456789abcdef" * 4
+        pq_prev_b64 = base64.b64encode(bytes(range(32, 64))).decode("ascii")
+        pq_b64url = base64.urlsafe_b64encode(bytes(range(64, 96))).decode("ascii").rstrip("=")
+
+        # 1. Workflow forwards PQ_MASTER_KEY & PQ_PREVIOUS_MASTER_KEY strictly via secrets.* (never vars.*),
+        #    and PQ_ENCRYPTION_MODE via vars.* || secrets.*, and never exposes them in summary step.
+        workflow = WORKFLOW_FILE.read_text(encoding="utf-8")
+        deploy_marker = "      - name: Deploy stateful app to Fly.io"
+        summary_marker = "      - name: Write deployment summary"
+        deploy_step = workflow[workflow.index(deploy_marker) : workflow.index(summary_marker)]
+        deploy_env = deploy_step[: deploy_step.index("        run:")]
+        summary_step = workflow[workflow.index(summary_marker) :]
+        for secret_var in ("PQ_MASTER_KEY", "PQ_PREVIOUS_MASTER_KEY"):
+            self.assertIn(f"{secret_var}: ${{{{ secrets.{secret_var} }}}}", deploy_env)
+            self.assertNotIn(f"vars.{secret_var}", workflow)
+            self.assertNotIn(secret_var, summary_step)
+        self.assertIn("PQ_ENCRYPTION_MODE: ${{ vars.PQ_ENCRYPTION_MODE || secrets.PQ_ENCRYPTION_MODE }}", deploy_env)
+        self.assertNotIn("PQ_ENCRYPTION_MODE", summary_step)
+        rotation_settings = {
+            "PQ_KEY_EPOCH": "64",
+            "PQ_MIGRATE_ON_STARTUP": "true",
+            "PQ_REENCRYPT_RETIRED_ON_STARTUP": "true",
+        }
+        for name in rotation_settings:
+            self.assertIn(f"{name}: ${{{{ vars.{name} }}}}", deploy_env)
+
+        # 2. Dockerfile builds & copies apfa_pqc_tool with root:root ownership
+        dockerfile = DOCKERFILE.read_text(encoding="utf-8")
+        self.assertIn("apfa_pqc_tool", dockerfile)
+        self.assertIn("COPY --from=builder --chown=root:root /usr/src/apresentforall/target/release/apfa_pqc_tool /app/apfa_pqc_tool", dockerfile)
+
+        # 3. Valid PQ_MASTER_KEY (hex) + PQ_PREVIOUS_MASTER_KEY (b64) + --pq-encryption-mode pq-hybrid-strict
+        #    stages secrets via stdin ONLY (never stdout/stderr/argv) and writes PQ_ENCRYPTION_MODE into [env].
+        proc_ok, recs_ok = self._run(
+            [
+                "--app",
+                "pq-gifts-app",
+                "--region",
+                "mad",
+                "--pq-encryption-mode",
+                "pq-hybrid-strict",
+                "--skip-health-check",
+            ],
+            include_secrets=True,
+            extra_env={
+                "PQ_MASTER_KEY": pq_hex,
+                "PQ_PREVIOUS_MASTER_KEY": pq_prev_b64,
+                **rotation_settings,
+            },
+        )
+        self.assertEqual(proc_ok.returncode, 0, f"stderr={proc_ok.stderr}")
+        combined_ok = proc_ok.stdout + "\n" + proc_ok.stderr
+        for secret in (pq_hex, pq_prev_b64):
+            self.assertNotIn(secret, combined_ok)
+            for rec in recs_ok:
+                self.assertNotIn(secret, " ".join(rec["argv"]))
+        secrets_rec = [r for r in recs_ok if r["argv"][:2] == ["secrets", "import"]][0]
+        self.assertIn(f"PQ_MASTER_KEY={pq_hex}\n", secrets_rec["stdin"])
+        self.assertIn(f"PQ_PREVIOUS_MASTER_KEY={pq_prev_b64}\n", secrets_rec["stdin"])
+        deploy_rec = [r for r in recs_ok if r["argv"] and r["argv"][0] == "deploy"][0]
+        parsed_ok = tomllib.loads(deploy_rec["config_contents"])
+        self.assertEqual(parsed_ok["env"]["PQ_ENCRYPTION_MODE"], "pq-hybrid-strict")
+        for rec in recs_ok:
+            self.assertEqual(rec["inherited_keys"], [])
+        for name, value in rotation_settings.items():
+            self.assertEqual(parsed_ok["env"][name], value)
+        for key in ("PQ_MASTER_KEY", "PQ_PREVIOUS_MASTER_KEY"):
+            self.assertNotIn(key, parsed_ok["env"])
+        self.assertIn("Post-Quantum Storage (X-Wing):      ENABLED (pq-hybrid-strict)", proc_ok.stdout)
+        self.assertIn("remove PQ_PREVIOUS_MASTER_KEY", proc_ok.stdout)
+
+        # 4. --dry-run with base64url key redacts PQ secrets and never leaks raw key
+        if self.log_file.exists():
+            self.log_file.unlink()
+        proc_dry, recs_dry = self._run(
+            ["--app", "pq-gifts-app", "--region", "iad", "--dry-run"],
+            include_secrets=True,
+            extra_env={"PQ_MASTER_KEY": pq_b64url, **rotation_settings},
+        )
+        self.assertEqual(proc_dry.returncode, 0, proc_dry.stderr)
+        self.assertEqual(recs_dry, [])
+        self.assertIn("PQ_MASTER_KEY=<REDACTED>", proc_dry.stdout)
+        for name, value in rotation_settings.items():
+            self.assertIn(f"{name}={value}", proc_dry.stdout)
+        self.assertNotIn(pq_b64url, proc_dry.stdout + proc_dry.stderr)
+
+        # 5. Pure-Bash fallback (no python3 on PATH) renders PQ_ENCRYPTION_MODE and validates PQ_MASTER_KEY
+        no_py_bin = self.tmp_path / "no_python_bin_pqc"
+        no_py_bin.mkdir(exist_ok=True)
+        for tool in ("bash", "cat", "chmod", "cp", "dirname", "env", "jq", "mktemp", "printf", "rm", "sed", "tr", "uname", "mkdir"):
+            found = shutil.which(tool)
+            if found:
+                target = no_py_bin / tool
+                if not target.exists():
+                    target.symlink_to(found)
+        real_python = shutil.which("python3")
+        assert real_python is not None
+        mock_flyctl_abs = self.tmp_path / "mock_flyctl_pqc_bash.py"
+        mock_flyctl_abs.write_text(
+            MOCK_FLYCTL_SCRIPT.replace("#!/usr/bin/env python3", f"#!{real_python}", 1),
+            encoding="utf-8",
+        )
+        mock_flyctl_abs.chmod(0o755)
+        if self.log_file.exists():
+            self.log_file.unlink()
+        env_bash = {
+            "PATH": str(no_py_bin),
+            "FLYCTL_BIN": str(mock_flyctl_abs),
+            "MOCK_FLYCTL_LOG": str(self.log_file),
+            "FLY_API_TOKEN": TEST_FLY_TOKEN,
+            "GOOGLE_CLIENT_ID": TEST_GOOGLE_CLIENT_ID,
+            "GOOGLE_CLIENT_SECRET": TEST_GOOGLE_CLIENT_SECRET,
+            "PQ_MASTER_KEY": pq_hex,
+            "PQ_ENCRYPTION_MODE": "pq-hybrid",
+            **rotation_settings,
+        }
+        proc_bash = subprocess.run(
+            [str(DEPLOY_SCRIPT), "--app", "pq-bash-app", "--region", "iad", "--skip-health-check"],
+            cwd=str(REPO_ROOT),
+            env=env_bash,
+            capture_output=True,
+            text=True,
+            check=False,
+        )
+        self.assertEqual(proc_bash.returncode, 0, f"Pure-Bash PQC failed:\n{proc_bash.stderr}")
+        recs_bash = [json.loads(line) for line in self.log_file.read_text(encoding="utf-8").splitlines() if line.strip()]
+        deploy_bash = [r for r in recs_bash if r["argv"] and r["argv"][0] == "deploy"][0]
+        self.assertEqual(tomllib.loads(deploy_bash["config_contents"])["env"]["PQ_ENCRYPTION_MODE"], "pq-hybrid")
+        self.assertNotIn(pq_hex, proc_bash.stdout + proc_bash.stderr)
+        for name, value in rotation_settings.items():
+            self.assertEqual(tomllib.loads(deploy_bash["config_contents"])["env"][name], value)
+
+        # Detect equal decoded bytes even when base64 uses several distinct characters.
+        for encode in (base64.b64encode, lambda raw: base64.urlsafe_b64encode(raw).rstrip(b"=")):
+            for raw, valid in ((b"\xfb" * 32, False), (b"\xfb" * 31 + b"\xfc", True)):
+                key = encode(raw).decode("ascii")
+                checked = subprocess.run(
+                    ["bash", "-x", str(DEPLOY_SCRIPT), "--check-env"],
+                    env={**env_bash, "PQ_MASTER_KEY": key},
+                    capture_output=True,
+                    text=True,
+                    check=False,
+                )
+                self.assertEqual(checked.returncode == 0, valid)
+                self.assertNotIn(key, checked.stdout + checked.stderr)
+
+        # 6. Fail-closed & malformed key guards
+        bad_pqc_cases = [
+            ("mode_strict_without_key", ["--pq-encryption-mode", "pq-hybrid-strict"], {}),
+            ("mode_hybrid_without_key", ["--pq-encryption-mode", "pq-hybrid"], {}),
+            ("bad_mode", ["--pq-encryption-mode", "plaintext-only"], {}),
+            ("prev_without_master", [], {"PQ_PREVIOUS_MASTER_KEY": pq_hex}),
+            ("prev_with_disabled", ["--pq-encryption-mode", "disabled"], {"PQ_MASTER_KEY": pq_hex, "PQ_PREVIOUS_MASTER_KEY": pq_prev_b64}),
+            ("short_master_key", [], {"PQ_MASTER_KEY": "deadbeef"}),
+            ("all_zero_hex_key", [], {"PQ_MASTER_KEY": "00" * 32}),
+            ("repeated_byte_hex_key", [], {"PQ_MASTER_KEY": "aa" * 32}),
+            ("padded_space_master_key", [], {"PQ_MASTER_KEY": f" {pq_hex} "}),
+            ("newline_in_master_key", [], {"PQ_MASTER_KEY": f"{pq_hex}\nINJECTED=1"}),
+            ("non_idempotent_rotate_flag", [], {"PQ_ROTATE_KEY_ON_STARTUP": "true"}),
+            ("too_many_epochs", [], {"PQ_MASTER_KEY": pq_hex, "PQ_KEY_EPOCH": "65"}),
+            ("epoch_without_key", [], {"PQ_KEY_EPOCH": "2"}),
+            ("malformed_migration", [], {"PQ_MASTER_KEY": pq_hex, "PQ_MIGRATE_ON_STARTUP": "typo"}),
+            ("strict_requires_explicit_migration", ["--pq-encryption-mode", "pq-hybrid-strict"], {"PQ_MASTER_KEY": pq_hex, "PQ_REENCRYPT_RETIRED_ON_STARTUP": "true"}),
+            ("conflicting_migration", [], {**rotation_settings, "PQ_MASTER_KEY": pq_hex, "PQ_MIGRATE_ON_STARTUP": "false"}),
+        ]
+        for label, extra_args, extra_env in bad_pqc_cases:
+            with self.subTest(case=label):
+                if self.log_file.exists():
+                    self.log_file.unlink()
+                proc_bad, recs_bad = self._run(
+                    ["--app", "apresentforall", "--region", "iad", "--skip-health-check", *extra_args],
+                    include_secrets=True,
+                    extra_env=extra_env,
+                )
+                self.assertNotEqual(proc_bad.returncode, 0, f"Expected failure for {label}")
+                self.assertEqual(recs_bad, [], f"flyctl must not be invoked for {label}")
+                for v in extra_env.values():
+                    if len(v) > 8:
+                        self.assertNotIn(v, proc_bad.stdout + proc_bad.stderr)
 
 
 if __name__ == "__main__":

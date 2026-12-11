@@ -321,6 +321,7 @@ fn make_config(
         },
         mail,
         legal,
+        pqc: Default::default(),
     }
 }
 

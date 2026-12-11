@@ -324,3 +324,97 @@ pub trait IdGenerator: Send + Sync {
 pub trait Clock: Send + Sync {
     fn now(&self) -> DateTime<Utc>;
 }
+
+/// Synchronous storage encryption port invoked inside `spawn_blocking` by filesystem adapters.
+/// Supports both instance-scoped collections and per-group isolated PQ keyrings with crypto-shredding.
+pub trait StorageCipher: Send + Sync {
+    fn mode(&self) -> crate::domain::pqc::PqEncryptionMode;
+    fn overhead_bytes(&self) -> usize;
+    fn is_encrypted_blob(&self, data: &[u8]) -> bool;
+
+    /// Encrypts `plaintext` under the active X-Wing keypair for `scope` (lazily provisioning a
+    /// per-group keyring on first write for `KeyScope::Group`).
+    fn encrypt(
+        &self,
+        scope: &crate::domain::pqc::KeyScope,
+        rel_path: &str,
+        plaintext: &[u8],
+    ) -> Result<Vec<u8>, DomainError>;
+
+    /// Decrypts `stored` and enforces `expected_scope` (allowing legacy plaintext or pre-migration
+    /// Instance-scoped envelopes ONLY in `PqHybrid` mode; strictly enforcing `expected_scope` in
+    /// `PqHybridStrict`).
+    fn decrypt(
+        &self,
+        expected_scope: &crate::domain::pqc::KeyScope,
+        rel_path: &str,
+        stored: &[u8],
+    ) -> Result<Vec<u8>, DomainError>;
+
+    /// Decrypts `stored` by resolving `kid_raw` -> `KeyScope` (used by flat `presents/` scans where
+    /// `group_id` lives inside the decrypted `Present`), distinguishing live decryptions, legacy
+    /// plaintexts, and crypto-shredded groups.
+    fn decrypt_resolve_scope(
+        &self,
+        rel_path: &str,
+        stored: &[u8],
+    ) -> Result<crate::domain::pqc::ResolvedDecryption, DomainError>;
+
+    /// Fast O(1) header peek returning the authoritative `KeyScope` for `stored`'s `kid_raw`
+    /// without performing ML-KEM decapsulation (`None` if plaintext or unknown/shredded key).
+    fn peek_envelope_scope(&self, stored: &[u8]) -> Option<crate::domain::pqc::KeyScope>;
+
+    /// Crypto-shreds a deleted group's per-group PQ keyring: zeroizes cached secret keys, removes
+    /// all `kid_raw` index entries for `group_id`, overwrites & unlinks `pq_keys/groups/<gid>.json`,
+    /// and fsyncs the directory. Idempotent; returns `Ok(true)` iff a group keyring was shredded.
+    fn shred_group_key(&self, group_id: &GroupId) -> Result<bool, DomainError>;
+
+    /// Returns strictly non-secret public metadata (`key_id`, `sha256:` fingerprint) for `group_id`
+    /// if a per-group keyring already exists (never lazily creates a key on read!).
+    fn group_key_info(&self, group_id: &GroupId) -> Option<crate::domain::pqc::PqGroupKeyInfoView>;
+
+    /// Returns true if `stored` should be migrated/re-encrypted under `expected_scope`'s active key.
+    fn needs_reencryption(
+        &self,
+        expected_scope: &crate::domain::pqc::KeyScope,
+        stored: &[u8],
+        reencrypt_retired: bool,
+    ) -> bool;
+
+    /// Records whether startup/runtime verification confirmed zero legacy plaintext files remain.
+    fn set_migration_complete(&self, complete: bool);
+
+    /// Returns strictly non-secret public cryptographic posture metadata.
+    fn posture(&self) -> crate::domain::pqc::PqCryptoPostureView;
+}
+
+/// Opaque RAII concurrency permit returned by `PqExportSealer::try_acquire_slot`.
+/// Dropping this permit releases the bounded server-wide Argon2id export slot.
+pub struct PqExportPermit {
+    _permit: Box<dyn std::any::Any + Send + Sync>,
+}
+
+impl PqExportPermit {
+    pub fn new<P: std::any::Any + Send + Sync + 'static>(permit: P) -> Self {
+        Self {
+            _permit: Box::new(permit),
+        }
+    }
+}
+
+/// Asynchronous port sealing GDPR Art. 20 DSAR exports into offline-portable post-quantum bundles
+/// (offloading Argon2id + X-Wing + XChaCha20-Poly1305 work onto `spawn_blocking` with bounded concurrency).
+#[async_trait]
+pub trait PqExportSealer: Send + Sync {
+    /// Non-blocking attempt to acquire a bounded concurrency slot BEFORE performing DSAR disk I/O.
+    /// Fails fast with `DomainError::RateLimited` when saturated.
+    fn try_acquire_slot(&self) -> Result<PqExportPermit, DomainError>;
+
+    async fn seal_dsar_export(
+        &self,
+        permit: PqExportPermit,
+        plaintext_json: zeroize::Zeroizing<Vec<u8>>,
+        exported_at: DateTime<Utc>,
+        params: crate::domain::pqc::PqExportSealParams,
+    ) -> Result<crate::domain::pqc::PqEncryptedExportBundleView, DomainError>;
+}

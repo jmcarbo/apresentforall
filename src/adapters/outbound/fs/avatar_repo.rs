@@ -1,33 +1,49 @@
 use std::fs;
 use std::path::{Path, PathBuf};
+use std::sync::Arc;
 
 use async_trait::async_trait;
 use chrono::{DateTime, Utc};
 use tokio::sync::RwLock;
 
+use crate::adapters::outbound::crypto::storage_cipher::PassthroughStorageCipher;
 use crate::adapters::outbound::fs::storage::{
-    atomic_write_bytes, delete_file_if_exists, ensure_dir,
+    atomic_write_bytes, canonical_rel_path, delete_file_if_exists, ensure_dir, peek_file_magic,
+    read_regular_file_bounded,
 };
 use crate::application::ports::{
-    AvatarFileMeta, AvatarRepository, AvatarStorageStats, StoredAvatar,
+    AvatarFileMeta, AvatarRepository, AvatarStorageStats, StorageCipher, StoredAvatar,
 };
 use crate::domain::avatar::{AvatarFormat, MAX_AVATAR_BYTES};
 use crate::domain::errors::DomainError;
 use crate::domain::ids::AvatarId;
+use crate::domain::pqc::{KeyScope, PQC_ENVELOPE_MAGIC, PQC_ENVELOPE_OVERHEAD_BYTES};
 
 const ALL_FORMATS: [AvatarFormat; 3] = [AvatarFormat::Png, AvatarFormat::Jpeg, AvatarFormat::Webp];
 
 pub struct FileAvatarRepository {
+    data_dir: PathBuf,
     dir: PathBuf,
+    cipher: Arc<dyn StorageCipher>,
     lock: RwLock<()>,
 }
 
 impl FileAvatarRepository {
     pub fn new(data_dir: &Path) -> Result<Self, DomainError> {
+        Self::with_cipher(data_dir.to_path_buf(), Arc::new(PassthroughStorageCipher))
+    }
+
+    pub fn with_cipher(
+        data_dir: impl Into<PathBuf>,
+        cipher: Arc<dyn StorageCipher>,
+    ) -> Result<Self, DomainError> {
+        let data_dir = data_dir.into();
         let dir = data_dir.join("avatars");
         ensure_dir(&dir)?;
         Ok(Self {
+            data_dir,
             dir,
+            cipher,
             lock: RwLock::new(()),
         })
     }
@@ -109,11 +125,21 @@ impl AvatarRepository for FileAvatarRepository {
         }
 
         let _guard = self.lock.write().await;
+        let data_dir = self.data_dir.clone();
+        let cipher = self.cipher.clone();
         let path = self.avatar_path(id, format)?;
         let payload = bytes.to_vec();
-        tokio::task::spawn_blocking(move || atomic_write_bytes(&path, &payload))
-            .await
-            .map_err(|e| DomainError::StorageError(format!("task join error: {e}")))?
+        tokio::task::spawn_blocking(move || {
+            let to_write = if cipher.mode().is_enabled() {
+                let rel_path = canonical_rel_path(&data_dir, &path)?;
+                cipher.encrypt(&KeyScope::Instance, &rel_path, &payload)?
+            } else {
+                payload
+            };
+            atomic_write_bytes(&path, &to_write)
+        })
+        .await
+        .map_err(|e| DomainError::StorageError(format!("task join error: {e}")))?
     }
 
     async fn save_within_quota(
@@ -137,11 +163,22 @@ impl AvatarRepository for FileAvatarRepository {
         }
 
         let _guard = self.lock.write().await;
+        let data_dir = self.data_dir.clone();
         let dir = self.dir.clone();
+        let cipher = self.cipher.clone();
         let path = self.avatar_path(id, format)?;
         let replacing_cloned = replacing.cloned();
         let payload = bytes.to_vec();
         tokio::task::spawn_blocking(move || {
+            // Seal FIRST so `to_write.len()` accounts for the exact 1,188-byte APFAPQ01
+            // envelope overhead when checking the 200 MiB persistent-disk storage cap!
+            let to_write = if cipher.mode().is_enabled() {
+                let rel_path = canonical_rel_path(&data_dir, &path)?;
+                cipher.encrypt(&KeyScope::Instance, &rel_path, &payload)?
+            } else {
+                payload
+            };
+
             let stats = scan_dir_stats(&dir)?;
             let replaced_bytes = replacing_cloned
                 .as_ref()
@@ -156,14 +193,14 @@ impl AvatarRepository for FileAvatarRepository {
             let projected_bytes = stats
                 .total_bytes
                 .saturating_sub(replaced_bytes)
-                .saturating_add(payload.len() as u64);
+                .saturating_add(to_write.len() as u64);
             if projected_count > max_files || projected_bytes > max_bytes {
                 return Err(DomainError::ValidationError(
                     "Avatar storage quota reached. Please remove an unused photo before uploading."
                         .to_owned(),
                 ));
             }
-            atomic_write_bytes(&path, &payload)
+            atomic_write_bytes(&path, &to_write)
         })
         .await
         .map_err(|e| DomainError::StorageError(format!("task join error: {e}")))?
@@ -174,9 +211,12 @@ impl AvatarRepository for FileAvatarRepository {
             return Ok(None);
         }
         let _guard = self.lock.read().await;
+        let data_dir = self.data_dir.clone();
         let dir = self.dir.clone();
+        let cipher = self.cipher.clone();
         let id_cloned = id.clone();
         tokio::task::spawn_blocking(move || {
+            let max_on_disk = MAX_AVATAR_BYTES.saturating_add(cipher.overhead_bytes());
             for fmt in ALL_FORMATS {
                 let path = dir.join(format!("{}.{}", id_cloned.as_str(), fmt.extension()));
                 // Never follow symlinks when serving avatar blobs from disk.
@@ -190,22 +230,15 @@ impl AvatarRepository for FileAvatarRepository {
                         )));
                     }
                 };
-                if !meta.file_type().is_file()
-                    || meta.len() == 0
-                    || meta.len() > MAX_AVATAR_BYTES as u64
+                if !meta.file_type().is_file() || meta.len() == 0 || meta.len() > max_on_disk as u64
                 {
                     return Ok(None);
                 }
-                let bytes = match fs::read(&path) {
-                    Ok(b) => b,
-                    Err(e) if e.kind() == std::io::ErrorKind::NotFound => continue,
-                    Err(e) => {
-                        return Err(DomainError::StorageError(format!(
-                            "failed to read avatar {}: {e}",
-                            path.display()
-                        )));
-                    }
+                let Some(raw) = read_regular_file_bounded(&path, max_on_disk)? else {
+                    continue;
                 };
+                let rel_path = canonical_rel_path(&data_dir, &path)?;
+                let bytes = cipher.decrypt(&KeyScope::Instance, &rel_path, &raw)?;
                 if bytes.is_empty() || bytes.len() > MAX_AVATAR_BYTES {
                     return Ok(None);
                 }
@@ -227,16 +260,44 @@ impl AvatarRepository for FileAvatarRepository {
         }
         let _guard = self.lock.read().await;
         let dir = self.dir.clone();
+        let cipher = self.cipher.clone();
         let id_cloned = id.clone();
         tokio::task::spawn_blocking(move || {
             for fmt in ALL_FORMATS {
                 let path = dir.join(format!("{}.{}", id_cloned.as_str(), fmt.extension()));
                 match fs::symlink_metadata(&path) {
                     Ok(m) if m.file_type().is_file() => {
+                        let on_disk = m.len() as usize;
+                        // O(1) magic header peek (no ML-KEM decapsulation) to report exact
+                        // decrypted image byte length in GDPR Art. 15/20 DSAR exports.
+                        let is_pqc =
+                            peek_file_magic(&path)?.is_some_and(|mag| &mag == PQC_ENVELOPE_MAGIC);
+                        let plaintext_size = if is_pqc {
+                            if !cipher.mode().is_enabled() {
+                                return Err(DomainError::StorageError(format!(
+                                    "avatar {} is encrypted with APFAPQ01 while PQ mode is disabled",
+                                    path.display()
+                                )));
+                            }
+                            on_disk.checked_sub(PQC_ENVELOPE_OVERHEAD_BYTES).ok_or_else(|| {
+                                DomainError::StorageError(format!(
+                                    "truncated APFAPQ01 avatar file {}",
+                                    path.display()
+                                ))
+                            })?
+                        } else {
+                            if cipher.mode().is_strict() {
+                                return Err(DomainError::StorageError(format!(
+                                    "plaintext avatar {} rejected in pq-hybrid-strict mode",
+                                    path.display()
+                                )));
+                            }
+                            on_disk
+                        };
                         return Ok(Some(AvatarFileMeta {
                             id: id_cloned,
                             format: fmt,
-                            size_bytes: m.len() as usize,
+                            size_bytes: plaintext_size,
                         }));
                     }
                     Ok(_) => continue,

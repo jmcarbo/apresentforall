@@ -1,29 +1,45 @@
 use std::collections::HashSet;
 use std::path::PathBuf;
+use std::sync::Arc;
 
 use async_trait::async_trait;
 use chrono::{DateTime, Utc};
 use tokio::sync::RwLock;
 
+use crate::adapters::outbound::crypto::storage_cipher::PassthroughStorageCipher;
 use crate::adapters::outbound::fs::storage::{
-    atomic_write_json, delete_file, ensure_dir, entity_file_path, list_json_files, read_json,
+    atomic_write_json_with_cipher, delete_file, ensure_dir, entity_file_path,
+    list_json_files_with_cipher, read_json_with_cipher,
 };
-use crate::application::ports::UserRepository;
+use crate::application::ports::{StorageCipher, UserRepository};
 use crate::domain::entities::{OAuthUserProfile, User};
 use crate::domain::errors::DomainError;
 use crate::domain::ids::UserId;
+use crate::domain::pqc::KeyScope;
 
 pub struct FileUserRepository {
+    data_dir: PathBuf,
     dir: PathBuf,
+    cipher: Arc<dyn StorageCipher>,
     lock: RwLock<()>,
 }
 
 impl FileUserRepository {
     pub fn new(data_dir: impl Into<PathBuf>) -> Result<Self, DomainError> {
-        let dir = data_dir.into().join("users");
+        Self::with_cipher(data_dir, Arc::new(PassthroughStorageCipher))
+    }
+
+    pub fn with_cipher(
+        data_dir: impl Into<PathBuf>,
+        cipher: Arc<dyn StorageCipher>,
+    ) -> Result<Self, DomainError> {
+        let data_dir = data_dir.into();
+        let dir = data_dir.join("users");
         ensure_dir(&dir)?;
         Ok(Self {
+            data_dir,
             dir,
+            cipher,
             lock: RwLock::new(()),
         })
     }
@@ -36,18 +52,29 @@ impl UserRepository for FileUserRepository {
             return Ok(None);
         }
         let _guard = self.lock.read().await;
+        let data_dir = self.data_dir.clone();
+        let cipher = self.cipher.clone();
         let path = entity_file_path(&self.dir, id.as_str())?;
-        tokio::task::spawn_blocking(move || read_json::<User>(&path))
-            .await
-            .map_err(|e| DomainError::StorageError(format!("task join error: {e}")))?
+        tokio::task::spawn_blocking(move || {
+            read_json_with_cipher::<User>(&data_dir, &path, cipher.as_ref(), &KeyScope::Instance)
+        })
+        .await
+        .map_err(|e| DomainError::StorageError(format!("task join error: {e}")))?
     }
 
     async fn find_by_google_sub(&self, google_sub: &str) -> Result<Option<User>, DomainError> {
         let _guard = self.lock.read().await;
+        let data_dir = self.data_dir.clone();
         let dir = self.dir.clone();
+        let cipher = self.cipher.clone();
         let target_sub = google_sub.to_owned();
         tokio::task::spawn_blocking(move || {
-            let users = list_json_files::<User>(&dir)?;
+            let users = list_json_files_with_cipher::<User>(
+                &data_dir,
+                &dir,
+                cipher.as_ref(),
+                &KeyScope::Instance,
+            )?;
             Ok(users.into_iter().find(|u| u.google_sub == target_sub))
         })
         .await
@@ -60,9 +87,16 @@ impl UserRepository for FileUserRepository {
             return Ok(None);
         }
         let _guard = self.lock.read().await;
+        let data_dir = self.data_dir.clone();
         let dir = self.dir.clone();
+        let cipher = self.cipher.clone();
         tokio::task::spawn_blocking(move || {
-            let users = list_json_files::<User>(&dir)?;
+            let users = list_json_files_with_cipher::<User>(
+                &data_dir,
+                &dir,
+                cipher.as_ref(),
+                &KeyScope::Instance,
+            )?;
             Ok(users
                 .into_iter()
                 .find(|u| u.email.trim().eq_ignore_ascii_case(&target)))
@@ -73,7 +107,9 @@ impl UserRepository for FileUserRepository {
 
     async fn find_many_by_ids(&self, ids: &[UserId]) -> Result<Vec<User>, DomainError> {
         let _guard = self.lock.read().await;
+        let data_dir = self.data_dir.clone();
         let dir = self.dir.clone();
+        let cipher = self.cipher.clone();
         let unique_ids: Vec<UserId> = ids
             .iter()
             .filter(|id| id.is_valid())
@@ -86,7 +122,12 @@ impl UserRepository for FileUserRepository {
             let mut result = Vec::with_capacity(unique_ids.len());
             for id in unique_ids {
                 let path = entity_file_path(&dir, id.as_str())?;
-                if let Some(user) = read_json::<User>(&path)? {
+                if let Some(user) = read_json_with_cipher::<User>(
+                    &data_dir,
+                    &path,
+                    cipher.as_ref(),
+                    &KeyScope::Instance,
+                )? {
                     result.push(user);
                 }
             }
@@ -101,11 +142,21 @@ impl UserRepository for FileUserRepository {
             return Err(DomainError::ValidationError("invalid user id".to_owned()));
         }
         let _guard = self.lock.write().await;
+        let data_dir = self.data_dir.clone();
+        let cipher = self.cipher.clone();
         let path = entity_file_path(&self.dir, user.id.as_str())?;
         let cloned = user.clone();
-        tokio::task::spawn_blocking(move || atomic_write_json(&path, &cloned))
-            .await
-            .map_err(|e| DomainError::StorageError(format!("task join error: {e}")))?
+        tokio::task::spawn_blocking(move || {
+            atomic_write_json_with_cipher(
+                &data_dir,
+                &path,
+                &cloned,
+                cipher.as_ref(),
+                &KeyScope::Instance,
+            )
+        })
+        .await
+        .map_err(|e| DomainError::StorageError(format!("task join error: {e}")))?
     }
 
     async fn mutate_user(
@@ -117,11 +168,25 @@ impl UserRepository for FileUserRepository {
             return Err(DomainError::NotFound);
         }
         let _guard = self.lock.write().await;
+        let data_dir = self.data_dir.clone();
+        let cipher = self.cipher.clone();
         let path = entity_file_path(&self.dir, id.as_str())?;
         tokio::task::spawn_blocking(move || {
-            let mut user = read_json::<User>(&path)?.ok_or(DomainError::NotFound)?;
+            let mut user = read_json_with_cipher::<User>(
+                &data_dir,
+                &path,
+                cipher.as_ref(),
+                &KeyScope::Instance,
+            )?
+            .ok_or(DomainError::NotFound)?;
             mutate(&mut user)?;
-            atomic_write_json(&path, &user)?;
+            atomic_write_json_with_cipher(
+                &data_dir,
+                &path,
+                &user,
+                cipher.as_ref(),
+                &KeyScope::Instance,
+            )?;
             Ok(user)
         })
         .await
@@ -138,10 +203,17 @@ impl UserRepository for FileUserRepository {
             return Err(DomainError::ValidationError("invalid user id".to_owned()));
         }
         let _guard = self.lock.write().await;
+        let data_dir = self.data_dir.clone();
         let dir = self.dir.clone();
+        let cipher = self.cipher.clone();
         let profile = profile.clone();
         tokio::task::spawn_blocking(move || {
-            let users = list_json_files::<User>(&dir)?;
+            let users = list_json_files_with_cipher::<User>(
+                &data_dir,
+                &dir,
+                cipher.as_ref(),
+                &KeyScope::Instance,
+            )?;
             let user = match users
                 .into_iter()
                 .find(|u| u.google_sub == profile.google_sub)
@@ -166,7 +238,13 @@ impl UserRepository for FileUserRepository {
                 },
             };
             let path = entity_file_path(&dir, user.id.as_str())?;
-            atomic_write_json(&path, &user)?;
+            atomic_write_json_with_cipher(
+                &data_dir,
+                &path,
+                &user,
+                cipher.as_ref(),
+                &KeyScope::Instance,
+            )?;
             Ok(user)
         })
         .await
@@ -177,9 +255,16 @@ impl UserRepository for FileUserRepository {
         &self,
     ) -> Result<Vec<crate::domain::ids::AvatarId>, DomainError> {
         let _guard = self.lock.read().await;
+        let data_dir = self.data_dir.clone();
         let dir = self.dir.clone();
+        let cipher = self.cipher.clone();
         tokio::task::spawn_blocking(move || {
-            let users = list_json_files::<User>(&dir)?;
+            let users = list_json_files_with_cipher::<User>(
+                &data_dir,
+                &dir,
+                cipher.as_ref(),
+                &KeyScope::Instance,
+            )?;
             Ok(users
                 .into_iter()
                 .filter_map(|u| u.custom_avatar_id)
@@ -194,9 +279,16 @@ impl UserRepository for FileUserRepository {
             return Ok(None);
         }
         let _guard = self.lock.write().await;
+        let data_dir = self.data_dir.clone();
+        let cipher = self.cipher.clone();
         let path = entity_file_path(&self.dir, id.as_str())?;
         tokio::task::spawn_blocking(move || {
-            let existing = read_json::<User>(&path)?;
+            let existing = read_json_with_cipher::<User>(
+                &data_dir,
+                &path,
+                cipher.as_ref(),
+                &KeyScope::Instance,
+            )?;
             delete_file(&path)?;
             Ok(existing)
         })

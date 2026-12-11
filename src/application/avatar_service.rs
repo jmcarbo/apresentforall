@@ -28,6 +28,7 @@ pub struct AvatarService {
     group_lock: Arc<dyn GroupLock>,
     id_gen: Arc<dyn IdGenerator>,
     clock: Arc<dyn Clock>,
+    storage_cipher: Option<Arc<dyn crate::application::ports::StorageCipher>>,
     rate_limits: Mutex<HashMap<UserId, VecDeque<DateTime<Utc>>>>,
 }
 
@@ -47,8 +48,17 @@ impl AvatarService {
             group_lock,
             id_gen,
             clock,
+            storage_cipher: None,
             rate_limits: Mutex::new(HashMap::new()),
         }
+    }
+
+    pub fn with_storage_cipher(
+        mut self,
+        cipher: Arc<dyn crate::application::ports::StorageCipher>,
+    ) -> Self {
+        self.storage_cipher = Some(cipher);
+        self
     }
 
     fn check_upload_rate_limit(&self, user_id: &UserId) -> Result<(), DomainError> {
@@ -769,11 +779,7 @@ impl AvatarService {
                 .map(|u| u.name)
                 .unwrap_or_else(|| "Unknown".to_owned()),
         };
-        Ok(build_group_detail_view(
-            group,
-            viewer,
-            &member_users,
-            creator_name,
-        ))
+        let key = self.storage_cipher.as_ref().and_then(|c| c.group_key_info(&group.id));
+        Ok(build_group_detail_view(group, viewer, &member_users, creator_name).with_key_info(key))
     }
 }

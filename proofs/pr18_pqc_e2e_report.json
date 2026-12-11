@@ -1,0 +1,45 @@
+{
+  "mode": "pq-hybrid-strict",
+  "suite": "X-Wing (ML-KEM-768 + X25519) + HKDF-SHA256 + XChaCha20-Poly1305",
+  "checks": {
+    "pqc_posture_api": {
+      "mode": "pq-hybrid-strict",
+      "group_key_isolation": true,
+      "outbound_tls_group": "X25519MLKEM768 (0x11EC) with X25519 fallback",
+      "active_fingerprint": "sha256:b05b48a71b573384625c5de40c9803e340e110c2d0222df265b878b57396b2e5"
+    },
+    "per_group_distinct_fingerprints": {
+      "circle_a_fp": "fb1e49ecba1c\u2026",
+      "circle_b_fp": "050c1fd32c11\u2026",
+      "distinct": true
+    },
+    "offline_cli_export_decrypt": {
+      "filename": "apresentforall-data-export.pqc.json",
+      "bundle_bytes": 9294,
+      "inspect_mode": "passphrase",
+      "surprise_shield_preserved": true,
+      "cli_decrypt_ok": true
+    },
+    "mobile_390x844": {
+      "horizontal_overflow_px": 0,
+      "inner_modal_overflow_by_locale": {
+        "de": 0,
+        "fr": 0,
+        "ar": 0,
+        "en": 0
+      },
+      "export_btn_height_px": 51.6
+    },
+    "disk_and_crypto_shredding": {
+      "encrypted_files_verified": 10,
+      "magic_prefix_hex": "41 50 46 41 50 51 30 31 01 01 00 00 f2 3f d9 b5",
+      "circle_a_key_shredded": true,
+      "sibling_circle_b_preserved": true,
+      "all_6_locales_zero_leaks": true
+    }
+  },
+  "proof_plates": [
+    "proofs/pr18_pqc_proof_1_ui_and_export_flows.png",
+    "proofs/pr18_pqc_proof_2_rtl_hc_mobile_and_disk_proof.png"
+  ]
+}

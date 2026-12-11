@@ -222,6 +222,10 @@ html[data-contrast="high"] .avatar-inline-picker,
 html[data-contrast="high"] .avatar-privacy-note,
 html[data-contrast="high"] .avatar-modal__error,
 html[data-contrast="high"] .avatar-edit-pip,
+html[data-contrast="high"] .legal-callout,
+html[data-contrast="high"] .pqc-export-box,
+html[data-contrast="high"] .pqc-advanced-details,
+html[data-contrast="high"] .pqc-fp-code,
 html[data-contrast="high"] .group-transfer-card,
 html[data-contrast="high"] .import-dropzone,
 html[data-contrast="high"] .import-preview-card,
@@ -278,6 +282,8 @@ html[data-contrast="high"] .avatar-modal__error {
 
 html[data-contrast="high"] .shield-banner,
 html[data-contrast="high"] .avatar-privacy-note,
+html[data-contrast="high"] .legal-callout--shield,
+html[data-contrast="high"] .privacy-section--shield,
 html[data-contrast="high"] .group-transfer-card {
   border-inline-start: 4px solid var(--color-shield);
 }
@@ -368,6 +374,10 @@ html[data-contrast="high"] .btn--resend-invite:disabled {
   html:not([data-contrast="standard"]) .avatar-privacy-note,
   html:not([data-contrast="standard"]) .avatar-modal__error,
   html:not([data-contrast="standard"]) .avatar-edit-pip,
+  html:not([data-contrast="standard"]) .legal-callout,
+  html:not([data-contrast="standard"]) .pqc-export-box,
+  html:not([data-contrast="standard"]) .pqc-advanced-details,
+  html:not([data-contrast="standard"]) .pqc-fp-code,
   html:not([data-contrast="standard"]) .group-transfer-card,
   html:not([data-contrast="standard"]) .import-dropzone,
   html:not([data-contrast="standard"]) .import-preview-card,
@@ -424,6 +434,8 @@ html[data-contrast="high"] .btn--resend-invite:disabled {
 
   html:not([data-contrast="standard"]) .shield-banner,
   html:not([data-contrast="standard"]) .avatar-privacy-note,
+  html:not([data-contrast="standard"]) .legal-callout--shield,
+  html:not([data-contrast="standard"]) .privacy-section--shield,
   html:not([data-contrast="standard"]) .group-transfer-card {
     border-inline-start: 4px solid var(--color-shield);
   }
@@ -548,11 +560,20 @@ html[data-motion="reduced"] *::after {
   .status-spotlight,
   .avatar-privacy-note,
   .pending-mail-hint,
+  .legal-callout--shield,
+  .privacy-section--shield,
   .group-transfer-card,
   .import-wipe-callout,
   .import-result-card {
     border: 1px solid CanvasText;
     border-inline-start: 4px solid Highlight;
+  }
+
+  .legal-callout,
+  .pqc-export-box,
+  .pqc-advanced-details,
+  .pqc-fp-code {
+    border: 1px solid CanvasText;
   }
 
   .btn--resend-invite:disabled,

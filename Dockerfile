@@ -14,17 +14,18 @@ RUN apt-get update \
 
 # Pre-compile external dependencies in a cached Docker layer
 COPY Cargo.toml Cargo.lock ./
-RUN mkdir -p src \
+RUN mkdir -p src/bin \
     && printf 'pub fn _dummy() {}\n' > src/lib.rs \
     && printf 'fn main() {}\n' > src/main.rs \
-    && cargo build --release --locked --bin apresentforall \
-    && rm -rf src target/release/deps/apresentforall* target/release/deps/libapresentforall* target/release/apresentforall*
+    && printf 'fn main() {}\n' > src/bin/apfa_pqc_tool.rs \
+    && cargo build --release --locked --bin apresentforall --bin apfa_pqc_tool \
+    && rm -rf src target/release/deps/apresentforall* target/release/deps/libapresentforall* target/release/deps/apfa_pqc_tool* target/release/apresentforall* target/release/apfa_pqc_tool*
 
-# Copy real application sources and build the stripped release binary
+# Copy real application sources and build the stripped release binaries
 COPY src ./src
-RUN touch src/lib.rs src/main.rs \
-    && cargo build --release --locked --bin apresentforall \
-    && strip target/release/apresentforall
+RUN touch src/lib.rs src/main.rs src/bin/apfa_pqc_tool.rs \
+    && cargo build --release --locked --bin apresentforall --bin apfa_pqc_tool \
+    && strip target/release/apresentforall target/release/apfa_pqc_tool
 
 # ==============================================================================
 # Stage 2: Minimal Hardened Runtime
@@ -48,9 +49,10 @@ RUN groupadd --gid 1000 appuser \
 WORKDIR /app
 
 COPY --from=builder --chown=root:root /usr/src/apresentforall/target/release/apresentforall /app/apresentforall
+COPY --from=builder --chown=root:root /usr/src/apresentforall/target/release/apfa_pqc_tool /app/apfa_pqc_tool
 COPY --chown=root:root static /app/static
 COPY --chown=root:root docker-entrypoint.sh /usr/local/bin/docker-entrypoint.sh
-RUN chmod 0755 /usr/local/bin/docker-entrypoint.sh /app/apresentforall \
+RUN chmod 0755 /usr/local/bin/docker-entrypoint.sh /app/apresentforall /app/apfa_pqc_tool \
     && chmod -R a+rX,go-w /app/static
 
 ENV HOST=0.0.0.0 \

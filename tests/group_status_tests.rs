@@ -339,6 +339,7 @@ async fn group_status_http_api_privacy_budgets_small_n_and_missing_actions() {
             allow_local_endpoint: false,
         },
         legal: LegalConfig::default(),
+        pqc: Default::default(),
     };
     let app = build_app(&config).unwrap();
 

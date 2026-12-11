@@ -1326,6 +1326,51 @@ export default {
   'admin.pending_resend_cooldown_generic':
     'Eine Einladung wurde kürzlich an {name} gesendet. Bitte warte kurz vor dem erneuten Senden.',
 
+  // Post-Quanten-Verschlüsselung (NIST FIPS 203 ML-KEM-768 + X25519 / IETF X-Wing)
+  'group_bar.pqc_isolated_badge': 'PQ-Schlüssel isoliert',
+  'group_bar.pqc_isolated_tooltip':
+    'Dieser Kreis ist mit einem eigenen isolierten Post-Quanten-X-Wing-Schlüsselpaar ({kid} · {fp}) verschlüsselt und wird beim Löschen kryptografisch vernichtet.',
+  'legal.privacy.pqc_title': 'Post-Quanten-Verschlüsselung (NIST FIPS 203)',
+  'legal.privacy.pqc_disabled':
+    'Dieser Server speichert Daten im Klartext.',
+  'legal.privacy.pqc_enabled_hybrid':
+    'Der Server verschlüsselt gespeicherte Daten mit {suite}. Jeder Kreis hat einen eigenen Schlüssel, den der Server beim Löschen des Kreises vernichtet.',
+  'legal.privacy.pqc_enabled_strict':
+    'Der strikte Modus verlangt die Verschlüsselung mit {suite} und lehnt Klartextdateien ab. Jeder Kreis hat einen eigenen Schlüssel, den der Server beim Löschen des Kreises vernichtet.',
+  'legal.privacy.pqc_tls':
+    'Verbindungen zu Google OAuth und Resend bevorzugen X25519MLKEM768 mit TLS 1.3 und können auf klassischen Schlüsselaustausch zurückgreifen.',
+  'legal.privacy.pqc_fp_label': 'Aktiver Schlüssel-Fingerabdruck:',
+  'privacy_center.pqc_heading': 'Post-Quanten-Verschlüsselung',
+  'privacy_center.pqc_mode_disabled': 'Speicher: Klartext-Dateimodus',
+  'privacy_center.pqc_mode_hybrid': 'Speicher: Post-Quanten-Hybrid (ML-KEM-768 + X25519)',
+  'privacy_center.pqc_mode_strict': 'Speicher: Strikter Post-Quanten-Hybridmodus',
+  'privacy_center.pqc_group_isolation_on': 'Kreis-Schlüsselisolation & Krypto-Schreddern',
+  'privacy_center.pqc_tls_on': 'Ausgehendes TLS 1.3 bevorzugt X25519MLKEM768',
+  'privacy_center.pqc_desc_disabled':
+    'Die Speicherverschlüsselung ist deaktiviert. Du kannst unten ein verschlüsseltes Backup herunterladen.',
+  'privacy_center.pqc_migration_incomplete':
+    'Der Server verschlüsselt neue Einträge. Ältere Einträge können noch im Klartext vorliegen.',
+  'privacy_center.pqc_desc_enabled':
+    'Deine Kreise, Wünsche, privaten Budgets, Sitzungen und Avatare sind auf dem Datenträger mit {suite} verschlüsselt. Jeder Geschenkkreis hat ein eigenes isoliertes Schlüsselpaar, das beim Löschen kryptografisch geschreddert wird.',
+  'privacy_center.pqc_fp_label': 'Aktiver X-Wing-Schlüssel-Fingerabdruck:',
+  'privacy_center.pqc_export_title': 'Post-Quanten-verschlüsseltes Backup herunterladen (.pqc.json)',
+  'privacy_center.pqc_export_desc':
+    'Der Server erhält deine Passphrase oder deinen öffentlichen Schlüssel, um das Backup zu verschlüsseln. Bewahre deine Passphrase oder deinen privaten Schlüssel sicher auf. Du brauchst sie oder ihn zum Entschlüsseln der Datei mit apfa_pqc_tool.',
+  'privacy_center.pqc_passphrase_label': 'Backup-Passphrase (12–256 Zeichen)',
+  'privacy_center.pqc_passphrase_placeholder': 'Mindestens 12 Zeichen eingeben…',
+  'privacy_center.pqc_pubkey_toggle': 'Erweitert: stattdessen mit eigenem öffentlichem X-Wing-Schlüssel versiegeln',
+  'privacy_center.pqc_pubkey_label': 'Öffentlicher X-Wing-Empfängerschlüssel (Base64, 1.216 Bytes)',
+  'privacy_center.pqc_pubkey_placeholder':
+    'Base64-Schlüssel aus apfa_pqc_tool keygen einfügen…',
+  'privacy_center.pqc_export_btn': 'Verschlüsseltes Backup herunterladen (.pqc.json)',
+  'privacy_center.pqc_exporting': 'Post-Quanten-Backup wird versiegelt…',
+  'privacy_center.pqc_export_success': 'Dein Post-Quanten-verschlüsseltes Backup wurde heruntergeladen.',
+  'privacy_center.pqc_export_error': 'Dein verschlüsseltes Backup konnte gerade nicht erstellt werden.',
+  'privacy_center.pqc_export_both_error':
+    'Bitte gib entweder eine Passphrase oder einen öffentlichen X-Wing-Schlüssel an, nicht beides.',
+  'privacy_center.pqc_passphrase_length_error':
+    'Gib eine Passphrase mit 12 bis 256 Zeichen ein, die nicht nur aus Leerzeichen besteht.',
+
   // Global Search & Universal List Controls
   'search.header_btn': "Suche",
   'search.header_aria': "Alles durchsuchen (Strg+K)",

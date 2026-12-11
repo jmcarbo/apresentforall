@@ -7,11 +7,13 @@ use axum_extra::extract::cookie::{Cookie, SameSite};
 use serde::Deserialize;
 use time::Duration;
 use uuid::Uuid;
+use zeroize::Zeroizing;
 
 use crate::adapters::inbound::http::AppState;
 use crate::adapters::inbound::http::dto::{
     AccountErasureResultDto, ConsentResponse, ConsentStatusDto, DsarExportDto, EraseAccountRequest,
-    EraseAccountResponse, LegalNoticeDto, UpdateConsentRequest,
+    EraseAccountResponse, ExportEncryptedRequest, LegalNoticeDto, PqCryptoPostureResponse,
+    UpdateConsentRequest,
 };
 use crate::adapters::inbound::http::error::ApiError;
 use crate::adapters::inbound::http::extractors::{
@@ -19,6 +21,8 @@ use crate::adapters::inbound::http::extractors::{
     SESSION_COOKIE_NAME, is_valid_consent_id,
 };
 use crate::application::compliance_service::{anon_consent_subject_key, user_consent_subject_key};
+use crate::domain::errors::DomainError;
+use crate::domain::pqc::{PQC_MAX_EXPORT_PLAINTEXT_BYTES, PqExportMode, PqExportSealParams};
 use crate::domain::rules::CONSENT_TTL_DAYS;
 
 const CONSENT_COOKIE_MAX_AGE_SECS: i64 = CONSENT_TTL_DAYS * 24 * 60 * 60;
@@ -42,8 +46,18 @@ fn extract_anon_consent_id(jar: &CookieJar) -> Option<String> {
         .map(str::to_owned)
 }
 
+/// `GET /api/security/pqc` — public, strictly non-secret post-quantum cryptographic posture.
+pub async fn get_pqc_status(State(state): State<AppState>) -> impl IntoResponse {
+    let pqc = state.compliance_service.get_pqc_posture();
+    (
+        StatusCode::OK,
+        [(header::CACHE_CONTROL, HeaderValue::from_static("no-store"))],
+        Json(PqCryptoPostureResponse { pqc }),
+    )
+}
+
 /// `GET /api/compliance/legal-notice` — public legal disclosures, Impressum, Resend sub-processor
-/// disclosure, cookie inventory, retention limits, and supported locales.
+/// disclosure, cookie inventory, retention limits, post-quantum encryption posture, and locales.
 pub async fn get_legal_notice(
     State(state): State<AppState>,
     Query(query): Query<LegalNoticeQuery>,
@@ -186,11 +200,114 @@ pub async fn export_my_data(
         [
             (
                 header::CONTENT_DISPOSITION,
-                HeaderValue::from_static("attachment; filename=\"apresentforall-data-export.json\""),
+                HeaderValue::from_static(
+                    "attachment; filename=\"apresentforall-data-export.json\"",
+                ),
             ),
             (header::CACHE_CONTROL, HeaderValue::from_static("no-store")),
         ],
         Json(DsarExportDto::from(export)),
+    ))
+}
+
+// Enforce the offline bundle limit during serialization, before starting
+// the expensive KDF or allocating an unbounded copy of the user's data.
+#[derive(Default)]
+struct ExportBuffer(Zeroizing<Vec<u8>>);
+
+impl std::io::Write for ExportBuffer {
+    fn write(&mut self, bytes: &[u8]) -> std::io::Result<usize> {
+        if bytes.len() > PQC_MAX_EXPORT_PLAINTEXT_BYTES - self.0.len() {
+            return Err(std::io::ErrorKind::FileTooLarge.into());
+        }
+        self.0.extend_from_slice(bytes);
+        Ok(bytes.len())
+    }
+
+    fn flush(&mut self) -> std::io::Result<()> {
+        Ok(())
+    }
+}
+
+/// `POST /api/compliance/export-encrypted` — GDPR Art. 15 / Art. 20 offline-portable Post-Quantum
+/// Hybrid Encrypted data export (`.pqc.json`), preserving Art. 15(4) Surprise Shield blindness.
+/// Strictly enforces mutual exclusivity between `passphrase` and `recipient_public_key_b64`.
+pub async fn export_my_data_encrypted(
+    State(state): State<AppState>,
+    AuthenticatedUser(user): AuthenticatedUser,
+    Json(mut payload): Json<ExportEncryptedRequest>,
+) -> Result<impl IntoResponse, ApiError> {
+    use base64::Engine;
+    use base64::engine::general_purpose::STANDARD as BASE64_STD;
+
+    let params = match (
+        payload.mode,
+        payload.passphrase.is_some(),
+        payload.recipient_public_key_b64.is_some(),
+    ) {
+        (PqExportMode::Passphrase, true, false) => {
+            let passphrase = payload.passphrase.take().unwrap_or_default();
+            PqExportSealParams::Passphrase(passphrase)
+        }
+        (PqExportMode::RecipientPublicKey, false, true) => {
+            let pk_b64 = payload.recipient_public_key_b64.take().unwrap_or_default();
+            let trimmed = pk_b64.trim();
+            let decoded = BASE64_STD.decode(trimmed.as_bytes()).map_err(|_| {
+                ApiError(DomainError::ValidationError(
+                    "recipient_public_key_b64 must be valid standard base64.".to_owned(),
+                ))
+            })?;
+            PqExportSealParams::RecipientPublicKey(decoded)
+        }
+        (PqExportMode::Passphrase, _, true) | (PqExportMode::RecipientPublicKey, true, _) => {
+            return Err(ApiError(DomainError::ValidationError(
+                "Supply either 'passphrase' (mode=passphrase) or 'recipient_public_key_b64' (mode=recipient_public_key), never both.".to_owned(),
+            )));
+        }
+        _ => {
+            return Err(ApiError(DomainError::ValidationError(
+                "Missing required sealing credential for the selected post-quantum export mode."
+                    .to_owned(),
+            )));
+        }
+    };
+
+    let (permit, export_view) = state
+        .compliance_service
+        .prepare_encrypted_export(&user.id, &params)
+        .await?;
+    let exported_at = export_view.exported_at;
+    // Serialize the exact canonical `DsarExportDto` schema matching `GET /api/compliance/export`.
+    let mut buffer = ExportBuffer::default();
+    serde_json::to_writer_pretty(&mut buffer, &DsarExportDto::from(export_view)).map_err(|e| {
+        if e.io_error_kind() == Some(std::io::ErrorKind::FileTooLarge) {
+            ApiError(DomainError::ValidationError(
+                "Export exceeds the offline tool's 32 MiB bundle limit.".to_owned(),
+            ))
+        } else {
+            ApiError(DomainError::StorageError(
+                "failed to serialize DSAR export JSON".to_owned(),
+            ))
+        }
+    })?;
+
+    let bundle = state
+        .compliance_service
+        .seal_prepared_export(permit, buffer.0, exported_at, params)
+        .await?;
+
+    Ok((
+        StatusCode::OK,
+        [
+            (
+                header::CONTENT_DISPOSITION,
+                HeaderValue::from_static(
+                    "attachment; filename=\"apresentforall-data-export.pqc.json\"",
+                ),
+            ),
+            (header::CACHE_CONTROL, HeaderValue::from_static("no-store")),
+        ],
+        Json(bundle),
     ))
 }
 
@@ -234,4 +351,20 @@ pub async fn erase_my_account(
             erased: AccountErasureResultDto::from(result),
         }),
     ))
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use std::io::Write;
+
+    #[test]
+    fn encrypted_export_stops_serializing_at_the_bundle_limit() {
+        let mut buffer = ExportBuffer::default();
+        buffer.0.resize(PQC_MAX_EXPORT_PLAINTEXT_BYTES - 1, 0);
+        buffer.write_all(b"x").unwrap();
+        let err = serde_json::to_writer_pretty(&mut buffer, "y").unwrap_err();
+        assert_eq!(err.io_error_kind(), Some(std::io::ErrorKind::FileTooLarge));
+        assert_eq!(buffer.0.len(), PQC_MAX_EXPORT_PLAINTEXT_BYTES);
+    }
 }

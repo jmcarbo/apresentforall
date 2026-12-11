@@ -88,6 +88,12 @@ pub fn build_router(state: AppState, static_dir: PathBuf) -> Router {
         )
         .layer(DefaultBodyLimit::max(8 * 1024));
 
+    let pqc_export_routes = Router::new()
+        .route(
+            "/compliance/export-encrypted",
+            post(compliance::export_my_data_encrypted),
+        )
+        .layer(DefaultBodyLimit::max(16 * 1024));
     // Body size (MAX_GROUP_IMPORT_BODY_BYTES = 4 MiB) is enforced inside the import handlers via
     // `axum::body::to_bytes` AFTER authz, Content-Type (415), and rate-limit (429) checks so
     // unauthorized/rate-limited callers never buffer 4 MiB into RAM.
@@ -102,8 +108,10 @@ pub fn build_router(state: AppState, static_dir: PathBuf) -> Router {
     let api_routes = Router::new()
         .merge(avatar_upload_routes)
         .merge(resend_invite_routes)
+        .merge(pqc_export_routes)
         .merge(group_import_routes)
         .route("/health", get(health::health))
+        .route("/security/pqc", get(compliance::get_pqc_status))
         .route("/deploy/fly-info", get(deploy::fly_info))
         .route("/me", get(auth::me))
         .route("/search", get(search::global_search))

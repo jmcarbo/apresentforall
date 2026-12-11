@@ -5,7 +5,7 @@ use chrono::{DateTime, Duration as ChronoDuration, Utc};
 
 use crate::application::ports::{
     AvatarRepository, BudgetRepository, Clock, GroupLock, GroupRepository, IdGenerator,
-    PresentRepository, UserRepository,
+    PresentRepository, StorageCipher, UserRepository,
 };
 use crate::domain::entities::{Group, User};
 use crate::domain::errors::DomainError;
@@ -44,6 +44,7 @@ pub struct GroupTransferService {
     id_gen: Arc<dyn IdGenerator>,
     clock: Arc<dyn Clock>,
     avatars: Option<Arc<dyn AvatarRepository>>,
+    storage_cipher: Option<Arc<dyn StorageCipher>>,
     export_rate_limits: Mutex<HashMap<UserId, VecDeque<DateTime<Utc>>>>,
     import_rate_limits: Mutex<HashMap<UserId, VecDeque<DateTime<Utc>>>>,
 }
@@ -68,9 +69,15 @@ impl GroupTransferService {
             id_gen,
             clock,
             avatars: None,
+            storage_cipher: None,
             export_rate_limits: Mutex::new(HashMap::new()),
             import_rate_limits: Mutex::new(HashMap::new()),
         }
+    }
+
+    pub fn with_storage_cipher(mut self, cipher: Arc<dyn StorageCipher>) -> Self {
+        self.storage_cipher = Some(cipher);
+        self
     }
 
     pub fn with_avatar_repo(mut self, avatars: Arc<dyn AvatarRepository>) -> Self {
@@ -218,10 +225,13 @@ impl GroupTransferService {
             });
         }
 
+        // Once the group file exists, concurrent deletion could shred the key
+        // while the import is still writing its presents.
+        let _guard = self.group_lock.lock(&planned.group.id).await;
         self.groups.create(&planned.group).await?;
         if let Err(err) = self.presents.create_many(&planned.new_presents).await {
             // Roll back newly created group so partial state is never left on disk.
-            let _ = self.groups.delete(&planned.group.id).await;
+            self.groups.delete(&planned.group.id).await?;
             return Err(err);
         }
 
@@ -640,11 +650,7 @@ impl GroupTransferService {
             .find(|u| u.id == group.created_by)
             .map(|u| u.name.clone())
             .unwrap_or_else(|| "Group Organizer".to_owned());
-        Ok(build_group_detail_view(
-            group,
-            viewer,
-            &member_users,
-            creator_name,
-        ))
+        let key = self.storage_cipher.as_ref().and_then(|c| c.group_key_info(&group.id));
+        Ok(build_group_detail_view(group, viewer, &member_users, creator_name).with_key_info(key))
     }
 }

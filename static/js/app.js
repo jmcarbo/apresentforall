@@ -168,6 +168,9 @@ const dom = {
   activeGroupName: document.getElementById('active-group-name'),
   activeGroupCurrency: document.getElementById('active-group-currency'),
   activeGroupRoleBadge: document.getElementById('active-group-role-badge'),
+  activeGroupPqcBadge: document.getElementById('active-group-pqc-badge'),
+  activeGroupPqcFp: document.getElementById('active-group-pqc-fp'),
+  activeGroupPqcSr: document.getElementById('active-group-pqc-sr'),
   btnEditGroup: document.getElementById('btn-edit-group'),
   btnGroupBarExport: document.getElementById('btn-group-bar-export'),
   btnGroupBarExportLabel: document.getElementById('btn-group-bar-export-label'),
@@ -986,6 +989,36 @@ function renderActiveGroupBar() {
     } else {
       dom.activeGroupRoleBadge.textContent = '';
       dom.activeGroupRoleBadge.hidden = true;
+    }
+  }
+
+  if (dom.activeGroupPqcBadge) {
+    const fp = detail?.pqc_key_fingerprint ? String(detail.pqc_key_fingerprint) : '';
+    const kid = detail?.pqc_key_id ? String(detail.pqc_key_id) : '';
+    if (fp && state.legalNotice?.pqc?.migration_complete) {
+      const hexPart = fp.startsWith('sha256:') ? fp.slice(7) : fp;
+      const shortFp = hexPart.length > 12 ? `${hexPart.slice(0, 12)}…` : hexPart;
+      if (dom.activeGroupPqcFp) {
+        dom.activeGroupPqcFp.textContent = shortFp;
+      }
+      const tooltipText = t('group_bar.pqc_isolated_tooltip', {
+        kid: kid || 'pqc',
+        fp,
+      });
+      dom.activeGroupPqcBadge.title = tooltipText;
+      if (dom.activeGroupPqcSr) {
+        dom.activeGroupPqcSr.textContent = ` — ${tooltipText}`;
+      }
+      dom.activeGroupPqcBadge.hidden = false;
+    } else {
+      if (dom.activeGroupPqcFp) {
+        dom.activeGroupPqcFp.textContent = '';
+      }
+      if (dom.activeGroupPqcSr) {
+        dom.activeGroupPqcSr.textContent = '';
+      }
+      dom.activeGroupPqcBadge.removeAttribute('title');
+      dom.activeGroupPqcBadge.hidden = true;
     }
   }
 

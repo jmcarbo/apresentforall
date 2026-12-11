@@ -272,6 +272,7 @@ fn test_config(data_dir: &TempDir, idp_base: &str, resend_base: Option<&str>) ->
         deploy_repo_url: DEFAULT_DEPLOY_REPO_URL.to_owned(),
         mail,
         legal: LegalConfig::default(),
+        pqc: Default::default(),
     }
 }
 

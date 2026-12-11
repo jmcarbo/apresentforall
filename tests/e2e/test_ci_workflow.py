@@ -36,6 +36,7 @@ class TestCIWorkflow(unittest.TestCase):
                 "python3 tests/e2e/test_fly_deploy_script.py",
                 "python3 tests/e2e/test_origins_extractor.py",
                 "python3 tests/e2e/test_e2e_full.py",
+                "python3 tests/e2e/test_pqc_encryption.py",
             },
             "formal": {"./scripts/verify_formal.sh"},
         }

@@ -1326,6 +1326,51 @@ export default {
   'admin.pending_resend_cooldown_generic':
     'Une invitation a été envoyée récemment à {name}. Veuillez patienter un instant avant de renvoyer.',
 
+  // Chiffrement post-quantique (NIST FIPS 203 ML-KEM-768 + X25519 / IETF X-Wing)
+  'group_bar.pqc_isolated_badge': 'Clé PQ isolée',
+  'group_bar.pqc_isolated_tooltip':
+    'Ce cercle est chiffré avec sa propre paire de clés post-quantiques X-Wing isolée ({kid} · {fp}), détruite cryptographiquement lors de la suppression.',
+  'legal.privacy.pqc_title': 'Chiffrement post-quantique (NIST FIPS 203)',
+  'legal.privacy.pqc_disabled':
+    'Ce serveur stocke les données en clair.',
+  'legal.privacy.pqc_enabled_hybrid':
+    'Le serveur chiffre les données stockées avec {suite}. Chaque cercle possède sa propre clé, que le serveur détruit à la suppression du cercle.',
+  'legal.privacy.pqc_enabled_strict':
+    'Le mode strict impose le chiffrement avec {suite} et refuse les fichiers en clair. Chaque cercle possède sa propre clé, que le serveur détruit à la suppression du cercle.',
+  'legal.privacy.pqc_tls':
+    'Les connexions à Google OAuth et Resend privilégient X25519MLKEM768 avec TLS 1.3 et peuvent utiliser un échange de clés classique.',
+  'legal.privacy.pqc_fp_label': 'Empreinte de la clé active :',
+  'privacy_center.pqc_heading': 'Chiffrement post-quantique',
+  'privacy_center.pqc_mode_disabled': 'Stockage : Mode fichiers en clair',
+  'privacy_center.pqc_mode_hybrid': 'Stockage : Hybride post-quantique (ML-KEM-768 + X25519)',
+  'privacy_center.pqc_mode_strict': 'Stockage : Hybride post-quantique strict',
+  'privacy_center.pqc_group_isolation_on': 'Isolation par cercle et effacement cryptographique',
+  'privacy_center.pqc_tls_on': 'TLS 1.3 sortant privilégie X25519MLKEM768',
+  'privacy_center.pqc_desc_disabled':
+    'Le chiffrement au repos est désactivé. Vous pouvez télécharger une sauvegarde chiffrée ci-dessous.',
+  'privacy_center.pqc_migration_incomplete':
+    'Le serveur chiffre les nouvelles données. Certaines données anciennes peuvent encore être en clair.',
+  'privacy_center.pqc_desc_enabled':
+    'Vos cercles, souhaits, budgets privés, sessions et avatars sont chiffrés sur disque avec {suite}. Chaque cercle utilise sa propre clé isolée, détruite cryptographiquement lors de sa suppression.',
+  'privacy_center.pqc_fp_label': 'Empreinte de clé X-Wing active :',
+  'privacy_center.pqc_export_title': 'Télécharger une sauvegarde chiffrée post-quantique (.pqc.json)',
+  'privacy_center.pqc_export_desc':
+    'Le serveur reçoit votre phrase secrète ou votre clé publique pour chiffrer la sauvegarde. Conservez votre phrase secrète ou votre clé privée en lieu sûr. Vous en aurez besoin pour déchiffrer le fichier avec apfa_pqc_tool.',
+  'privacy_center.pqc_passphrase_label': 'Phrase secrète de sauvegarde (12 à 256 caractères)',
+  'privacy_center.pqc_passphrase_placeholder': 'Saisissez au moins 12 caractères…',
+  'privacy_center.pqc_pubkey_toggle': 'Avancé : sceller avec votre propre clé publique X-Wing',
+  'privacy_center.pqc_pubkey_label': 'Clé publique X-Wing destinataire (base64, 1 216 octets)',
+  'privacy_center.pqc_pubkey_placeholder':
+    'Collez la clé publique base64 générée par apfa_pqc_tool keygen…',
+  'privacy_center.pqc_export_btn': 'Télécharger la sauvegarde chiffrée (.pqc.json)',
+  'privacy_center.pqc_exporting': 'Scellement post-quantique en cours…',
+  'privacy_center.pqc_export_success': 'Votre sauvegarde chiffrée post-quantique a été téléchargée.',
+  'privacy_center.pqc_export_error': 'Impossible de créer votre sauvegarde chiffrée pour le moment.',
+  'privacy_center.pqc_export_both_error':
+    'Veuillez fournir soit une phrase secrète soit une clé publique X-Wing, pas les deux.',
+  'privacy_center.pqc_passphrase_length_error':
+    'Saisissez une phrase secrète de 12 à 256 caractères contenant au moins un caractère autre qu’une espace.',
+
   // Global Search & Universal List Controls
   'search.header_btn': "Rechercher",
   'search.header_aria': "Tout rechercher (Ctrl+K)",
