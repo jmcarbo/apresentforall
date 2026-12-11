@@ -1561,10 +1561,23 @@ html[data-contrast="high"] .select {
 .modal > form {
   display: flex;
   flex-direction: column;
+  /* Let flexbox fit the form. A percentage max-height collapses it in WebKit 26.4. */
   flex: 1 1 auto;
   min-height: 0;
-  max-height: 100%;
   overflow: hidden;
+}
+
+/* When the header and actions can crowd out the fields, scroll the whole form. */
+@media (max-height: 640px), (max-width: 480px) and (max-height: 768px) {
+  .modal > form {
+    overflow-y: auto;
+    overscroll-behavior: contain;
+  }
+
+  .modal > form > .modal__body {
+    flex: none;
+    overflow: visible;
+  }
 }
 
 .modal--wide {
@@ -1577,6 +1590,7 @@ html[data-contrast="high"] .select {
 }
 
 .modal__header {
+  overflow-wrap: anywhere;
   flex-shrink: 0;
   display: flex;
   align-items: center;
@@ -1605,6 +1619,7 @@ html[data-contrast="high"] .select {
 }
 
 .modal__body {
+  position: relative;
   flex: 1 1 auto;
   min-height: 0;
   overflow-y: auto;
