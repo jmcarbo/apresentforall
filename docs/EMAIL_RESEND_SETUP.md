@@ -144,15 +144,15 @@ fly secrets unset RESEND_API_KEY MAIL_FROM MAIL_REPLY_TO APP_PUBLIC_URL --app <y
 
 ### 3. GitHub Actions (1-Click Deploy to Fly.io Workflow)
 
-The [`.github/workflows/fly-deploy.yml`](../.github/workflows/fly-deploy.yml) workflow automatically forwards optional Resend secrets to `./scripts/deploy_fly.sh` when configured, and omits them cleanly when left unset.
+The [`.github/workflows/fly-deploy.yml`](../.github/workflows/fly-deploy.yml) workflow automatically forwards optional Resend configuration to `./scripts/deploy_fly.sh` when configured, and omits unset values cleanly.
 
-1. In your GitHub repository, open **Settings → Secrets and variables → Actions → Repository secrets**.
-2. Keep the three required secrets (`FLY_API_TOKEN`, `GOOGLE_CLIENT_ID`, `GOOGLE_CLIENT_SECRET`), and optionally add:
-   - `RESEND_API_KEY`
+1. In your GitHub repository, open **Settings → Secrets and variables → Actions → Secrets** and keep the required secrets (`FLY_API_TOKEN`, `GOOGLE_CLIENT_ID`, `GOOGLE_CLIENT_SECRET`) plus the optional secret:
+   - `RESEND_API_KEY` *(strictly **Repository secret** only)*
+2. Open **Settings → Secrets and variables → Actions → Variables** *(recommended — or **Secrets**; Repository Variables take precedence if both are set)* and optionally add:
    - `MAIL_FROM` *(optional; omitting it defaults to `A Present For All <onboarding@resend.dev>` sandbox mode)*
-   - `MAIL_REPLY_TO` *(optional)*
+   - `MAIL_REPLY_TO` *(optional; bare ASCII email address)*
    - `APP_PUBLIC_URL` *(optional; omitted unless set so the app derives it from `GOOGLE_REDIRECT_URI` or `FLY_APP_NAME`)*
-3. Trigger **Actions → Deploy to Fly.io → Run workflow** (try `dry_run: true` first to verify that optional Resend secrets are detected as `SET` and redacted).
+3. Trigger **Actions → Deploy to Fly.io → Run workflow** (try `dry_run: true` first to verify that optional Resend settings are detected as `SET` and redacted).
 
 ---
 

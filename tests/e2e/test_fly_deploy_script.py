@@ -619,25 +619,8 @@ class TestFlyDeployScript(unittest.TestCase):
         self.assertIn("superfly/flyctl-actions/setup-flyctl@bbcd1a56a152a17ba6a0f72011ea586b7364cbaa", workflow)
         self.assertIn('if [[ "$APP_NAME" =~ ^[a-z0-9][a-z0-9-]{1,61}[a-z0-9]$ ]]; then', workflow)
 
-        # Ensure zero direct ${{ ... }} interpolation inside run: blocks
-        in_run_block = False
-        run_indent = 0
-        for lineno, line in enumerate(workflow.splitlines(), start=1):
-            stripped = line.lstrip()
-            indent = len(line) - len(stripped)
-            if re.match(r"^run:\s*\|", stripped):
-                in_run_block = True
-                run_indent = indent
-                continue
-            if in_run_block:
-                if stripped and indent <= run_indent:
-                    in_run_block = False
-                else:
-                    self.assertNotIn(
-                        "${{",
-                        line,
-                        f"Unsafe GitHub Actions expression interpolation inside run block at line {lineno}: {line}",
-                    )
+        # Ensure zero direct ${{ ... }} interpolation inside any run: (single-line or block)
+        self._assert_zero_run_interpolation(workflow)
 
         # Verify fly.toml stateful single-machine invariants + auto_extend_size_limit
         fly_cfg = FLY_TOML.read_text(encoding="utf-8")
@@ -863,23 +846,87 @@ class TestFlyDeployScript(unittest.TestCase):
 
     def test_workflow_passes_optional_resend_secrets_without_echoing(self) -> None:
         workflow = WORKFLOW_FILE.read_text(encoding="utf-8")
-        for secret_var in (
+        deploy_marker = "      - name: Deploy stateful app to Fly.io"
+        summary_marker = "      - name: Write deployment summary"
+        deploy_idx = workflow.index(deploy_marker)
+        summary_idx = workflow.index(summary_marker)
+        deploy_step = workflow[deploy_idx:summary_idx]
+        deploy_env = deploy_step[: deploy_step.index("        run:")]
+        summary_step = workflow[summary_idx:]
+
+        strict_secrets = (
             "FLY_API_TOKEN",
             "GOOGLE_CLIENT_ID",
             "GOOGLE_CLIENT_SECRET",
             "RESEND_API_KEY",
+        )
+        repo_var_or_secret_configs = (
             "MAIL_FROM",
             "MAIL_REPLY_TO",
             "APP_PUBLIC_URL",
-        ):
+            "LEGAL_OPERATOR_NAME",
+            "LEGAL_OPERATOR_ADDRESS",
+            "LEGAL_CONTACT_EMAIL",
+            "LEGAL_DPO_EMAIL",
+            "LEGAL_REGISTER_INFO",
+            "LEGAL_VAT_ID",
+            "LEGAL_JURISDICTION",
+            "LEGAL_PRIVACY_POLICY_VERSION",
+        )
+
+        # Sensitive credentials MUST come strictly from secrets.* (never vars.* or inputs.*)
+        for secret_var in strict_secrets:
             self.assertIn(
                 f"{secret_var}: ${{{{ secrets.{secret_var} }}}}",
-                workflow,
-                f"Expected fly-deploy.yml to pass secret {secret_var} via step env",
+                deploy_env,
+                f"Expected Deploy step env to pass credential {secret_var} strictly via secrets.*",
             )
-            # Ensure none of the secrets are echoed or referenced inside run: blocks
+            self.assertNotIn(f"vars.{secret_var}", workflow)
+            self.assertNotIn(f"inputs.{secret_var}", workflow)
+            self.assertNotIn(secret_var, summary_step)
             self.assertNotIn(f"${secret_var}", workflow)
             self.assertNotIn(f"${{{secret_var}}}", workflow)
+
+        # All 11 non-secret mail/public-URL/legal config vars support vars.* || secrets.*
+        for cfg_var in repo_var_or_secret_configs:
+            self.assertIn(
+                f"{cfg_var}: ${{{{ vars.{cfg_var} || secrets.{cfg_var} }}}}",
+                deploy_env,
+                f"Expected Deploy step env to support vars.{cfg_var} || secrets.{cfg_var}",
+            )
+            self.assertNotIn(cfg_var, summary_step, f"{cfg_var} must not be passed to summary step")
+            self.assertNotIn(f"${cfg_var}", workflow)
+            self.assertNotIn(f"${{{cfg_var}}}", workflow)
+
+    def _assert_zero_run_interpolation(self, workflow: str) -> None:
+        import re
+
+        lines = workflow.splitlines()
+        in_run_block = False
+        run_indent = 0
+        for idx, line in enumerate(lines, start=1):
+            if in_run_block:
+                if line.strip() and (len(line) - len(line.lstrip())) <= run_indent:
+                    in_run_block = False
+                else:
+                    self.assertNotIn(
+                        "${{",
+                        line,
+                        f"Shell injection risk: found ${{{{ expression inside run: block on line {idx}: {line}",
+                    )
+                    continue
+            m_run = re.match(r"^(\s*(?:-\s+)?)run:\s*(.*)$", line)
+            if m_run:
+                rest = m_run.group(2).strip()
+                if rest.startswith("|") or rest.startswith(">"):
+                    in_run_block = True
+                    run_indent = len(line) - len(line.lstrip())
+                    continue
+                self.assertNotIn(
+                    "${{",
+                    rest,
+                    f"Shell injection risk: found ${{{{ expression inside single-line run: on line {idx}: {line}",
+                )
 
     def test_workflow_dispatch_inputs_budget_and_zero_run_interpolation(self) -> None:
         import re
@@ -887,7 +934,7 @@ class TestFlyDeployScript(unittest.TestCase):
         workflow = WORKFLOW_FILE.read_text(encoding="utf-8")
         lines = workflow.splitlines()
 
-        # Verify expected workflow_dispatch inputs (reverted to the original 5 inputs)
+        # Verify expected workflow_dispatch inputs (clean 5-input form preserved)
         in_inputs = False
         input_names = []
         for line in lines:
@@ -918,26 +965,14 @@ class TestFlyDeployScript(unittest.TestCase):
             "vars.STATIC_DIR",
             "vars.HOST",
             "vars.PORT",
+            "secrets.DATA_DIR",
+            "secrets.STATIC_DIR",
+            "secrets.HOST",
+            "secrets.PORT",
         ):
             self.assertNotIn(forbidden, workflow, f"Dangerous/locked variable {forbidden} must NOT be in fly-deploy.yml")
 
-        # Verify ZERO ${{ ... }} expressions inside any `run: |` block (prevents shell injection)
-        in_run_block = False
-        run_indent = 0
-        for idx, line in enumerate(lines, start=1):
-            if re.match(r"^\s*run:\s*\|", line):
-                in_run_block = True
-                run_indent = len(line) - len(line.lstrip())
-                continue
-            if in_run_block:
-                if line.strip() and (len(line) - len(line.lstrip())) <= run_indent:
-                    in_run_block = False
-                    continue
-                self.assertNotIn(
-                    "${{",
-                    line,
-                    f"Shell injection risk: found ${{{{ expression inside run: block on line {idx}: {line}",
-                )
+        self._assert_zero_run_interpolation(workflow)
 
     def test_new_infra_legal_mail_flags_and_tomllib_escaping(self) -> None:
         import tomllib
@@ -1360,7 +1395,8 @@ class TestFlyDeployScript(unittest.TestCase):
             script_lines.append(line[10:] if line.startswith("          ") else "")
         summary_script = "\n".join(script_lines) + "\n"
 
-        summary_file = self.tmp_path / "step_summary.md"
+        # 1. Invalid APP_NAME omits URLs and never reflects payload
+        summary_file = self.tmp_path / "step_summary_bad_app.md"
         env = {
             "PATH": os.environ.get("PATH", "/usr/bin:/bin"),
             "GITHUB_STEP_SUMMARY": str(summary_file),
@@ -1376,6 +1412,236 @@ class TestFlyDeployScript(unittest.TestCase):
         summary_md = summary_file.read_text(encoding="utf-8")
         self.assertIn("failed DNS label validation", summary_md)
         self.assertNotIn("Bad_App_Name!", summary_md)
+
+        # 2. Valid APP_NAME with malicious Markdown/HTML injection in FLY_ORG, REGION, VOLUME_SIZE_GB, DEPLOY_OUTCOME
+        summary_inj = self.tmp_path / "step_summary_inj.md"
+        for bad_vol in ("1`\n<img src=x>", "0", "501", "999999999999999999999"):
+            if summary_inj.exists():
+                summary_inj.unlink()
+            env_inj = {
+                "PATH": os.environ.get("PATH", "/usr/bin:/bin"),
+                "GITHUB_STEP_SUMMARY": str(summary_inj),
+                "APP_NAME": "apresentforall",
+                "REGION": "iad`\n![x](https://evil.example)",
+                "VOLUME_SIZE_GB": bad_vol,
+                "FLY_ORG": "personal`\n\n[Click](https://evil.example)",
+                "DRY_RUN": "false",
+                "DEPLOY_OUTCOME": "failure`\n<details>pwn</details>",
+            }
+            proc_inj = subprocess.run(
+                ["bash", "-c", summary_script], env=env_inj, capture_output=True, text=True, check=False
+            )
+            self.assertEqual(proc_inj.returncode, 0, f"Summary script failed for vol={bad_vol!r}: {proc_inj.stderr}")
+            md = summary_inj.read_text(encoding="utf-8")
+            self.assertIn("- **Status:** `unknown`", md)
+            self.assertIn("- **Organization:** `(invalid)`", md)
+            self.assertIn("- **Region:** `(invalid)`", md)
+            self.assertIn("- **Persistent Volume:** `apfa_data` -> `/data` (`(invalid)`)", md)
+            for payload in ("evil.example", "<img", "<details>", "[Click]"):
+                self.assertNotIn(payload, md)
+
+        # 3. Clean valid inputs render expected summary
+        summary_ok = self.tmp_path / "step_summary_ok.md"
+        env_ok = {
+            "PATH": os.environ.get("PATH", "/usr/bin:/bin"),
+            "GITHUB_STEP_SUMMARY": str(summary_ok),
+            "APP_NAME": "family-gifts",
+            "REGION": "mad",
+            "VOLUME_SIZE_GB": "2",
+            "FLY_ORG": "personal",
+            "DRY_RUN": "false",
+            "DEPLOY_OUTCOME": "success",
+        }
+        proc_ok = subprocess.run(["bash", "-c", summary_script], env=env_ok, capture_output=True, text=True, check=False)
+        self.assertEqual(proc_ok.returncode, 0, proc_ok.stderr)
+        md_ok = summary_ok.read_text(encoding="utf-8")
+        self.assertIn("- **Status:** `success`", md_ok)
+        self.assertIn("- **Organization:** `personal`", md_ok)
+        self.assertIn("- **Region:** `mad`", md_ok)
+        self.assertIn("- **Persistent Volume:** `apfa_data` -> `/data` (`2 GB`)", md_ok)
+        self.assertIn("| **Authorized Redirect URI** | `https://family-gifts.fly.dev/auth/google/callback` |", md_ok)
+
+    def test_all_11_repo_var_config_vars_empty_whitespace_format_and_populated(self) -> None:
+        import tomllib
+
+        all_11_vars = (
+            "MAIL_FROM",
+            "MAIL_REPLY_TO",
+            "APP_PUBLIC_URL",
+            "LEGAL_OPERATOR_NAME",
+            "LEGAL_OPERATOR_ADDRESS",
+            "LEGAL_CONTACT_EMAIL",
+            "LEGAL_DPO_EMAIL",
+            "LEGAL_REGISTER_INFO",
+            "LEGAL_VAT_ID",
+            "LEGAL_JURISDICTION",
+            "LEGAL_PRIVACY_POLICY_VERSION",
+        )
+
+        # 1. All 11 explicitly set to "" (exact GitHub Actions unset vars.X || secrets.X behavior)
+        empty_env = {k: "" for k in all_11_vars}
+        proc_chk, _ = self._run(
+            ["--app", "apresentforall", "--region", "iad", "--check-env"],
+            include_secrets=True,
+            extra_env=empty_env,
+        )
+        self.assertEqual(proc_chk.returncode, 0, proc_chk.stderr)
+        self.assertIn("MAIL_FROM:             NOT SET (optional)", proc_chk.stdout)
+        self.assertIn("LEGAL_OPERATOR_NAME:           DEFAULT (fly.toml / optional)", proc_chk.stdout)
+
+        if self.log_file.exists():
+            self.log_file.unlink()
+        proc_empty, recs_empty = self._run(
+            ["--app", "apresentforall", "--region", "iad", "--skip-health-check"],
+            include_secrets=True,
+            extra_env=empty_env,
+        )
+        self.assertEqual(proc_empty.returncode, 0, proc_empty.stderr)
+        secrets_stdin = [r for r in recs_empty if r["argv"][:2] == ["secrets", "import"]][0]["stdin"]
+        for k in ("MAIL_FROM=", "MAIL_REPLY_TO=", "APP_PUBLIC_URL="):
+            self.assertNotIn(k, secrets_stdin)
+        parsed_empty = tomllib.loads([r for r in recs_empty if r["argv"] and r["argv"][0] == "deploy"][0]["config_contents"])
+        self.assertEqual(parsed_empty["env"]["LEGAL_OPERATOR_NAME"], "A Present For All (Self-Hosted Instance)")
+        self.assertNotIn("LEGAL_REGISTER_INFO", parsed_empty["env"])
+        self.assertNotIn("LEGAL_VAT_ID", parsed_empty["env"])
+
+        # 2. Whitespace-only treated as unset; space-padded valid values trimmed cleanly
+        if self.log_file.exists():
+            self.log_file.unlink()
+        padded_env = {
+            "MAIL_FROM": "   A Present For All <gifts@example.invalid>   ",
+            "MAIL_REPLY_TO": "   reply@example.invalid   ",
+            "APP_PUBLIC_URL": "   https://gifts.example.invalid   ",
+            "LEGAL_OPERATOR_NAME": "   Jane Rivera   ",
+            "LEGAL_OPERATOR_ADDRESS": "   ",  # whitespace-only -> treated as unset (keeps fly.toml default)
+            "LEGAL_CONTACT_EMAIL": "   privacy@example.invalid   ",
+            "LEGAL_DPO_EMAIL": "   ",
+            "LEGAL_REGISTER_INFO": "   ",
+            "LEGAL_VAT_ID": "   ",
+            "LEGAL_JURISDICTION": "   Spain (GDPR, LSSI-CE)   ",
+            "LEGAL_PRIVACY_POLICY_VERSION": "   2026-12-11   ",
+        }
+        proc_pad, recs_pad = self._run(
+            ["--app", "apresentforall", "--region", "iad", "--skip-health-check"],
+            include_secrets=True,
+            extra_env=padded_env,
+        )
+        self.assertEqual(proc_pad.returncode, 0, f"stderr={proc_pad.stderr}")
+        stdin_pad = [r for r in recs_pad if r["argv"][:2] == ["secrets", "import"]][0]["stdin"]
+        self.assertIn("MAIL_FROM=A Present For All <gifts@example.invalid>\n", stdin_pad)
+        self.assertIn("MAIL_REPLY_TO=reply@example.invalid\n", stdin_pad)
+        self.assertIn("APP_PUBLIC_URL=https://gifts.example.invalid\n", stdin_pad)
+        parsed_pad = tomllib.loads([r for r in recs_pad if r["argv"] and r["argv"][0] == "deploy"][0]["config_contents"])
+        self.assertEqual(parsed_pad["env"]["LEGAL_OPERATOR_NAME"], "Jane Rivera")
+        self.assertEqual(
+            parsed_pad["env"]["LEGAL_OPERATOR_ADDRESS"],
+            "Configured by instance operator via LEGAL_OPERATOR_ADDRESS",
+        )
+        self.assertEqual(parsed_pad["env"]["LEGAL_CONTACT_EMAIL"], "privacy@example.invalid")
+        self.assertEqual(parsed_pad["env"]["LEGAL_DPO_EMAIL"], "")
+        self.assertNotIn("LEGAL_REGISTER_INFO", parsed_pad["env"])
+        self.assertNotIn("LEGAL_VAT_ID", parsed_pad["env"])
+
+        # 2b. Angle-bracketed MAIL_FROM with empty display name (<email>) & special RFC local-part accepted (src/config.rs parity)
+        if self.log_file.exists():
+            self.log_file.unlink()
+        proc_angle, recs_angle = self._run(
+            ["--app", "apresentforall", "--region", "iad", "--skip-health-check"],
+            include_secrets=True,
+            extra_env={
+                "MAIL_FROM": "   <gifts@example.invalid>   ",
+                "LEGAL_CONTACT_EMAIL": "a+b&c'd@example.invalid",
+            },
+        )
+        self.assertEqual(proc_angle.returncode, 0, f"stderr={proc_angle.stderr}")
+        stdin_angle = [r for r in recs_angle if r["argv"][:2] == ["secrets", "import"]][0]["stdin"]
+        self.assertIn("MAIL_FROM=<gifts@example.invalid>\n", stdin_angle)
+        parsed_angle = tomllib.loads([r for r in recs_angle if r["argv"] and r["argv"][0] == "deploy"][0]["config_contents"])
+        self.assertEqual(parsed_angle["env"]["LEGAL_CONTACT_EMAIL"], "a+b&c'd@example.invalid")
+
+        # 3. Invalid formats & embedded control chars fail fast without echoing values
+        bad_format_cases = [
+            ("mail_from_no_domain", {"MAIL_FROM": "not-an-email"}),
+            ("mail_from_stray_angle", {"MAIL_FROM": "Bad <Name> <gifts@example.invalid>"}),
+            ("mail_from_empty_brackets", {"MAIL_FROM": "Name <>"}),
+            ("mail_from_trailing_text", {"MAIL_FROM": "Name <a@example.invalid> trailing"}),
+            ("mail_from_over_320", {"MAIL_FROM": ("A" * 305) + " <a@example.invalid>"}),
+            ("mail_from_multibyte_over_320_bytes", {"MAIL_FROM": ("é" * 160) + " <a@example.invalid>"}),
+            ("mail_from_spaces_and_tab", {"MAIL_FROM": "  \t  "}),
+            ("mail_from_unicode_c1_nel", {"MAIL_FROM": "Gifts\u0085 <a@example.invalid>"}),
+            ("mail_reply_to_display_name", {"MAIL_REPLY_TO": "Support <reply@example.invalid>"}),
+            ("mail_reply_to_double_dot", {"MAIL_REPLY_TO": "a..b@example.invalid"}),
+            ("legal_contact_non_ascii", {"LEGAL_CONTACT_EMAIL": "info@münchen.de"}),
+            ("legal_contact_numeric_tld", {"LEGAL_CONTACT_EMAIL": "info@example.123"}),
+            ("legal_contact_backslash", {"LEGAL_CONTACT_EMAIL": r"foo\bar@example.invalid"}),
+            ("legal_dpo_bad_hyphen", {"LEGAL_DPO_EMAIL": "dpo@-example.com"}),
+            ("legal_addr_multiline", {"LEGAL_OPERATOR_ADDRESS": "Line 1\nLine 2"}),
+            ("legal_name_tab", {"LEGAL_OPERATOR_NAME": "Jane\tRivera"}),
+            ("legal_name_spaces_and_newline", {"LEGAL_OPERATOR_NAME": "  \n  "}),
+            ("legal_name_unicode_c1_nel", {"LEGAL_OPERATOR_NAME": "Jane\u0085Rivera"}),
+        ]
+        for label, bad_env in bad_format_cases:
+            with self.subTest(case=label):
+                if self.log_file.exists():
+                    self.log_file.unlink()
+                proc_bad, recs_bad = self._run(
+                    ["--app", "apresentforall", "--region", "iad", "--skip-health-check"],
+                    include_secrets=True,
+                    extra_env=bad_env,
+                )
+                self.assertNotEqual(proc_bad.returncode, 0, f"Expected exit != 0 for {label}")
+                self.assertEqual(recs_bad, [], f"flyctl must not be called for {label}")
+                for bad_v in bad_env.values():
+                    self.assertNotIn(bad_v, proc_bad.stdout + proc_bad.stderr)
+
+        # 4. All 11 populated simultaneously: --dry-run and live deploy never echo raw values
+        full_11 = {
+            "MAIL_FROM": "Rivera Circle <gifts@rivera-unique.example>",
+            "MAIL_REPLY_TO": "replies@rivera-unique.example",
+            "APP_PUBLIC_URL": "https://gifts.rivera-unique.example",
+            "LEGAL_OPERATOR_NAME": "Jane Rivera UniqueName",
+            "LEGAL_OPERATOR_ADDRESS": "Calle Mayor 12, 28013 Madrid, Spain",
+            "LEGAL_CONTACT_EMAIL": "legal@rivera-unique.example",
+            "LEGAL_DPO_EMAIL": "dpo@rivera-unique.example",
+            "LEGAL_REGISTER_INFO": "Registro Mercantil Madrid Tomo 12345",
+            "LEGAL_VAT_ID": "ESB12345678",
+            "LEGAL_JURISDICTION": "European Union (Spain — GDPR, LSSI-CE)",
+            "LEGAL_PRIVACY_POLICY_VERSION": "2026-12-11-rev2",
+        }
+        proc_dry, _ = self._run(
+            ["--app", "apresentforall", "--region", "iad", "--dry-run"],
+            include_secrets=True,
+            extra_env=full_11,
+        )
+        self.assertEqual(proc_dry.returncode, 0, proc_dry.stderr)
+        for v in full_11.values():
+            self.assertNotIn(v, proc_dry.stdout + proc_dry.stderr)
+
+        if self.log_file.exists():
+            self.log_file.unlink()
+        proc_full, recs_full = self._run(
+            ["--app", "apresentforall", "--region", "iad", "--skip-health-check"],
+            include_secrets=True,
+            extra_env=full_11,
+        )
+        self.assertEqual(proc_full.returncode, 0, proc_full.stderr)
+        for v in full_11.values():
+            self.assertNotIn(v, proc_full.stdout + proc_full.stderr)
+        stdin_full = [r for r in recs_full if r["argv"][:2] == ["secrets", "import"]][0]["stdin"]
+        for k in ("MAIL_FROM", "MAIL_REPLY_TO", "APP_PUBLIC_URL"):
+            self.assertIn(f"{k}={full_11[k]}\n", stdin_full)
+        parsed_full = tomllib.loads([r for r in recs_full if r["argv"] and r["argv"][0] == "deploy"][0]["config_contents"])
+        for k in (
+            "LEGAL_OPERATOR_NAME",
+            "LEGAL_OPERATOR_ADDRESS",
+            "LEGAL_CONTACT_EMAIL",
+            "LEGAL_DPO_EMAIL",
+            "LEGAL_REGISTER_INFO",
+            "LEGAL_VAT_ID",
+            "LEGAL_JURISDICTION",
+            "LEGAL_PRIVACY_POLICY_VERSION",
+        ):
+            self.assertEqual(parsed_full["env"][k], full_11[k])
 
 
 if __name__ == "__main__":

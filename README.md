@@ -82,7 +82,7 @@ Need to create your Google Cloud project and OAuth 2.0 credentials from scratch?
 
 Deploy **A Present For All** to Fly.io as an HTTPS-enforced, single-machine (`--ha=false`) container backed by a persistent Fly Volume (`apfa_data` mounted at `/data`) for plain-file JSON storage:
 
-- **1-Click GitHub Actions Deploy**: Add `FLY_API_TOKEN`, `GOOGLE_CLIENT_ID`, and `GOOGLE_CLIENT_SECRET` to your repository's **Actions secrets**, then click the **Deploy to Fly.io** button above (or trigger **Actions → Deploy to Fly.io**) to choose your `app_name`, `region`, and `volume_size_gb` (supports a safe `dry_run` preview).
+- **1-Click GitHub Actions Deploy**: Add `FLY_API_TOKEN`, `GOOGLE_CLIENT_ID`, and `GOOGLE_CLIENT_SECRET` (plus optional `RESEND_API_KEY`) to your repository's **Actions secrets**—and optionally set `MAIL_FROM`, `MAIL_REPLY_TO`, `APP_PUBLIC_URL`, and `LEGAL_*` as **Repository Variables** (or Secrets)—then click the **Deploy to Fly.io** button above (or trigger **Actions → Deploy to Fly.io**) to choose your `app_name`, `region`, and `volume_size_gb` (supports a safe `dry_run` preview).
 - **Local CLI Deploy**: Run the idempotent deployment script directly (prefer `IFS= read -rs` or a `chmod 600` env file to keep secrets out of shell history):
   ```bash
   export GOOGLE_CLIENT_ID="your-client-id.apps.googleusercontent.com"
@@ -117,7 +117,7 @@ Transactional email notifications (circle invites, shopping list summaries, wish
 | `APP_PUBLIC_URL` | Optional public base URL for email links (omitted unless set so the app derives it from `GOOGLE_REDIRECT_URI` with fallback to `FLY_APP_NAME`) |
 | `RESEND_API_BASE_URL` | Optional HTTPS Resend API endpoint override (e.g., regional Resend endpoint) |
 
-Both `./scripts/deploy_fly.sh` (via stdin `flyctl secrets import --stage` / `fly.toml [env]`) and `.github/workflows/fly-deploy.yml` (via optional repository **Actions secrets**) forward email configuration automatically when set and omit unset values cleanly. Follow the complete setup walkthrough—including SPF/DKIM domain verification, least-privilege API keys, and all 9 Surprise-Shield email capabilities—in [`docs/EMAIL_RESEND_SETUP.md`](docs/EMAIL_RESEND_SETUP.md).
+Both `./scripts/deploy_fly.sh` (via stdin `flyctl secrets import --stage` / `fly.toml [env]`) and `.github/workflows/fly-deploy.yml` (`RESEND_API_KEY` via **Actions secrets** only; `MAIL_FROM`, `MAIL_REPLY_TO`, and `APP_PUBLIC_URL` via **Repository Variables** or **Actions secrets**, with Variables taking precedence) forward email configuration automatically when set and omit unset values cleanly. Follow the complete setup walkthrough—including SPF/DKIM domain verification, least-privilege API keys, and all 9 Surprise-Shield email capabilities—in [`docs/EMAIL_RESEND_SETUP.md`](docs/EMAIL_RESEND_SETUP.md).
 
 ## Internationalization (6 Locales + Arabic RTL), Multi-Country Compliance & Accessibility
 

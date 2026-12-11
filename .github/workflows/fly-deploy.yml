@@ -61,13 +61,25 @@ jobs:
       - name: Deploy stateful app to Fly.io
         id: deploy
         env:
+          # Sensitive credentials (strictly secrets.* ONLY — never vars.*)
           FLY_API_TOKEN: ${{ secrets.FLY_API_TOKEN }}
           GOOGLE_CLIENT_ID: ${{ secrets.GOOGLE_CLIENT_ID }}
           GOOGLE_CLIENT_SECRET: ${{ secrets.GOOGLE_CLIENT_SECRET }}
           RESEND_API_KEY: ${{ secrets.RESEND_API_KEY }}
-          MAIL_FROM: ${{ secrets.MAIL_FROM }}
-          MAIL_REPLY_TO: ${{ secrets.MAIL_REPLY_TO }}
-          APP_PUBLIC_URL: ${{ secrets.APP_PUBLIC_URL }}
+          # Optional email / public URL config (Repository Variables preferred; legacy Actions Secrets fallback)
+          MAIL_FROM: ${{ vars.MAIL_FROM || secrets.MAIL_FROM }}
+          MAIL_REPLY_TO: ${{ vars.MAIL_REPLY_TO || secrets.MAIL_REPLY_TO }}
+          APP_PUBLIC_URL: ${{ vars.APP_PUBLIC_URL || secrets.APP_PUBLIC_URL }}
+          # Optional multi-country Legal Notice / Impressum / Privacy / DPO overrides (Repository Variables or Secrets)
+          LEGAL_OPERATOR_NAME: ${{ vars.LEGAL_OPERATOR_NAME || secrets.LEGAL_OPERATOR_NAME }}
+          LEGAL_OPERATOR_ADDRESS: ${{ vars.LEGAL_OPERATOR_ADDRESS || secrets.LEGAL_OPERATOR_ADDRESS }}
+          LEGAL_CONTACT_EMAIL: ${{ vars.LEGAL_CONTACT_EMAIL || secrets.LEGAL_CONTACT_EMAIL }}
+          LEGAL_DPO_EMAIL: ${{ vars.LEGAL_DPO_EMAIL || secrets.LEGAL_DPO_EMAIL }}
+          LEGAL_REGISTER_INFO: ${{ vars.LEGAL_REGISTER_INFO || secrets.LEGAL_REGISTER_INFO }}
+          LEGAL_VAT_ID: ${{ vars.LEGAL_VAT_ID || secrets.LEGAL_VAT_ID }}
+          LEGAL_JURISDICTION: ${{ vars.LEGAL_JURISDICTION || secrets.LEGAL_JURISDICTION }}
+          LEGAL_PRIVACY_POLICY_VERSION: ${{ vars.LEGAL_PRIVACY_POLICY_VERSION || secrets.LEGAL_PRIVACY_POLICY_VERSION }}
+          # Per-run workflow_dispatch inputs
           APP_NAME: ${{ inputs.app_name }}
           REGION: ${{ inputs.region }}
           VOLUME_SIZE_GB: ${{ inputs.volume_size_gb }}
@@ -97,34 +109,48 @@ jobs:
           DEPLOY_OUTCOME: ${{ steps.deploy.outcome }}
         run: |
           set -euo pipefail
+
+          SAFE_OUTCOME="unknown"
+          if [[ "$DEPLOY_OUTCOME" =~ ^[a-z_-]+$ ]]; then
+            SAFE_OUTCOME="$DEPLOY_OUTCOME"
+          fi
+          SAFE_ORG="(invalid)"
+          if [[ "$FLY_ORG" =~ ^[a-z0-9]([a-z0-9-]{0,61}[a-z0-9])?$ ]]; then
+            SAFE_ORG="$FLY_ORG"
+          fi
+          SAFE_REGION="(invalid)"
+          if [[ "$REGION" =~ ^[a-z]{3}$ ]]; then
+            SAFE_REGION="$REGION"
+          fi
+          SAFE_VOL="(invalid)"
+          if [[ "$VOLUME_SIZE_GB" =~ ^[1-9][0-9]{0,2}$ ]] && (( VOLUME_SIZE_GB >= 1 && VOLUME_SIZE_GB <= 500 )); then
+            SAFE_VOL="${VOLUME_SIZE_GB} GB"
+          fi
+
           {
-            echo "## Fly.io Deployment Summary"
-            echo ""
+            printf '## Fly.io Deployment Summary\n\n'
             if [ "$DRY_RUN" = "true" ]; then
-              echo "- **Mode:** Dry run (no resources were created or modified)"
+              printf -- '- **Mode:** Dry run (no resources were created or modified)\n'
             else
-              echo "- **Mode:** Live deployment"
+              printf -- '- **Mode:** Live deployment\n'
             fi
-            echo "- **Status:** \`${DEPLOY_OUTCOME}\`"
+            printf -- '- **Status:** `%s`\n' "$SAFE_OUTCOME"
             if [[ "$APP_NAME" =~ ^[a-z0-9][a-z0-9-]{1,61}[a-z0-9]$ ]]; then
               APP_URL="https://${APP_NAME}.fly.dev"
               REDIRECT_URI="${APP_URL}/auth/google/callback"
-              echo "- **App Name:** \`${APP_NAME}\`"
-              echo "- **Organization:** \`${FLY_ORG}\`"
-              echo "- **Region:** \`${REGION}\`"
-              echo "- **Persistent Volume:** \`apfa_data\` -> \`/data\` (\`${VOLUME_SIZE_GB} GB\`)"
-              echo "- **App URL:** ${APP_URL}"
-              echo "- **Health Check:** ${APP_URL}/api/health"
-              echo ""
-              echo "### Google Cloud Console OAuth 2.0 Settings"
-              echo ""
-              echo "Ensure your Google OAuth 2.0 Web Client includes these exact entries:"
-              echo ""
-              echo "| Setting | Value |"
-              echo "| --- | --- |"
-              echo "| **Authorized JavaScript Origin** | \`${APP_URL}\` |"
-              echo "| **Authorized Redirect URI** | \`${REDIRECT_URI}\` |"
+              printf -- '- **App Name:** `%s`\n' "$APP_NAME"
+              printf -- '- **Organization:** `%s`\n' "$SAFE_ORG"
+              printf -- '- **Region:** `%s`\n' "$SAFE_REGION"
+              printf -- '- **Persistent Volume:** `apfa_data` -> `/data` (`%s`)\n' "$SAFE_VOL"
+              printf -- '- **App URL:** %s\n' "$APP_URL"
+              printf -- '- **Health Check:** %s/api/health\n\n' "$APP_URL"
+              printf '### Google Cloud Console OAuth 2.0 Settings\n\n'
+              printf 'Ensure your Google OAuth 2.0 Web Client includes these exact entries:\n\n'
+              printf '| Setting | Value |\n'
+              printf '| --- | --- |\n'
+              printf '| **Authorized JavaScript Origin** | `%s` |\n' "$APP_URL"
+              printf '| **Authorized Redirect URI** | `%s` |\n' "$REDIRECT_URI"
             else
-              echo "- **Note:** Deployment aborted because the supplied \`app_name\` failed DNS label validation."
+              printf -- '- **Note:** Deployment aborted because the supplied `app_name` failed DNS label validation.\n'
             fi
           } >> "$GITHUB_STEP_SUMMARY"

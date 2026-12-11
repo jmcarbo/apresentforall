@@ -77,17 +77,20 @@ Quick checklist if you already have a Google Cloud project:
 ## Option A: 1-Click Deploy via GitHub Actions
 
 1. Fork this repository to your own GitHub account, then open the **Actions** tab and click **"I understand my workflows, go ahead and enable them"** if workflows are paused on the new fork.
-2. Go to **Settings → Secrets and variables → Actions → New repository secret** and add:
+2. Go to **Settings → Secrets and variables → Actions → Secrets → New repository secret** and add your sensitive credentials (strictly **Repository Secrets** only):
    - **Required**: `FLY_API_TOKEN`, `GOOGLE_CLIENT_ID`, `GOOGLE_CLIENT_SECRET`
-   - **Optional (email)**: `RESEND_API_KEY`, `MAIL_FROM`, `MAIL_REPLY_TO`, `APP_PUBLIC_URL`
-3. Click the **Deploy to Fly.io** button in `README.md` (or open **Actions → Deploy to Fly.io → Run workflow**).
-4. Fill in the workflow inputs:
+   - **Optional (email API key)**: `RESEND_API_KEY`
+3. *(Optional)* Go to **Settings → Secrets and variables → Actions → Variables → New repository variable** (or **Secrets** — Repository Variables take precedence if both are set) to configure non-secret email and compliance overrides:
+   - **Email & Public URL**: `MAIL_FROM`, `MAIL_REPLY_TO`, `APP_PUBLIC_URL`
+   - **Legal Notice / Impressum / Privacy / DPO** *(single-line values; rendered into `fly.toml [env]`)*: `LEGAL_OPERATOR_NAME`, `LEGAL_OPERATOR_ADDRESS`, `LEGAL_CONTACT_EMAIL`, `LEGAL_DPO_EMAIL`, `LEGAL_REGISTER_INFO`, `LEGAL_VAT_ID`, `LEGAL_JURISDICTION`, `LEGAL_PRIVACY_POLICY_VERSION`
+4. Click the **Deploy to Fly.io** button in `README.md` (or open **Actions → Deploy to Fly.io → Run workflow**).
+5. Fill in the workflow inputs:
    - `app_name`: Choose a globally unique name (e.g. `my-family-presents`).
    - `region`: Pick the closest region (`iad`, `ord`, `sjc`, `mad`, `lhr`, `fra`, `ams`, `nrt`, `syd`).
    - `volume_size_gb`: `1` (default).
    - `fly_org`: `personal` (or your org slug).
    - `dry_run`: Check `true` first if you want to preview the exact commands safely without mutating Fly.io resources!
-5. Click **Run workflow**. When finished, check the **Job Summary** for your live URL, health check endpoint, and exact Google OAuth 2.0 callback URI.
+6. Click **Run workflow**. When finished, check the **Job Summary** for your live URL, health check endpoint, and exact Google OAuth 2.0 callback URI.
 
 ---
 
@@ -186,7 +189,10 @@ For public or multi-region deployments (EU/EEA GDPR Art. 13, German DDG § 5 *Im
 | `LEGAL_REGISTER_INFO` *(optional)* | *(unset)* | Commercial register court/number (e.g., German *Handelsregister* under DDG § 5 for commercial operators). |
 | `LEGAL_VAT_ID` *(optional)* | *(unset)* | Commercial VAT identification number (e.g., *USt-IdNr.* under DDG § 5 / EU VAT Directive). |
 
-Before launching publicly, either pass these values as environment variables to `./scripts/deploy_fly.sh`, edit them directly under `[env]` in `fly.toml`, or override them at runtime via `fly secrets import` (note that Fly Secrets always take precedence over `fly.toml [env]`):
+Before launching publicly, configure at least `LEGAL_OPERATOR_NAME`, `LEGAL_OPERATOR_ADDRESS` *(single-line, comma-separated — no newlines)*, and `LEGAL_CONTACT_EMAIL` *(valid ASCII email)* so the app switches to `operator_configured: true`:
+
+- **GitHub Actions (recommended):** Add the `LEGAL_*` values as **Repository Variables** (or **Secrets**; Repository Variables take precedence) under **Settings → Secrets and variables → Actions → Variables**. `.github/workflows/fly-deploy.yml` forwards them to `./scripts/deploy_fly.sh`, which renders them into `fly.toml [env]`.
+- **Local CLI / manual:** Pass them as environment variables to `./scripts/deploy_fly.sh`, edit `[env]` in `fly.toml`, or override at runtime via `fly secrets import`. Note that Fly Secrets always take precedence over `fly.toml [env]` — if you migrate from manual `fly secrets import` to GitHub Repository Variables, run `fly secrets unset LEGAL_OPERATOR_NAME ... --app <your-app-name>` once so `[env]` takes effect:
 
 ```bash
 fly secrets import --app my-family-presents --stage <<'EOF'
