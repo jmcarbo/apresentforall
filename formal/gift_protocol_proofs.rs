@@ -23149,6 +23149,66 @@ pub mod search_and_ux_consistency_proofs {
     }
 }
 
+// ============================================================================
+// SECTION 15: CONTINUOUS INTEGRATION (THEOREM 57)
+// ============================================================================
+
+pub mod ci_proofs {
+    use vstd::prelude::*;
+
+    pub ghost enum Outcome {
+        Success,
+        Failure,
+        Cancelled,
+        Skipped,
+    }
+
+    /// Ordered, mandatory steps with no tolerated errors. Keep the first
+    /// unsuccessful outcome even if later steps succeed or are skipped.
+    pub open spec fn job_result(steps: Seq<Outcome>) -> Outcome
+        decreases steps.len(),
+    {
+        if steps.len() == 0 {
+            Outcome::Skipped
+        } else if steps.len() == 1 {
+            steps.last()
+        } else {
+            let prefix = job_result(steps.drop_last());
+            if prefix == Outcome::Success { steps.last() } else { prefix }
+        }
+    }
+
+    pub proof fn lemma_job_success(steps: Seq<Outcome>)
+        ensures
+            job_result(steps) == Outcome::Success <==> (
+                steps.len() > 0
+                && forall|i: int| 0 <= i < steps.len() ==> steps[i] == Outcome::Success
+            ),
+        decreases steps.len(),
+    {
+        if steps.len() > 1 {
+            let prefix = steps.drop_last();
+            lemma_job_success(prefix);
+            assert forall|i: int| 0 <= i < prefix.len() implies prefix[i] == steps[i] by {}
+        }
+    }
+
+    /// Theorem 57: Both parallel CI jobs must contain steps. No unsuccessful
+    /// step in either job can be masked by a successful sibling job.
+    pub proof fn theorem_57_ci_requires_all_steps(rust: Seq<Outcome>, formal: Seq<Outcome>)
+        ensures
+            (job_result(rust) == Outcome::Success && job_result(formal) == Outcome::Success)
+            <==> (
+                rust.len() > 0 && formal.len() > 0
+                && (forall|i: int| 0 <= i < rust.len() ==> rust[i] == Outcome::Success)
+                && (forall|i: int| 0 <= i < formal.len() ==> formal[i] == Outcome::Success)
+            ),
+    {
+        lemma_job_success(rust);
+        lemma_job_success(formal);
+    }
+}
+
 fn main() {
     scenario_individual_privacy();
     scenario_managed_person_visibility();
