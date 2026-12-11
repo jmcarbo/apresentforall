@@ -95,6 +95,7 @@ record = {
     "stdin": stdin_data,
     "config_contents": config_contents,
     "config_mode": config_mode,
+    "inherited_keys": [k for k in ("PQ_MASTER_KEY", "PQ_PREVIOUS_MASTER_KEY") if k in os.environ],
 }
 with log_file.open("a", encoding="utf-8") as fh:
     fh.write(json.dumps(record) + "\n")
@@ -1666,6 +1667,13 @@ class TestFlyDeployScript(unittest.TestCase):
             self.assertNotIn(secret_var, summary_step)
         self.assertIn("PQ_ENCRYPTION_MODE: ${{ vars.PQ_ENCRYPTION_MODE || secrets.PQ_ENCRYPTION_MODE }}", deploy_env)
         self.assertNotIn("PQ_ENCRYPTION_MODE", summary_step)
+        rotation_settings = {
+            "PQ_KEY_EPOCH": "64",
+            "PQ_MIGRATE_ON_STARTUP": "true",
+            "PQ_REENCRYPT_RETIRED_ON_STARTUP": "true",
+        }
+        for name in rotation_settings:
+            self.assertIn(f"{name}: ${{{{ vars.{name} }}}}", deploy_env)
 
         # 2. Dockerfile builds & copies apfa_pqc_tool with root:root ownership
         dockerfile = DOCKERFILE.read_text(encoding="utf-8")
@@ -1688,6 +1696,7 @@ class TestFlyDeployScript(unittest.TestCase):
             extra_env={
                 "PQ_MASTER_KEY": pq_hex,
                 "PQ_PREVIOUS_MASTER_KEY": pq_prev_b64,
+                **rotation_settings,
             },
         )
         self.assertEqual(proc_ok.returncode, 0, f"stderr={proc_ok.stderr}")
@@ -1702,7 +1711,14 @@ class TestFlyDeployScript(unittest.TestCase):
         deploy_rec = [r for r in recs_ok if r["argv"] and r["argv"][0] == "deploy"][0]
         parsed_ok = tomllib.loads(deploy_rec["config_contents"])
         self.assertEqual(parsed_ok["env"]["PQ_ENCRYPTION_MODE"], "pq-hybrid-strict")
+        for rec in recs_ok:
+            self.assertEqual(rec["inherited_keys"], [])
+        for name, value in rotation_settings.items():
+            self.assertEqual(parsed_ok["env"][name], value)
+        for key in ("PQ_MASTER_KEY", "PQ_PREVIOUS_MASTER_KEY"):
+            self.assertNotIn(key, parsed_ok["env"])
         self.assertIn("Post-Quantum Storage (X-Wing):      ENABLED (pq-hybrid-strict)", proc_ok.stdout)
+        self.assertIn("remove PQ_PREVIOUS_MASTER_KEY", proc_ok.stdout)
 
         # 4. --dry-run with base64url key redacts PQ secrets and never leaks raw key
         if self.log_file.exists():
@@ -1710,11 +1726,13 @@ class TestFlyDeployScript(unittest.TestCase):
         proc_dry, recs_dry = self._run(
             ["--app", "pq-gifts-app", "--region", "iad", "--dry-run"],
             include_secrets=True,
-            extra_env={"PQ_MASTER_KEY": pq_b64url},
+            extra_env={"PQ_MASTER_KEY": pq_b64url, **rotation_settings},
         )
         self.assertEqual(proc_dry.returncode, 0, proc_dry.stderr)
         self.assertEqual(recs_dry, [])
         self.assertIn("PQ_MASTER_KEY=<REDACTED>", proc_dry.stdout)
+        for name, value in rotation_settings.items():
+            self.assertIn(f"{name}={value}", proc_dry.stdout)
         self.assertNotIn(pq_b64url, proc_dry.stdout + proc_dry.stderr)
 
         # 5. Pure-Bash fallback (no python3 on PATH) renders PQ_ENCRYPTION_MODE and validates PQ_MASTER_KEY
@@ -1745,6 +1763,7 @@ class TestFlyDeployScript(unittest.TestCase):
             "GOOGLE_CLIENT_SECRET": TEST_GOOGLE_CLIENT_SECRET,
             "PQ_MASTER_KEY": pq_hex,
             "PQ_ENCRYPTION_MODE": "pq-hybrid",
+            **rotation_settings,
         }
         proc_bash = subprocess.run(
             [str(DEPLOY_SCRIPT), "--app", "pq-bash-app", "--region", "iad", "--skip-health-check"],
@@ -1759,6 +1778,22 @@ class TestFlyDeployScript(unittest.TestCase):
         deploy_bash = [r for r in recs_bash if r["argv"] and r["argv"][0] == "deploy"][0]
         self.assertEqual(tomllib.loads(deploy_bash["config_contents"])["env"]["PQ_ENCRYPTION_MODE"], "pq-hybrid")
         self.assertNotIn(pq_hex, proc_bash.stdout + proc_bash.stderr)
+        for name, value in rotation_settings.items():
+            self.assertEqual(tomllib.loads(deploy_bash["config_contents"])["env"][name], value)
+
+        # Detect equal decoded bytes even when base64 uses several distinct characters.
+        for encode in (base64.b64encode, lambda raw: base64.urlsafe_b64encode(raw).rstrip(b"=")):
+            for raw, valid in ((b"\xfb" * 32, False), (b"\xfb" * 31 + b"\xfc", True)):
+                key = encode(raw).decode("ascii")
+                checked = subprocess.run(
+                    ["bash", "-x", str(DEPLOY_SCRIPT), "--check-env"],
+                    env={**env_bash, "PQ_MASTER_KEY": key},
+                    capture_output=True,
+                    text=True,
+                    check=False,
+                )
+                self.assertEqual(checked.returncode == 0, valid)
+                self.assertNotIn(key, checked.stdout + checked.stderr)
 
         # 6. Fail-closed & malformed key guards
         bad_pqc_cases = [
@@ -1773,6 +1808,10 @@ class TestFlyDeployScript(unittest.TestCase):
             ("padded_space_master_key", [], {"PQ_MASTER_KEY": f" {pq_hex} "}),
             ("newline_in_master_key", [], {"PQ_MASTER_KEY": f"{pq_hex}\nINJECTED=1"}),
             ("non_idempotent_rotate_flag", [], {"PQ_ROTATE_KEY_ON_STARTUP": "true"}),
+            ("too_many_epochs", [], {"PQ_MASTER_KEY": pq_hex, "PQ_KEY_EPOCH": "65"}),
+            ("epoch_without_key", [], {"PQ_KEY_EPOCH": "2"}),
+            ("malformed_migration", [], {"PQ_MASTER_KEY": pq_hex, "PQ_MIGRATE_ON_STARTUP": "typo"}),
+            ("conflicting_migration", [], {**rotation_settings, "PQ_MASTER_KEY": pq_hex, "PQ_MIGRATE_ON_STARTUP": "false"}),
         ]
         for label, extra_args, extra_env in bad_pqc_cases:
             with self.subTest(case=label):
