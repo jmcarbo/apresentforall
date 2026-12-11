@@ -166,16 +166,20 @@ export function setModalReturnFocus(dialog, targetEl) {
   }
 }
 
-export function closeModal(dialog, { returnFocusTo = null } = {}) {
+export function closeModal(dialog, { returnFocusTo = null, skipReturnFocus = false } = {}) {
   if (!dialog) return;
-  if (returnFocusTo instanceof HTMLElement) {
+  if (skipReturnFocus) {
+    modalReturnFocus.delete(dialog);
+  } else if (returnFocusTo instanceof HTMLElement) {
     modalReturnFocus.set(dialog, returnFocusTo);
   }
   if (typeof dialog.close === 'function') {
     if (dialog.open) dialog.close();
   } else {
     dialog.removeAttribute('open');
-    restoreModalFocus(dialog);
+    if (!skipReturnFocus) {
+      restoreModalFocus(dialog);
+    }
   }
 }
 

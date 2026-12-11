@@ -1,4 +1,4 @@
-"""Check the workflow assumptions of Verus Theorem 52 and the proof guard."""
+"""Check the workflow assumptions of Verus Theorem 57 and the proof guard."""
 
 import os
 import re
@@ -27,7 +27,7 @@ class TestCIWorkflow(unittest.TestCase):
         self.assertEqual(self.workflow["permissions"], {"contents": "read"})
         self.assertNotIn("secrets.", self.source)
 
-    def test_theorem_52_both_jobs_and_all_checks_are_mandatory(self) -> None:
+    def test_theorem_57_both_jobs_and_all_checks_are_mandatory(self) -> None:
         checks = {
             "rust": {
                 "cargo clippy --locked --all-targets -- -D warnings",
@@ -43,7 +43,7 @@ class TestCIWorkflow(unittest.TestCase):
         self.assertEqual(jobs.keys(), checks.keys())
         proofs = (ROOT / "formal/gift_protocol_proofs.rs").read_text(encoding="utf-8")
         theorem = re.search(
-            r"pub proof fn theorem_52_ci_requires_all_steps\s*\(([^)]*)\)", proofs
+            r"pub proof fn theorem_57_ci_requires_all_steps\s*\(([^)]*)\)", proofs
         )
         self.assertIsNotNone(theorem)
         modeled_jobs = re.findall(r"(\w+):\s*Seq<Outcome>", theorem.group(1))

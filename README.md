@@ -157,7 +157,7 @@ Formally proves in [`formal/gift_protocol_proofs.rs`](formal/gift_protocol_proof
 - Authorization of unclaim, purchase, edit, and delete operations
 - Inductive invariant preservation across arbitrary finite action traces
 - Checked executable refinement (`ExecSystemState`)
-- CI success in the two-job model (Theorem 52). Both jobs must be nonempty and every step must succeed. [Workflow tests](tests/e2e/test_ci_workflow.py) check the job names, required commands and unconditional execution against the YAML. GitHub scheduling and branch protection are outside the model.
+- CI success in the two-job model (Theorem 57). Both jobs must be nonempty and every step must succeed. [Workflow tests](tests/e2e/test_ci_workflow.py) check the job names, required commands and unconditional execution against the YAML. GitHub scheduling and branch protection are outside the model.
 
 ### 2. Rust Unit, Concurrency, SSRF, CSRF & API Integration Tests
 
