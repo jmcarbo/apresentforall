@@ -1438,6 +1438,117 @@ async fn edit_present_target_mail_notifications_surprise_shield_and_503_non_orac
 }
 
 #[tokio::test]
+async fn stale_wishlist_actions_cannot_modify_a_reassigned_present() {
+    let dir = TempDir::new().unwrap();
+    let (idp_base, idp) = spawn_mock_google_idp().await;
+    let app = build_app(&test_config(&dir, &idp_base, None)).unwrap();
+    let fx = setup_circle_fixture(&app, &idp).await;
+    let collection = format!("/api/groups/{}/presents", fx.group_id);
+    let details = json!({
+        "name": "Puzzle", "description": "Original", "url": "https://shop.example.com/puzzle"
+    });
+    let mut original = details.clone();
+    original["target"] = json!({"kind": "managed_person", "id": fx.mp_leo});
+    let (status, created) = api_json(
+        &app,
+        Method::POST,
+        &collection,
+        &fx.alice_cookie,
+        Some(original),
+    )
+    .await;
+    assert_eq!(status, StatusCode::CREATED);
+    let path = format!(
+        "{collection}/{}",
+        created["present"]["id"].as_str().unwrap()
+    );
+    let stale = format!(
+        "?expected_target_kind=managed_person&expected_target_id={}",
+        fx.mp_leo
+    );
+    let current = format!(
+        "?expected_target_kind=subgroup&expected_target_id={}",
+        fx.sg_rivera
+    );
+
+    // Both targets are manageable by Bob and claimable by Carol. Only the
+    // precondition distinguishes their stale cards from the current ones.
+    let mut moved = details.clone();
+    moved["name"] = json!("Family puzzle");
+    moved["target"] = json!({"kind": "subgroup", "id": fx.sg_rivera});
+    let (status, _) = api_json(
+        &app,
+        Method::PUT,
+        &format!("{path}{stale}"),
+        &fx.alice_cookie,
+        Some(moved),
+    )
+    .await;
+    assert_eq!(status, StatusCode::OK);
+
+    let actions = [
+        (Method::PUT, path.clone(), &fx.bob_cookie, Some(details)),
+        (Method::DELETE, path.clone(), &fx.bob_cookie, None),
+        (
+            Method::POST,
+            format!("{path}/claim"),
+            &fx.carol_cookie,
+            None,
+        ),
+    ];
+    let check_actions = async |query: &str, expected: StatusCode| {
+        let mut errors = Vec::new();
+        for (method, endpoint, cookie, body) in &actions {
+            let (status, error) = api_json(
+                &app,
+                method.clone(),
+                &format!("{endpoint}{query}"),
+                cookie,
+                body.clone(),
+            )
+            .await;
+            assert_eq!(status, expected, "{method} {endpoint}{query}");
+            errors.push(error);
+        }
+        errors
+    };
+    check_actions(
+        "?expected_target_kind=managed_person",
+        StatusCode::BAD_REQUEST,
+    )
+    .await;
+    check_actions("?expected_target_id=leo", StatusCode::BAD_REQUEST).await;
+
+    // Even the conflict response must be independent of hidden claim state.
+    let unclaimed_errors = check_actions(&stale, StatusCode::CONFLICT).await;
+    let (status, claim) = api_json(
+        &app,
+        Method::POST,
+        &format!("{path}/claim{current}"),
+        &fx.carol_cookie,
+        None,
+    )
+    .await;
+    assert_eq!(status, StatusCode::OK);
+    assert_eq!(claim["present"]["name"], "Family puzzle");
+    assert_eq!(claim["present"]["target_id"], fx.sg_rivera);
+    assert_eq!(
+        check_actions(&stale, StatusCode::CONFLICT).await,
+        unclaimed_errors
+    );
+
+    let (status, _) = api_json(
+        &app,
+        Method::DELETE,
+        &format!("{path}{current}"),
+        &fx.bob_cookie,
+        None,
+    )
+    .await;
+    assert_eq!(status, StatusCode::NO_CONTENT);
+}
+
+#[tokio::test]
 async fn edit_present_target_concurrent_claim_delete_toctou_and_restart_persistence() {
     let dir = TempDir::new().unwrap();
     let (idp_base, idp) = spawn_mock_google_idp().await;

@@ -399,7 +399,7 @@ def run_all_tests() -> None:
 
                     # Toast confirms moved to Leo Rivera
                     page_alice.wait_for_function(
-                        "() => document.body.innerText.includes('Leo Rivera')",
+                        "() => document.querySelector('.toast--success:last-child')?.textContent.includes('Leo Rivera')",
                         timeout=5000,
                     )
 
@@ -610,6 +610,61 @@ def run_all_tests() -> None:
                     assert not unexpected_s8, f"Unexpected console errors in step 8: {unexpected_s8}"
                     err_alice.console_errors.clear()
                     print("[PASS] 8. Stale target 404 recovery and focus retention verified")
+
+                    # Hold the PUT while the user dismisses and reopens the same editor.
+                    # Its late completion must not close the new dialog or discard the draft.
+                    edit_apron = f'[data-action="edit-present"][data-present-id="{unclaimed_id}"]'
+                    page_alice.click(edit_apron)
+                    page_alice.fill("#edit-present-description", "Terracotta linen")
+                    pending = []
+                    route_url = f"**/api/groups/{group_id}/presents/{unclaimed_id}*"
+                    page_alice.route(route_url, lambda route: pending.append(route), times=1)
+                    with page_alice.expect_request(route_url):
+                        page_alice.click("#btn-save-present")
+                    page_alice.keyboard.press("Escape")
+                    page_alice.click(edit_apron)
+                    page_alice.fill("#edit-present-description", "Unsaved draft")
+                    page_alice.select_option("#edit-present-target", f"person:{mp_leo}")
+                    pending[0].continue_()
+                    page_alice.wait_for_selector("#modal-edit-present[open] #btn-save-present:enabled", timeout=8000)
+                    assert page_alice.input_value("#edit-present-description") == "Unsaved draft"
+                    assert page_alice.input_value("#edit-present-target") == f"person:{mp_leo}"
+                    page_alice.keyboard.press("Escape")
+                    page_alice.wait_for_function(
+                        "(id) => document.activeElement?.dataset.presentId === id", arg=unclaimed_id
+                    )
+
+                    # A failed read after a committed move must not invite a second PUT.
+                    open_tab(page_alice, "tab-others-wishlists", "panel-others-wishlists")
+                    page_alice.click(f'[data-action="edit-present"][data-present-id="{bob_wish_id}"]')
+                    page_alice.select_option("#edit-present-target", f"person:{mp_leo}")
+                    page_alice.route(
+                        f"**/api/groups/{group_id}/others-wishlists",
+                        lambda route: route.fulfill(status=503, json={"message": "Refresh unavailable"}),
+                        times=1,
+                    )
+                    page_alice.click("#btn-save-present")
+                    page_alice.wait_for_selector("#modal-edit-present[open]", state="detached", timeout=8000)
+                    page_alice.locator(".toast--success").filter(has_text="Trail Running Vest").wait_for()
+                    page_alice.locator(".toast--error").filter(has_text="Refresh unavailable").wait_for()
+                    assert all("status of 503" in e for e in err_alice.console_errors), err_alice.console_errors
+                    err_alice.console_errors.clear()
+                    # The failed refresh left the original card visible. An ordinary
+                    # edit from that card must not overwrite the new recipient's wish.
+                    page_alice.click(f'[data-action="edit-present"][data-present-id="{bob_wish_id}"]')
+                    page_alice.fill("#edit-present-name", "Stale edit")
+                    with page_alice.expect_response(
+                        lambda r: r.request.method == "PUT" and f"/presents/{bob_wish_id}" in r.url,
+                        timeout=5000,
+                    ) as stale:
+                        page_alice.click("#btn-save-present")
+                    assert stale.value.status == 409
+                    page_alice.wait_for_selector("#modal-edit-present[open] #btn-save-present:enabled")
+                    assert page_alice.input_value("#edit-present-name") == "Stale edit"
+                    page_alice.keyboard.press("Escape")
+                    assert all("status of 409" in e for e in err_alice.console_errors), err_alice.console_errors
+                    err_alice.console_errors.clear()
+                    print("[PASS] Late save, failed refresh and stale edit recovery verified")
 
                     # ------------------------------------------------------------------
                     # 9. All 6 Locales (Live Modal Switch + RTL) + HC AAA + 130% + 390px Mobile

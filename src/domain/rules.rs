@@ -206,37 +206,27 @@ pub fn validate_present_target_for_edit(
     if !group.is_member(actor) {
         return Err(DomainError::NotGroupMember);
     }
-    match new_target {
-        RecipientTarget::AccountUser(uid) => {
-            if uid != actor {
-                if !group.is_admin(actor) {
-                    return Err(DomainError::Forbidden);
-                }
-                if !group.is_member(uid) {
-                    return Err(DomainError::NotFound);
-                }
-            }
-            Ok(())
-        }
-        RecipientTarget::ManagedPerson(mp_id) => {
-            if group.find_managed_person(mp_id).is_none() {
-                return Err(DomainError::NotFound);
-            }
-            Ok(())
-        }
-        RecipientTarget::Subgroup(sg_id) => {
-            let can_target_subgroup = group.is_admin(actor)
-                || group.user_subgroup_id(actor) == Some(sg_id)
-                || is_present_authored_by(present, actor);
-            if !can_target_subgroup {
-                return Err(DomainError::Forbidden);
-            }
-            if group.find_subgroup(sg_id).is_none() {
-                return Err(DomainError::NotFound);
-            }
-            Ok(())
-        }
+    if present.group_id != group.id {
+        return Err(DomainError::NotFound);
     }
+    if !can_manage_present(present, actor, group) {
+        return Err(DomainError::Forbidden);
+    }
+
+    if *new_target == present.effective_target() {
+        return Ok(());
+    }
+
+    // Only a subgroup move has stricter rules than adding a new wish: a
+    // non-author must still be able to manage it after the move.
+    if let RecipientTarget::Subgroup(sg_id) = new_target
+        && !group.is_admin(actor)
+        && group.user_subgroup_id(actor) != Some(sg_id)
+        && !is_present_authored_by(present, actor)
+    {
+        return Err(DomainError::Forbidden);
+    }
+    validate_present_target_for_add(new_target, actor, group)
 }
 
 /// Enforces Surprise Shield oracle resistance when assigning an `AccountUser` to a subgroup:
@@ -935,22 +925,17 @@ pub fn apply_edit_present(
     new_target: Option<RecipientTarget>,
     now: DateTime<Utc>,
 ) -> Result<(), DomainError> {
-    if !group.is_member(actor) {
-        return Err(DomainError::NotGroupMember);
-    }
-    if present.group_id != group.id {
-        return Err(DomainError::NotFound);
-    }
-    if !can_manage_present(present, actor, group) {
-        return Err(DomainError::Forbidden);
-    }
-
     let old_target = present.effective_target();
+    validate_present_target_for_edit(
+        present,
+        new_target.as_ref().unwrap_or(&old_target),
+        actor,
+        group,
+    )?;
+
     if let Some(requested_target) = new_target
         && requested_target != old_target
     {
-        validate_present_target_for_edit(present, &requested_target, actor, group)?;
-
         if present.created_by.is_none()
             && let RecipientTarget::AccountUser(ref orig_uid) = old_target
         {
@@ -5085,6 +5070,33 @@ mod tests {
                 &group
             ),
             Err(DomainError::NotFound)
+        );
+    }
+
+    #[test]
+    fn edit_target_validation_checks_source_before_destination() {
+        let group = sample_group(&["alice", "bob"]);
+        let bob = UserId::new("bob");
+        let mut wish = sample_present("alice");
+        let missing = RecipientTarget::ManagedPerson(ManagedPersonId::new("missing"));
+        for target in [
+            wish.effective_target(),
+            RecipientTarget::AccountUser(bob.clone()),
+            missing.clone(),
+        ] {
+            assert_eq!(
+                validate_present_target_for_edit(&wish, &target, &bob, &group),
+                Err(DomainError::Forbidden)
+            );
+        }
+        wish.group_id = GroupId::new("elsewhere");
+        assert_eq!(
+            validate_present_target_for_edit(&wish, &missing, &bob, &group),
+            Err(DomainError::NotFound)
+        );
+        assert_eq!(
+            validate_present_target_for_edit(&wish, &missing, &UserId::new("outsider"), &group),
+            Err(DomainError::NotGroupMember)
         );
     }
 

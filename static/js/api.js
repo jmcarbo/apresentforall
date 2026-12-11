@@ -533,7 +533,15 @@ export function createPresent(groupId, payload) {
   });
 }
 
-export function updatePresent(groupId, presentId, payload) {
+function expectedTargetQuery(target) {
+  if (!target?.kind || !target.id) return '';
+  return '?' + new URLSearchParams({
+    expected_target_kind: target.kind,
+    expected_target_id: target.id,
+  });
+}
+
+export function updatePresent(groupId, presentId, payload, expectedTarget) {
   const body = {
     name: payload.name,
     description: payload.description || '',
@@ -555,7 +563,7 @@ export function updatePresent(groupId, presentId, payload) {
     }
   }
   return request(
-    `/api/groups/${encodeURIComponent(groupId)}/presents/${encodeURIComponent(presentId)}`,
+    `/api/groups/${encodeURIComponent(groupId)}/presents/${encodeURIComponent(presentId)}${expectedTargetQuery(expectedTarget)}`,
     {
       method: 'PUT',
       json: body,
@@ -563,9 +571,9 @@ export function updatePresent(groupId, presentId, payload) {
   );
 }
 
-export function deletePresent(groupId, presentId) {
+export function deletePresent(groupId, presentId, expectedTarget) {
   return request(
-    `/api/groups/${encodeURIComponent(groupId)}/presents/${encodeURIComponent(presentId)}`,
+    `/api/groups/${encodeURIComponent(groupId)}/presents/${encodeURIComponent(presentId)}${expectedTargetQuery(expectedTarget)}`,
     {
       method: 'DELETE',
     }
@@ -604,9 +612,9 @@ export function updateMyBudget(groupId, { total_budget_cents, subgroup_budgets }
   });
 }
 
-export function claimPresent(groupId, presentId) {
+export function claimPresent(groupId, presentId, expectedTarget) {
   return request(
-    `/api/groups/${encodeURIComponent(groupId)}/presents/${encodeURIComponent(presentId)}/claim`,
+    `/api/groups/${encodeURIComponent(groupId)}/presents/${encodeURIComponent(presentId)}/claim${expectedTargetQuery(expectedTarget)}`,
     {
       method: 'POST',
     }

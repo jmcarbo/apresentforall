@@ -20,6 +20,19 @@ use crate::domain::views::{
     MyBuyingView, MyWishlistView, OthersWishlistsView, RecipientPresentView, SubgroupWishlistView,
 };
 
+// Check under the group lock, before inspecting any claim or purchase state.
+fn check_expected_target(
+    present: &Present,
+    expected: Option<&RecipientTarget>,
+) -> Result<(), DomainError> {
+    if expected.is_some_and(|target| *target != present.effective_target()) {
+        return Err(DomainError::Conflict(
+            "The wish recipient changed. Please refresh.".to_owned(),
+        ));
+    }
+    Ok(())
+}
+
 pub struct PresentService {
     groups: Arc<dyn GroupRepository>,
     presents: Arc<dyn PresentRepository>,
@@ -116,6 +129,7 @@ impl PresentService {
         actor: &UserId,
         group_id: &GroupId,
         present_id: &PresentId,
+        expected: Option<RecipientTarget>,
         name: &str,
         description: &str,
         url: &str,
@@ -138,6 +152,13 @@ impl PresentService {
             .mutate_present(
                 present_id,
                 Box::new(move |present| {
+                    if present.group_id != group_for_mutation.id {
+                        return Err(DomainError::NotFound);
+                    }
+                    if !can_manage_present(present, &actor_owned, &group_for_mutation) {
+                        return Err(DomainError::Forbidden);
+                    }
+                    check_expected_target(present, expected.as_ref())?;
                     let before = present.clone();
                     apply_edit_present(
                         present,
@@ -178,6 +199,7 @@ impl PresentService {
         actor: &UserId,
         group_id: &GroupId,
         present_id: &PresentId,
+        expected: Option<RecipientTarget>,
     ) -> Result<(), DomainError> {
         let _group_guard = self.group_lock.lock(group_id).await;
         let group = self.require_group_membership(actor, group_id).await?;
@@ -194,6 +216,7 @@ impl PresentService {
             return Err(DomainError::Forbidden);
         }
 
+        check_expected_target(&present, expected.as_ref())?;
         self.presents.delete(present_id).await?;
 
         if let Some(ref mail) = self.mail
@@ -427,6 +450,17 @@ impl PresentService {
         group_id: &GroupId,
         present_id: &PresentId,
     ) -> Result<GroupPresentView, DomainError> {
+        self.claim_present_for_target(actor, group_id, present_id, None)
+            .await
+    }
+
+    pub async fn claim_present_for_target(
+        &self,
+        actor: &UserId,
+        group_id: &GroupId,
+        present_id: &PresentId,
+        expected: Option<RecipientTarget>,
+    ) -> Result<GroupPresentView, DomainError> {
         let _group_guard = self.group_lock.lock(group_id).await;
         let group = self.require_group_membership(actor, group_id).await?;
         let now = self.clock.now();
@@ -438,6 +472,10 @@ impl PresentService {
             .mutate_present(
                 present_id,
                 Box::new(move |present| {
+                    if present.group_id != group_for_mutation.id {
+                        return Err(DomainError::NotFound);
+                    }
+                    check_expected_target(present, expected.as_ref())?;
                     apply_claim(present, &actor_owned, &group_for_mutation, now)
                 }),
             )

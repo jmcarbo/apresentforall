@@ -11,6 +11,12 @@ A warm, privacy-preserving gift coordination web app built in **Rust** with **He
 - **Group Coordination (No Double-Buying)**: Everyone else in the group sees exactly which presents are available and who has claimed each present, preventing duplicate purchases.
 - **Presents I'm Buying**: Each member gets a private shopping checklist of all gifts they have committed to buy for others, with one-click purchase tracking and claim release.
 
+## Changing a wish recipient
+
+Choose **Edit** on a wish you manage and select a new recipient. Moving the wish releases any claim and clears its purchase status. Editing other details keeps the claim intact.
+
+The web app sends the recipient shown on the card as `expected_target_kind` and `expected_target_id` query parameters when editing, deleting or claiming a wish. If the recipient has changed, an otherwise authorized request returns HTTP 409 without applying the action. Refresh and review the new recipient before retrying. API clients can omit both parameters to act on the current recipient.
+
 ## Architecture (Hexagonal / Ports & Adapters, SOLID & CLEAN)
 
 ```text

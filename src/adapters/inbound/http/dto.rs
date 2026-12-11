@@ -695,40 +695,59 @@ impl UpsertPresentRequest {
             ));
         }
 
-        let pair = if let Some(ref t) = self.target {
-            Some((t.kind.as_str(), t.id.as_str()))
-        } else {
-            match (self.target_kind.as_deref(), self.target_id.as_deref()) {
-                (Some(k), Some(id)) => Some((k, id)),
-                (None, None) => None,
-                _ => {
-                    return Err(DomainError::ValidationError(
-                        "target_kind and target_id must both be provided together".to_owned(),
-                    ));
-                }
-            }
-        };
-
-        let Some((kind, id)) = pair else {
-            return Ok(None);
-        };
-        let trimmed_id = id.trim();
-        if trimmed_id.is_empty() {
-            return Err(DomainError::ValidationError(
-                "target id must not be empty".to_owned(),
-            ));
+        if let Some(t) = &self.target {
+            return parse_target(&t.kind, &t.id).map(Some);
         }
+        optional_target(self.target_kind.as_deref(), self.target_id.as_deref())
+    }
+}
 
-        match kind.trim().to_ascii_lowercase().as_str() {
-            "account_user" => Ok(Some(RecipientTarget::AccountUser(UserId::new(trimmed_id)))),
-            "managed_person" => Ok(Some(RecipientTarget::ManagedPerson(ManagedPersonId::new(
-                trimmed_id,
-            )))),
-            "subgroup" => Ok(Some(RecipientTarget::Subgroup(SubgroupId::new(trimmed_id)))),
-            _ => Err(DomainError::ValidationError(
-                "target kind must be one of account_user, managed_person, or subgroup".to_owned(),
-            )),
-        }
+/// The recipient displayed when a member began editing, deleting or claiming.
+#[derive(Debug, Deserialize)]
+pub struct ExpectedTargetQuery {
+    expected_target_kind: Option<String>,
+    expected_target_id: Option<String>,
+}
+
+impl ExpectedTargetQuery {
+    pub fn resolve(&self) -> Result<Option<RecipientTarget>, DomainError> {
+        optional_target(
+            self.expected_target_kind.as_deref(),
+            self.expected_target_id.as_deref(),
+        )
+    }
+}
+
+fn optional_target(
+    kind: Option<&str>,
+    id: Option<&str>,
+) -> Result<Option<RecipientTarget>, DomainError> {
+    match (kind, id) {
+        (Some(k), Some(id)) => parse_target(k, id).map(Some),
+        (None, None) => Ok(None),
+        _ => Err(DomainError::ValidationError(
+            "target_kind and target_id must both be provided together".to_owned(),
+        )),
+    }
+}
+
+fn parse_target(kind: &str, id: &str) -> Result<RecipientTarget, DomainError> {
+    let trimmed_id = id.trim();
+    if trimmed_id.is_empty() {
+        return Err(DomainError::ValidationError(
+            "target id must not be empty".to_owned(),
+        ));
+    }
+
+    match kind.trim().to_ascii_lowercase().as_str() {
+        "account_user" => Ok(RecipientTarget::AccountUser(UserId::new(trimmed_id))),
+        "managed_person" => Ok(RecipientTarget::ManagedPerson(ManagedPersonId::new(
+            trimmed_id,
+        ))),
+        "subgroup" => Ok(RecipientTarget::Subgroup(SubgroupId::new(trimmed_id))),
+        _ => Err(DomainError::ValidationError(
+            "target kind must be one of account_user, managed_person, or subgroup".to_owned(),
+        )),
     }
 }
 

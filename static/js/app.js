@@ -35,7 +35,6 @@ import {
   getAvailableOthersCount,
   getTotalOthersPresentsCount,
   getBuyingCounts,
-  findMyPresentById,
   findAnyPresentById,
   findSubgroupBudget,
   isMailConfigured,
@@ -1086,27 +1085,8 @@ function syncComposerSubmitButtonLabel() {
     targetVal === 'self' ? t('composer.submit') : t('admin.add_wish_btn');
 }
 
-const editModalTargetState = {
-  presentId: '',
-  initialValue: 'self',
-  fallbackLabel: '',
-  allowOtherSubgroups: true,
-  openedInTab: 'my-wishlist',
-  openedInSource: 'my',
-  openedCardIndex: 0,
-  openedRecipientKey: '',
-};
-
-function resetEditModalTargetState() {
-  editModalTargetState.presentId = '';
-  editModalTargetState.initialValue = 'self';
-  editModalTargetState.fallbackLabel = '';
-  editModalTargetState.allowOtherSubgroups = true;
-  editModalTargetState.openedInTab = 'my-wishlist';
-  editModalTargetState.openedInSource = 'my';
-  editModalTargetState.openedCardIndex = 0;
-  editModalTargetState.openedRecipientKey = '';
-}
+// A fresh object per opening distinguishes even two edits of the same wish.
+let editModalTargetState = null;
 
 function resolvePresentTargetValue(present, found = null) {
   const myUserId = state.user?.id ? String(state.user.id) : '';
@@ -1291,7 +1271,7 @@ function renderComposerTargetSelector() {
  * Surprise Shield holds unconditionally across all roles and views.
  */
 function syncEditPresentTargetHint() {
-  if (!dom.editPresentTargetHint || !dom.editPresentTarget) return;
+  if (!editModalTargetState || !dom.editPresentTargetHint || !dom.editPresentTarget) return;
   const currentVal = dom.editPresentTarget.value || 'self';
   const isMoving = currentVal !== editModalTargetState.initialValue;
   const message = !isMoving
@@ -1326,7 +1306,7 @@ function syncEditPresentTargetHint() {
 }
 
 function renderEditPresentTargetSelector({ preserveSelection = false } = {}) {
-  if (!dom.editPresentTarget || !dom.fieldEditPresentTarget) return;
+  if (!editModalTargetState || !dom.editPresentTarget || !dom.fieldEditPresentTarget) return;
   const desiredVal = preserveSelection
     ? dom.editPresentTarget.value || editModalTargetState.initialValue
     : editModalTargetState.initialValue;
@@ -3847,7 +3827,8 @@ function resolveEditPresentOriginContext(presentId, found) {
   let openedCardIndex = 0;
   let openedRecipientKey = '';
 
-  const triggerBtn = document.querySelector(
+  const panel = openedInTab === 'others-wishlists' ? dom.panelOthersWishlists : dom.panelMyWishlist;
+  const triggerBtn = panel.querySelector(
     `[data-action="edit-present"][data-present-id="${CSS.escape(String(presentId))}"]`
   );
   if (triggerBtn) {
@@ -3953,8 +3934,8 @@ function resolveEditPresentReturnFocus(presentId, origin) {
 }
 
 function openEditPresentModal(presentId) {
-  const found = findAnyPresentById(presentId);
-  const present = found?.present || findMyPresentById(presentId);
+  const found = findAnyPresentById(presentId, state.activeTab);
+  const present = found?.present;
   if (!present) return;
 
   abortWishFormExtraction('edit');
@@ -3979,15 +3960,14 @@ function openEditPresentModal(presentId) {
 
   const origin = resolveEditPresentOriginContext(present.id, found);
   const initialTargetVal = resolvePresentTargetValue(present, found);
-  editModalTargetState.presentId = String(present.id);
-  editModalTargetState.initialValue = initialTargetVal;
-  editModalTargetState.fallbackLabel = present.target_name || found?.ownerName || '';
-  editModalTargetState.allowOtherSubgroups =
-    isActiveGroupAdmin() || present.created_by_me !== false;
-  editModalTargetState.openedInTab = origin.openedInTab;
-  editModalTargetState.openedInSource = origin.openedInSource;
-  editModalTargetState.openedCardIndex = origin.openedCardIndex;
-  editModalTargetState.openedRecipientKey = origin.openedRecipientKey;
+  editModalTargetState = {
+    ...origin,
+    presentId: String(present.id),
+    initialValue: initialTargetVal,
+    fallbackLabel: present.target_name || found?.ownerName || '',
+    allowOtherSubgroups: isActiveGroupAdmin() || present.created_by_me === true,
+  };
+  dom.editPresentTarget.disabled = false;
 
   dom.editPresentId.value = String(present.id);
   dom.editPresentUrl.value = present.url || '';
@@ -4015,7 +3995,7 @@ function openEditPresentModal(presentId) {
 
 async function handleEditPresentSubmit(event) {
   event.preventDefault();
-  if (!state.activeGroupId) return;
+  if (!state.activeGroupId || !editModalTargetState || dom.btnSavePresent.disabled) return;
 
   abortWishFormExtraction('edit');
   const ctx = getWishFormContext('edit');
@@ -4033,12 +4013,8 @@ async function handleEditPresentSubmit(event) {
     }
   }
 
-  const originSnapshot = {
-    openedInTab: editModalTargetState.openedInTab,
-    openedInSource: editModalTargetState.openedInSource,
-    openedCardIndex: editModalTargetState.openedCardIndex,
-    openedRecipientKey: editModalTargetState.openedRecipientKey,
-  };
+  const originSnapshot = editModalTargetState;
+  const stillEditing = () => dom.modalEditPresent.open && editModalTargetState === originSnapshot;
   const targetCleanLabel = resolveTargetCleanLabel(
     nextTargetVal,
     editModalTargetState.fallbackLabel
@@ -4046,17 +4022,28 @@ async function handleEditPresentSubmit(event) {
 
   const groupId = state.activeGroupId;
   dom.btnSavePresent.disabled = true;
+  dom.editPresentTarget.disabled = true;
   dom.btnSavePresent.textContent = t('modal.saving');
   let focusOnError = null;
 
   try {
-    await api.updatePresent(groupId, presentId, payload);
-    await Promise.all([
-      refreshMyWishlistData(),
-      refreshCoordinationData({ includeStatus: false }),
-    ]);
-    const returnFocusTo = resolveEditPresentReturnFocus(presentId, originSnapshot);
-    closeModal(dom.modalEditPresent, { returnFocusTo });
+    const expected = encodeTargetValueToApiPayload(editModalTargetState.initialValue);
+    await api.updatePresent(groupId, presentId, payload, expected);
+    if (state.activeGroupId !== groupId) return;
+    // The PUT committed. Refresh both sides of the move together. The workspace
+    // loader reports any read failure separately so we never invite a second PUT.
+    await loadActiveGroupWorkspace();
+    if (state.activeGroupId !== groupId) return;
+    if (stillEditing()) {
+      const returnFocusTo = resolveEditPresentReturnFocus(presentId, originSnapshot);
+      closeModal(dom.modalEditPresent, { returnFocusTo });
+    } else if (dom.modalEditPresent.open && editModalTargetState) {
+      // The refresh replaced the button that opened the newer dialog.
+      setModalReturnFocus(
+        dom.modalEditPresent,
+        resolveEditPresentReturnFocus(editModalTargetState.presentId, editModalTargetState)
+      );
+    }
 
     if (targetChanged) {
       let movedMsg;
@@ -4080,7 +4067,12 @@ async function handleEditPresentSubmit(event) {
     }
   } catch (err) {
     if (await handlePossibleDeletedGroupError(err, groupId)) return;
+    if (state.activeGroupId !== groupId) return;
     const msg = formatApiErrorToast(err, 'toast.present_save_error');
+    if (!stillEditing()) {
+      notify(msg, 'error');
+      return;
+    }
     if (
       targetChanged &&
       (err?.status === 400 || err?.status === 403 || err?.status === 404 || err?.status === 409)
@@ -4097,6 +4089,7 @@ async function handleEditPresentSubmit(event) {
     notify(msg, 'error');
   } finally {
     dom.btnSavePresent.disabled = false;
+    dom.editPresentTarget.disabled = false;
     dom.btnSavePresent.textContent = t('modal.save_changes');
     if (focusOnError && dom.modalEditPresent?.open) {
       focusOnError.focus();
@@ -4216,8 +4209,8 @@ function configureConfirmDeleteModal({ heading, bodyPrefix, strongText, bodySuff
 }
 
 function openDeleteConfirmModal(presentId) {
-  const found = findAnyPresentById(presentId);
-  const present = found?.present || findMyPresentById(presentId);
+  const found = findAnyPresentById(presentId, state.activeTab);
+  const present = found?.present;
   if (!present) return;
 
   const source = found?.source || 'my';
@@ -4282,7 +4275,8 @@ async function handleConfirmDelete() {
 
   try {
     if (pending.type === 'present') {
-      await api.deletePresent(groupId, pending.item.id);
+      const expected = encodeTargetValueToApiPayload(resolvePresentTargetValue(pending.item, pending));
+      await api.deletePresent(groupId, pending.item.id, expected);
       state.pendingDeletePresent = null;
       state.pendingConfirmAction = null;
       closeModal(dom.modalConfirmDelete);
@@ -5814,7 +5808,10 @@ async function handleClaimPresent(presentId) {
   renderOthersWishlists();
 
   try {
-    await api.claimPresent(groupId, presentId);
+    const found = findAnyPresentById(presentId, state.activeTab);
+    if (!found) return;
+    const expected = encodeTargetValueToApiPayload(resolvePresentTargetValue(found.present, found));
+    await api.claimPresent(groupId, presentId, expected);
     await refreshCoordinationData();
 
     if (String(state.activeGroupId) !== String(groupId)) return;
@@ -7362,8 +7359,9 @@ function bindEvents() {
   bindWishFormUX('target');
 
   dom.modalEditPresent?.addEventListener('close', () => {
+    if (dom.modalEditPresent.open) return;
     abortWishFormExtraction('edit');
-    resetEditModalTargetState();
+    editModalTargetState = null;
     const editCtx = getWishFormContext('edit');
     setWishFieldError(editCtx.targetInput, editCtx.errors.target, '');
     if (dom.editPresentTargetHint?.classList.contains('edit-target-hint--moving')) {
