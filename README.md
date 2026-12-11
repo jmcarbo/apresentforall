@@ -13,7 +13,7 @@ A warm, privacy-preserving gift coordination web app built in **Rust** with **He
 
 ## ASICS apparel links
 
-Paste the [ASICS Core Jacket in size M](https://www.asics.com/es/en-es/asics-core-jacket/p/2012D180-001.html?size=M) into a wish. The selected size appears first in the description and stays in the saved link. This [autofill example](proofs/asics_autofill.png) uses a replay of the product page. The preview waits for permission to load external images.
+Paste the [ASICS Core Jacket in size M](https://www.asics.com/es/en-es/asics-core-jacket/p/2012D180-001.html?size=M) into a wish. The selected size appears first in the description and stays in the saved link. This [autofill example](proofs/asics_autofill.png) uses a replay of the product page. The preview and [saved wish](proofs/asics_saved_wish.png) display the store photo once you allow external images.
 
 If the store times out, denies access or serves an empty page, the app offers an [editable draft](proofs/asics_link_only.png) for recognized apparel links. Review the suggested name, size and style code before saving. The app leaves the price and image fields empty.
 
