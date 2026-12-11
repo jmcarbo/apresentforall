@@ -22,9 +22,9 @@ use crate::domain::views::{
     ManagedPersonWishlistView, MemberStatusView, MemberSummaryView, MemberWishlistView,
     MissingActionKind, MissingActionSeverity, MissingActionTargetKind, MissingActionTargetView,
     MissingActionView, MyBuyingView, MyWishlistView, OthersWishlistsView,
-    PendingMemberStatusView, PendingMemberView, RecipientPresentView, StatusActionTab,
-    SubgroupStatusView, SubgroupView, SubgroupWishlistView, UnassignedSpendView,
-    UnassignedStatusView,
+    PendingMemberStatusView, PendingMemberView, RecipientPresentView,
+    ResendPendingInviteResultView, StatusActionTab, SubgroupStatusView, SubgroupView,
+    SubgroupWishlistView, UnassignedSpendView, UnassignedStatusView,
 };
 
 #[derive(Debug, Serialize)]
@@ -204,6 +204,8 @@ pub struct PendingMemberDto {
     pub has_custom_avatar: bool,
     pub added_by: String,
     pub created_at: DateTime<Utc>,
+    pub last_invited_at: Option<DateTime<Utc>>,
+    pub invite_sent_count: u32,
 }
 
 impl From<PendingMemberView> for PendingMemberDto {
@@ -219,6 +221,8 @@ impl From<PendingMemberView> for PendingMemberDto {
             has_custom_avatar: pm.has_custom_avatar,
             added_by: pm.added_by.into_string(),
             created_at: pm.created_at,
+            last_invited_at: pm.last_invited_at,
+            invite_sent_count: pm.invite_sent_count,
         }
     }
 }
@@ -519,6 +523,28 @@ impl From<AdminAddMemberResultView> for AdminAddMemberResponse {
             added_user_id: r.added_user_id.map(IntoString::into_string),
             pending_member_id: r.pending_member_id.map(IntoString::into_string),
             invite_email_sent: r.invite_email_sent,
+        }
+    }
+}
+
+#[derive(Debug, Default, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct ResendPendingInviteRequest {
+    #[serde(default)]
+    pub note: Option<String>,
+}
+
+#[derive(Debug, Serialize)]
+pub struct ResendPendingInviteResponse {
+    pub delivery: MailDeliveryResultDto,
+    pub group: GroupDetailDto,
+}
+
+impl From<ResendPendingInviteResultView> for ResendPendingInviteResponse {
+    fn from(r: ResendPendingInviteResultView) -> Self {
+        Self {
+            delivery: MailDeliveryResultDto::from(r.delivery),
+            group: GroupDetailDto::from(r.group),
         }
     }
 }

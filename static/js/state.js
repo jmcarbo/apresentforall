@@ -114,6 +114,7 @@ function createInitialState() {
     pendingDeletePresent: null,
     pendingConfirmAction: null,
     busyPresentIds: new Set(),
+    busyPendingResendIds: new Map(),
     mailStatus: null,
     mailPreferences: null,
     mailActivity: [],
@@ -315,6 +316,7 @@ export function clearActiveGroupWorkspace() {
   state.pendingDeletePresent = null;
   state.pendingConfirmAction = null;
   state.busyPresentIds.clear();
+  state.busyPendingResendIds.clear();
 }
 
 export function setGroups(groups) {

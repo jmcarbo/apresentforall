@@ -1279,4 +1279,29 @@ export default {
   'avatar.removed_group': 'S’ha tret la foto del cercle de {name}.',
   'sr.avatar_saved_group': 'Foto del cercle actualitzada per a {name}.',
   'sr.avatar_removed_group': 'Foto del cercle eliminada per a {name}.',
+
+  // Admin resend invitation to waiting-for-sign-in pending members
+  'admin.pending_resend_btn': 'Reenvia la invitació',
+  'admin.pending_resend_aria': 'Reenvia la invitació — {name}',
+  'admin.pending_resending_aria': 'Enviant… — {name}',
+  'admin.pending_remove_aria': 'Elimina — {name}',
+  'admin.pending_resend_title_ready':
+    'Envia un altre correu d’invitació amb l’enllaç per unir-se al cercle',
+  'admin.pending_resend_title_disabled':
+    'Configura Resend a la configuració de Correu per reenviar invitacions',
+  'admin.pending_resend_disabled_hint':
+    'L’enviament de correu no està configurat en aquest servidor. Configura Resend a la configuració de Correu per reenviar invitacions.',
+  'admin.pending_last_invited': 'Última invitació: {time}',
+  'admin.pending_not_invited_yet': 'Encara no s’ha enviat cap correu d’invitació',
+  'admin.pending_resend_sent_toast': 'Invitació reenviada a {name}.',
+  'admin.pending_resend_failed_toast': 'No s’ha pogut lliurar el correu d’invitació.',
+  'admin.pending_resend_error': 'No s’ha pogut reenviar el correu d’invitació.',
+  'admin.pending_resend_in_flight':
+    'Ja s’està enviant una invitació a {name}. Espera un moment.',
+  'admin.pending_resend_cooldown_seconds_one':
+    'S’acaba d’enviar una invitació a {name}. Espera {seconds} segon abans de reenviar-la.',
+  'admin.pending_resend_cooldown_seconds_other':
+    'S’acaba d’enviar una invitació a {name}. Espera {seconds} segons abans de reenviar-la.',
+  'admin.pending_resend_cooldown_generic':
+    'S’ha enviat una invitació fa poc a {name}. Espera un moment abans de reenviar-la.',
 };

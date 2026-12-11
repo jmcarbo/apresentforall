@@ -838,7 +838,13 @@
                   </div>
                   <span id="pending-members-count" class="section-head__count">0 pending</span>
                 </div>
-                <div id="pending-members-list" class="people-group__list" aria-live="polite"></div>
+                <p id="pending-members-mail-hint" class="pending-mail-hint" role="note" hidden>
+                  <span class="pending-mail-hint__icon" aria-hidden="true">
+                    <svg width="15" height="15" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><circle cx="12" cy="12" r="10"/><line x1="12" y1="8" x2="12" y2="12"/><line x1="12" y1="16" x2="12.01" y2="16"/></svg>
+                  </span>
+                  <span data-i18n="admin.pending_resend_disabled_hint">Email delivery is not configured on this server. Configure Resend in Mail settings to resend invitations.</span>
+                </p>
+                <div id="pending-members-list" class="people-group__list"></div>
               </div>
             </section>
 

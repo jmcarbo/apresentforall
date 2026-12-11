@@ -40,6 +40,7 @@ pub const MAX_MANAGED_PERSONS_PER_GROUP: usize = 100;
 pub const MAX_PENDING_MEMBERS_PER_GROUP: usize = 50;
 pub const MAX_NOTES_LEN: usize = 300;
 pub const MAX_MAIL_NOTE_LEN: usize = 500;
+pub const PENDING_INVITE_RESEND_COOLDOWN_SECONDS: i64 = 60;
 
 /// Ensures a user does not exceed `MAX_GROUPS_PER_USER` memberships.
 pub fn ensure_user_group_limit(current_group_count: usize) -> Result<(), DomainError> {
@@ -433,6 +434,8 @@ pub fn build_pending_member_view(pending: &PendingMember, group: &Group) -> Pend
         has_custom_avatar: pending.has_custom_avatar(),
         added_by: pending.added_by.clone(),
         created_at: pending.created_at,
+        last_invited_at: pending.last_invited_at,
+        invite_sent_count: pending.invite_sent_count,
     }
 }
 
@@ -464,10 +467,18 @@ pub fn build_group_detail_view(
         .collect();
     managed_persons.sort_by_key(|mp| mp.name.to_lowercase());
 
+    let viewer_is_admin = group.is_admin(viewer);
     let mut pending_members: Vec<PendingMemberView> = group
         .pending_members
         .iter()
-        .map(|pm| build_pending_member_view(pm, group))
+        .map(|pm| {
+            let mut view = build_pending_member_view(pm, group);
+            if !viewer_is_admin {
+                view.last_invited_at = None;
+                view.invite_sent_count = 0;
+            }
+            view
+        })
         .collect();
     pending_members.sort_by_key(|pm| pm.name.to_lowercase());
 
@@ -1500,11 +1511,15 @@ pub fn select_mail_recipients_for_group_event(
 }
 
 /// Sanitizes untrusted text destined for an email header (such as `Subject`):
-/// strips CR/LF and control characters, collapses whitespace runs, trims, and bounds to `max_len` chars.
+/// strips CR/LF, control characters, and Unicode Bidi override/isolate characters,
+/// collapses whitespace runs, trims, and bounds to `max_len` chars.
 pub fn sanitize_header_text(raw: &str, max_len: usize) -> String {
     let mut cleaned = String::with_capacity(raw.len().min(max_len));
     let mut prev_space = true;
     for ch in raw.chars() {
+        if is_unicode_bidi_control(ch) {
+            continue;
+        }
         if ch == '\r' || ch == '\n' || ch == '\t' || ch.is_control() {
             if !prev_space {
                 cleaned.push(' ');
@@ -1530,12 +1545,61 @@ pub fn sanitize_header_text(raw: &str, max_len: usize) -> String {
     }
 }
 
-/// Validates an optional user-provided email note (trimmed, max 500 characters).
+fn is_unicode_bidi_control(ch: char) -> bool {
+    matches!(
+        ch,
+        '\u{061C}' | '\u{200E}' | '\u{200F}' | '\u{202A}'..='\u{202E}' | '\u{2066}'..='\u{2069}'
+    )
+}
+
+/// Validates an optional user-provided email note in a single bounded pass:
+/// normalizes CRLF/CR to LF, strips non-newline control & Unicode Bidi override/isolate chars,
+/// trims leading/trailing whitespace, and enforces `MAX_MAIL_NOTE_LEN` (500 characters).
 pub fn validate_optional_note(raw: Option<&str>) -> Result<Option<String>, DomainError> {
     let Some(text) = raw else {
         return Ok(None);
     };
-    let trimmed = text.trim();
+    // Guard against allocation amplification on huge untrusted payloads.
+    if text.len() > MAX_MAIL_NOTE_LEN * 16 {
+        return Err(DomainError::ValidationError(format!(
+            "note must be at most {MAX_MAIL_NOTE_LEN} characters"
+        )));
+    }
+
+    let mut cleaned = String::with_capacity(text.len().min(MAX_MAIL_NOTE_LEN * 4));
+    let mut chars = text.chars().peekable();
+    let mut count = 0usize;
+    let mut started = false;
+
+    while let Some(ch) = chars.next() {
+        let mapped = if ch == '\r' {
+            if chars.peek() == Some(&'\n') {
+                chars.next();
+            }
+            '\n'
+        } else {
+            ch
+        };
+        if (mapped.is_control() && mapped != '\n') || is_unicode_bidi_control(mapped) {
+            continue;
+        }
+        if !started {
+            if mapped.is_whitespace() {
+                continue;
+            }
+            started = true;
+        }
+        cleaned.push(mapped);
+        count += 1;
+        // Allow trailing whitespace past MAX_MAIL_NOTE_LEN only up to a small bound before trimming.
+        if count > MAX_MAIL_NOTE_LEN + 128 && !mapped.is_whitespace() {
+            return Err(DomainError::ValidationError(format!(
+                "note must be at most {MAX_MAIL_NOTE_LEN} characters"
+            )));
+        }
+    }
+
+    let trimmed = cleaned.trim_end();
     if trimmed.is_empty() {
         return Ok(None);
     }
@@ -1545,6 +1609,45 @@ pub fn validate_optional_note(raw: Option<&str>) -> Result<Option<String>, Domai
         )));
     }
     Ok(Some(trimmed.to_owned()))
+}
+
+/// Enforces the per-recipient invitation resend cooldown (`PENDING_INVITE_RESEND_COOLDOWN_SECONDS`).
+/// Clamps remaining milliseconds to `1..=max_ms` before ceiling division so sub-second
+/// remainders never display 0 seconds and small backward clock adjustments remain bounded.
+pub fn ensure_email_resend_cooldown(
+    last_sent: DateTime<Utc>,
+    recipient_label: &str,
+    now: DateTime<Utc>,
+) -> Result<(), DomainError> {
+    let elapsed = now.signed_duration_since(last_sent);
+    let cooldown = chrono::Duration::seconds(PENDING_INVITE_RESEND_COOLDOWN_SECONDS);
+    if elapsed < cooldown {
+        let max_ms = PENDING_INVITE_RESEND_COOLDOWN_SECONDS * 1000;
+        let remaining_ms = (cooldown - elapsed).num_milliseconds().clamp(1, max_ms) as u64;
+        let remaining_secs = remaining_ms.div_ceil(1000) as i64;
+        let safe_label = sanitize_header_text(recipient_label, MAX_PERSON_NAME_LEN);
+        let label = if safe_label.is_empty() {
+            "this person"
+        } else {
+            safe_label.as_str()
+        };
+        return Err(DomainError::RateLimited(format!(
+            "An invitation was recently sent to {label}. Please wait {remaining_secs} second{} before resending.",
+            if remaining_secs == 1 { "" } else { "s" }
+        )));
+    }
+    Ok(())
+}
+
+/// Enforces the persisted per-pending-member invitation resend cooldown.
+pub fn ensure_pending_invite_resend_cooldown(
+    pending: &PendingMember,
+    now: DateTime<Utc>,
+) -> Result<(), DomainError> {
+    if let Some(last_sent) = pending.last_invited_at {
+        ensure_email_resend_cooldown(last_sent, &pending.name, now)?;
+    }
+    Ok(())
 }
 
 /// Escapes HTML special characters (`&`, `<`, `>`, `"`, `'`) to prevent HTML/XSS injection
@@ -4197,6 +4300,8 @@ mod tests {
             avatar_id: None,
             added_by: UserId::new("alice"),
             created_at: now,
+            last_invited_at: None,
+            invite_sent_count: 0,
         });
 
         let mut users = HashMap::new();
@@ -4544,6 +4649,8 @@ mod tests {
             avatar_id: Some(alice_pending_avatar.clone()),
             added_by: bob.clone(),
             created_at: now,
+            last_invited_at: Some(now),
+            invite_sent_count: 2,
         });
         group.pending_members.push(PendingMember {
             id: PendingMemberId::new("pm-2"),
@@ -4554,6 +4661,8 @@ mod tests {
             avatar_id: Some(dave_pending_avatar.clone()),
             added_by: alice.clone(),
             created_at: now,
+            last_invited_at: None,
+            invite_sent_count: 0,
         });
 
         let outcome = apply_erase_user_from_group(&mut group, &alice, "ALICE@example.com");
@@ -4587,5 +4696,153 @@ mod tests {
             GroupErasureOutcome::DeletedEmptyGroup
         );
         assert!(solo.member_ids.is_empty());
+    }
+
+    #[test]
+    fn pending_member_legacy_json_deserializes_with_default_invite_tracking() {
+        let legacy_json = r#"{
+            "id": "pm-legacy",
+            "email": "legacy@example.com",
+            "name": "Legacy Invitee",
+            "added_by": "u-alice",
+            "created_at": "2026-01-01T00:00:00Z"
+        }"#;
+        let parsed: PendingMember =
+            serde_json::from_str(legacy_json).expect("legacy PendingMember must deserialize");
+        assert_eq!(parsed.last_invited_at, None);
+        assert_eq!(parsed.invite_sent_count, 0);
+        assert_eq!(parsed.avatar_id, None);
+        assert!(!parsed.make_admin);
+    }
+
+    #[test]
+    fn pending_invite_resend_cooldown_boundaries_and_clock_skew() {
+        use crate::domain::ids::PendingMemberId;
+        use chrono::Duration;
+
+        let base = Utc::now();
+        let mut pm = PendingMember {
+            id: PendingMemberId::new("pm-1"),
+            email: "dave@example.com".to_owned(),
+            name: "Dave".to_owned(),
+            subgroup_id: None,
+            make_admin: false,
+            avatar_id: None,
+            added_by: UserId::new("alice"),
+            created_at: base,
+            last_invited_at: None,
+            invite_sent_count: 0,
+        };
+
+        // Never invited yet -> allowed immediately
+        assert!(ensure_pending_invite_resend_cooldown(&pm, base).is_ok());
+
+        // Sent at base -> blocked at +0s (60 seconds), +59.5s (1 second, never 0)
+        pm.last_invited_at = Some(base);
+        let err_zero = ensure_pending_invite_resend_cooldown(&pm, base).unwrap_err();
+        match err_zero {
+            DomainError::RateLimited(msg) => assert!(msg.contains("60 seconds"), "got: {msg}"),
+            other => panic!("expected RateLimited, got {other:?}"),
+        }
+
+        let err_subsec =
+            ensure_pending_invite_resend_cooldown(&pm, base + Duration::milliseconds(59_500))
+                .unwrap_err();
+        match err_subsec {
+            DomainError::RateLimited(msg) => assert!(msg.contains("1 second "), "got: {msg}"),
+            other => panic!("expected RateLimited, got {other:?}"),
+        }
+
+        // Backward NTP clock skew is clamped to max cooldown seconds (60s)
+        let err_skew =
+            ensure_pending_invite_resend_cooldown(&pm, base - Duration::seconds(120)).unwrap_err();
+        match err_skew {
+            DomainError::RateLimited(msg) => assert!(msg.contains("60 seconds"), "got: {msg}"),
+            other => panic!("expected RateLimited, got {other:?}"),
+        }
+
+        // Exact boundary (60s) -> allowed
+        assert!(
+            ensure_pending_invite_resend_cooldown(
+                &pm,
+                base + Duration::seconds(PENDING_INVITE_RESEND_COOLDOWN_SECONDS)
+            )
+            .is_ok()
+        );
+    }
+
+    #[test]
+    fn validate_optional_note_strips_control_chars_bidi_and_normalizes_crlf() {
+        let cleaned = validate_optional_note(Some("  Hello\r\nWorld\0!\x07\u{202E}spoof\u{2066}  "))
+            .unwrap()
+            .unwrap();
+        assert_eq!(cleaned, "Hello\nWorld!spoof");
+        assert_eq!(validate_optional_note(Some("\0\x01\u{202E}\r\n   ")).unwrap(), None);
+        let huge = "a".repeat(MAX_MAIL_NOTE_LEN * 20);
+        assert!(matches!(
+            validate_optional_note(Some(&huge)),
+            Err(DomainError::ValidationError(_))
+        ));
+    }
+
+    #[test]
+    fn sanitize_header_text_and_circle_invite_email_strip_unicode_bidi_controls() {
+        let header = sanitize_header_text("Alice\u{202E}Spoof\u{2066}\r\nBcc: evil", 120);
+        assert_eq!(header, "AliceSpoof Bcc: evil");
+        assert!(!header.contains('\u{202E}'));
+        assert!(!header.contains('\u{2066}'));
+
+        let clean_note = validate_optional_note(Some("Join\u{202E}soon")).unwrap();
+        let rendered = crate::domain::mail_templates::render_circle_invite_email(
+            "Alice\u{202E}Admin",
+            "Winter\u{2066}Circle",
+            "Fun\u{202E}desc",
+            "GIFT-ABCD-1234",
+            "https://gifts.example.com",
+            Some("Dave\u{202E}Guest\u{2069}"),
+            clean_note.as_deref(),
+        );
+        for text in [&rendered.subject, &rendered.html, &rendered.text] {
+            assert!(!text.contains('\u{202E}'), "RLO leaked: {text}");
+            assert!(!text.contains('\u{2066}'), "LRI leaked: {text}");
+            assert!(!text.contains('\u{2069}'), "PDI leaked: {text}");
+        }
+        assert!(rendered.subject.contains("AliceAdmin"));
+        assert!(rendered.subject.contains("WinterCircle"));
+        assert!(rendered.text.contains("Hi DaveGuest,"));
+    }
+
+    #[test]
+    fn build_group_detail_view_minimizes_pending_invite_metadata_for_non_admins() {
+        use crate::domain::ids::PendingMemberId;
+
+        let now = Utc::now();
+        let mut group = sample_group(&["alice", "bob"]);
+        group.pending_members.push(PendingMember {
+            id: PendingMemberId::new("pm-1"),
+            email: "dave@example.com".to_owned(),
+            name: "Dave".to_owned(),
+            subgroup_id: None,
+            make_admin: false,
+            avatar_id: None,
+            added_by: UserId::new("alice"),
+            created_at: now,
+            last_invited_at: Some(now),
+            invite_sent_count: 3,
+        });
+        let users = vec![
+            make_test_user("alice", "Alice"),
+            make_test_user("bob", "Bob"),
+        ];
+
+        let admin_view =
+            build_group_detail_view(&group, &UserId::new("alice"), &users, "Alice".to_owned());
+        assert_eq!(admin_view.pending_members[0].last_invited_at, Some(now));
+        assert_eq!(admin_view.pending_members[0].invite_sent_count, 3);
+
+        let member_view =
+            build_group_detail_view(&group, &UserId::new("bob"), &users, "Alice".to_owned());
+        assert_eq!(member_view.pending_members[0].last_invited_at, None);
+        assert_eq!(member_view.pending_members[0].invite_sent_count, 0);
     }
 }

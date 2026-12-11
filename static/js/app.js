@@ -225,6 +225,7 @@ const dom = {
   peopleList: document.getElementById('people-list'),
   pendingMembersSection: document.getElementById('pending-members-section'),
   pendingMembersCount: document.getElementById('pending-members-count'),
+  pendingMembersMailHint: document.getElementById('pending-members-mail-hint'),
   pendingMembersList: document.getElementById('pending-members-list'),
 
   adminShieldControlCard: document.getElementById('admin-shield-control-card'),
@@ -1465,22 +1466,7 @@ function renderPeopleAndFamilies() {
     })
   );
 
-  if (dom.pendingMembersSection && dom.pendingMembersList) {
-    if (pendingMembers.length > 0) {
-      dom.pendingMembersSection.hidden = false;
-      if (dom.pendingMembersCount) {
-        dom.pendingMembersCount.textContent = t('admin.pending_count', {
-          count: pendingMembers.length,
-        });
-      }
-      dom.pendingMembersList.replaceChildren(
-        buildPendingMembersList(pendingMembers, { isAdmin })
-      );
-    } else {
-      dom.pendingMembersSection.hidden = true;
-      dom.pendingMembersList.replaceChildren();
-    }
-  }
+  renderPendingMembersOnly();
 
   if (dom.btnAdminAddMember) {
     dom.btnAdminAddMember.hidden = !isAdmin;
@@ -1491,6 +1477,92 @@ function renderPeopleAndFamilies() {
 
   renderAdminShieldControlCard();
   renderDangerZone();
+}
+
+function renderPendingMembersOnly() {
+  if (!dom.pendingMembersSection || !dom.pendingMembersList) return;
+  const isAdmin = isActiveGroupAdmin();
+  const pendingMembers = getPendingMembers();
+  if (pendingMembers.length > 0) {
+    dom.pendingMembersSection.hidden = false;
+    if (dom.pendingMembersCount) {
+      dom.pendingMembersCount.textContent = t('admin.pending_count', {
+        count: pendingMembers.length,
+      });
+    }
+    dom.pendingMembersList.replaceChildren(
+      buildPendingMembersList(pendingMembers, {
+        isAdmin,
+        mailConfigured: isMailConfigured(),
+        busyPendingIds: state.busyPendingResendIds,
+      })
+    );
+  } else {
+    dom.pendingMembersSection.hidden = true;
+    dom.pendingMembersList.replaceChildren();
+  }
+  syncPendingResendButtons();
+}
+
+function setPendingResendButtonState(btn, { busy, configured }) {
+  if (!btn) return;
+  const displayName = btn.dataset.pendingLabel || t('admin.pending_fallback');
+  const isStatusBtn = btn.classList.contains('status-pending-resend-btn');
+  // Keep native `disabled` only for unconfigured mail; while in flight use `aria-disabled`
+  // + `aria-busy` so keyboard focus stays attached to the button during network I/O.
+  btn.disabled = !configured;
+  if (busy) {
+    btn.setAttribute('aria-disabled', 'true');
+  } else {
+    btn.removeAttribute('aria-disabled');
+  }
+  btn.setAttribute('aria-busy', busy ? 'true' : 'false');
+  btn.setAttribute(
+    'aria-label',
+    busy
+      ? t('admin.pending_resending_aria', { name: displayName })
+      : t('admin.pending_resend_aria', { name: displayName })
+  );
+  btn.title = configured
+    ? t('admin.pending_resend_title_ready')
+    : t('admin.pending_resend_title_disabled');
+  if (!isStatusBtn) {
+    syncAriaDescribedBy(btn, 'pending-members-mail-hint', !configured);
+  }
+  btn.replaceChildren(
+    busy ? el('span', { className: 'spinner', 'aria-hidden': 'true' }) : svgIcon('mail', 15),
+    el('span', { text: busy ? t('mail.sending') : t('admin.pending_resend_btn') })
+  );
+}
+
+function syncPendingRemoveButtons(pendingId, busy) {
+  if (!pendingId || !dom.pendingMembersList) return;
+  const removeBtns = dom.pendingMembersList.querySelectorAll(
+    `[data-action="remove-pending-member"][data-pending-id="${CSS.escape(pendingId)}"]`
+  );
+  for (const btn of removeBtns) {
+    btn.disabled = Boolean(busy);
+  }
+}
+
+function syncPendingResendButtons() {
+  const configured = isMailConfigured();
+  const isAdmin = isActiveGroupAdmin();
+  const hasPending = getPendingMembers().length > 0;
+  if (dom.pendingMembersMailHint) {
+    dom.pendingMembersMailHint.hidden = !(isAdmin && !configured && hasPending);
+  }
+  if (!dom.pendingMembersList) return;
+  const buttons = dom.pendingMembersList.querySelectorAll('[data-action="resend-pending-invite"]');
+  for (const btn of buttons) {
+    const pid = btn.dataset.pendingId || '';
+    if (state.busyPendingResendIds.has(pid)) continue;
+    btn.disabled = !configured;
+    btn.title = configured
+      ? t('admin.pending_resend_title_ready')
+      : t('admin.pending_resend_title_disabled');
+    syncAriaDescribedBy(btn, 'pending-members-mail-hint', !configured);
+  }
 }
 
 function renderDangerZone() {
@@ -1710,7 +1782,13 @@ function renderGroupStatus() {
     }
   }
   if (dom.statusSubgroupsGrid) {
-    dom.statusSubgroupsGrid.replaceChildren(buildStatusSubgroupsGrid(status));
+    dom.statusSubgroupsGrid.replaceChildren(
+      buildStatusSubgroupsGrid(status, {
+        isAdmin: isActiveGroupAdmin(),
+        mailConfigured: isMailConfigured(),
+        busyPendingIds: state.busyPendingResendIds,
+      })
+    );
   }
 
   // Band 5: Circle Snapshot KPI Strip
@@ -2014,10 +2092,13 @@ async function copyWithButtonFeedback(button, defaultLabel, text, successMessage
    ========================================================================== */
 
 let mailSettingsLoadSeq = 0;
+let lastRenderedMailStatusConfigured = null;
 
 function renderMailStatusIndicators() {
   const status = state.mailStatus;
   const configured = Boolean(status?.configured);
+  const configuredChanged = lastRenderedMailStatusConfigured !== configured;
+  lastRenderedMailStatusConfigured = configured;
   const fromAddr = String(status?.from_address || '').trim();
 
   if (dom.mailStatusDot) {
@@ -2085,8 +2166,32 @@ function renderMailStatusIndicators() {
   }
   syncReminderSubmitButton();
   syncAdminAddMemberInviteToggle();
-  if (state.activeGroupId && state.groupStatus) {
+  syncPendingResendButtons();
+  if (configuredChanged && state.activeGroupId && state.groupStatus) {
+    const activeEl = document.activeElement;
+    const wasInStatus =
+      activeEl instanceof HTMLElement && Boolean(dom.panelGroupStatus?.contains(activeEl));
+    const focusedStatusPendingId =
+      wasInStatus && activeEl.dataset?.action === 'resend-pending-invite'
+        ? activeEl.dataset.pendingId || ''
+        : '';
     renderGroupStatus();
+    if (
+      focusedStatusPendingId &&
+      dom.panelGroupStatus &&
+      !dom.panelGroupStatus.closest('[hidden]') &&
+      !document.querySelector('dialog[open]')
+    ) {
+      const nextBtn = dom.panelGroupStatus.querySelector(
+        `[data-action="resend-pending-invite"][data-pending-id="${CSS.escape(focusedStatusPendingId)}"]`
+      );
+      if (nextBtn instanceof HTMLElement && !nextBtn.disabled) {
+        focusElementSafely(nextBtn);
+      } else {
+        const statusHeading = document.getElementById('status-subgroups-title');
+        if (statusHeading) focusElementSafely(statusHeading);
+      }
+    }
   }
 }
 
@@ -3969,9 +4074,9 @@ async function handleRemovePendingMember(buttonEl) {
   const groupId = state.activeGroupId;
   if (!groupId || !isActiveGroupAdmin() || !buttonEl) return;
 
-  const pendingId = buttonEl.dataset.pendingId;
+  const pendingId = String(buttonEl.dataset.pendingId || '').trim();
   const pendingLabel = buttonEl.dataset.pendingLabel || t('admin.pending_fallback');
-  if (!pendingId) return;
+  if (!pendingId || state.busyPendingResendIds.has(pendingId)) return;
 
   buttonEl.disabled = true;
   try {
@@ -3985,6 +4090,154 @@ async function handleRemovePendingMember(buttonEl) {
     if (await handlePossibleDeletedGroupError(err, groupId)) return;
     notify(formatApiErrorToast(err, 'admin.pending_remove_error'), 'error');
     buttonEl.disabled = false;
+  }
+}
+
+function getAllPendingResendButtons(pendingId) {
+  if (!pendingId) return [];
+  return Array.from(
+    document.querySelectorAll(
+      `[data-action="resend-pending-invite"][data-pending-id="${CSS.escape(pendingId)}"]`
+    )
+  );
+}
+
+let pendingResendReqSeq = 0;
+
+async function handleResendPendingInvite(buttonEl) {
+  const groupId = state.activeGroupId;
+  if (!groupId || !isActiveGroupAdmin() || !isMailConfigured() || !buttonEl) return;
+
+  const pendingId = String(buttonEl.dataset.pendingId || '').trim();
+  const displayName = buttonEl.dataset.pendingLabel || t('admin.pending_fallback');
+  if (!pendingId || state.busyPendingResendIds.has(pendingId)) return;
+
+  const reqToken = ++pendingResendReqSeq;
+  const reqWorkspaceSeq = workspaceLoadSeq;
+  let reloadedWorkspaceSelf = false;
+  const isStillActiveContext = () =>
+    String(state.activeGroupId) === String(groupId) &&
+    (reloadedWorkspaceSelf || reqWorkspaceSeq === workspaceLoadSeq);
+
+  const wasFocused = document.activeElement === buttonEl;
+  const startedInStatus = Boolean(buttonEl.closest('#panel-group-status'));
+  const panelRoot = startedInStatus ? dom.panelGroupStatus : dom.pendingMembersList;
+
+  state.busyPendingResendIds.set(pendingId, reqToken);
+  for (const btn of getAllPendingResendButtons(pendingId)) {
+    setPendingResendButtonState(btn, { busy: true, configured: isMailConfigured() });
+  }
+  syncPendingRemoveButtons(pendingId, true);
+
+  try {
+    const res = await api.resendPendingMemberInvite(groupId, pendingId);
+    if (!isStillActiveContext()) return;
+
+    const delivery = res?.delivery || {};
+    if (res?.group) {
+      setGroupWorkspaceData({ group: res.group });
+      const stillPending = (res.group.pending_members || []).some(
+        (pm) => String(pm.id) === pendingId
+      );
+      if (stillPending) {
+        renderPendingMembersOnly();
+      } else {
+        renderActiveGroupBar();
+        renderTabNavigation();
+        renderPeopleAndFamilies();
+        await refreshGroupStatusSilent();
+        if (!isStillActiveContext()) return;
+      }
+    }
+
+    if (delivery.status === 'sent') {
+      notify(t('admin.pending_resend_sent_toast', { name: displayName }), 'success');
+      refreshMailActivity({ silent: true });
+    } else if (delivery.status === 'skipped_disabled') {
+      await loadMailStatus();
+      if (!isStillActiveContext()) return;
+      notify(t('mail.invite_disabled_toast'), 'info');
+    } else {
+      const failMsg =
+        getLocale() === 'en' && delivery.error_summary
+          ? delivery.error_summary
+          : t('admin.pending_resend_failed_toast');
+      notify(failMsg, 'error');
+    }
+  } catch (err) {
+    if (await handlePossibleDeletedGroupError(err, groupId)) return;
+    if (!isStillActiveContext()) return;
+
+    const apiErrCode = err?.body?.error;
+    if (err?.status === 429 || apiErrCode === 'rate_limited') {
+      const msg = String(err?.message || '');
+      const waitMatch = msg.match(/\bPlease wait (\d+) seconds? before resending\.$/i);
+      if (waitMatch) {
+        const secs = Math.min(60, Math.max(1, Number.parseInt(waitMatch[1], 10) || 1));
+        notify(
+          tp('admin.pending_resend_cooldown_seconds', secs, {
+            name: displayName,
+            seconds: formatNumber(secs),
+          }),
+          'info'
+        );
+      } else if (/already being sent/i.test(msg)) {
+        notify(t('admin.pending_resend_in_flight', { name: displayName }), 'info');
+      } else if (/recently sent/i.test(msg)) {
+        notify(t('admin.pending_resend_cooldown_generic', { name: displayName }), 'info');
+      } else {
+        notify(formatApiErrorToast(err, 'admin.pending_resend_error'), 'info');
+      }
+    } else if (err?.status === 403 || err?.status === 404 || err?.status === 409) {
+      reloadedWorkspaceSelf = true;
+      await loadActiveGroupWorkspace();
+      if (String(state.activeGroupId) !== String(groupId)) return;
+      notify(
+        formatApiErrorToast(err, 'admin.pending_resend_error'),
+        err?.status === 403 ? 'error' : 'info'
+      );
+    } else if (err?.status === 400 && /not configured/i.test(String(err?.message || ''))) {
+      await loadMailStatus();
+      if (!isStillActiveContext()) return;
+      notify(t('mail.invite_disabled_toast'), 'info');
+    } else {
+      notify(formatApiErrorToast(err, 'admin.pending_resend_error'), 'error');
+    }
+  } finally {
+    if (state.busyPendingResendIds.get(pendingId) === reqToken) {
+      state.busyPendingResendIds.delete(pendingId);
+      if (String(state.activeGroupId) === String(groupId)) {
+        const configured = isMailConfigured();
+        for (const btn of getAllPendingResendButtons(pendingId)) {
+          setPendingResendButtonState(btn, { busy: false, configured });
+        }
+        syncPendingRemoveButtons(pendingId, false);
+      }
+    }
+    if (isStillActiveContext()) {
+      const focusEligible =
+        wasFocused &&
+        (document.activeElement === buttonEl || document.activeElement === document.body) &&
+        Boolean(panelRoot && !panelRoot.closest('[hidden]')) &&
+        !document.querySelector('dialog[open]');
+      if (focusEligible) {
+        const freshBtn = panelRoot.querySelector(
+          `[data-action="resend-pending-invite"][data-pending-id="${CSS.escape(pendingId)}"]`
+        );
+        if (freshBtn instanceof HTMLElement && !freshBtn.disabled) {
+          focusElementSafely(freshBtn);
+        } else if (startedInStatus) {
+          const statusHeading = document.getElementById('status-subgroups-title');
+          if (statusHeading) focusElementSafely(statusHeading);
+        } else if (dom.pendingMembersSection && !dom.pendingMembersSection.hidden) {
+          const pendingHeading = dom.pendingMembersSection.querySelector('h3');
+          if (pendingHeading) focusElementSafely(pendingHeading);
+        } else {
+          const peopleHeading = document.getElementById('people-section-title');
+          if (peopleHeading) focusElementSafely(peopleHeading);
+        }
+      }
+    }
   }
 }
 
@@ -5659,6 +5912,9 @@ function bindEvents() {
         break;
       case 'remove-pending-member':
         handleRemovePendingMember(actionEl);
+        break;
+      case 'resend-pending-invite':
+        handleResendPendingInvite(actionEl);
         break;
       case 'add-member-wish':
         openAddTargetPresentModal({

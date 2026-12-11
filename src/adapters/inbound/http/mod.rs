@@ -72,8 +72,16 @@ pub fn build_router(state: AppState, static_dir: PathBuf) -> Router {
         )
         .layer(DefaultBodyLimit::max(MAX_AVATAR_BYTES));
 
+    let resend_invite_routes = Router::new()
+        .route(
+            "/groups/{group_id}/pending-members/{pending_id}/resend-invite",
+            post(groups::resend_pending_member_invite),
+        )
+        .layer(DefaultBodyLimit::max(8 * 1024));
+
     let api_routes = Router::new()
         .merge(avatar_upload_routes)
+        .merge(resend_invite_routes)
         .route("/health", get(health::health))
         .route("/deploy/fly-info", get(deploy::fly_info))
         .route("/me", get(auth::me))

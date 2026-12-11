@@ -98,26 +98,33 @@ pub fn render_circle_invite_email(
 ) -> RenderedEmail {
     let base = app_base_url(app_public_url);
     let invite_url = format!("{base}/?invite={}", invite_code.trim());
+    let clean_inviter = sanitize_header_text(inviter_name, 120);
+    let clean_group = sanitize_header_text(group_name, 120);
+    let clean_description = sanitize_header_text(group_description, 500);
+    let clean_recipient = recipient_name
+        .map(|n| sanitize_header_text(n, 120))
+        .filter(|s| !s.is_empty());
+
     let subject = sanitize_header_text(
-        &format!("{inviter_name} invited you to join \"{group_name}\" on A Present For All"),
+        &format!("{clean_inviter} invited you to join \"{clean_group}\" on A Present For All"),
         MAX_SUBJECT_LEN,
     );
 
-    let greeting = match recipient_name.map(str::trim).filter(|s| !s.is_empty()) {
+    let greeting = match clean_recipient.as_deref() {
         Some(name) => format!("Hi {},", escape_html(name)),
         None => "Hello,".to_owned(),
     };
-    let greeting_text = match recipient_name.map(str::trim).filter(|s| !s.is_empty()) {
+    let greeting_text = match clean_recipient.as_deref() {
         Some(name) => format!("Hi {name},"),
         None => "Hello,".to_owned(),
     };
 
-    let desc_html = if group_description.trim().is_empty() {
+    let desc_html = if clean_description.is_empty() {
         String::new()
     } else {
         format!(
             r#"<p style="margin:0 0 14px 0;color:#5C554E;">{}</p>"#,
-            escape_html(group_description.trim())
+            escape_html(&clean_description)
         )
     };
 
@@ -133,8 +140,8 @@ pub fn render_circle_invite_email(
     };
 
     let cta = render_cta_button("Join Gift Circle", &invite_url);
-    let safe_inviter = escape_html(inviter_name);
-    let safe_group = escape_html(group_name);
+    let safe_inviter = escape_html(&clean_inviter);
+    let safe_group = escape_html(&clean_group);
     let safe_code = escape_html(invite_code.trim());
 
     let body_html = format!(
@@ -150,18 +157,18 @@ pub fn render_circle_invite_email(
     );
 
     let html = wrap_editorial_html(
-        &format!("{inviter_name} invited you to join {group_name}."),
+        &format!("{clean_inviter} invited you to join {clean_group}."),
         "Circle Invitation",
-        &format!("You're invited to {group_name}"),
+        &format!("You're invited to {clean_group}"),
         &body_html,
         "Your own wishlist stays completely spoiler-free: you will never see who claims or purchases gifts meant for you.",
     );
 
     let mut text = format!(
-        "{greeting_text}\n\n{inviter_name} invited you to join the \"{group_name}\" gift circle on A Present For All.\n"
+        "{greeting_text}\n\n{clean_inviter} invited you to join the \"{clean_group}\" gift circle on A Present For All.\n"
     );
-    if !group_description.trim().is_empty() {
-        text.push_str(&format!("\n{}\n", group_description.trim()));
+    if !clean_description.is_empty() {
+        text.push_str(&format!("\n{clean_description}\n"));
     }
     if let Some(n) = note {
         text.push_str(&format!("\nPersonal note: {n}\n"));

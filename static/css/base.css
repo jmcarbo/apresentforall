@@ -262,6 +262,16 @@ html[data-contrast="high"] .status-spotlight--medium {
   border-inline-start: 4px solid var(--color-amber);
 }
 
+html[data-contrast="high"] .pending-mail-hint {
+  border-bottom: 2px solid var(--color-amber);
+  border-inline-start: 4px solid var(--color-amber);
+}
+
+html[data-contrast="high"] .btn--resend-invite:disabled {
+  border-style: dashed;
+  opacity: 0.85;
+}
+
 @media (prefers-contrast: more) {
   html:not([data-contrast="standard"]) :focus-visible {
     outline: 3px solid #003366;
@@ -360,6 +370,16 @@ html[data-contrast="high"] .status-spotlight--medium {
   html:not([data-contrast="standard"]) .status-spotlight--medium {
     border-inline-start: 4px solid var(--color-amber);
   }
+
+  html:not([data-contrast="standard"]) .pending-mail-hint {
+    border-bottom: 2px solid var(--color-amber);
+    border-inline-start: 4px solid var(--color-amber);
+  }
+
+  html:not([data-contrast="standard"]) .btn--resend-invite:disabled {
+    border-style: dashed;
+    opacity: 0.85;
+  }
 }
 
 main:focus {
@@ -452,9 +472,15 @@ html[data-motion="reduced"] *::after {
 
   .shield-banner,
   .status-spotlight,
-  .avatar-privacy-note {
+  .avatar-privacy-note,
+  .pending-mail-hint {
     border: 1px solid CanvasText;
     border-inline-start: 4px solid Highlight;
+  }
+
+  .btn--resend-invite:disabled,
+  .btn--resend-invite[aria-disabled="true"] {
+    border-style: dashed;
   }
 
   .avatar,

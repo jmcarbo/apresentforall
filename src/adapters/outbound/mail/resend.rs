@@ -360,15 +360,54 @@ fn sanitize_transport_err(err: &reqwest::Error) -> String {
     }
 }
 
+fn is_email_delimiter(c: char) -> bool {
+    c.is_whitespace()
+        || matches!(
+            c,
+            '<' | '>' | '"' | '\'' | ',' | ';' | ':' | '(' | ')' | '[' | ']' | '{' | '}'
+        )
+}
+
+fn push_scrubbed_token(out: &mut String, token: &str) {
+    let core = token.trim_matches(|c: char| matches!(c, '.' | '!' | '?'));
+    let looks_like_email = core
+        .split_once('@')
+        .is_some_and(|(local, domain)| !local.is_empty() && domain.contains('.') && !domain.contains('@'));
+    if looks_like_email {
+        out.push_str("[REDACTED_EMAIL]");
+    } else {
+        out.push_str(token);
+    }
+}
+
+fn scrub_email_tokens(input: &str) -> String {
+    let mut out = String::with_capacity(input.len());
+    let mut last_idx = 0usize;
+    for (idx, ch) in input.char_indices() {
+        if is_email_delimiter(ch) {
+            if idx > last_idx {
+                push_scrubbed_token(&mut out, &input[last_idx..idx]);
+            }
+            out.push(ch);
+            last_idx = idx + ch.len_utf8();
+        }
+    }
+    if last_idx < input.len() {
+        push_scrubbed_token(&mut out, &input[last_idx..]);
+    }
+    out
+}
+
 fn truncate_error(s: &str, max_chars: usize) -> String {
     let cleaned: String = s
         .chars()
         .map(|c| if c.is_control() { ' ' } else { c })
         .collect();
-    if cleaned.chars().count() <= max_chars {
-        cleaned.trim().to_owned()
+    let scrubbed = scrub_email_tokens(&cleaned);
+    if scrubbed.chars().count() <= max_chars {
+        scrubbed
     } else {
-        cleaned
+        scrubbed
             .chars()
             .take(max_chars)
             .collect::<String>()
@@ -420,5 +459,77 @@ mod tests {
             false,
         )
         .is_err());
+
+        // CRLF injection in from_address and reply_to must be rejected on construction
+        assert!(ResendEmailGateway::new(
+            "re_valid_key".to_owned(),
+            "https://api.resend.com".to_owned(),
+            "gifts@example.com\r\nBcc: evil@attacker.test".to_owned(),
+            None,
+            false,
+        )
+        .is_err());
+
+        assert!(ResendEmailGateway::new(
+            "re_valid_key".to_owned(),
+            "https://api.resend.com".to_owned(),
+            "gifts@example.com".to_owned(),
+            Some("reply@example.com\nX-Evil: 1".to_owned()),
+            false,
+        )
+        .is_err());
+    }
+
+    #[tokio::test]
+    async fn gateway_send_rejects_crlf_in_to_subject_and_idempotency_key() {
+        let gateway = ResendEmailGateway::new(
+            "re_valid_key".to_owned(),
+            "http://127.0.0.1:9".to_owned(),
+            "gifts@example.com".to_owned(),
+            None,
+            true,
+        )
+        .expect("valid gateway");
+
+        for (to, subject, idem) in [
+            ("victim@example.com\r\nBcc: evil@test.com", "Subject", "idem-1"),
+            ("victim@example.com", "Subject\r\nBcc: evil@test.com", "idem-2"),
+            ("victim@example.com", "Subject", "idem-3\r\nX-Injected: yes"),
+        ] {
+            let err = gateway
+                .send(&OutboundEmail {
+                    to: to.to_owned(),
+                    subject: subject.to_owned(),
+                    html: "<p>Hello</p>".to_owned(),
+                    text: "Hello".to_owned(),
+                    idempotency_key: idem.to_owned(),
+                    tags: Vec::new(),
+                })
+                .await
+                .expect_err("CRLF must fail validation before network send");
+            assert!(
+                matches!(err, DomainError::ValidationError(_)),
+                "expected ValidationError, got {err:?}"
+            );
+        }
+    }
+
+    #[test]
+    fn truncate_error_redacts_email_tokens() {
+        let out = truncate_error(
+            r#"Suppression list matched <secret.user@example.com>, alice@example.com,bob@test.org and ["carol@a.co","dave@b.co"]; mailto:eve@c.org."#,
+            240,
+        );
+        for raw in [
+            "secret.user@example.com",
+            "alice@example.com",
+            "bob@test.org",
+            "carol@a.co",
+            "dave@b.co",
+            "eve@c.org",
+        ] {
+            assert!(!out.contains(raw), "leaked email {raw} in: {out}");
+        }
+        assert!(out.contains("[REDACTED_EMAIL]"));
     }
 }

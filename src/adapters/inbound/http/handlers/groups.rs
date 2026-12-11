@@ -1,6 +1,9 @@
 use axum::Json;
+use axum::body::Bytes;
+use axum::extract::rejection::BytesRejection;
 use axum::extract::{Path, State};
-use axum::http::StatusCode;
+use axum::http::{HeaderMap, StatusCode, header};
+use axum::response::{IntoResponse, Response};
 
 use crate::adapters::inbound::http::AppState;
 use crate::adapters::inbound::http::dto::{
@@ -8,11 +11,13 @@ use crate::adapters::inbound::http::dto::{
     AssignSubgroupRequest, CreateGroupRequest, DeleteGroupRequest, GroupDeletePreviewDto,
     GroupDeletePreviewResponse, GroupDeleteResultDto, GroupDeleteResultResponse, GroupDetailDto,
     GroupResponse, GroupStatusDto, GroupStatusResponse, GroupSummaryDto, GroupsListResponse,
-    JoinGroupRequest, SetAdminSurpriseShieldRequest, SetMemberAdminRequest, UpdateGroupRequest,
+    JoinGroupRequest, ResendPendingInviteRequest, ResendPendingInviteResponse,
+    SetAdminSurpriseShieldRequest, SetMemberAdminRequest, UpdateGroupRequest,
     UpdateMemberEmailRequest, UpsertManagedPersonRequest, UpsertSubgroupRequest,
 };
-use crate::adapters::inbound::http::error::ApiError;
+use crate::adapters::inbound::http::error::{ApiError, ApiErrorBody};
 use crate::adapters::inbound::http::extractors::AuthenticatedUser;
+use crate::domain::errors::DomainError;
 use crate::domain::ids::{GroupId, ManagedPersonId, PendingMemberId, SubgroupId, UserId};
 
 pub async fn list_groups(
@@ -178,6 +183,102 @@ pub async fn remove_pending_member(
     Ok(Json(GroupResponse {
         group: GroupDetailDto::from(group),
     }))
+}
+
+fn is_json_content_type(headers: &HeaderMap) -> bool {
+    let Some(raw) = headers
+        .get(header::CONTENT_TYPE)
+        .and_then(|v| v.to_str().ok())
+    else {
+        return false;
+    };
+    let essence = raw.split(';').next().unwrap_or("").trim();
+    let lower = essence.to_ascii_lowercase();
+    if lower == "application/json" {
+        return true;
+    }
+    lower
+        .strip_prefix("application/")
+        .and_then(|rest| rest.strip_suffix("+json"))
+        .is_some_and(|prefix| {
+            !prefix.is_empty()
+                && prefix
+                    .bytes()
+                    .all(|b| b.is_ascii_alphanumeric() || matches!(b, b'.' | b'-' | b'_' | b'+'))
+        })
+}
+
+fn map_resend_body_rejection(err: BytesRejection) -> Response {
+    if err.status() == StatusCode::PAYLOAD_TOO_LARGE {
+        (
+            StatusCode::PAYLOAD_TOO_LARGE,
+            Json(ApiErrorBody {
+                error: "payload_too_large",
+                message: "Request body is too large.".to_owned(),
+            }),
+        )
+            .into_response()
+    } else {
+        (
+            StatusCode::BAD_REQUEST,
+            Json(ApiErrorBody {
+                error: "bad_request",
+                message: "Could not read request body.".to_owned(),
+            }),
+        )
+            .into_response()
+    }
+}
+
+pub async fn resend_pending_member_invite(
+    State(state): State<AppState>,
+    AuthenticatedUser(user): AuthenticatedUser,
+    Path((group_id, pending_id)): Path<(String, String)>,
+    headers: HeaderMap,
+    body: Result<Bytes, BytesRejection>,
+) -> Result<Json<ResendPendingInviteResponse>, Response> {
+    let gid = GroupId::new(group_id);
+    // Enforce admin authorization BEFORE validating optional body / Content-Type / JSON
+    // so non-members and non-admins always receive 403 rather than 400 / 413 / 415.
+    state
+        .group_service
+        .ensure_admin(&user.id, &gid)
+        .await
+        .map_err(|e| ApiError(e).into_response())?;
+
+    let bytes = body.map_err(map_resend_body_rejection)?;
+    let payload: ResendPendingInviteRequest = if bytes.iter().all(|b| b.is_ascii_whitespace()) {
+        ResendPendingInviteRequest::default()
+    } else {
+        if !is_json_content_type(&headers) {
+            return Err((
+                StatusCode::UNSUPPORTED_MEDIA_TYPE,
+                Json(ApiErrorBody {
+                    error: "unsupported_media_type",
+                    message: "Expected Content-Type: application/json".to_owned(),
+                }),
+            )
+                .into_response());
+        }
+        serde_json::from_slice(&bytes).map_err(|_| {
+            ApiError(DomainError::ValidationError(
+                "Invalid JSON request body".to_owned(),
+            ))
+            .into_response()
+        })?
+    };
+
+    let result = state
+        .group_service
+        .resend_pending_member_invite(
+            &user.id,
+            &gid,
+            &PendingMemberId::new(pending_id),
+            payload.note.as_deref(),
+        )
+        .await
+        .map_err(|e| ApiError(e).into_response())?;
+    Ok(Json(ResendPendingInviteResponse::from(result)))
 }
 
 pub async fn set_admin_reveal_own_claims(
