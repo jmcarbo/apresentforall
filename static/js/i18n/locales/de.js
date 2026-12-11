@@ -1234,6 +1234,15 @@ export default {
   'avatar.photo_btn': 'Foto',
   'avatar.change_self_aria': 'Dein Profilfoto ändern ({name})',
   'avatar.change_person_aria': 'Profilfoto für {name} ändern',
+  'avatar.trigger_family': 'Familienfoto für {name} bearbeiten',
+  'avatar.modal_title_family': 'Familienfoto',
+  'avatar.modal_subtitle_family':
+    'Nur Mitglieder dieses Kreises können das Foto sehen. Ohne Foto werden die Avatare aller Familienmitglieder angezeigt.',
+  'avatar.privacy_note_family':
+    'EXIF- und GPS-Metadaten werden automatisch entfernt. Das Foto wird auf diesem Server privat und nur für diesen Kreis gespeichert.',
+  'avatar.source_no_family_photo': 'Kein Familienfoto',
+  'avatar.saved_family': 'Das Familienfoto für {name} wurde aktualisiert.',
+  'avatar.removed_family': 'Das Familienfoto für {name} wurde entfernt.',
   'avatar.modal_title_self': 'Dein Profilfoto',
   'avatar.modal_title_person': 'Foto für {name}',
   'avatar.modal_subtitle_self': 'Lade ein quadratisches Foto hoch, das in deinen Geschenkkreisen angezeigt wird.',

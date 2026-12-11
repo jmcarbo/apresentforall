@@ -443,6 +443,26 @@ export function deleteManagedPersonAvatar(groupId, personId) {
   );
 }
 
+export function uploadSubgroupAvatar(groupId, subgroupId, blob) {
+  return request(
+    `/api/groups/${encodeURIComponent(groupId)}/subgroups/${encodeURIComponent(subgroupId)}/avatar`,
+    {
+      method: 'PUT',
+      headers: { 'Content-Type': blob?.type || 'image/webp' },
+      body: blob,
+    }
+  );
+}
+
+export function deleteSubgroupAvatar(groupId, subgroupId) {
+  return request(
+    `/api/groups/${encodeURIComponent(groupId)}/subgroups/${encodeURIComponent(subgroupId)}/avatar`,
+    {
+      method: 'DELETE',
+    }
+  );
+}
+
 export function createSubgroup(groupId, payload) {
   return request(`/api/groups/${encodeURIComponent(groupId)}/subgroups`, {
     method: 'POST',

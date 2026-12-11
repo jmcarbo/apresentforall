@@ -1855,6 +1855,72 @@ html[data-contrast="high"] .select {
   color: var(--color-accent);
 }
 
+/* Overlap each row in reading order. Reserve the trailing edge so the last
+   avatar stays inside the stack when a large family wraps onto more rows. */
+.family-avatar-stack {
+  --overlap: var(--space-2);
+  display: inline-flex;
+  flex-wrap: wrap;
+  flex-shrink: 0;
+  align-items: center;
+  row-gap: var(--space-1);
+  max-width: 50%;
+  padding-inline-end: var(--overlap);
+}
+
+.family-avatar-stack--xs,
+.family-avatar-stack--sm {
+  --overlap: var(--space-1);
+}
+
+.family-avatar-stack > .avatar {
+  margin-inline-end: calc(-1 * var(--overlap));
+  box-shadow: 0 0 0 1px var(--color-surface);
+  overflow-wrap: normal;
+}
+
+.family-avatar-stack--xl {
+  justify-content: center;
+  max-width: 100%;
+}
+
+.avatar-trigger .family-avatar-stack {
+  justify-content: flex-end;
+  max-width: 100%;
+}
+
+.subgroup-card__head .avatar-trigger {
+  width: auto;
+  max-width: 55%;
+  height: auto;
+  border-radius: var(--radius-lg);
+}
+
+.subgroup-card__head,
+.subgroup-card__members,
+.recipient-section[data-recipient-key^="subgroup:"] .recipient-header__identity,
+.status-subgroup-card__identity,
+.filter-pill[data-member-id^="subgroup:"],
+.buying-item__recipient:has(.avatar--family, .family-avatar-stack) {
+  min-width: 0;
+  max-width: 100%;
+  overflow-wrap: anywhere;
+}
+
+.recipient-section[data-recipient-key^="subgroup:"] .empty-state__text {
+  overflow-wrap: anywhere;
+}
+
+.filter-pill[data-member-id^="subgroup:"] .filter-pill__count {
+  white-space: nowrap;
+}
+
+.filter-pill:has(.family-avatar-stack),
+.buying-item__recipient:has(.family-avatar-stack) {
+  padding-block: var(--space-1);
+  border-radius: var(--radius-lg);
+}
+
 .avatar--nologin {
   background: var(--color-amber-soft);
   border-color: var(--color-amber-border);
@@ -5490,8 +5556,16 @@ html[data-reduced-motion="true"] .status-action-card {
   text-align: center;
 }
 
+.avatar-modal__family-preview {
+  display: flex;
+  justify-content: center;
+  max-width: 100%;
+}
+
 .avatar-modal__meta {
   display: flex;
+  max-width: 100%;
+  overflow-wrap: anywhere;
   flex-direction: column;
   align-items: center;
   gap: var(--space-1);

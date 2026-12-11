@@ -342,6 +342,8 @@ export function initGlobalSearch({ onNavigate }) {
     });
 
     els.dialog.addEventListener('close', () => {
+      // A queued close must not abort the search started by a rapid reopen.
+      if (els.dialog.open) return;
       if (searchState.debounceTimer) {
         clearTimeout(searchState.debounceTimer);
         searchState.debounceTimer = null;
@@ -792,7 +794,7 @@ function buildSearchResultRow(item, flatIdx, query) {
       personAvatarVariant
     );
   } else if (item.entity_kind === 'subgroup') {
-    leadingNode = buildFamilyAvatar('sm');
+    leadingNode = buildFamilyAvatar('sm', item);
   } else if (item.entity_kind === 'group') {
     leadingNode = el(
       'span',

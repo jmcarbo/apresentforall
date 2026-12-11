@@ -75,6 +75,10 @@ pub fn build_router(state: AppState, static_dir: PathBuf) -> Router {
             "/groups/{group_id}/managed-persons/{person_id}/avatar",
             put(avatars::upload_managed_person_avatar),
         )
+        .route(
+            "/groups/{group_id}/subgroups/{subgroup_id}/avatar",
+            put(avatars::upload_subgroup_avatar),
+        )
         .layer(DefaultBodyLimit::max(MAX_AVATAR_BYTES));
 
     let resend_invite_routes = Router::new()
@@ -173,6 +177,10 @@ pub fn build_router(state: AppState, static_dir: PathBuf) -> Router {
         .route(
             "/groups/{group_id}/subgroups/{subgroup_id}",
             put(groups::update_subgroup).delete(groups::delete_subgroup),
+        )
+        .route(
+            "/groups/{group_id}/subgroups/{subgroup_id}/avatar",
+            delete(avatars::delete_subgroup_avatar),
         )
         .route(
             "/groups/{group_id}/my-budget",

@@ -648,7 +648,15 @@ pub struct SearchNavigationView {
 }
 
 #[derive(Debug, Clone, PartialEq, Eq)]
+pub struct FamilyAvatarView {
+    pub name: String,
+    pub avatar_url: Option<String>,
+    pub kind: String,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq)]
 pub struct SearchResultItemView {
+    pub family_avatars: Vec<FamilyAvatarView>,
     pub result_key: String,
     pub entity_kind: SearchEntityKind,
     pub id: String,
@@ -928,8 +936,8 @@ fn project_search_candidates(
                 description: sg.description.clone(),
                 url: None,
                 image_url: None,
-                avatar_url: None,
-                avatar_source: None,
+                avatar_url: sg.effective_avatar_url(),
+                avatar_source: Some(sg.avatar_source()),
                 price_cents: None,
                 target_kind: Some("subgroup".to_owned()),
                 target_id: Some(sg.id.as_str().to_owned()),
@@ -1268,8 +1276,8 @@ fn project_search_candidates(
                         sg.name.clone(),
                         Some(sg.id.as_str().to_owned()),
                         Some(sg.name.clone()),
-                        None,
-                        Some(AvatarSource::None),
+                        sg.effective_avatar_url(),
+                        Some(sg.avatar_source()),
                     )
                 }
             };
@@ -1732,7 +1740,7 @@ pub fn execute_global_search(
         *pre_trunc_group_totals.entry(&c.group_id).or_insert(0) += 1;
     }
 
-    let results: Vec<SearchResultItemView> = filtered
+    let mut results: Vec<SearchResultItemView> = filtered
         .into_iter()
         .take(query.limit)
         .map(|(c, score, matched_fields)| {
@@ -1749,6 +1757,7 @@ pub fn execute_global_search(
                 };
 
             SearchResultItemView {
+                family_avatars: Vec::new(),
                 result_key: c.result_key.clone(),
                 entity_kind: c.entity_kind,
                 id: c.id.clone(),
@@ -1783,6 +1792,33 @@ pub fn execute_global_search(
             }
         })
         .collect();
+
+    // Build fallback stacks only for returned families, from authorized person projections.
+    // Looking at the unfiltered candidates keeps the stack complete across facets and limits.
+    let mut families: HashMap<_, _> = results
+        .iter_mut()
+        .filter(|item| item.entity_kind == SearchEntityKind::Subgroup)
+        .map(|item| ((&item.group_id, item.id.as_str()), &mut item.family_avatars))
+        .collect();
+    if !families.is_empty() {
+        for person in &candidates {
+            if person.entity_kind == SearchEntityKind::Person
+                && let Some(sg) = person.subgroup_id.as_deref()
+                && let Some(stack) = families.get_mut(&(&person.group_id, sg))
+                && let Some(kind) = &person.target_kind
+            {
+                stack.push(FamilyAvatarView {
+                    name: person.title.clone(),
+                    avatar_url: person.avatar_url.clone(),
+                    kind: kind.clone(),
+                });
+            }
+        }
+        // Match People & Families order: accounts, managed people, then pending invitees.
+        for stack in families.into_values() {
+            stack.sort_by_cached_key(|person| (person.kind.clone(), person.name.to_lowercase()));
+        }
+    }
 
     let groups = build_result_groups(
         &results,
@@ -1970,6 +2006,7 @@ mod tests {
             subgroups: vec![
                 Subgroup {
                     id: sg_rivera.clone(),
+                    avatar_id: None,
                     name: "Rivera Family".to_owned(),
                     description: "Alice household".to_owned(),
                     created_by: alice.id.clone(),
@@ -1977,6 +2014,7 @@ mod tests {
                 },
                 Subgroup {
                     id: sg_chen.clone(),
+                    avatar_id: None,
                     name: "Chen Family".to_owned(),
                     description: "Bob household".to_owned(),
                     created_by: bob.id.clone(),
@@ -2119,6 +2157,46 @@ mod tests {
         users.insert(carol.id.clone(), carol);
 
         (alice_id, group, presents, users)
+    }
+
+    #[test]
+    fn family_search_keeps_the_complete_stack_scoped_to_the_result_circle() {
+        let empty = (None, None, false);
+        let (viewer, mut group, _, users) = make_fixture(empty.clone(), empty.clone(), empty);
+        let bob = UserId::new("u-bob");
+        let photo = AvatarId::new("avt_0123456789abcdef0123456789abcdef");
+        group.member_avatars.insert(bob.clone(), photo.clone());
+
+        // Reuse subgroup IDs in another circle, with a different avatar and roster.
+        let mut other = group.clone();
+        other.id = GroupId::new("grp-2");
+        other.name = "Winter Circle".to_owned();
+        other.member_avatars.remove(&bob);
+        other.pending_members.clear();
+        let mut hidden = group.clone();
+        hidden.id = GroupId::new("grp-3");
+        hidden.member_ids.retain(|id| id != &viewer);
+        let snapshots = [&group, &other, &hidden].map(|group| SearchSnapshotGroup {
+            group,
+            presents: &[],
+        });
+        let query = parse_search_query(RawSearchQuery {
+            q: Some("Chen".to_owned()),
+            entity: Some("subgroup".to_owned()),
+            limit: Some("1".to_owned()),
+            ..Default::default()
+        })
+        .unwrap();
+        let result = execute_global_search(&snapshots, &viewer, &users, &query);
+        assert_eq!(result.total_matches, 2);
+        assert_eq!(result.results.len(), 1);
+        let family = &result.results[0];
+        assert_eq!(family.group_id, group.id);
+        let stack = &family.family_avatars;
+        assert_eq!(stack.len(), 3);
+        assert_eq!(stack[0].avatar_url, Some(photo.public_url()));
+        assert_eq!(stack[1].name, "Leo Junior");
+        assert_eq!(stack[2].name, "Dave Pending");
     }
 
     #[test]

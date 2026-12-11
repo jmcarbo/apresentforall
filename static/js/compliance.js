@@ -215,7 +215,8 @@ export function setupModals() {
   const dialogs = document.querySelectorAll('dialog.modal');
   for (const dialog of dialogs) {
     dialog.addEventListener('close', () => {
-      restoreModalFocus(dialog);
+      // Preserve the new focus target if the dialog has already reopened.
+      if (!dialog.open) restoreModalFocus(dialog);
     });
 
     dialog.addEventListener('click', (event) => {

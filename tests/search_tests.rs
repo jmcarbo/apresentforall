@@ -1112,6 +1112,7 @@ fn test_search_ranking_no_double_counting_pending_minimization_and_unicode_parit
         admin_reveal_own_claims: BTreeSet::new(),
         subgroups: vec![Subgroup {
             id: sg_id.clone(),
+            avatar_id: None,
             name: "Rivera".to_owned(),
             description: String::new(),
             created_by: alice.id.clone(),
