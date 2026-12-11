@@ -1279,4 +1279,29 @@ export default {
   'avatar.removed_group': 'Se ha quitado la foto del círculo de {name}.',
   'sr.avatar_saved_group': 'Foto del círculo actualizada para {name}.',
   'sr.avatar_removed_group': 'Foto del círculo eliminada para {name}.',
+
+  // Admin resend invitation to waiting-for-sign-in pending members
+  'admin.pending_resend_btn': 'Reenviar invitación',
+  'admin.pending_resend_aria': 'Reenviar invitación — {name}',
+  'admin.pending_resending_aria': 'Enviando… — {name}',
+  'admin.pending_remove_aria': 'Quitar — {name}',
+  'admin.pending_resend_title_ready':
+    'Enviar otro correo de invitación con el enlace para unirse al círculo',
+  'admin.pending_resend_title_disabled':
+    'Configura Resend en los ajustes de Correo para reenviar invitaciones',
+  'admin.pending_resend_disabled_hint':
+    'El envío de correo no está configurado en este servidor. Configura Resend en los ajustes de Correo para reenviar invitaciones.',
+  'admin.pending_last_invited': 'Última invitación: {time}',
+  'admin.pending_not_invited_yet': 'Aún no se ha enviado correo de invitación',
+  'admin.pending_resend_sent_toast': 'Invitación reenviada a {name}.',
+  'admin.pending_resend_failed_toast': 'No se pudo entregar el correo de invitación.',
+  'admin.pending_resend_error': 'No se pudo reenviar el correo de invitación.',
+  'admin.pending_resend_in_flight':
+    'Ya se está enviando una invitación a {name}. Espera un momento.',
+  'admin.pending_resend_cooldown_seconds_one':
+    'Se acaba de enviar una invitación a {name}. Espera {seconds} segundo antes de reenviarla.',
+  'admin.pending_resend_cooldown_seconds_other':
+    'Se acaba de enviar una invitación a {name}. Espera {seconds} segundos antes de reenviarla.',
+  'admin.pending_resend_cooldown_generic':
+    'Se envió una invitación recientemente a {name}. Espera un momento antes de reenviarla.',
 };

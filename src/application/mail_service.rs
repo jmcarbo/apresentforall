@@ -1,7 +1,10 @@
-use std::collections::{HashMap, HashSet, VecDeque};
-use std::sync::Arc;
+use std::collections::{BTreeSet, HashMap, HashSet, VecDeque};
+use std::sync::atomic::{AtomicBool, Ordering};
+use std::sync::{Arc, Mutex as StdMutex};
 
 use chrono::{DateTime, Duration, Utc};
+use rand::RngCore;
+use sha2::{Digest, Sha256};
 use tokio::sync::Mutex;
 
 use crate::application::ports::{
@@ -21,8 +24,9 @@ use crate::domain::mail_templates::{
     render_wish_added_email, render_wishlist_reminder_email,
 };
 use crate::domain::rules::{
-    compute_budget_summary, ensure_group_admin, is_present_recipient, project_for_buyer,
-    resolve_member_email, sanitize_header_text, select_mail_recipients_for_group_event,
+    PENDING_INVITE_RESEND_COOLDOWN_SECONDS, compute_budget_summary, ensure_email_resend_cooldown,
+    ensure_group_admin, is_present_recipient, project_for_buyer, resolve_member_email,
+    sanitize_header_text, select_mail_recipients_for_group_event,
     select_mail_recipients_for_present_event, should_deliver_auto_mail, validate_optional_email,
     validate_optional_note,
 };
@@ -30,11 +34,214 @@ use crate::domain::views::{
     MailBatchDeliveryResultView, MailDeliveryResultView, MailStatusView,
 };
 
+pub const MAIL_NOT_CONFIGURED_MESSAGE: &str = "Email delivery is not configured on this server. Set RESEND_API_KEY and MAIL_FROM to enable email sending.";
+
 const MANUAL_RATE_LIMIT_MAX: usize = 20;
 const MANUAL_RATE_LIMIT_WINDOW_MINUTES: i64 = 10;
 const AUTO_RATE_LIMIT_MAX: usize = 30;
 const AUTO_RATE_LIMIT_WINDOW_MINUTES: i64 = 5;
 const MAX_RECIPIENT_NAME_LEN: usize = 100;
+const MAX_INVITE_LIMITER_ENTRIES: usize = 4096;
+const RECIPIENT_CROSS_GROUP_INVITE_MAX: usize = 5;
+const RECIPIENT_CROSS_GROUP_WINDOW_MINUTES: i64 = 10;
+
+type KeyedDigest = [u8; 32];
+
+/// Single-mutex atomic invite throttle & in-flight deduplicator shared across ALL invite paths
+/// (`POST /mail/invite`, `admin_add_member`, and `resend_pending_member_invite`).
+///
+/// Uses a per-process random 32-byte salt + SHA-256 digests so ZERO plaintext recipient email PII
+/// is retained in RAM (GDPR Art. 5(1)(e) / Art. 17) and bounds memory with oldest-entry eviction
+/// plus capacity shrinking.
+struct InviteSendLimiter {
+    salt: [u8; 32],
+    in_flight: BTreeSet<KeyedDigest>,
+    in_flight_recipients: HashMap<KeyedDigest, usize>,
+    recent_group_cooldowns: HashMap<KeyedDigest, DateTime<Utc>>,
+    recipient_burst: HashMap<KeyedDigest, VecDeque<DateTime<Utc>>>,
+}
+
+impl InviteSendLimiter {
+    fn new() -> Self {
+        let mut salt = [0u8; 32];
+        rand::rng().fill_bytes(&mut salt);
+        Self {
+            salt,
+            in_flight: BTreeSet::new(),
+            in_flight_recipients: HashMap::new(),
+            recent_group_cooldowns: HashMap::new(),
+            recipient_burst: HashMap::new(),
+        }
+    }
+
+    fn group_email_digest(&self, group_id: &GroupId, normalized_email: &str) -> KeyedDigest {
+        let mut hasher = Sha256::new();
+        hasher.update(self.salt);
+        hasher.update([0x01]);
+        hasher.update(group_id.as_str().as_bytes());
+        hasher.update([0x00]);
+        hasher.update(normalized_email.trim().to_ascii_lowercase().as_bytes());
+        hasher.finalize().into()
+    }
+
+    fn recipient_email_digest(&self, normalized_email: &str) -> KeyedDigest {
+        let mut hasher = Sha256::new();
+        hasher.update(self.salt);
+        hasher.update([0x02]);
+        hasher.update(normalized_email.trim().to_ascii_lowercase().as_bytes());
+        hasher.finalize().into()
+    }
+
+    fn prune(&mut self, now: DateTime<Utc>) {
+        let cooldown = Duration::seconds(PENDING_INVITE_RESEND_COOLDOWN_SECONDS);
+        self.recent_group_cooldowns
+            .retain(|_, ts| now.signed_duration_since(*ts) < cooldown);
+        if self.recent_group_cooldowns.capacity() > 256
+            && self.recent_group_cooldowns.len() * 4 < self.recent_group_cooldowns.capacity()
+        {
+            self.recent_group_cooldowns
+                .shrink_to(self.recent_group_cooldowns.len().max(64));
+        }
+
+        let burst_cutoff = now - Duration::minutes(RECIPIENT_CROSS_GROUP_WINDOW_MINUTES);
+        self.recipient_burst.retain(|_, queue| {
+            while queue.front().is_some_and(|ts| *ts <= burst_cutoff) {
+                queue.pop_front();
+            }
+            !queue.is_empty()
+        });
+        if self.recipient_burst.capacity() > 256
+            && self.recipient_burst.len() * 4 < self.recipient_burst.capacity()
+        {
+            self.recipient_burst
+                .shrink_to(self.recipient_burst.len().max(64));
+        }
+    }
+
+    fn decrement_in_flight_recipient(&mut self, recipient_key: KeyedDigest) {
+        if let Some(count) = self.in_flight_recipients.get_mut(&recipient_key) {
+            if *count <= 1 {
+                self.in_flight_recipients.remove(&recipient_key);
+            } else {
+                *count -= 1;
+            }
+        }
+        if self.in_flight_recipients.capacity() > 256
+            && self.in_flight_recipients.len() * 4 < self.in_flight_recipients.capacity()
+        {
+            self.in_flight_recipients
+                .shrink_to(self.in_flight_recipients.len().max(64));
+        }
+    }
+
+    fn try_begin(
+        &mut self,
+        group_id: &GroupId,
+        normalized_email: &str,
+        recipient_label: &str,
+        now: DateTime<Utc>,
+    ) -> Result<(KeyedDigest, KeyedDigest), DomainError> {
+        self.prune(now);
+        let group_key = self.group_email_digest(group_id, normalized_email);
+        let recipient_key = self.recipient_email_digest(normalized_email);
+
+        if self.in_flight.contains(&group_key) {
+            return Err(DomainError::RateLimited(
+                "An invitation is already being sent to this person. Please wait a moment."
+                    .to_owned(),
+            ));
+        }
+
+        if let Some(&last_sent) = self.recent_group_cooldowns.get(&group_key) {
+            ensure_email_resend_cooldown(last_sent, recipient_label, now)?;
+        }
+
+        let recent_count = self
+            .recipient_burst
+            .get(&recipient_key)
+            .map_or(0, VecDeque::len);
+        let in_flight_count = self
+            .in_flight_recipients
+            .get(&recipient_key)
+            .copied()
+            .unwrap_or(0);
+        if recent_count.saturating_add(in_flight_count) >= RECIPIENT_CROSS_GROUP_INVITE_MAX {
+            return Err(DomainError::RateLimited(
+                "Too many circle invitations have been sent to this email address recently. Please try again shortly.".to_owned(),
+            ));
+        }
+
+        self.in_flight.insert(group_key);
+        *self.in_flight_recipients.entry(recipient_key).or_insert(0) += 1;
+        Ok((group_key, recipient_key))
+    }
+
+    fn record_sent(
+        &mut self,
+        group_key: KeyedDigest,
+        recipient_key: KeyedDigest,
+        sent_at: DateTime<Utc>,
+    ) {
+        self.prune(sent_at);
+        self.decrement_in_flight_recipient(recipient_key);
+
+        if self.recent_group_cooldowns.len() >= MAX_INVITE_LIMITER_ENTRIES
+            && !self.recent_group_cooldowns.contains_key(&group_key)
+            && let Some(oldest_key) = self
+                .recent_group_cooldowns
+                .iter()
+                .min_by_key(|(_, ts)| *ts)
+                .map(|(k, _)| *k)
+        {
+            self.recent_group_cooldowns.remove(&oldest_key);
+        }
+        self.recent_group_cooldowns.insert(group_key, sent_at);
+
+        if self.recipient_burst.len() >= MAX_INVITE_LIMITER_ENTRIES
+            && !self.recipient_burst.contains_key(&recipient_key)
+            && let Some(oldest_key) = self
+                .recipient_burst
+                .iter()
+                .min_by_key(|(_, q)| q.front().copied().unwrap_or(sent_at))
+                .map(|(k, _)| *k)
+        {
+            self.recipient_burst.remove(&oldest_key);
+        }
+        self.recipient_burst
+            .entry(recipient_key)
+            .or_default()
+            .push_back(sent_at);
+    }
+}
+
+/// RAII reservation preventing concurrent duplicate invitation sends for the same `(group_id, email)`
+/// and reserving a cross-group per-recipient burst slot during network I/O.
+/// Call `record_sent(sent_at)` after successful delivery and drop only after persisted metadata updates.
+pub struct InFlightInviteGuard {
+    limiter: Arc<StdMutex<InviteSendLimiter>>,
+    group_key: KeyedDigest,
+    recipient_key: KeyedDigest,
+    recorded: AtomicBool,
+}
+
+impl InFlightInviteGuard {
+    pub fn record_sent(&self, sent_at: DateTime<Utc>) {
+        if !self.recorded.swap(true, Ordering::AcqRel) {
+            let mut limiter = self.limiter.lock().unwrap_or_else(|e| e.into_inner());
+            limiter.record_sent(self.group_key, self.recipient_key, sent_at);
+        }
+    }
+}
+
+impl Drop for InFlightInviteGuard {
+    fn drop(&mut self) {
+        let mut limiter = self.limiter.lock().unwrap_or_else(|e| e.into_inner());
+        limiter.in_flight.remove(&self.group_key);
+        if !self.recorded.swap(true, Ordering::AcqRel) {
+            limiter.decrement_in_flight_recipient(self.recipient_key);
+        }
+    }
+}
 
 pub struct MailService {
     email_gateway: Arc<dyn EmailGateway>,
@@ -49,6 +256,7 @@ pub struct MailService {
     app_public_url: String,
     rate_limiter: Mutex<HashMap<UserId, VecDeque<DateTime<Utc>>>>,
     auto_rate_limiter: Mutex<HashMap<UserId, VecDeque<DateTime<Utc>>>>,
+    invite_limiter: Arc<StdMutex<InviteSendLimiter>>,
 }
 
 impl MailService {
@@ -78,6 +286,7 @@ impl MailService {
             app_public_url,
             rate_limiter: Mutex::new(HashMap::new()),
             auto_rate_limiter: Mutex::new(HashMap::new()),
+            invite_limiter: Arc::new(StdMutex::new(InviteSendLimiter::new())),
         }
     }
 
@@ -167,6 +376,26 @@ impl MailService {
         Ok(result)
     }
 
+    /// Atomically verifies per-group 60s cooldown, cross-group recipient burst cap, and reserves
+    /// an in-flight invite slot for `(group_id, email)` under a single mutex.
+    pub fn try_begin_group_invite(
+        &self,
+        group_id: &GroupId,
+        normalized_email: &str,
+        recipient_label: &str,
+        now: DateTime<Utc>,
+    ) -> Result<InFlightInviteGuard, DomainError> {
+        let mut limiter = self.invite_limiter.lock().unwrap_or_else(|e| e.into_inner());
+        let (group_key, recipient_key) =
+            limiter.try_begin(group_id, normalized_email, recipient_label, now)?;
+        Ok(InFlightInviteGuard {
+            limiter: Arc::clone(&self.invite_limiter),
+            group_key,
+            recipient_key,
+            recorded: AtomicBool::new(false),
+        })
+    }
+
     pub async fn send_group_invite(
         &self,
         actor: &UserId,
@@ -193,6 +422,83 @@ impl MailService {
             return Err(DomainError::NotGroupMember);
         }
 
+        let label = clean_recipient_name.as_deref().unwrap_or("this person");
+        let now = self.clock.now();
+        for pm in group
+            .pending_members
+            .iter()
+            .filter(|pm| pm.email.eq_ignore_ascii_case(&recipient_email))
+        {
+            if let Some(last_sent) = pm.last_invited_at {
+                ensure_email_resend_cooldown(last_sent, label, now)?;
+            }
+        }
+        let guard = self.try_begin_group_invite(group_id, &recipient_email, label, now)?;
+
+        let (delivery, sent_at) = self
+            .send_group_invite_inner(
+                actor,
+                group,
+                recipient_email,
+                clean_recipient_name,
+                clean_note,
+            )
+            .await?;
+
+        if delivery.status == MailDeliveryStatus::Sent {
+            guard.record_sent(sent_at);
+        }
+        Ok(delivery)
+    }
+
+    /// Sends a circle invitation email using a caller-held `InFlightInviteGuard` (acquired before
+    /// dropping `group_lock` so there is zero TOCTOU race window). Returns `(delivery, sent_at)`
+    /// sampled once immediately upon delivery.
+    pub async fn send_group_invite_with_guard(
+        &self,
+        actor: &UserId,
+        group_id: &GroupId,
+        raw_email: &str,
+        recipient_name: Option<&str>,
+        note: Option<&str>,
+        _guard: &InFlightInviteGuard,
+    ) -> Result<(MailDeliveryResultView, DateTime<Utc>), DomainError> {
+        self.ensure_configured()?;
+        let recipient_email = validate_optional_email(Some(raw_email))?.ok_or_else(|| {
+            DomainError::ValidationError("recipient email must not be empty".to_owned())
+        })?;
+        let clean_recipient_name = recipient_name
+            .map(|n| sanitize_header_text(n, MAX_RECIPIENT_NAME_LEN))
+            .filter(|n| !n.is_empty());
+        let clean_note = validate_optional_note(note)?;
+
+        let group = self
+            .groups
+            .find_by_id(group_id)
+            .await?
+            .ok_or(DomainError::NotFound)?;
+        if !group.is_member(actor) {
+            return Err(DomainError::NotGroupMember);
+        }
+
+        self.send_group_invite_inner(
+            actor,
+            group,
+            recipient_email,
+            clean_recipient_name,
+            clean_note,
+        )
+        .await
+    }
+
+    async fn send_group_invite_inner(
+        &self,
+        actor: &UserId,
+        group: Group,
+        recipient_email: String,
+        clean_recipient_name: Option<String>,
+        clean_note: Option<String>,
+    ) -> Result<(MailDeliveryResultView, DateTime<Utc>), DomainError> {
         let inviter = self
             .users
             .find_by_id(actor)
@@ -211,16 +517,19 @@ impl MailService {
             clean_note.as_deref(),
         );
 
-        self.deliver_and_log_manual(
-            actor,
-            Some(group.id),
-            Some(group.name),
-            MailEventKind::CircleInvite,
-            recipient_email,
-            clean_recipient_name,
-            rendered,
-        )
-        .await
+        let delivery = self
+            .deliver_and_log_manual(
+                actor,
+                Some(group.id),
+                Some(group.name),
+                MailEventKind::CircleInvite,
+                recipient_email,
+                clean_recipient_name,
+                rendered,
+            )
+            .await?;
+        let sent_at = self.clock.now();
+        Ok((delivery, sent_at))
     }
 
     /// Sends a private shopping list & budget summary STRICTLY to `actor`'s own resolved email.
@@ -985,10 +1294,10 @@ impl MailService {
     // Internal helpers
     // -------------------------------------------------------------------------
 
-    fn ensure_configured(&self) -> Result<(), DomainError> {
+    pub fn ensure_configured(&self) -> Result<(), DomainError> {
         if !self.email_gateway.is_configured() {
             return Err(DomainError::ValidationError(
-                "Email delivery is not configured on this server. Set RESEND_API_KEY and MAIL_FROM to enable email sending.".to_owned(),
+                MAIL_NOT_CONFIGURED_MESSAGE.to_owned(),
             ));
         }
         Ok(())

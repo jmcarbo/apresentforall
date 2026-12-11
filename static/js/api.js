@@ -238,6 +238,18 @@ export function removePendingMember(groupId, pendingId) {
   );
 }
 
+export function resendPendingMemberInvite(groupId, pendingId, note = null) {
+  const trimmedNote = note != null ? String(note).trim() : '';
+  const body = trimmedNote ? { note: trimmedNote } : {};
+  return request(
+    `/api/groups/${encodeURIComponent(groupId)}/pending-members/${encodeURIComponent(pendingId)}/resend-invite`,
+    {
+      method: 'POST',
+      json: body,
+    }
+  );
+}
+
 export function setAdminRevealOwnClaims(groupId, revealOwnClaims) {
   return request(`/api/groups/${encodeURIComponent(groupId)}/admin/surprise-shield`, {
     method: 'PUT',

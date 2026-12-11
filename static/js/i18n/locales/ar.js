@@ -1279,4 +1279,27 @@ export default {
   'avatar.removed_group': 'تمت إزالة صورة الدائرة لـ {name}.',
   'sr.avatar_saved_group': 'تم تحديث صورة الدائرة لـ {name}.',
   'sr.avatar_removed_group': 'تمت إزالة صورة الدائرة لـ {name}.',
+
+  // Admin resend invitation to waiting-for-sign-in pending members
+  'admin.pending_resend_btn': 'إعادة إرسال الدعوة',
+  'admin.pending_resend_aria': 'إعادة إرسال الدعوة — {name}',
+  'admin.pending_resending_aria': 'جارٍ الإرسال… — {name}',
+  'admin.pending_remove_aria': 'إزالة — {name}',
+  'admin.pending_resend_title_ready': 'إرسال بريد دعوة آخر يتضمن رابط الانضمام إلى الدائرة',
+  'admin.pending_resend_title_disabled': 'قم بتهيئة Resend في إعدادات البريد لإعادة إرسال الدعوات',
+  'admin.pending_resend_disabled_hint':
+    'إرسال البريد الإلكتروني غير مُهيأ على هذا الخادم. قم بتهيئة Resend في إعدادات البريد لإعادة إرسال الدعوات.',
+  'admin.pending_last_invited': 'آخر دعوة: {time}',
+  'admin.pending_not_invited_yet': 'لم يُرسل بريد دعوة بعد',
+  'admin.pending_resend_sent_toast': 'تمت إعادة إرسال الدعوة إلى {name}.',
+  'admin.pending_resend_failed_toast': 'تعذر تسليم بريد الدعوة.',
+  'admin.pending_resend_error': 'تعذر إعادة إرسال بريد الدعوة.',
+  'admin.pending_resend_in_flight':
+    'جارٍ إرسال دعوة إلى {name} بالفعل. يرجى الانتظار لحظة.',
+  'admin.pending_resend_cooldown_seconds_one':
+    'تم إرسال دعوة للتو إلى {name}. يرجى الانتظار ثانية واحدة ({seconds}) قبل إعادة الإرسال.',
+  'admin.pending_resend_cooldown_seconds_other':
+    'تم إرسال دعوة للتو إلى {name}. يرجى الانتظار {seconds} من الثواني قبل إعادة الإرسال.',
+  'admin.pending_resend_cooldown_generic':
+    'تم إرسال دعوة مؤخرًا إلى {name}. يرجى الانتظار قليلًا قبل إعادة الإرسال.',
 };

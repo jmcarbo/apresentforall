@@ -1279,4 +1279,29 @@ export default {
   'avatar.removed_group': 'Kreisfoto für {name} entfernt.',
   'sr.avatar_saved_group': 'Kreisfoto für {name} wurde aktualisiert.',
   'sr.avatar_removed_group': 'Kreisfoto für {name} wurde entfernt.',
+
+  // Admin resend invitation to waiting-for-sign-in pending members
+  'admin.pending_resend_btn': 'Einladung erneut senden',
+  'admin.pending_resend_aria': 'Einladung erneut senden — {name}',
+  'admin.pending_resending_aria': 'Wird gesendet… — {name}',
+  'admin.pending_remove_aria': 'Entfernen — {name}',
+  'admin.pending_resend_title_ready':
+    'Eine weitere Einladungs-E-Mail mit dem Kreislink senden',
+  'admin.pending_resend_title_disabled':
+    'Konfiguriere Resend in den E-Mail-Einstellungen, um Einladungen erneut zu senden',
+  'admin.pending_resend_disabled_hint':
+    'Der E-Mail-Versand ist auf diesem Server nicht eingerichtet. Konfiguriere Resend in den E-Mail-Einstellungen, um Einladungen erneut zu senden.',
+  'admin.pending_last_invited': 'Zuletzt eingeladen: {time}',
+  'admin.pending_not_invited_yet': 'Noch keine Einladungs-E-Mail gesendet',
+  'admin.pending_resend_sent_toast': 'Einladung erneut an {name} gesendet.',
+  'admin.pending_resend_failed_toast': 'Einladungs-E-Mail konnte nicht zugestellt werden.',
+  'admin.pending_resend_error': 'Einladungs-E-Mail konnte nicht erneut gesendet werden.',
+  'admin.pending_resend_in_flight':
+    'Eine Einladung an {name} wird bereits gesendet. Bitte warte kurz.',
+  'admin.pending_resend_cooldown_seconds_one':
+    'Eine Einladung wurde gerade an {name} gesendet. Bitte warte {seconds} Sekunde vor dem erneuten Senden.',
+  'admin.pending_resend_cooldown_seconds_other':
+    'Eine Einladung wurde gerade an {name} gesendet. Bitte warte {seconds} Sekunden vor dem erneuten Senden.',
+  'admin.pending_resend_cooldown_generic':
+    'Eine Einladung wurde kürzlich an {name} gesendet. Bitte warte kurz vor dem erneuten Senden.',
 };
