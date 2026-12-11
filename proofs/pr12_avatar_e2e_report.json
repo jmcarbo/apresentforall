@@ -1,0 +1,18 @@
+{
+  "status": "PASSED",
+  "surfaces_verified": 8,
+  "disk_files_checked": 3,
+  "disk_files_after_delete": 0,
+  "external_media_requests": 0,
+  "desktop_header_checks_passed": 24,
+  "desktop_header_checks_total": 24,
+  "mobile_tab_bar_height": 122,
+  "mobile_avatar_trigger_px": "44x44",
+  "mobile_header_pill_px": "44x44",
+  "browser_errors": 0,
+  "restart_persistence": true,
+  "exif_stripped": true,
+  "focus_restored": true,
+  "zero_phantom_file_tab_stops": true,
+  "single_row_modal_footer_en_fr_de": true
+}

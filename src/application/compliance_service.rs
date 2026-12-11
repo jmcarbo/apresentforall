@@ -4,20 +4,21 @@ use std::sync::Arc;
 use chrono::Duration;
 
 use crate::application::ports::{
-    BudgetRepository, Clock, ConsentRepository, GroupLock, GroupRepository, MailActivityRepository,
-    MailPreferencesRepository, PresentRepository, SessionRepository, UserRepository,
+    AvatarRepository, BudgetRepository, Clock, ConsentRepository, GroupLock, GroupRepository,
+    MailActivityRepository, MailPreferencesRepository, PresentRepository, SessionRepository,
+    UserRepository,
 };
 use crate::config::LegalConfig;
 use crate::domain::entities::{
     ConsentRecord, Group, MailPreferences, Present, RecipientTarget, User,
 };
 use crate::domain::errors::DomainError;
-use crate::domain::ids::UserId;
+use crate::domain::ids::{AvatarId, UserId};
 use crate::domain::rules::{
     CONSENT_TTL_DAYS, GroupErasureOutcome, SUPPORTED_LOCALES, apply_erase_user_from_group,
     build_managed_person_view, build_subgroup_view, is_present_recipient, normalize_locale,
     parse_accept_language, project_for_buyer, project_for_recipient, resolve_consent_update,
-    validate_account_erasure_confirmation,
+    resolve_target_avatar_url, validate_account_erasure_confirmation,
 };
 use crate::domain::views::{
     AccountErasureResultView, ConsentStatusView, CookieDisclosureView, DsarExportView,
@@ -38,7 +39,7 @@ pub fn anon_consent_subject_key(consent_id: &str) -> String {
 /// - ePrivacy / CNIL 180-day consent management with CCPA/CPRA `Sec-GPC: 1` enforcement
 /// - GDPR Art. 15/20 portable DSAR export with Art. 15(4) Surprise Shield blindness
 /// - GDPR Art. 17 right to erasure with session-first revocation, claim release, creator transfer,
-///   and empty-group garbage collection under `GroupLock`
+///   empty-group garbage collection, and avatar disk wipe under `GroupLock`
 pub struct ComplianceService {
     users: Arc<dyn UserRepository>,
     groups: Arc<dyn GroupRepository>,
@@ -55,6 +56,7 @@ pub struct ComplianceService {
     mail_subprocessor_enabled: bool,
     mail_subprocessor_name: Option<String>,
     mail_retention_max_entries: usize,
+    avatars: Option<Arc<dyn AvatarRepository>>,
 }
 
 impl ComplianceService {
@@ -92,7 +94,13 @@ impl ComplianceService {
             mail_subprocessor_enabled,
             mail_subprocessor_name,
             mail_retention_max_entries,
+            avatars: None,
         }
+    }
+
+    pub fn with_avatar_repo(mut self, avatars: Arc<dyn AvatarRepository>) -> Self {
+        self.avatars = Some(avatars);
+        self
     }
 
     pub fn get_legal_notice(
@@ -305,12 +313,26 @@ impl ComplianceService {
             .ok_or(DomainError::Unauthorized)?;
         let now = self.clock.now();
 
+        let custom_avatar_meta = match (&self.avatars, &user.custom_avatar_id) {
+            (Some(avatars), Some(aid)) => avatars.metadata(aid).await?,
+            _ => None,
+        };
+        let effective_avatar_url = user.effective_avatar_url();
+        let custom_avatar_url = user.custom_avatar_id.as_ref().map(AvatarId::public_url);
+
         let profile = DsarProfileView {
             id: user.id.clone(),
             google_sub: user.google_sub,
             email: user.email,
             name: user.name,
-            avatar_url: user.avatar_url,
+            avatar_url: effective_avatar_url,
+            oauth_avatar_url: user.avatar_url,
+            custom_avatar_id: user.custom_avatar_id,
+            custom_avatar_url,
+            custom_avatar_content_type: custom_avatar_meta
+                .as_ref()
+                .map(|m| m.format.mime_type().to_owned()),
+            custom_avatar_size_bytes: custom_avatar_meta.as_ref().map(|m| m.size_bytes),
             created_at: user.created_at,
             updated_at: user.updated_at,
         };
@@ -398,12 +420,7 @@ impl ComplianceService {
                     my_wishes.push(project_for_recipient(present, actor, group, target_name)?);
                 } else if present.claimed_by.as_ref() == Some(actor) {
                     let target_name = resolve_target_name(present, group, &users_map);
-                    let recipient_avatar = match present.effective_target() {
-                        RecipientTarget::AccountUser(uid) => {
-                            users_map.get(&uid).and_then(|u| u.avatar_url.clone())
-                        }
-                        RecipientTarget::ManagedPerson(_) | RecipientTarget::Subgroup(_) => None,
-                    };
+                    let recipient_avatar = resolve_target_avatar_url(present, group, &users_map);
                     my_claims.push(project_for_buyer(
                         present,
                         actor,
@@ -449,11 +466,11 @@ impl ComplianceService {
     ///    - Releases active claims held by `actor` (preserving `updated_at`).
     ///    - Deletes all `AccountUser(actor)` presents.
     ///    - Applies `apply_erase_user_from_group`:
-    ///      - If empty, deletes remaining presents & budgets FIRST, then deletes the empty group.
+    ///      - If empty, deletes remaining presents, budgets & managed-person avatars FIRST, then deletes the empty group.
     ///      - If other members remain, scrubs `created_by` on surviving presents to `new_creator`
     ///        (preferring a remaining co-admin) and commits the group mutation atomically.
     /// 4. Deletes remaining private budgets, mail preferences, mail activity, consent records,
-    ///    and finally `users/<actor>.json`.
+    ///    custom user avatar file, and finally `users/<actor>.json`.
     pub async fn erase_my_account(
         &self,
         actor: &UserId,
@@ -487,6 +504,7 @@ impl ComplianceService {
         let mut groups_left = 0usize;
         let mut groups_deleted = 0usize;
         let mut budgets_deleted = 0usize;
+        let mut avatars_deleted = 0usize;
 
         // Step 2: Clean up every affected group under its exclusive GroupLock.
         for candidate in &candidate_groups {
@@ -513,6 +531,14 @@ impl ComplianceService {
                 GroupErasureOutcome::DeletedEmptyGroup => {
                     presents_deleted += self.presents.delete_by_group(&candidate.id).await?;
                     budgets_deleted += self.budgets.delete_by_group(&candidate.id).await?;
+                    if let Some(ref avatars) = self.avatars {
+                        let mp_avatar_ids: Vec<AvatarId> = fresh_group
+                            .managed_persons
+                            .iter()
+                            .filter_map(|mp| mp.avatar_id.clone())
+                            .collect();
+                        avatars_deleted += avatars.delete_many(&mp_avatar_ids).await?;
+                    }
                     self.groups.delete(&candidate.id).await?;
                     groups_deleted += 1;
                 }
@@ -546,7 +572,7 @@ impl ComplianceService {
             }
         }
 
-        // Step 3: Delete remaining personal collections and user profile.
+        // Step 3: Delete remaining personal collections, custom avatar file, and user profile.
         budgets_deleted += self.budgets.delete_by_user(actor).await?;
 
         let mail_preferences_deleted = self.mail_prefs.find(actor).await?.is_some();
@@ -564,7 +590,21 @@ impl ComplianceService {
             consents_deleted += usize::from(self.consents.delete(anon_key).await?);
         }
 
-        self.users.delete(actor).await?;
+        // Atomically read & delete user profile under exclusive lock first so no concurrent
+        // upload_my_avatar can commit a new avatar_id after we read it.
+        let deleted_user = self.users.delete_and_return(actor).await?;
+        if let Some(ref avatars) = self.avatars {
+            let mut user_avatar_ids: Vec<AvatarId> = Vec::new();
+            if let Some(aid) = user.custom_avatar_id {
+                user_avatar_ids.push(aid);
+            }
+            if let Some(aid) = deleted_user.and_then(|u| u.custom_avatar_id)
+                && !user_avatar_ids.contains(&aid)
+            {
+                user_avatar_ids.push(aid);
+            }
+            avatars_deleted += avatars.delete_many(&user_avatar_ids).await?;
+        }
 
         Ok(AccountErasureResultView {
             erased_user_id: actor.clone(),
@@ -577,6 +617,7 @@ impl ComplianceService {
             consents_deleted,
             mail_preferences_deleted,
             mail_activity_deleted,
+            avatars_deleted,
         })
     }
 }

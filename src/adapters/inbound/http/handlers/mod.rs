@@ -1,4 +1,5 @@
 pub mod auth;
+pub mod avatars;
 pub mod budgets;
 pub mod compliance;
 pub mod deploy;

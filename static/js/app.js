@@ -55,6 +55,8 @@ import {
   canLoadImageUrl,
   buildExternalMediaPlaceholder,
   populateAvatar,
+  populateAvatarPreview,
+  prepareAvatarBlob,
   buildMyWishlistCard,
   buildMemberFilterPills,
   buildSubgroupWishlistSection,
@@ -121,6 +123,7 @@ const dom = {
   btnJoinGroup: document.getElementById('btn-join-group'),
   btnMailSettings: document.getElementById('btn-mail-settings'),
   mailStatusDot: document.getElementById('mail-status-dot'),
+  btnUserProfileAvatar: document.getElementById('btn-user-profile-avatar'),
   userAvatar: document.getElementById('user-profile-avatar'),
   userName: document.getElementById('user-profile-name'),
   btnLogout: document.getElementById('btn-logout'),
@@ -303,6 +306,13 @@ const dom = {
   formManagedPerson: document.getElementById('form-managed-person'),
   modalManagedPersonTitle: document.getElementById('modal-managed-person-title'),
   personId: document.getElementById('person-id'),
+  personAvatarPreview: document.getElementById('person-avatar-preview'),
+  inputPersonAvatarFile: document.getElementById('input-person-avatar-file'),
+  btnPersonAvatarChoose: document.getElementById('btn-person-avatar-choose'),
+  btnPersonAvatarChooseLabel: document.getElementById('btn-person-avatar-choose-label'),
+  btnPersonAvatarRemove: document.getElementById('btn-person-avatar-remove'),
+  personAvatarStatus: document.getElementById('person-avatar-status'),
+  personAvatarError: document.getElementById('person-avatar-error'),
   inputPersonName: document.getElementById('input-person-name'),
   inputPersonIsMinor: document.getElementById('input-person-is-minor'),
   fieldPersonParentalConsent: document.getElementById('field-person-parental-consent'),
@@ -312,6 +322,22 @@ const dom = {
   inputPersonNotes: document.getElementById('input-person-notes'),
   selectPersonSubgroup: document.getElementById('select-person-subgroup'),
   btnSavePerson: document.getElementById('btn-save-person'),
+
+  modalAvatar: document.getElementById('modal-avatar'),
+  formAvatar: document.getElementById('form-avatar'),
+  modalAvatarTitle: document.getElementById('modal-avatar-title'),
+  modalAvatarSubtitle: document.getElementById('modal-avatar-subtitle'),
+  avatarModalPreview: document.getElementById('avatar-modal-preview'),
+  avatarModalPersonName: document.getElementById('avatar-modal-person-name'),
+  avatarModalSourcePill: document.getElementById('avatar-modal-source-pill'),
+  avatarDropzone: document.getElementById('avatar-dropzone'),
+  inputAvatarFile: document.getElementById('input-avatar-file'),
+  btnAvatarChooseFile: document.getElementById('btn-avatar-choose-file'),
+  btnAvatarChooseFileLabel: document.getElementById('btn-avatar-choose-file-label'),
+  avatarModalStatus: document.getElementById('avatar-modal-status'),
+  avatarModalError: document.getElementById('avatar-modal-error'),
+  btnAvatarRemove: document.getElementById('btn-avatar-remove'),
+  btnAvatarSave: document.getElementById('btn-avatar-save'),
 
   modalMemberEmail: document.getElementById('modal-member-email'),
   formMemberEmail: document.getElementById('form-member-email'),
@@ -776,8 +802,10 @@ function renderUserProfile() {
   if (!state.user) return;
   const displayName = state.user.name || state.user.email || t('app.member_fallback');
   dom.userName.textContent = displayName;
-  if (dom.userName.parentElement) {
-    dom.userName.parentElement.setAttribute('title', displayName);
+  if (dom.btnUserProfileAvatar) {
+    const label = t('avatar.header_trigger_aria_named', { name: displayName });
+    dom.btnUserProfileAvatar.setAttribute('aria-label', label);
+    dom.btnUserProfileAvatar.setAttribute('title', label);
   }
   populateAvatar(dom.userAvatar, displayName, state.user.avatar_url);
 }
@@ -1751,6 +1779,9 @@ function closeAllGroupScopedModals() {
   ];
   for (const modal of groupModals) {
     closeModal(modal);
+  }
+  if (dom.modalAvatar?.open && avatarModalState.targetKind === 'managed_person') {
+    closeModal(dom.modalAvatar);
   }
 }
 
@@ -4515,7 +4546,12 @@ function populatePersonSubgroupSelect(selectedId = '') {
   if (!dom.selectPersonSubgroup) return;
   dom.selectPersonSubgroup.replaceChildren();
   dom.selectPersonSubgroup.appendChild(
-    el('option', { value: '', text: t('people.no_family_option'), selected: !selectedId })
+    el('option', {
+      value: '',
+      text: t('people.no_family_option'),
+      selected: !selectedId,
+      dataset: { i18n: 'people.no_family_option' },
+    })
   );
   for (const sg of getSubgroups()) {
     dom.selectPersonSubgroup.appendChild(
@@ -4554,9 +4590,137 @@ function syncManagedPersonMinorState() {
   }
 }
 
+const personInlineAvatarState = {
+  initialUrl: null,
+  initialHasCustom: false,
+  pendingUpload: null,
+  pendingRemove: false,
+  errorCode: null,
+};
+
+const avatarModalState = {
+  targetKind: 'self',
+  personId: null,
+  name: '',
+  currentUrl: null,
+  hasCustomAvatar: false,
+  pendingUpload: null,
+  busyAction: null,
+  errorState: null,
+  openedFromHeader: false,
+  openedViaAvatarTrigger: false,
+};
+
+function localizeAvatarPrepErrorCode(code) {
+  switch (code || '') {
+    case 'empty':
+      return t('avatar.err_empty');
+    case 'unsupported_type':
+      return t('avatar.err_unsupported_type');
+    case 'too_large_raw':
+      return t('avatar.err_too_large_raw');
+    case 'too_large_encoded':
+      return t('avatar.err_too_large_encoded');
+    case 'decode_failed':
+      return t('avatar.err_decode_failed');
+    default:
+      return t('avatar.err_decode_failed');
+  }
+}
+
+function formatAvatarSizeKb(sizeBytes) {
+  const kb = Math.max(1, Math.round(Number(sizeBytes || 0) / 1024));
+  return formatNumber(kb);
+}
+
+function renderPersonInlineAvatar() {
+  if (!dom.personAvatarPreview) return;
+  const previewName = dom.inputPersonName?.value.trim() || t('people.person_fallback');
+  let previewUrl = null;
+  if (personInlineAvatarState.pendingUpload) {
+    previewUrl = personInlineAvatarState.pendingUpload.dataUrl;
+  } else if (!personInlineAvatarState.pendingRemove) {
+    previewUrl = personInlineAvatarState.initialUrl;
+  }
+
+  populateAvatarPreview(dom.personAvatarPreview, previewName, previewUrl);
+
+  const hasVisiblePhoto = Boolean(previewUrl);
+  if (dom.btnPersonAvatarChooseLabel) {
+    dom.btnPersonAvatarChooseLabel.textContent = hasVisiblePhoto
+      ? t('avatar.change_photo')
+      : t('avatar.choose_photo');
+  }
+  if (dom.btnPersonAvatarRemove) {
+    dom.btnPersonAvatarRemove.hidden = !hasVisiblePhoto;
+  }
+  if (dom.personAvatarStatus) {
+    if (personInlineAvatarState.pendingUpload) {
+      dom.personAvatarStatus.textContent = t('avatar.ready_status', {
+        kb: formatAvatarSizeKb(personInlineAvatarState.pendingUpload.sizeBytes),
+        size: formatNumber(256),
+      });
+    } else if (personInlineAvatarState.pendingRemove && personInlineAvatarState.initialHasCustom) {
+      dom.personAvatarStatus.textContent = t('avatar.inline_will_remove');
+    } else {
+      dom.personAvatarStatus.textContent = t('avatar.inline_hint');
+    }
+  }
+  if (dom.personAvatarError) {
+    if (personInlineAvatarState.errorCode) {
+      dom.personAvatarError.textContent = localizeAvatarPrepErrorCode(
+        personInlineAvatarState.errorCode
+      );
+      dom.personAvatarError.hidden = false;
+    } else {
+      dom.personAvatarError.textContent = '';
+      dom.personAvatarError.hidden = true;
+    }
+  }
+}
+
+async function handlePersonInlineAvatarFile(file) {
+  if (!file) return;
+  personInlineAvatarState.errorCode = null;
+  try {
+    const prepared = await prepareAvatarBlob(file);
+    personInlineAvatarState.pendingUpload = prepared;
+    personInlineAvatarState.pendingRemove = false;
+    renderPersonInlineAvatar();
+    announce(t('sr.avatar_preview_ready'));
+  } catch (err) {
+    personInlineAvatarState.errorCode = err?.code || 'decode_failed';
+    renderPersonInlineAvatar();
+  } finally {
+    if (dom.inputPersonAvatarFile) {
+      dom.inputPersonAvatarFile.value = '';
+    }
+  }
+}
+
+function handlePersonInlineAvatarRemove() {
+  personInlineAvatarState.errorCode = null;
+  if (personInlineAvatarState.pendingUpload) {
+    personInlineAvatarState.pendingUpload = null;
+    if (personInlineAvatarState.initialHasCustom) {
+      personInlineAvatarState.pendingRemove = true;
+    }
+  } else if (personInlineAvatarState.initialHasCustom) {
+    personInlineAvatarState.pendingRemove = true;
+  }
+  renderPersonInlineAvatar();
+  dom.btnPersonAvatarChoose?.focus();
+  announce(t('sr.avatar_inline_removed'));
+}
+
 function openManagedPersonModal(personId = null) {
   if (!dom.modalManagedPerson) return;
   dom.formManagedPerson.reset();
+
+  personInlineAvatarState.pendingUpload = null;
+  personInlineAvatarState.pendingRemove = false;
+  personInlineAvatarState.errorCode = null;
+  if (dom.inputPersonAvatarFile) dom.inputPersonAvatarFile.value = '';
 
   if (personId) {
     const person = getManagedPersons().find((p) => String(p.id) === String(personId));
@@ -4574,6 +4738,8 @@ function openManagedPersonModal(personId = null) {
     dom.inputPersonNotes.value = person.notes || '';
     populatePersonSubgroupSelect(person.subgroup_id || '');
     dom.btnSavePerson.textContent = t('modal.save_changes');
+    personInlineAvatarState.initialUrl = person.avatar_url || null;
+    personInlineAvatarState.initialHasCustom = Boolean(person.has_custom_avatar || person.avatar_url);
   } else {
     dom.modalManagedPersonTitle.textContent = t('modal.person.add_title');
     dom.personId.value = '';
@@ -4581,11 +4747,24 @@ function openManagedPersonModal(personId = null) {
     if (dom.inputPersonParentalConsent) dom.inputPersonParentalConsent.checked = false;
     populatePersonSubgroupSelect('');
     dom.btnSavePerson.textContent = t('modal.person.add_btn');
+    personInlineAvatarState.initialUrl = null;
+    personInlineAvatarState.initialHasCustom = false;
   }
 
   syncManagedPersonMinorState();
+  renderPersonInlineAvatar();
   openModal(dom.modalManagedPerson);
   dom.inputPersonName.focus();
+}
+
+function resolveManagedPersonReturnFocus(savedPersonId, isEdit) {
+  if (isEdit && savedPersonId) {
+    const selector = `[data-action="edit-managed-person"][data-person-id="${CSS.escape(String(savedPersonId))}"]`;
+    const freshEditBtn = document.querySelector(selector);
+    if (freshEditBtn instanceof HTMLElement) return freshEditBtn;
+  }
+  if (dom.btnAddManagedPerson instanceof HTMLElement) return dom.btnAddManagedPerson;
+  return null;
 }
 
 async function handleManagedPersonSubmit(event) {
@@ -4621,6 +4800,10 @@ async function handleManagedPersonSubmit(event) {
   }
 
   const groupId = state.activeGroupId;
+  const existingPersonIds = new Set(getManagedPersons().map((p) => String(p.id)));
+  const stagedUpload = personInlineAvatarState.pendingUpload;
+  const stagedRemove = personInlineAvatarState.pendingRemove && personInlineAvatarState.initialHasCustom;
+
   dom.btnSavePerson.disabled = true;
   const origLabel = dom.btnSavePerson.textContent;
   dom.btnSavePerson.textContent = t('modal.saving');
@@ -4634,21 +4817,350 @@ async function handleManagedPersonSubmit(event) {
       is_minor,
       parental_consent_attested,
     };
+    let savedPersonId = id;
     if (id) {
       await api.updateManagedPerson(groupId, id, payload);
+    } else {
+      const createdRes = await api.createManagedPerson(groupId, payload);
+      const updatedList = Array.isArray(createdRes?.group?.managed_persons)
+        ? createdRes.group.managed_persons
+        : [];
+      const createdPerson =
+        updatedList.find((p) => !existingPersonIds.has(String(p.id))) ||
+        [...updatedList].reverse().find((p) => String(p.name || '').trim() === name);
+      if (createdPerson?.id) {
+        savedPersonId = String(createdPerson.id);
+      }
+    }
+
+    let avatarSyncError = null;
+    if (savedPersonId && stagedUpload) {
+      try {
+        await api.uploadManagedPersonAvatar(groupId, savedPersonId, stagedUpload.blob);
+      } catch (avatarErr) {
+        avatarSyncError = avatarErr;
+      }
+    } else if (savedPersonId && stagedRemove) {
+      try {
+        await api.deleteManagedPersonAvatar(groupId, savedPersonId);
+      } catch (avatarErr) {
+        avatarSyncError = avatarErr;
+      }
+    }
+
+    await loadActiveGroupWorkspace();
+    const returnFocusTo = resolveManagedPersonReturnFocus(savedPersonId, Boolean(id));
+    closeModal(dom.modalManagedPerson, { returnFocusTo });
+    if (avatarSyncError) {
+      const fallbackKey = stagedUpload ? 'avatar.upload_error' : 'avatar.remove_error';
+      notify(formatApiErrorToast(avatarSyncError, fallbackKey), 'error');
+    } else if (id) {
       notify(t('toast.person_updated', { name }), 'success');
     } else {
-      await api.createManagedPerson(groupId, payload);
       notify(t('toast.person_added', { name }), 'success');
     }
-    closeModal(dom.modalManagedPerson);
-    await loadActiveGroupWorkspace();
   } catch (err) {
     if (await handlePossibleDeletedGroupError(err, groupId)) return;
     notify(formatApiErrorToast(err, 'toast.person_save_error'), 'error');
   } finally {
     dom.btnSavePerson.disabled = false;
     dom.btnSavePerson.textContent = origLabel;
+  }
+}
+
+/* ==========================================================================
+   Profile Photo Upload Modal (#modal-avatar)
+   ========================================================================== */
+
+function renderAvatarModalError() {
+  if (!dom.avatarModalError) return;
+  const errState = avatarModalState.errorState;
+  if (!errState) {
+    dom.avatarModalError.textContent = '';
+    dom.avatarModalError.hidden = true;
+    return;
+  }
+  const msg =
+    errState.type === 'prep'
+      ? localizeAvatarPrepErrorCode(errState.code)
+      : formatApiErrorToast(errState.err, errState.fallbackKey);
+  dom.avatarModalError.textContent = msg;
+  dom.avatarModalError.hidden = false;
+}
+
+function renderAvatarModal() {
+  if (!dom.modalAvatar) return;
+  const isSelf = avatarModalState.targetKind === 'self';
+  const displayName =
+    avatarModalState.name || (isSelf ? t('app.member_fallback') : t('people.person_fallback'));
+  const isBusy = Boolean(avatarModalState.busyAction);
+  const hasVisiblePhoto = Boolean(
+    avatarModalState.pendingUpload || avatarModalState.hasCustomAvatar || avatarModalState.currentUrl
+  );
+
+  if (dom.modalAvatarTitle) {
+    dom.modalAvatarTitle.textContent = isSelf
+      ? t('avatar.modal_title_self')
+      : t('avatar.modal_title_person', { name: displayName });
+  }
+  if (dom.modalAvatarSubtitle) {
+    dom.modalAvatarSubtitle.textContent = isSelf
+      ? t('avatar.modal_subtitle_self')
+      : t('avatar.modal_subtitle_person', { name: displayName });
+  }
+  if (dom.avatarModalPersonName) {
+    dom.avatarModalPersonName.textContent = displayName;
+  }
+  if (dom.avatarModalPreview) {
+    dom.avatarModalPreview.classList.toggle('avatar--nologin', !isSelf);
+    const previewSrc = avatarModalState.pendingUpload
+      ? avatarModalState.pendingUpload.dataUrl
+      : avatarModalState.currentUrl;
+    populateAvatarPreview(dom.avatarModalPreview, displayName, previewSrc);
+  }
+  if (dom.avatarModalSourcePill) {
+    dom.avatarModalSourcePill.classList.remove('status-badge--available', 'status-badge--neutral');
+    let iconName = 'user';
+    let labelKey = 'avatar.source_initials';
+    if (avatarModalState.pendingUpload) {
+      dom.avatarModalSourcePill.classList.add('status-badge--available');
+      iconName = 'check-circle';
+      labelKey = 'avatar.source_ready';
+    } else if (avatarModalState.hasCustomAvatar) {
+      dom.avatarModalSourcePill.classList.add('status-badge--available');
+      iconName = 'check-circle';
+      labelKey = 'avatar.source_custom';
+    } else if (avatarModalState.currentUrl) {
+      dom.avatarModalSourcePill.classList.add('status-badge--neutral');
+      iconName = 'camera';
+      labelKey = 'avatar.source_google';
+    } else {
+      dom.avatarModalSourcePill.classList.add('status-badge--neutral');
+    }
+    dom.avatarModalSourcePill.replaceChildren(
+      svgIcon(iconName, 13),
+      el('span', { text: t(labelKey) })
+    );
+  }
+  if (dom.btnAvatarChooseFileLabel) {
+    dom.btnAvatarChooseFileLabel.textContent = hasVisiblePhoto
+      ? t('avatar.change_photo')
+      : t('avatar.choose_photo');
+  }
+  if (dom.avatarModalStatus) {
+    if (avatarModalState.pendingUpload) {
+      dom.avatarModalStatus.textContent = t('avatar.ready_status', {
+        kb: formatAvatarSizeKb(avatarModalState.pendingUpload.sizeBytes),
+        size: formatNumber(256),
+      });
+      dom.avatarModalStatus.hidden = false;
+    } else {
+      dom.avatarModalStatus.textContent = '';
+      dom.avatarModalStatus.hidden = true;
+    }
+  }
+  renderAvatarModalError();
+  if (dom.btnAvatarRemove) {
+    dom.btnAvatarRemove.hidden = !avatarModalState.hasCustomAvatar;
+    dom.btnAvatarRemove.disabled = isBusy;
+    dom.btnAvatarRemove.textContent =
+      avatarModalState.busyAction === 'remove'
+        ? t('modal.delete.removing')
+        : t('avatar.remove_custom');
+  }
+  if (dom.btnAvatarSave) {
+    dom.btnAvatarSave.disabled = !avatarModalState.pendingUpload || isBusy;
+    dom.btnAvatarSave.textContent =
+      avatarModalState.busyAction === 'save' ? t('modal.saving') : t('avatar.save_photo');
+  }
+  if (dom.btnAvatarChooseFile) {
+    dom.btnAvatarChooseFile.disabled = isBusy;
+  }
+}
+
+function resolveAvatarModalReturnFocus(isSelf, personId) {
+  const triggerFilter = avatarModalState.openedViaAvatarTrigger
+    ? 'button.avatar-trigger'
+    : 'button';
+  if (isSelf) {
+    if (!avatarModalState.openedFromHeader && dom.peopleList) {
+      const peopleSelfTrigger =
+        dom.peopleList.querySelector(
+          `${triggerFilter}[data-action="open-avatar-modal"][data-avatar-target="self"]`
+        ) ||
+        dom.peopleList.querySelector(
+          '[data-action="open-avatar-modal"][data-avatar-target="self"]'
+        );
+      if (peopleSelfTrigger instanceof HTMLElement) return peopleSelfTrigger;
+    }
+    return dom.btnUserProfileAvatar instanceof HTMLElement ? dom.btnUserProfileAvatar : null;
+  }
+  if (personId) {
+    const escaped = CSS.escape(String(personId));
+    const freshTrigger =
+      document.querySelector(
+        `${triggerFilter}[data-action="open-avatar-modal"][data-person-id="${escaped}"]`
+      ) ||
+      document.querySelector(`[data-action="open-avatar-modal"][data-person-id="${escaped}"]`);
+    if (freshTrigger instanceof HTMLElement) return freshTrigger;
+  }
+  return dom.btnUserProfileAvatar instanceof HTMLElement ? dom.btnUserProfileAvatar : null;
+}
+
+function openAvatarModal({ targetKind = 'self', personId = null, triggerEl = null } = {}) {
+  if (!dom.modalAvatar) return;
+  avatarModalState.openedViaAvatarTrigger = Boolean(
+    triggerEl && triggerEl.classList?.contains('avatar-trigger')
+  );
+  if (targetKind === 'managed_person') {
+    const person = getManagedPersons().find((p) => String(p.id) === String(personId));
+    if (!person) return;
+    avatarModalState.targetKind = 'managed_person';
+    avatarModalState.personId = String(person.id);
+    avatarModalState.name = (person.name || '').trim();
+    avatarModalState.currentUrl = person.avatar_url || null;
+    avatarModalState.hasCustomAvatar = Boolean(person.has_custom_avatar || person.avatar_url);
+    avatarModalState.openedFromHeader = false;
+  } else {
+    if (!state.user) return;
+    avatarModalState.targetKind = 'self';
+    avatarModalState.personId = null;
+    avatarModalState.name = (state.user.name || state.user.email || '').trim();
+    avatarModalState.currentUrl = state.user.avatar_url || null;
+    avatarModalState.hasCustomAvatar = Boolean(state.user.has_custom_avatar);
+    avatarModalState.openedFromHeader = Boolean(
+      triggerEl && triggerEl.id === 'btn-user-profile-avatar'
+    );
+  }
+
+  avatarModalState.pendingUpload = null;
+  avatarModalState.busyAction = null;
+  avatarModalState.errorState = null;
+  if (dom.inputAvatarFile) dom.inputAvatarFile.value = '';
+  if (dom.avatarDropzone) dom.avatarDropzone.classList.remove('avatar-dropzone--dragover');
+  renderAvatarModal();
+  openModal(dom.modalAvatar, { returnFocusTo: triggerEl instanceof HTMLElement ? triggerEl : null });
+  dom.btnAvatarChooseFile?.focus();
+}
+
+async function handleAvatarModalFile(file) {
+  if (!file || avatarModalState.busyAction) return;
+  avatarModalState.errorState = null;
+  try {
+    const prepared = await prepareAvatarBlob(file);
+    avatarModalState.pendingUpload = prepared;
+    renderAvatarModal();
+    announce(t('sr.avatar_preview_ready'));
+  } catch (err) {
+    avatarModalState.pendingUpload = null;
+    avatarModalState.errorState = { type: 'prep', code: err?.code || 'decode_failed' };
+    renderAvatarModal();
+  } finally {
+    if (dom.inputAvatarFile) {
+      dom.inputAvatarFile.value = '';
+    }
+  }
+}
+
+async function handleAvatarSubmit(event) {
+  event.preventDefault();
+  if (avatarModalState.busyAction || !avatarModalState.pendingUpload) return;
+
+  const isSelf = avatarModalState.targetKind === 'self';
+  const groupId = state.activeGroupId;
+  const personId = avatarModalState.personId;
+  const targetName =
+    avatarModalState.name || (isSelf ? t('app.member_fallback') : t('people.person_fallback'));
+  const uploadBlob = avatarModalState.pendingUpload.blob;
+
+  if (!isSelf && (!groupId || !personId)) return;
+
+  avatarModalState.busyAction = 'save';
+  avatarModalState.errorState = null;
+  renderAvatarModal();
+
+  try {
+    if (isSelf) {
+      const res = await api.uploadMyAvatar(uploadBlob);
+      const updatedUser = res?.user || res;
+      if (updatedUser?.id) {
+        setUser(updatedUser);
+      }
+      renderUserProfile();
+      if (state.activeGroupId) {
+        await loadActiveGroupWorkspace();
+      }
+      const returnFocusTo = resolveAvatarModalReturnFocus(true, null);
+      closeModal(dom.modalAvatar, { returnFocusTo });
+      notify(t('avatar.saved_self'), 'success');
+      announce(t('sr.avatar_saved_self'));
+    } else {
+      await api.uploadManagedPersonAvatar(groupId, personId, uploadBlob);
+      await loadActiveGroupWorkspace();
+      const returnFocusTo = resolveAvatarModalReturnFocus(false, personId);
+      closeModal(dom.modalAvatar, { returnFocusTo });
+      notify(t('avatar.saved_person', { name: targetName }), 'success');
+      announce(t('sr.avatar_saved_person', { name: targetName }));
+    }
+  } catch (err) {
+    if (!isSelf && (await handlePossibleDeletedGroupError(err, groupId))) {
+      closeModal(dom.modalAvatar);
+      return;
+    }
+    avatarModalState.errorState = { type: 'api', err, fallbackKey: 'avatar.upload_error' };
+  } finally {
+    avatarModalState.busyAction = null;
+    renderAvatarModal();
+  }
+}
+
+async function handleAvatarRemove() {
+  if (avatarModalState.busyAction || !avatarModalState.hasCustomAvatar) return;
+
+  const isSelf = avatarModalState.targetKind === 'self';
+  const groupId = state.activeGroupId;
+  const personId = avatarModalState.personId;
+  const targetName =
+    avatarModalState.name || (isSelf ? t('app.member_fallback') : t('people.person_fallback'));
+
+  if (!isSelf && (!groupId || !personId)) return;
+
+  avatarModalState.busyAction = 'remove';
+  avatarModalState.errorState = null;
+  renderAvatarModal();
+
+  try {
+    if (isSelf) {
+      const res = await api.deleteMyAvatar();
+      const updatedUser = res?.user || res;
+      if (updatedUser?.id) {
+        setUser(updatedUser);
+      }
+      renderUserProfile();
+      if (state.activeGroupId) {
+        await loadActiveGroupWorkspace();
+      }
+      const returnFocusTo = resolveAvatarModalReturnFocus(true, null);
+      closeModal(dom.modalAvatar, { returnFocusTo });
+      notify(t('avatar.removed_self'), 'success');
+      announce(t('sr.avatar_removed_self'));
+    } else {
+      await api.deleteManagedPersonAvatar(groupId, personId);
+      await loadActiveGroupWorkspace();
+      const returnFocusTo = resolveAvatarModalReturnFocus(false, personId);
+      closeModal(dom.modalAvatar, { returnFocusTo });
+      notify(t('avatar.removed_person', { name: targetName }), 'success');
+      announce(t('sr.avatar_removed_person', { name: targetName }));
+    }
+  } catch (err) {
+    if (!isSelf && (await handlePossibleDeletedGroupError(err, groupId))) {
+      closeModal(dom.modalAvatar);
+      return;
+    }
+    avatarModalState.errorState = { type: 'api', err, fallbackKey: 'avatar.remove_error' };
+  } finally {
+    avatarModalState.busyAction = null;
+    renderAvatarModal();
   }
 }
 
@@ -5217,6 +5729,85 @@ function bindEvents() {
     dom.formEmailReminder.addEventListener('submit', handleEmailReminderSubmit);
   }
 
+  // Profile photo triggers, modal drag-and-drop & inline managed-person picker
+  if (dom.btnUserProfileAvatar) {
+    dom.btnUserProfileAvatar.addEventListener('click', () => {
+      openAvatarModal({ targetKind: 'self', triggerEl: dom.btnUserProfileAvatar });
+    });
+  }
+  if (dom.modalAvatar) {
+    dom.modalAvatar.addEventListener('close', () => {
+      avatarModalState.pendingUpload = null;
+      avatarModalState.errorState = null;
+      if (dom.inputAvatarFile) dom.inputAvatarFile.value = '';
+      if (dom.avatarDropzone) dom.avatarDropzone.classList.remove('avatar-dropzone--dragover');
+    });
+  }
+  if (dom.btnAvatarChooseFile && dom.inputAvatarFile) {
+    dom.btnAvatarChooseFile.addEventListener('click', () => {
+      dom.inputAvatarFile.click();
+    });
+  }
+  if (dom.inputAvatarFile) {
+    dom.inputAvatarFile.addEventListener('change', (event) => {
+      const file = event.target.files?.[0];
+      if (file) handleAvatarModalFile(file);
+    });
+  }
+  if (dom.avatarDropzone) {
+    const clearDrag = () => dom.avatarDropzone.classList.remove('avatar-dropzone--dragover');
+    dom.avatarDropzone.addEventListener('dragenter', (event) => {
+      event.preventDefault();
+      if (!avatarModalState.busyAction) {
+        dom.avatarDropzone.classList.add('avatar-dropzone--dragover');
+      }
+    });
+    dom.avatarDropzone.addEventListener('dragover', (event) => {
+      event.preventDefault();
+      if (!avatarModalState.busyAction) {
+        dom.avatarDropzone.classList.add('avatar-dropzone--dragover');
+      }
+    });
+    dom.avatarDropzone.addEventListener('dragleave', (event) => {
+      if (!dom.avatarDropzone.contains(event.relatedTarget)) {
+        clearDrag();
+      }
+    });
+    dom.avatarDropzone.addEventListener('drop', (event) => {
+      event.preventDefault();
+      clearDrag();
+      const file = event.dataTransfer?.files?.[0];
+      if (file) handleAvatarModalFile(file);
+    });
+  }
+  if (dom.formAvatar) {
+    dom.formAvatar.addEventListener('submit', handleAvatarSubmit);
+  }
+  if (dom.btnAvatarRemove) {
+    dom.btnAvatarRemove.addEventListener('click', handleAvatarRemove);
+  }
+  if (dom.btnPersonAvatarChoose && dom.inputPersonAvatarFile) {
+    dom.btnPersonAvatarChoose.addEventListener('click', () => {
+      dom.inputPersonAvatarFile.click();
+    });
+  }
+  if (dom.inputPersonAvatarFile) {
+    dom.inputPersonAvatarFile.addEventListener('change', (event) => {
+      const file = event.target.files?.[0];
+      if (file) handlePersonInlineAvatarFile(file);
+    });
+  }
+  if (dom.btnPersonAvatarRemove) {
+    dom.btnPersonAvatarRemove.addEventListener('click', handlePersonInlineAvatarRemove);
+  }
+  if (dom.inputPersonName) {
+    dom.inputPersonName.addEventListener('input', () => {
+      if (dom.modalManagedPerson?.open) {
+        renderPersonInlineAvatar();
+      }
+    });
+  }
+
   // Delegated click actions across all 5 workspace panels
   dom.workspaceView.addEventListener('click', (event) => {
     const actionEl = event.target.closest('[data-action]');
@@ -5228,6 +5819,13 @@ function bindEvents() {
     const presentId = actionEl.dataset.presentId;
 
     switch (action) {
+      case 'open-avatar-modal':
+        openAvatarModal({
+          targetKind: actionEl.dataset.avatarTarget === 'managed_person' ? 'managed_person' : 'self',
+          personId: actionEl.dataset.personId || null,
+          triggerEl: actionEl,
+        });
+        break;
       case 'toggle-admin-reveal':
         handleToggleAdminRevealClick();
         break;
@@ -5371,7 +5969,34 @@ function bindEvents() {
       applyFlyDeployInfo(FLY_DEPLOY_DEFAULTS);
     }
     if (dom.modalManagedPerson?.open) {
+      const editingPersonId = dom.personId?.value.trim();
+      if (editingPersonId) {
+        const editingPerson = getManagedPersons().find(
+          (p) => String(p.id) === String(editingPersonId)
+        );
+        const editName =
+          editingPerson?.name || dom.inputPersonName?.value.trim() || t('people.person_fallback');
+        if (dom.modalManagedPersonTitle) {
+          dom.modalManagedPersonTitle.textContent = t('modal.person.edit_title', {
+            name: editName,
+          });
+        }
+        if (dom.btnSavePerson && !dom.btnSavePerson.disabled) {
+          dom.btnSavePerson.textContent = t('modal.save_changes');
+        }
+      } else {
+        if (dom.modalManagedPersonTitle) {
+          dom.modalManagedPersonTitle.textContent = t('modal.person.add_title');
+        }
+        if (dom.btnSavePerson && !dom.btnSavePerson.disabled) {
+          dom.btnSavePerson.textContent = t('modal.person.add_btn');
+        }
+      }
       syncManagedPersonMinorState();
+      renderPersonInlineAvatar();
+    }
+    if (dom.modalAvatar?.open) {
+      renderAvatarModal();
     }
     if (dom.modalEmailReminder?.open) {
       syncReminderTargetField();
@@ -5393,6 +6018,7 @@ function bindEvents() {
       }
     },
     onAccountErased: () => {
+      closeModal(dom.modalAvatar);
       closeAllGroupScopedModals();
       workspaceLoadSeq += 1;
       groupStatusLoadSeq += 1;

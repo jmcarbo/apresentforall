@@ -268,18 +268,13 @@ impl MailService {
         let mut buying_views = Vec::with_capacity(mine.len());
         for present in &mine {
             let target_name = resolve_target_name(present, &group, &users_map);
-            let avatar = match present.effective_target() {
-                RecipientTarget::AccountUser(uid) => {
-                    users_map.get(&uid).and_then(|u| u.avatar_url.clone())
-                }
-                RecipientTarget::ManagedPerson(_) | RecipientTarget::Subgroup(_) => None,
-            };
+            // Privacy/COPPA: never include user or minor avatar URLs in outbound third-party emails.
             buying_views.push(project_for_buyer(
                 present,
                 actor,
                 &group,
                 target_name,
-                avatar,
+                None,
             )?);
         }
 

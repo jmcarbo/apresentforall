@@ -106,6 +106,7 @@ const API_ERROR_CODE_KEYS = Object.freeze({
   rate_limited: 'errors.code_rate_limited',
   validation_error: 'errors.code_validation',
   bad_request: 'errors.code_bad_request',
+  payload_too_large: 'errors.code_payload_too_large',
   service_unavailable: 'errors.code_service_unavailable',
 });
 
@@ -128,6 +129,7 @@ export function localizeApiError(err, fallbackKey = null) {
   if (status === 403) return t('errors.code_forbidden');
   if (status === 404) return t('errors.code_not_found');
   if (status === 409) return t('errors.code_conflict');
+  if (status === 413) return t('errors.code_payload_too_large');
   if (status === 429) return t('errors.code_rate_limited');
   if (status === 503) return t('errors.code_service_unavailable');
   if (fallbackKey) return t(fallbackKey);
@@ -145,6 +147,18 @@ export function getMe() {
 
 export function logout() {
   return request('/auth/logout', { method: 'POST', suppressUnauthorized: true });
+}
+
+export function uploadMyAvatar(blob) {
+  return request('/api/me/avatar', {
+    method: 'PUT',
+    headers: { 'Content-Type': blob?.type || 'image/webp' },
+    body: blob,
+  });
+}
+
+export function deleteMyAvatar() {
+  return request('/api/me/avatar', { method: 'DELETE' });
 }
 
 /* ==========================================================================
@@ -294,6 +308,26 @@ export function updateManagedPerson(groupId, personId, payload) {
 export function deleteManagedPerson(groupId, personId) {
   return request(
     `/api/groups/${encodeURIComponent(groupId)}/managed-persons/${encodeURIComponent(personId)}`,
+    {
+      method: 'DELETE',
+    }
+  );
+}
+
+export function uploadManagedPersonAvatar(groupId, personId, blob) {
+  return request(
+    `/api/groups/${encodeURIComponent(groupId)}/managed-persons/${encodeURIComponent(personId)}/avatar`,
+    {
+      method: 'PUT',
+      headers: { 'Content-Type': blob?.type || 'image/webp' },
+      body: blob,
+    }
+  );
+}
+
+export function deleteManagedPersonAvatar(groupId, personId) {
+  return request(
+    `/api/groups/${encodeURIComponent(groupId)}/managed-persons/${encodeURIComponent(personId)}/avatar`,
     {
       method: 'DELETE',
     }

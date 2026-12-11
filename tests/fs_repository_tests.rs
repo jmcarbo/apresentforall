@@ -35,6 +35,7 @@ fn make_user(id: &str, name: &str) -> User {
         email: format!("{id}@example.com"),
         name: name.to_owned(),
         avatar_url: Some(format!("https://avatars.example.com/{id}.png")),
+        custom_avatar_id: None,
         created_at: now,
         updated_at: now,
     }

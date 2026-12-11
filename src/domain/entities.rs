@@ -4,8 +4,8 @@ use chrono::{DateTime, Utc};
 use serde::{Deserialize, Serialize};
 
 use crate::domain::ids::{
-    GroupId, InviteCode, MailActivityId, ManagedPersonId, PendingMemberId, PresentId, SessionId,
-    SubgroupId, UserId,
+    AvatarId, GroupId, InviteCode, MailActivityId, ManagedPersonId, PendingMemberId, PresentId,
+    SessionId, SubgroupId, UserId,
 };
 
 pub fn default_currency() -> String {
@@ -19,8 +19,24 @@ pub struct User {
     pub email: String,
     pub name: String,
     pub avatar_url: Option<String>,
+    #[serde(default)]
+    pub custom_avatar_id: Option<AvatarId>,
     pub created_at: DateTime<Utc>,
     pub updated_at: DateTime<Utc>,
+}
+
+impl User {
+    /// Custom self-hosted avatar takes precedence over the Google OAuth picture fallback.
+    pub fn effective_avatar_url(&self) -> Option<String> {
+        self.custom_avatar_id
+            .as_ref()
+            .map(AvatarId::public_url)
+            .or_else(|| self.avatar_url.clone())
+    }
+
+    pub fn has_custom_avatar(&self) -> bool {
+        self.custom_avatar_id.is_some()
+    }
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
@@ -70,8 +86,20 @@ pub struct ManagedPerson {
     pub is_minor: bool,
     #[serde(default)]
     pub parental_consent_attested: bool,
+    #[serde(default)]
+    pub avatar_id: Option<AvatarId>,
     pub created_by: UserId,
     pub created_at: DateTime<Utc>,
+}
+
+impl ManagedPerson {
+    pub fn effective_avatar_url(&self) -> Option<String> {
+        self.avatar_id.as_ref().map(AvatarId::public_url)
+    }
+
+    pub fn has_custom_avatar(&self) -> bool {
+        self.avatar_id.is_some()
+    }
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]

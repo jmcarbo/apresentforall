@@ -4,8 +4,8 @@ use std::sync::atomic::{AtomicBool, Ordering};
 
 use crate::application::mail_service::MailService;
 use crate::application::ports::{
-    BudgetRepository, Clock, GroupLock, GroupRepository, IdGenerator, PresentRepository,
-    UserRepository,
+    AvatarRepository, BudgetRepository, Clock, GroupLock, GroupRepository, IdGenerator,
+    PresentRepository, UserRepository,
 };
 use crate::domain::entities::{
     Group, MailDeliveryStatus, ManagedPerson, PendingMember, RecipientTarget, Subgroup,
@@ -13,12 +13,11 @@ use crate::domain::entities::{
 };
 use crate::domain::errors::DomainError;
 use crate::domain::ids::{
-    GroupId, InviteCode, ManagedPersonId, PendingMemberId, SubgroupId, UserId,
+    AvatarId, GroupId, InviteCode, ManagedPersonId, PendingMemberId, SubgroupId, UserId,
 };
 use crate::domain::rules::{
-    apply_set_admin_reveal_own_claims, apply_set_member_admin, build_managed_person_view,
-    build_pending_member_view, build_subgroup_view, can_assign_member_to_subgroup,
-    compute_delete_group_preview, derive_display_name_from_email,
+    apply_set_admin_reveal_own_claims, apply_set_member_admin, build_group_detail_view,
+    can_assign_member_to_subgroup, compute_delete_group_preview, derive_display_name_from_email,
     ensure_assign_subgroup_oracle_safe, ensure_can_delete_group, ensure_group_admin,
     ensure_group_managed_person_limit, ensure_group_member_limit,
     ensure_group_pending_member_limit, ensure_group_subgroup_limit, ensure_user_group_limit,
@@ -28,7 +27,7 @@ use crate::domain::rules::{
 };
 use crate::domain::views::{
     AdminAddMemberResultView, GroupDeletePreviewView, GroupDeleteResultView, GroupDetailView,
-    GroupSummaryView, MemberSummaryView,
+    GroupSummaryView,
 };
 
 const MAX_INVITE_CODE_ATTEMPTS: usize = 10;
@@ -42,6 +41,7 @@ pub struct GroupService {
     id_gen: Arc<dyn IdGenerator>,
     clock: Arc<dyn Clock>,
     mail: Option<Arc<MailService>>,
+    avatars: Option<Arc<dyn AvatarRepository>>,
 }
 
 impl GroupService {
@@ -64,11 +64,17 @@ impl GroupService {
             id_gen,
             clock,
             mail: None,
+            avatars: None,
         }
     }
 
     pub fn with_mail_service(mut self, mail: Arc<MailService>) -> Self {
         self.mail = Some(mail);
+        self
+    }
+
+    pub fn with_avatar_repo(mut self, avatars: Arc<dyn AvatarRepository>) -> Self {
+        self.avatars = Some(avatars);
         self
     }
 
@@ -773,6 +779,16 @@ impl GroupService {
         // Delete dependent aggregates BEFORE removing the group file
         let deleted_presents = self.presents.delete_by_group(group_id).await?;
         let deleted_budgets = self.budgets.delete_by_group(group_id).await?;
+        let mp_avatar_ids: Vec<AvatarId> = group
+            .managed_persons
+            .iter()
+            .filter_map(|mp| mp.avatar_id.clone())
+            .collect();
+        let deleted_avatars = if let Some(ref avatars) = self.avatars {
+            avatars.delete_many(&mp_avatar_ids).await?
+        } else {
+            0
+        };
         self.groups.delete(group_id).await?;
 
         if let Some(ref mail) = self.mail {
@@ -786,6 +802,7 @@ impl GroupService {
             deleted_budgets,
             deleted_subgroups,
             deleted_managed_persons,
+            deleted_avatars,
         })
     }
 
@@ -881,6 +898,7 @@ impl GroupService {
                         subgroup_id: sg_opt,
                         is_minor,
                         parental_consent_attested: effective_parental_consent,
+                        avatar_id: None,
                         created_by: actor_id,
                         created_at: now,
                     });
@@ -951,8 +969,8 @@ impl GroupService {
     }
 
     /// Atomically deletes a managed person under the per-group coordination lock,
-    /// deleting all dependent presents BEFORE committing the `Group` removal so an I/O
-    /// failure can never leave orphaned claimed presents.
+    /// deleting all dependent presents and avatar blob BEFORE committing the `Group` removal
+    /// so an I/O failure can never leave orphaned claimed presents or orphaned avatar files.
     pub async fn delete_managed_person(
         &self,
         actor: &UserId,
@@ -969,14 +987,18 @@ impl GroupService {
         if !group.is_member(actor) {
             return Err(DomainError::NotGroupMember);
         }
-        if group.find_managed_person(person_id).is_none() {
-            return Err(DomainError::NotFound);
-        }
+        let existing_person = group
+            .find_managed_person(person_id)
+            .ok_or(DomainError::NotFound)?;
+        let person_avatar_id = existing_person.avatar_id.clone();
 
-        // Delete dependent presents FIRST before removing person from Group
+        // Delete dependent presents & avatar blob FIRST before removing person from Group
         self.presents
             .delete_by_target(group_id, &RecipientTarget::ManagedPerson(person_id.clone()))
             .await?;
+        if let (Some(avatars), Some(aid)) = (&self.avatars, &person_avatar_id) {
+            avatars.delete(aid).await?;
+        }
 
         let actor_id = actor.clone();
         let pid = person_id.clone();
@@ -1270,50 +1292,6 @@ impl GroupService {
                 .unwrap_or_else(|| "Unknown".to_owned()),
         };
 
-        let mut members: Vec<MemberSummaryView> = users
-            .iter()
-            .map(|u| MemberSummaryView::from_user_in_group(u, group))
-            .collect();
-        members.sort_by_key(|m| m.name.to_lowercase());
-
-        let mut subgroups = group
-            .subgroups
-            .iter()
-            .map(|sg| build_subgroup_view(sg, group))
-            .collect::<Vec<_>>();
-        subgroups.sort_by_key(|sg| sg.name.to_lowercase());
-
-        let mut managed_persons = group
-            .managed_persons
-            .iter()
-            .map(|mp| build_managed_person_view(mp, group))
-            .collect::<Vec<_>>();
-        managed_persons.sort_by_key(|mp| mp.name.to_lowercase());
-
-        let mut pending_members = group
-            .pending_members
-            .iter()
-            .map(|pm| build_pending_member_view(pm, group))
-            .collect::<Vec<_>>();
-        pending_members.sort_by_key(|pm| pm.name.to_lowercase());
-
-        Ok(GroupDetailView {
-            id: group.id.clone(),
-            name: group.name.clone(),
-            description: group.description.clone(),
-            currency: group.currency.clone(),
-            invite_code: group.invite_code.clone(),
-            created_by: group.created_by.clone(),
-            creator_name,
-            is_creator: group.is_creator(actor),
-            is_admin: group.is_admin(actor),
-            reveal_own_claims: group.can_reveal_own_claims(actor),
-            member_count: group.member_ids.len(),
-            members,
-            pending_members,
-            subgroups,
-            managed_persons,
-            created_at: group.created_at,
-        })
+        Ok(build_group_detail_view(group, actor, &users, creator_name))
     }
 }

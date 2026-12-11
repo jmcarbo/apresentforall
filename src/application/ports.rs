@@ -2,18 +2,20 @@ use async_trait::async_trait;
 use chrono::{DateTime, Utc};
 use url::Url;
 
+use crate::domain::avatar::AvatarFormat;
 use crate::domain::entities::{
     BudgetPlan, ConsentRecord, ExtractedPresentMetadata, Group, MailActivityRecord,
     MailPreferences, OAuthPendingState, OAuthUserProfile, Present, RecipientTarget, Session, User,
 };
 use crate::domain::errors::DomainError;
 use crate::domain::ids::{
-    GroupId, InviteCode, MailActivityId, ManagedPersonId, PendingMemberId, PresentId, SessionId,
-    SubgroupId, UserId,
+    AvatarId, GroupId, InviteCode, MailActivityId, ManagedPersonId, PendingMemberId, PresentId,
+    SessionId, SubgroupId, UserId,
 };
 
 pub type PresentMutator = Box<dyn FnOnce(&mut Present) -> Result<(), DomainError> + Send>;
 pub type GroupMutator = Box<dyn FnOnce(&mut Group) -> Result<(), DomainError> + Send>;
+pub type UserMutator = Box<dyn FnOnce(&mut User) -> Result<(), DomainError> + Send>;
 
 #[async_trait]
 pub trait UserRepository: Send + Sync {
@@ -22,15 +24,72 @@ pub trait UserRepository: Send + Sync {
     async fn find_by_email(&self, email: &str) -> Result<Option<User>, DomainError>;
     async fn find_many_by_ids(&self, ids: &[UserId]) -> Result<Vec<User>, DomainError>;
     async fn save(&self, user: &User) -> Result<(), DomainError>;
+    /// Atomically reads, applies a pure domain mutation under an exclusive write lock,
+    /// and persists the updated `User` before releasing the lock.
+    async fn mutate_user(&self, id: &UserId, mutate: UserMutator) -> Result<User, DomainError>;
     /// Atomically creates or updates a user keyed by `google_sub` under a write lock,
-    /// preventing duplicate user files on concurrent first-time OAuth callbacks.
+    /// preventing duplicate user files on concurrent first-time OAuth callbacks while
+    /// preserving any user-uploaded `custom_avatar_id`.
     async fn upsert_by_google_sub(
         &self,
         profile: &OAuthUserProfile,
         new_user_id: UserId,
         now: DateTime<Utc>,
     ) -> Result<User, DomainError>;
+    /// Lists all `custom_avatar_id` values currently referenced by persisted users (for orphan GC).
+    async fn list_all_custom_avatar_ids(&self) -> Result<Vec<AvatarId>, DomainError>;
+    /// Atomically reads and deletes a user under the exclusive write lock, returning the
+    /// final persisted snapshot so callers can clean up dependent blobs without a race.
+    async fn delete_and_return(&self, id: &UserId) -> Result<Option<User>, DomainError>;
     async fn delete(&self, id: &UserId) -> Result<(), DomainError>;
+}
+
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct StoredAvatar {
+    pub id: AvatarId,
+    pub format: AvatarFormat,
+    pub bytes: Vec<u8>,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct AvatarFileMeta {
+    pub id: AvatarId,
+    pub format: AvatarFormat,
+    pub size_bytes: usize,
+}
+
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
+pub struct AvatarStorageStats {
+    pub file_count: usize,
+    pub total_bytes: u64,
+}
+
+#[async_trait]
+pub trait AvatarRepository: Send + Sync {
+    async fn save(
+        &self,
+        id: &AvatarId,
+        format: AvatarFormat,
+        bytes: &[u8],
+    ) -> Result<(), DomainError>;
+    /// Atomically checks storage quotas (accounting for an optional `replacing` avatar that
+    /// will be removed on commit) and writes the new avatar blob under a single exclusive lock.
+    async fn save_within_quota(
+        &self,
+        id: &AvatarId,
+        format: AvatarFormat,
+        bytes: &[u8],
+        replacing: Option<&AvatarId>,
+        max_files: usize,
+        max_bytes: u64,
+    ) -> Result<(), DomainError>;
+    async fn find(&self, id: &AvatarId) -> Result<Option<StoredAvatar>, DomainError>;
+    async fn metadata(&self, id: &AvatarId) -> Result<Option<AvatarFileMeta>, DomainError>;
+    async fn stats(&self) -> Result<AvatarStorageStats, DomainError>;
+    async fn delete(&self, id: &AvatarId) -> Result<bool, DomainError>;
+    async fn delete_many(&self, ids: &[AvatarId]) -> Result<usize, DomainError>;
+    async fn list_ids_older_than(&self, cutoff: DateTime<Utc>)
+        -> Result<Vec<AvatarId>, DomainError>;
 }
 
 #[async_trait]
@@ -236,6 +295,7 @@ pub trait IdGenerator: Send + Sync {
     fn next_invite_code(&self) -> InviteCode;
     fn next_mail_activity_id(&self) -> MailActivityId;
     fn next_pending_member_id(&self) -> PendingMemberId;
+    fn next_avatar_id(&self) -> AvatarId;
     fn next_secret_token(&self) -> String;
 }
 

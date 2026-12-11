@@ -26,6 +26,7 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
         &config.data_dir,
         &runtime.auth_service,
         &runtime.compliance_service,
+        &runtime.avatar_service,
     )
     .await
     {
@@ -33,6 +34,7 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
             stale_temp_files_removed = report.stale_temp_files_removed,
             expired_sessions_pruned = report.expired_sessions_pruned,
             expired_consents_pruned = report.expired_consents_pruned,
+            orphaned_avatars_pruned = report.orphaned_avatars_pruned,
             "startup storage maintenance completed"
         ),
         Err(err) => tracing::warn!(
@@ -58,6 +60,7 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
     let maintenance_data_dir = config.data_dir.clone();
     let maintenance_auth = runtime.auth_service.clone();
     let maintenance_compliance = runtime.compliance_service.clone();
+    let maintenance_avatars = runtime.avatar_service.clone();
     let mut maintenance_shutdown_rx = shutdown_rx.clone();
     let maintenance_task = tokio::spawn(async move {
         let mut ticker = interval(STORAGE_MAINTENANCE_INTERVAL);
@@ -72,11 +75,13 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
                         &maintenance_data_dir,
                         &maintenance_auth,
                         &maintenance_compliance,
+                        &maintenance_avatars,
                     ).await {
                         Ok(report) => tracing::info!(
                             stale_temp_files_removed = report.stale_temp_files_removed,
                             expired_sessions_pruned = report.expired_sessions_pruned,
                             expired_consents_pruned = report.expired_consents_pruned,
+                            orphaned_avatars_pruned = report.orphaned_avatars_pruned,
                             "periodic storage maintenance completed"
                         ),
                         Err(err) => tracing::warn!(

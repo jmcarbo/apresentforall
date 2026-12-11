@@ -12,6 +12,7 @@ use axum::Router;
 use crate::adapters::inbound::http::csrf::OriginTuple;
 use crate::adapters::inbound::http::dto::FlyDeployInfoDto;
 use crate::adapters::inbound::http::{AppState, build_router};
+use crate::adapters::outbound::fs::avatar_repo::FileAvatarRepository;
 use crate::adapters::outbound::fs::budget_repo::FileBudgetRepository;
 use crate::adapters::outbound::fs::consent_repo::FileConsentRepository;
 use crate::adapters::outbound::fs::group_lock::InMemoryGroupLock;
@@ -31,6 +32,7 @@ use crate::adapters::outbound::oauth::google::GoogleOAuthGateway;
 use crate::adapters::outbound::scraper::http_scraper::HttpUrlMetadataFetcher;
 use crate::adapters::outbound::system::{SystemClock, UuidIdGenerator};
 use crate::application::auth_service::AuthService;
+use crate::application::avatar_service::AvatarService;
 use crate::application::budget_service::BudgetService;
 use crate::application::compliance_service::ComplianceService;
 use crate::application::group_service::GroupService;
@@ -42,7 +44,7 @@ use crate::application::present_service::PresentService;
 use crate::config::{AppConfig, MailProviderKind};
 use crate::domain::errors::DomainError;
 
-/// Age threshold after which orphaned `.tmp-*` crash files are safe to sweep.
+/// Age threshold after which orphaned `.tmp-*` crash files and unreferenced avatars are safe to sweep.
 pub const STALE_TEMP_FILE_MAX_AGE: Duration = Duration::from_secs(10 * 60);
 
 /// Periodic storage maintenance interval (6 hours) to keep small persistent volumes clean.
@@ -53,12 +55,14 @@ pub struct StorageMaintenanceReport {
     pub stale_temp_files_removed: usize,
     pub expired_sessions_pruned: usize,
     pub expired_consents_pruned: usize,
+    pub orphaned_avatars_pruned: usize,
 }
 
 pub struct AppRuntime {
     pub router: Router,
     pub auth_service: Arc<AuthService>,
     pub compliance_service: Arc<ComplianceService>,
+    pub avatar_service: Arc<AvatarService>,
 }
 
 /// Composition root returning both the Axum `Router` and service handles needed
@@ -68,6 +72,7 @@ pub fn build_app_runtime(config: &AppConfig) -> Result<AppRuntime, DomainError> 
     let clock = Arc::new(SystemClock);
 
     let user_repo = Arc::new(FileUserRepository::new(&config.data_dir)?);
+    let avatar_repo = Arc::new(FileAvatarRepository::new(&config.data_dir)?);
     let group_repo = Arc::new(FileGroupRepository::new(&config.data_dir)?);
     let present_repo = Arc::new(FilePresentRepository::new(&config.data_dir)?);
     let budget_repo = Arc::new(FileBudgetRepository::new(&config.data_dir)?);
@@ -124,6 +129,15 @@ pub fn build_app_runtime(config: &AppConfig) -> Result<AppRuntime, DomainError> 
         clock.clone(),
     ));
 
+    let avatar_service = Arc::new(AvatarService::new(
+        avatar_repo.clone(),
+        user_repo.clone(),
+        group_repo.clone(),
+        group_lock.clone(),
+        id_gen.clone(),
+        clock.clone(),
+    ));
+
     let group_service = Arc::new(
         GroupService::new(
             group_repo.clone(),
@@ -134,7 +148,8 @@ pub fn build_app_runtime(config: &AppConfig) -> Result<AppRuntime, DomainError> 
             id_gen.clone(),
             clock.clone(),
         )
-        .with_mail_service(mail_service.clone()),
+        .with_mail_service(mail_service.clone())
+        .with_avatar_repo(avatar_repo.clone()),
     );
 
     let group_status_service = Arc::new(GroupStatusService::new(
@@ -171,23 +186,26 @@ pub fn build_app_runtime(config: &AppConfig) -> Result<AppRuntime, DomainError> 
         None
     };
 
-    let compliance_service = Arc::new(ComplianceService::new(
-        user_repo,
-        group_repo,
-        present_repo,
-        budget_repo,
-        session_repo,
-        consent_repo,
-        mail_prefs_repo,
-        mail_activity_repo,
-        group_lock,
-        clock,
-        config.legal.clone(),
-        config.fly_region.clone(),
-        mail_subprocessor_enabled,
-        mail_subprocessor_name,
-        MAX_MAIL_ACTIVITY_PER_USER,
-    ));
+    let compliance_service = Arc::new(
+        ComplianceService::new(
+            user_repo,
+            group_repo,
+            present_repo,
+            budget_repo,
+            session_repo,
+            consent_repo,
+            mail_prefs_repo,
+            mail_activity_repo,
+            group_lock,
+            clock,
+            config.legal.clone(),
+            config.fly_region.clone(),
+            mail_subprocessor_enabled,
+            mail_subprocessor_name,
+            MAX_MAIL_ACTIVITY_PER_USER,
+        )
+        .with_avatar_repo(avatar_repo),
+    );
 
     let metadata_service = Arc::new(MetadataService::new(url_fetcher));
 
@@ -204,6 +222,7 @@ pub fn build_app_runtime(config: &AppConfig) -> Result<AppRuntime, DomainError> 
 
     let state = AppState {
         auth_service: auth_service.clone(),
+        avatar_service: avatar_service.clone(),
         group_service,
         group_status_service,
         present_service,
@@ -222,6 +241,7 @@ pub fn build_app_runtime(config: &AppConfig) -> Result<AppRuntime, DomainError> 
         router,
         auth_service,
         compliance_service,
+        avatar_service,
     })
 }
 
@@ -231,11 +251,13 @@ pub fn build_app(config: &AppConfig) -> Result<Router, DomainError> {
 }
 
 /// Executes one storage maintenance pass: sweeps orphaned `.tmp-*` crash files older than
-/// `STALE_TEMP_FILE_MAX_AGE` and prunes expired session and consent files.
+/// `STALE_TEMP_FILE_MAX_AGE`, prunes expired session and consent files, and removes any
+/// orphaned avatar files left behind by a crash.
 pub async fn run_storage_maintenance(
     data_dir: &Path,
     auth_service: &AuthService,
     compliance_service: &ComplianceService,
+    avatar_service: &AvatarService,
 ) -> Result<StorageMaintenanceReport, DomainError> {
     let dir = data_dir.to_path_buf();
     let stale_temp_files_removed = tokio::task::spawn_blocking(move || {
@@ -246,10 +268,14 @@ pub async fn run_storage_maintenance(
 
     let expired_sessions_pruned = auth_service.prune_expired_sessions().await?;
     let expired_consents_pruned = compliance_service.prune_expired_consents().await?;
+    let orphaned_avatars_pruned = avatar_service
+        .prune_orphaned_avatars(STALE_TEMP_FILE_MAX_AGE)
+        .await?;
 
     Ok(StorageMaintenanceReport {
         stale_temp_files_removed,
         expired_sessions_pruned,
         expired_consents_pruned,
+        orphaned_avatars_pruned,
     })
 }

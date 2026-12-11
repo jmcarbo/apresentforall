@@ -12,7 +12,7 @@ use crate::domain::rules::{
     apply_claim, apply_edit_present, apply_mark_purchased, apply_unclaim,
     build_managed_person_view, build_subgroup_view, can_manage_present, ensure_group_present_limit,
     is_present_recipient, project_for_buyer, project_for_group_member, project_for_recipient,
-    project_for_recipient_wishlist, validate_present_input,
+    project_for_recipient_wishlist, resolve_target_avatar_url, validate_present_input,
 };
 use crate::domain::views::{
     GroupPresentView, ManagedPersonWishlistView, MemberSummaryView, MemberWishlistView,
@@ -417,12 +417,7 @@ impl PresentService {
         let mut views = Vec::with_capacity(mine.len());
         for present in &mine {
             let target_name = resolve_target_name(present, &group, &users_map);
-            let recipient_avatar = match present.effective_target() {
-                RecipientTarget::AccountUser(uid) => {
-                    users_map.get(&uid).and_then(|u| u.avatar_url.clone())
-                }
-                RecipientTarget::ManagedPerson(_) | RecipientTarget::Subgroup(_) => None,
-            };
+            let recipient_avatar = resolve_target_avatar_url(present, &group, &users_map);
 
             views.push(project_for_buyer(
                 present,
@@ -556,13 +551,21 @@ impl PresentService {
     ) -> Result<GroupPresentView, DomainError> {
         let users_map = self.load_group_users_map(group).await?;
         let target_name = resolve_target_name(present, group, &users_map);
+        let recipient_avatar = resolve_target_avatar_url(present, group, &users_map);
         let claimed_by_name = present
             .claimed_by
             .as_ref()
             .and_then(|uid| users_map.get(uid))
             .map(|u| u.name.clone());
 
-        project_for_group_member(present, actor, group, target_name, claimed_by_name)
+        project_for_group_member(
+            present,
+            actor,
+            group,
+            target_name,
+            recipient_avatar,
+            claimed_by_name,
+        )
     }
 }
 
@@ -596,6 +599,7 @@ fn project_group_present_list(
 ) -> Result<Vec<GroupPresentView>, DomainError> {
     let mut projected = Vec::with_capacity(presents.len());
     for present in presents {
+        let recipient_avatar = resolve_target_avatar_url(present, group, users_map);
         let claimed_by_name = present
             .claimed_by
             .as_ref()
@@ -607,6 +611,7 @@ fn project_group_present_list(
             actor,
             group,
             target_name.to_owned(),
+            recipient_avatar,
             claimed_by_name,
         )?);
     }

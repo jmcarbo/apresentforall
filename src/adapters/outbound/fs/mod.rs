@@ -1,3 +1,4 @@
+pub mod avatar_repo;
 pub mod budget_repo;
 pub mod consent_repo;
 pub mod group_lock;

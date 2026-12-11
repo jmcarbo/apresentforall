@@ -7,6 +7,7 @@ pub mod handlers;
 use std::path::PathBuf;
 use std::sync::Arc;
 
+use axum::extract::DefaultBodyLimit;
 use axum::http::header::{HeaderName, HeaderValue};
 use axum::middleware;
 use axum::routing::{delete, get, post, put};
@@ -19,9 +20,10 @@ use crate::adapters::inbound::http::csrf::{OriginTuple, csrf_protect};
 use crate::adapters::inbound::http::dto::FlyDeployInfoDto;
 use crate::adapters::inbound::http::error::ApiErrorBody;
 use crate::adapters::inbound::http::handlers::{
-    auth, budgets, compliance, deploy, groups, health, mail, presents,
+    auth, avatars, budgets, compliance, deploy, groups, health, mail, presents,
 };
 use crate::application::auth_service::AuthService;
+use crate::application::avatar_service::AvatarService;
 use crate::application::budget_service::BudgetService;
 use crate::application::compliance_service::ComplianceService;
 use crate::application::group_service::GroupService;
@@ -29,6 +31,7 @@ use crate::application::group_status_service::GroupStatusService;
 use crate::application::mail_service::MailService;
 use crate::application::metadata_service::MetadataService;
 use crate::application::present_service::PresentService;
+use crate::domain::avatar::MAX_AVATAR_BYTES;
 
 const CONTENT_SECURITY_POLICY_PROD: &str = "default-src 'self'; script-src 'self'; style-src 'self' 'unsafe-inline'; font-src 'self' data:; img-src 'self' data: https:; connect-src 'self'; object-src 'none'; frame-ancestors 'none'; base-uri 'self'; form-action 'self'";
 const CONTENT_SECURITY_POLICY_DEV: &str = "default-src 'self'; script-src 'self'; style-src 'self' 'unsafe-inline'; font-src 'self' data:; img-src 'self' data: https: http:; connect-src 'self'; object-src 'none'; frame-ancestors 'none'; base-uri 'self'; form-action 'self'";
@@ -38,6 +41,7 @@ const PERMISSIONS_POLICY: &str =
 #[derive(Clone)]
 pub struct AppState {
     pub auth_service: Arc<AuthService>,
+    pub avatar_service: Arc<AvatarService>,
     pub group_service: Arc<GroupService>,
     pub group_status_service: Arc<GroupStatusService>,
     pub present_service: Arc<PresentService>,
@@ -52,10 +56,21 @@ pub struct AppState {
 }
 
 pub fn build_router(state: AppState, static_dir: PathBuf) -> Router {
+    let avatar_upload_routes = Router::new()
+        .route("/me/avatar", put(avatars::upload_my_avatar))
+        .route(
+            "/groups/{group_id}/managed-persons/{person_id}/avatar",
+            put(avatars::upload_managed_person_avatar),
+        )
+        .layer(DefaultBodyLimit::max(MAX_AVATAR_BYTES));
+
     let api_routes = Router::new()
+        .merge(avatar_upload_routes)
         .route("/health", get(health::health))
         .route("/deploy/fly-info", get(deploy::fly_info))
         .route("/me", get(auth::me))
+        .route("/me/avatar", delete(avatars::delete_my_avatar))
+        .route("/avatars/{avatar_id}", get(avatars::get_avatar))
         .route("/groups", get(groups::list_groups).post(groups::create_group))
         .route("/groups/join", post(groups::join_group))
         .route(
@@ -96,6 +111,10 @@ pub fn build_router(state: AppState, static_dir: PathBuf) -> Router {
         .route(
             "/groups/{group_id}/managed-persons/{person_id}",
             put(groups::update_managed_person).delete(groups::delete_managed_person),
+        )
+        .route(
+            "/groups/{group_id}/managed-persons/{person_id}/avatar",
+            delete(avatars::delete_managed_person_avatar),
         )
         .route(
             "/groups/{group_id}/subgroups",
@@ -164,7 +183,7 @@ pub fn build_router(state: AppState, static_dir: PathBuf) -> Router {
         .route("/compliance/account", delete(compliance::erase_my_account))
         .fallback(api_not_found)
         .layer(middleware::from_fn_with_state(state.clone(), csrf_protect))
-        .layer(SetResponseHeaderLayer::overriding(
+        .layer(SetResponseHeaderLayer::if_not_present(
             HeaderName::from_static("cache-control"),
             HeaderValue::from_static("no-store"),
         ));
@@ -207,7 +226,7 @@ pub fn build_router(state: AppState, static_dir: PathBuf) -> Router {
             HeaderName::from_static("referrer-policy"),
             HeaderValue::from_static("strict-origin-when-cross-origin"),
         ))
-        .layer(SetResponseHeaderLayer::overriding(
+        .layer(SetResponseHeaderLayer::if_not_present(
             HeaderName::from_static("content-security-policy"),
             HeaderValue::from_static(csp),
         ))
