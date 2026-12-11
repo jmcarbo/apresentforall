@@ -121,7 +121,7 @@ flowchart TD
 
 ## 3. Data Retention & Plain-File Lifecycle Schedule
 
-All persistent data resides as pretty-printed, human-readable JSON files with `0700` directory and `0600` file permissions under `DATA_DIR` (`/data` on Fly.io), written atomically via temp-file + `fsync` + `rename`:
+The table describes default plaintext storage under `DATA_DIR` (`/data` on Fly.io). Records use JSON and avatars use binary image files. On Unix, directories use mode 0700 and files use mode 0600. With [encrypted storage](POST_QUANTUM_ENCRYPTION.md), session filenames use `sessions/<digest>.v1.json`. Family photos remain accessible only to circle members and use the instance key, like other avatars.
 
 | Storage Location | Data Stored | Retention / TTL | Deletion & Maintenance Lifecycle |
 | :--- | :--- | :--- | :--- |
@@ -206,7 +206,7 @@ Authenticated users can permanently erase their account and all associated perso
 
 **Atomic, Deadlock-Free Erasure Algorithm:**
 1. Authenticate caller (`AuthenticatedUser(user)`), validate `{ "confirm": "DELETE MY ACCOUNT" }`, and verify CSRF `Origin`/`Referer`.
-2. **Session-first invalidation:** Delete all `/data/sessions/<sid>.json` files belonging to `user_id` immediately so active tokens on other devices cannot race subsequent steps.
+2. **Session-first invalidation:** Delete all files in `/data/sessions/` belonging to `user_id` immediately so active tokens on other devices cannot race subsequent steps.
 3. Enumerate all `group_id`s where the user is a member or holds any present, claim, or budget; **sort `group_id`s lexicographically** before acquiring per-group `GroupLock`s (strict total lock ordering prevents deadlocks under concurrent requests).
 4. For each affected group (while holding its `GroupLock`):
    - **Release active claims:** For every present `p` where `p.claimed_by == Some(user_id)`, set `p.claimed_by = None`, `p.claimed_at = None`, `p.purchased = false`, update `p.updated_at`, and atomically persist `p` (returns gifts cleanly to `Available` for other relatives).

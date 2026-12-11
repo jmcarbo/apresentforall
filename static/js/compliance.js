@@ -1090,7 +1090,10 @@ export function bindComplianceEvents({ onConsentVisualChange, onAccountErased } 
     cDom.inputExportPqcPubkey.addEventListener('input', clearPqcExportError);
   }
   if (cDom.modalPrivacyData) {
-    cDom.modalPrivacyData.addEventListener('close', resetPqcExportForm);
+    cDom.modalPrivacyData.addEventListener('close', () => {
+      // A delayed close event can arrive after this dialog was reopened.
+      if (!cDom.modalPrivacyData.open) resetPqcExportForm();
+    });
   }
   if (cDom.inputEraseAccountConfirm) {
     cDom.inputEraseAccountConfirm.addEventListener('input', syncEraseAccountButtonState);

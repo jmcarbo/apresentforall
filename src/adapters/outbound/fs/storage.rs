@@ -314,16 +314,17 @@ fn atomic_write_with_ext(path: &Path, payload: &[u8], tmp_ext: &str) -> Result<(
         )));
     }
 
-    // Best-effort sync of parent directory for crash durability of the rename entry.
-    if let Ok(dir_file) = File::open(parent)
-        && let Err(err) = dir_file.sync_all()
-    {
-        tracing::warn!(
-            dir = %parent.display(),
-            error = %err,
-            "parent directory fsync failed after atomic rename"
-        );
-    }
+    // Key creation and rotation must not report success until the
+    // directory entry pointing to the new keyring is durable too.
+    #[cfg(unix)]
+    File::open(parent)
+        .and_then(|dir| dir.sync_all())
+        .map_err(|err| {
+            DomainError::StorageError(format!(
+                "failed to sync directory {} after rename: {err}",
+                parent.display()
+            ))
+        })?;
 
     Ok(())
 }
@@ -662,7 +663,15 @@ fn check_record(
         }
         ("presents", Some(KeyScope::Group(_))) => true,
         // A crash may leave orphaned records after their parent group was shredded.
-        ("presents" | "budgets", None) => true,
+        ("presents", None) => true,
+        ("budgets", None) => path
+            .parent()
+            .and_then(Path::file_name)
+            .and_then(|name| name.to_str())
+            .is_some_and(|id| {
+                let group = GroupId::new(id);
+                group.is_valid() && cipher.group_key_info(&group).is_none()
+            }),
         (_, Some(KeyScope::Instance)) => expected_kind == PQC_SCOPE_KIND_INSTANCE,
         _ => false,
     };
@@ -1285,6 +1294,13 @@ mod tests {
         let report = migrate_data_dir_to_pqc(dir, cipher.as_ref(), false).unwrap();
         assert_eq!(report.files_reencrypted, 2);
         assert_eq!(verify_strict_storage(dir, cipher.as_ref()).unwrap(), 0);
+
+        let mut budget_record = fs::read(&budget).unwrap();
+        budget_record[12] ^= 1;
+        fs::write(&budget, &budget_record).unwrap();
+        assert!(verify_strict_storage(dir, cipher.as_ref()).is_err());
+        budget_record[12] ^= 1;
+        fs::write(&budget, &budget_record).unwrap();
 
         let mut record = fs::read(&path).unwrap();
         record[8] = 1;

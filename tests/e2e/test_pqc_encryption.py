@@ -216,6 +216,10 @@ def verify_export_form(page: Page, tool_bin: Path, tmp_path: Path) -> None:
     submit = page.locator("#btn-export-my-data-pqc")
     error = page.locator("#pqc-export-error")
 
+    password.fill("new dialog input")
+    page.locator("#modal-privacy-data").dispatch_event("close")
+    assert password.input_value() == "new dialog input"
+
     for invalid in ("🎁" * 6, "x" * 257):
         password.fill(invalid)
         assert password.input_value() == invalid

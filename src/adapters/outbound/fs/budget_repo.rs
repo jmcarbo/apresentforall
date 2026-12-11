@@ -348,6 +348,11 @@ impl BudgetRepository for FileBudgetRepository {
                         Zeroizing::new(plaintext)
                     }
                     ResolvedDecryption::ShreddedGroupKey => {
+                        if cipher.group_key_info(&gid).is_some() {
+                            return Err(DomainError::StorageError(
+                                "unrecognized budget key for a live group".to_owned(),
+                            ));
+                        }
                         // Tolerate concurrent deletion/crypto-shredding of a sibling group during DSAR export.
                         tracing::warn!(
                             group_dir = %gid_str,

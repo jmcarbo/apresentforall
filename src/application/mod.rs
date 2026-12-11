@@ -3,7 +3,6 @@ pub mod avatar_service;
 pub mod budget_service;
 pub mod compliance_service;
 pub mod group_service;
-mod group_snapshot;
 pub mod group_status_service;
 pub mod group_transfer_service;
 pub mod mail_service;
