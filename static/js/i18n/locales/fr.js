@@ -929,6 +929,8 @@ export default {
     'Lien atteint, mais aucun détail produit n’a été trouvé. Votre lien est prêt : complétez les détails ci-dessous.',
   'composer.url_filled_ready_with_site':
     'Champs remplis ({fields}) depuis {site}. Vérifiez ou modifiez avant d’enregistrer.',
+  'composer.url_filled_link_only':
+    'La boutique était inaccessible. Les suggestions se basent uniquement sur le lien. Vérifiez votre souhait avant de l’enregistrer.',
   'composer.url_filled_ready_generic':
     'Champs remplis ({fields}). Vérifiez ou modifiez avant d’enregistrer.',
   'composer.url_filled_check_currency_with_site':

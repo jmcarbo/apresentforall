@@ -630,6 +630,8 @@ pub struct ExtractUrlRequest {
 
 #[derive(Debug, Serialize)]
 pub struct ExtractUrlResponse {
+    #[serde(skip_serializing_if = "std::ops::Not::not")]
+    pub link_only: bool,
     pub url: String,
     pub name: Option<String>,
     pub description: Option<String>,
@@ -642,6 +644,7 @@ pub struct ExtractUrlResponse {
 impl From<ExtractedPresentMetadata> for ExtractUrlResponse {
     fn from(m: ExtractedPresentMetadata) -> Self {
         Self {
+            link_only: m.link_only,
             url: m.url,
             name: m.name,
             description: m.description,

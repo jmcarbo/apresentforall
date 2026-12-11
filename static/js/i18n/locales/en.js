@@ -929,6 +929,8 @@ export default {
     'Link reached, but no product details were found. Your link is ready — fill in the wish details below.',
   'composer.url_filled_ready_with_site':
     'Filled {fields} from {site}. Review or edit before saving.',
+  'composer.url_filled_link_only':
+    'The store was unavailable. Any suggested details were inferred from the link. Review your wish before saving.',
   'composer.url_filled_ready_generic':
     'Filled {fields}. Review or edit before saving.',
   'composer.url_filled_check_currency_with_site':

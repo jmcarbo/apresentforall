@@ -583,6 +583,7 @@ pub fn extract_amazon_metadata(
     let (price_cents, currency) = extract_amazon_price_and_currency(document, marketplace);
 
     ExtractedPresentMetadata {
+        link_only: false,
         url: canonical_url,
         name,
         description,

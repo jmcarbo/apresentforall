@@ -929,6 +929,8 @@ export default {
     'Enllaç assolit, però no s’han trobat detalls del producte. El teu enllaç és llest: completa els detalls a sota.',
   'composer.url_filled_ready_with_site':
     'S’ha emplenat {fields} des de {site}. Revisa-ho o edita-ho abans de desar.',
+  'composer.url_filled_link_only':
+    'La botiga no estava disponible. Els suggeriments es basen només en l’enllaç. Revisa el teu desig abans de desar-lo.',
   'composer.url_filled_ready_generic':
     'S’ha emplenat {fields}. Revisa-ho o edita-ho abans de desar.',
   'composer.url_filled_check_currency_with_site':
