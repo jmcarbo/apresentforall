@@ -90,10 +90,37 @@ pub async fn google_callback(
         .map(|c| c.value().to_owned())
         .ok_or(ApiError(DomainError::Unauthorized))?;
 
-    let (_user, session) = state
+    let (user, session) = match state
         .auth_service
         .complete_google_callback(&code, &query_state, &cookie_state)
-        .await?;
+        .await
+    {
+        Ok(pair) => pair,
+        Err(DomainError::ExternalServiceError(msg)) if msg.contains("email_unverified") => {
+            tracing::warn!(error = %msg, "rejecting OAuth login with unverified Google email");
+            return Ok((
+                StatusCode::FOUND,
+                jar.add(clear_state_cookie),
+                [(
+                    header::LOCATION,
+                    HeaderValue::from_static("/?auth_error=email_unverified"),
+                )],
+            ));
+        }
+        Err(err) => return Err(ApiError(err)),
+    };
+
+    if let Err(err) = state
+        .group_service
+        .claim_pending_memberships_for_user(&user)
+        .await
+    {
+        tracing::warn!(
+            user_id = %user.id,
+            error = %err,
+            "best-effort pending membership claim failed after OAuth callback"
+        );
+    }
 
     let session_cookie = Cookie::build((SESSION_COOKIE_NAME, session.id.to_string()))
         .http_only(true)

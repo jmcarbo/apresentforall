@@ -11,12 +11,12 @@ use crate::domain::entities::{
 use crate::domain::errors::DomainError;
 use crate::domain::ids::{ManagedPersonId, SubgroupId, UserId};
 use crate::domain::views::{
-    BudgetBucketView, BudgetSummaryView, BuyingPresentView, GroupDeletePreviewView,
-    GroupDeleteResultView, GroupDetailView, GroupPresentView, GroupSummaryView,
-    MailBatchDeliveryResultView, MailDeliveryResultView, MailStatusView, ManagedPersonView,
-    ManagedPersonWishlistView, MemberSummaryView, MemberWishlistView, MyBuyingView, MyWishlistView,
-    OthersWishlistsView, RecipientPresentView, SubgroupView, SubgroupWishlistView,
-    UnassignedSpendView,
+    AdminAddMemberResultView, BudgetBucketView, BudgetSummaryView, BuyingPresentView,
+    GroupDeletePreviewView, GroupDeleteResultView, GroupDetailView, GroupPresentView,
+    GroupSummaryView, MailBatchDeliveryResultView, MailDeliveryResultView, MailStatusView,
+    ManagedPersonView, ManagedPersonWishlistView, MemberSummaryView, MemberWishlistView,
+    MyBuyingView, MyWishlistView, OthersWishlistsView, PendingMemberView, RecipientPresentView,
+    SubgroupView, SubgroupWishlistView, UnassignedSpendView,
 };
 
 #[derive(Debug, Serialize)]
@@ -151,6 +151,8 @@ pub struct MemberSummaryDto {
     pub avatar_url: Option<String>,
     pub contact_email: Option<String>,
     pub subgroup_id: Option<String>,
+    pub is_admin: bool,
+    pub is_creator: bool,
 }
 
 impl From<MemberSummaryView> for MemberSummaryDto {
@@ -162,6 +164,35 @@ impl From<MemberSummaryView> for MemberSummaryDto {
             avatar_url: m.avatar_url,
             contact_email: m.contact_email,
             subgroup_id: m.subgroup_id.map(IntoString::into_string),
+            is_admin: m.is_admin,
+            is_creator: m.is_creator,
+        }
+    }
+}
+
+#[derive(Debug, Serialize)]
+pub struct PendingMemberDto {
+    pub id: String,
+    pub email: String,
+    pub name: String,
+    pub subgroup_id: Option<String>,
+    pub subgroup_name: Option<String>,
+    pub make_admin: bool,
+    pub added_by: String,
+    pub created_at: DateTime<Utc>,
+}
+
+impl From<PendingMemberView> for PendingMemberDto {
+    fn from(pm: PendingMemberView) -> Self {
+        Self {
+            id: pm.id.into_string(),
+            email: pm.email,
+            name: pm.name,
+            subgroup_id: pm.subgroup_id.map(IntoString::into_string),
+            subgroup_name: pm.subgroup_name,
+            make_admin: pm.make_admin,
+            added_by: pm.added_by.into_string(),
+            created_at: pm.created_at,
         }
     }
 }
@@ -246,6 +277,39 @@ pub struct DeleteGroupRequest {
 }
 
 #[derive(Debug, Deserialize)]
+pub struct UpdateGroupRequest {
+    #[serde(default)]
+    pub name: Option<String>,
+    #[serde(default)]
+    pub description: Option<String>,
+    #[serde(default)]
+    pub currency: Option<String>,
+}
+
+#[derive(Debug, Deserialize)]
+pub struct AdminAddMemberRequest {
+    pub email: String,
+    #[serde(default)]
+    pub name: Option<String>,
+    #[serde(default)]
+    pub subgroup_id: Option<String>,
+    #[serde(default)]
+    pub is_admin: bool,
+    #[serde(default)]
+    pub send_invite_email: bool,
+}
+
+#[derive(Debug, Deserialize)]
+pub struct SetMemberAdminRequest {
+    pub is_admin: bool,
+}
+
+#[derive(Debug, Deserialize)]
+pub struct SetAdminSurpriseShieldRequest {
+    pub reveal_own_claims: bool,
+}
+
+#[derive(Debug, Deserialize)]
 pub struct UpdateMemberEmailRequest {
     #[serde(default)]
     pub email: Option<String>,
@@ -309,7 +373,10 @@ pub struct GroupSummaryDto {
     pub invite_code: String,
     pub created_by: String,
     pub is_creator: bool,
+    pub is_admin: bool,
+    pub reveal_own_claims: bool,
     pub member_count: usize,
+    pub pending_member_count: usize,
     pub subgroup_count: usize,
     pub managed_person_count: usize,
     pub created_at: DateTime<Utc>,
@@ -325,7 +392,10 @@ impl From<GroupSummaryView> for GroupSummaryDto {
             invite_code: g.invite_code.into_string(),
             created_by: g.created_by.into_string(),
             is_creator: g.is_creator,
+            is_admin: g.is_admin,
+            reveal_own_claims: g.reveal_own_claims,
             member_count: g.member_count,
+            pending_member_count: g.pending_member_count,
             subgroup_count: g.subgroup_count,
             managed_person_count: g.managed_person_count,
             created_at: g.created_at,
@@ -343,8 +413,11 @@ pub struct GroupDetailDto {
     pub created_by: String,
     pub creator_name: String,
     pub is_creator: bool,
+    pub is_admin: bool,
+    pub reveal_own_claims: bool,
     pub member_count: usize,
     pub members: Vec<MemberSummaryDto>,
+    pub pending_members: Vec<PendingMemberDto>,
     pub subgroups: Vec<SubgroupDto>,
     pub managed_persons: Vec<ManagedPersonDto>,
     pub created_at: DateTime<Utc>,
@@ -361,8 +434,15 @@ impl From<GroupDetailView> for GroupDetailDto {
             created_by: g.created_by.into_string(),
             creator_name: g.creator_name,
             is_creator: g.is_creator,
+            is_admin: g.is_admin,
+            reveal_own_claims: g.reveal_own_claims,
             member_count: g.member_count,
             members: g.members.into_iter().map(MemberSummaryDto::from).collect(),
+            pending_members: g
+                .pending_members
+                .into_iter()
+                .map(PendingMemberDto::from)
+                .collect(),
             subgroups: g.subgroups.into_iter().map(SubgroupDto::from).collect(),
             managed_persons: g
                 .managed_persons
@@ -382,6 +462,33 @@ pub struct GroupsListResponse {
 #[derive(Debug, Serialize)]
 pub struct GroupResponse {
     pub group: GroupDetailDto,
+}
+
+#[derive(Debug, Serialize)]
+pub struct AdminAddMemberResponse {
+    pub outcome: String,
+    pub group: GroupDetailDto,
+    pub added_user_id: Option<String>,
+    pub pending_member_id: Option<String>,
+    pub invite_email_sent: bool,
+}
+
+impl From<AdminAddMemberResultView> for AdminAddMemberResponse {
+    fn from(r: AdminAddMemberResultView) -> Self {
+        Self {
+            outcome: r.outcome,
+            group: GroupDetailDto::from(r.group),
+            added_user_id: r.added_user_id.map(IntoString::into_string),
+            pending_member_id: r.pending_member_id.map(IntoString::into_string),
+            invite_email_sent: r.invite_email_sent,
+        }
+    }
+}
+
+#[derive(Debug, Serialize)]
+pub struct AdminSurpriseShieldResponse {
+    pub group: GroupDetailDto,
+    pub reveal_own_claims: bool,
 }
 
 #[derive(Debug, Serialize)]
@@ -587,8 +694,13 @@ impl SetBudgetRequest {
     }
 }
 
-/// Strictly blind HTTP DTO for a recipient viewing their own present.
-/// Contains ZERO claim, buyer, or purchase fields.
+/// HTTP DTO for a recipient viewing their own present.
+///
+/// PRIVACY INVARIANT:
+/// `claimed_by_id`, `claimed_by_name`, and `purchased` are `None` (and omitted completely
+/// from serialized JSON via `skip_serializing_if = "Option::is_none"`) for all non-admins
+/// and all hidden admins. They are populated ONLY when an admin explicitly opts in to
+/// `reveal_own_claims` for themselves in this circle.
 #[derive(Debug, Serialize)]
 pub struct RecipientPresentDto {
     pub id: String,
@@ -602,6 +714,12 @@ pub struct RecipientPresentDto {
     pub url: String,
     pub image_url: Option<String>,
     pub price_cents: Option<u64>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub claimed_by_id: Option<String>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub claimed_by_name: Option<String>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub purchased: Option<bool>,
     pub created_at: DateTime<Utc>,
     pub updated_at: DateTime<Utc>,
 }
@@ -620,6 +738,9 @@ impl From<RecipientPresentView> for RecipientPresentDto {
             url: v.url,
             image_url: v.image_url,
             price_cents: v.price_cents,
+            claimed_by_id: v.claimed_by_id.map(IntoString::into_string),
+            claimed_by_name: v.claimed_by_name,
+            purchased: v.purchased,
             created_at: v.created_at,
             updated_at: v.updated_at,
         }
@@ -768,6 +889,7 @@ impl From<SubgroupWishlistView> for SubgroupWishlistDto {
 #[derive(Debug, Serialize)]
 pub struct RecipientWishlistResponse {
     pub currency: String,
+    pub reveal_own_claims: bool,
     pub presents: Vec<RecipientPresentDto>,
     pub subgroup_presents: Vec<RecipientPresentDto>,
     pub my_subgroup: Option<SubgroupDto>,
@@ -777,6 +899,7 @@ impl From<MyWishlistView> for RecipientWishlistResponse {
     fn from(v: MyWishlistView) -> Self {
         Self {
             currency: v.currency,
+            reveal_own_claims: v.reveal_own_claims,
             presents: v
                 .presents
                 .into_iter()

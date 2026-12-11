@@ -20,10 +20,13 @@ import {
   getActiveCurrency,
   getMembers,
   getManagedPersons,
+  getPendingMembers,
   getSubgroups,
   getTotalPeopleCount,
   getActiveGroupSummary,
   isActiveGroupCreator,
+  isActiveGroupAdmin,
+  canRevealOwnClaims,
   getActiveGroupCreatorName,
   getMySubgroup,
   getVisibleOtherSubgroups,
@@ -31,6 +34,7 @@ import {
   getTotalOthersPresentsCount,
   getBuyingCounts,
   findMyPresentById,
+  findAnyPresentById,
   findSubgroupBudget,
   isMailConfigured,
   getMailPublicUrl,
@@ -54,6 +58,7 @@ import {
   buildBuyingItemRow,
   buildSubgroupCard,
   buildPeopleList,
+  buildPendingMembersList,
   buildMembersStrip,
   buildDeleteGroupTriggerButton,
   buildDeleteGroupImpactGrid,
@@ -95,6 +100,8 @@ const dom = {
 
   activeGroupName: document.getElementById('active-group-name'),
   activeGroupCurrency: document.getElementById('active-group-currency'),
+  activeGroupRoleBadge: document.getElementById('active-group-role-badge'),
+  btnEditGroup: document.getElementById('btn-edit-group'),
   activeGroupDesc: document.getElementById('active-group-desc'),
   groupMembersList: document.getElementById('group-members-list'),
   groupInviteCode: document.getElementById('group-invite-code'),
@@ -111,6 +118,13 @@ const dom = {
   panelOthersWishlists: document.getElementById('panel-others-wishlists'),
   panelMyBuying: document.getElementById('panel-my-buying'),
   panelPeopleFamilies: document.getElementById('panel-people-families'),
+
+  surpriseShieldBanner: document.getElementById('surprise-shield-banner'),
+  surpriseShieldIcon: document.getElementById('surprise-shield-icon'),
+  surpriseShieldTitle: document.getElementById('surprise-shield-title'),
+  surpriseShieldText: document.getElementById('surprise-shield-text'),
+  surpriseShieldSummary: document.getElementById('surprise-shield-summary'),
+  surpriseShieldActions: document.getElementById('surprise-shield-actions'),
 
   addPresentForm: document.getElementById('add-present-form'),
   inputPresentUrl: document.getElementById('input-present-url'),
@@ -133,6 +147,7 @@ const dom = {
   myWishlistGrid: document.getElementById('my-wishlist-grid'),
   mySubgroupWishlistSection: document.getElementById('my-subgroup-wishlist-section'),
   mySubgroupWishlistTitle: document.getElementById('my-subgroup-wishlist-title'),
+  mySubgroupShieldPill: document.getElementById('my-subgroup-shield-pill'),
   mySubgroupWishlistCount: document.getElementById('my-subgroup-wishlist-count'),
   mySubgroupWishlistGrid: document.getElementById('my-subgroup-wishlist-grid'),
 
@@ -152,10 +167,21 @@ const dom = {
   btnNewSubgroup: document.getElementById('btn-new-subgroup'),
   subgroupsCount: document.getElementById('subgroups-count'),
   subgroupsGrid: document.getElementById('subgroups-grid'),
+  btnAdminAddMember: document.getElementById('btn-admin-add-member'),
   btnEmailReminder: document.getElementById('btn-email-reminder'),
   btnAddManagedPerson: document.getElementById('btn-add-managed-person'),
   peopleCount: document.getElementById('people-count'),
   peopleList: document.getElementById('people-list'),
+  pendingMembersSection: document.getElementById('pending-members-section'),
+  pendingMembersCount: document.getElementById('pending-members-count'),
+  pendingMembersList: document.getElementById('pending-members-list'),
+
+  adminShieldControlCard: document.getElementById('admin-shield-control-card'),
+  adminShieldCardInner: document.getElementById('admin-shield-card-inner'),
+  adminShieldControlIcon: document.getElementById('admin-shield-control-icon'),
+  adminShieldControlBadge: document.getElementById('admin-shield-control-badge'),
+  adminShieldControlDesc: document.getElementById('admin-shield-control-desc'),
+  adminShieldControlActions: document.getElementById('admin-shield-control-actions'),
 
   dangerZoneSection: document.getElementById('danger-zone-section'),
   dangerZoneCard: document.getElementById('danger-zone-card'),
@@ -311,6 +337,27 @@ const dom = {
   hintReminderTarget: document.getElementById('hint-reminder-target'),
   inputReminderNote: document.getElementById('input-reminder-note'),
   btnSubmitEmailReminder: document.getElementById('btn-submit-email-reminder'),
+
+  modalAdminRevealConfirm: document.getElementById('modal-admin-reveal-confirm'),
+  btnConfirmAdminReveal: document.getElementById('btn-confirm-admin-reveal'),
+
+  modalEditGroup: document.getElementById('modal-edit-group'),
+  formEditGroup: document.getElementById('form-edit-group'),
+  inputEditGroupName: document.getElementById('input-edit-group-name'),
+  selectEditGroupCurrency: document.getElementById('select-edit-group-currency'),
+  inputEditGroupDesc: document.getElementById('input-edit-group-desc'),
+  btnSubmitEditGroup: document.getElementById('btn-submit-edit-group'),
+
+  modalAdminAddMember: document.getElementById('modal-admin-add-member'),
+  formAdminAddMember: document.getElementById('form-admin-add-member'),
+  inputAdminMemberEmail: document.getElementById('input-admin-member-email'),
+  inputAdminMemberName: document.getElementById('input-admin-member-name'),
+  selectAdminMemberSubgroup: document.getElementById('select-admin-member-subgroup'),
+  inputAdminMemberIsAdmin: document.getElementById('input-admin-member-is-admin'),
+  rowAdminMemberSendInvite: document.getElementById('row-admin-member-send-invite'),
+  inputAdminMemberSendInvite: document.getElementById('input-admin-member-send-invite'),
+  adminMemberSendInviteHint: document.getElementById('admin-member-send-invite-hint'),
+  btnSubmitAdminAddMember: document.getElementById('btn-submit-admin-add-member'),
 
   toastContainer: document.getElementById('toast-container'),
 };
@@ -476,6 +523,9 @@ function setupModals() {
     dom.modalMailSettings,
     dom.modalEmailInvite,
     dom.modalEmailReminder,
+    dom.modalAdminRevealConfirm,
+    dom.modalEditGroup,
+    dom.modalAdminAddMember,
   ];
 
   for (const dialog of dialogs) {
@@ -638,6 +688,28 @@ function renderActiveGroupBar() {
   dom.activeGroupName.textContent = group.name || 'Gift Circle';
   syncCurrencyUI();
 
+  const isCreator = isActiveGroupCreator();
+  const isAdmin = isActiveGroupAdmin();
+
+  if (dom.activeGroupRoleBadge) {
+    if (isCreator) {
+      dom.activeGroupRoleBadge.textContent = 'Creator';
+      dom.activeGroupRoleBadge.className = 'role-badge role-badge--creator';
+      dom.activeGroupRoleBadge.hidden = false;
+    } else if (isAdmin) {
+      dom.activeGroupRoleBadge.textContent = 'Admin';
+      dom.activeGroupRoleBadge.className = 'role-badge role-badge--admin';
+      dom.activeGroupRoleBadge.hidden = false;
+    } else {
+      dom.activeGroupRoleBadge.textContent = '';
+      dom.activeGroupRoleBadge.hidden = true;
+    }
+  }
+
+  if (dom.btnEditGroup) {
+    dom.btnEditGroup.hidden = !isAdmin;
+  }
+
   const description = (detail?.description ?? summary?.description ?? '').trim();
   if (description) {
     dom.activeGroupDesc.textContent = description;
@@ -691,22 +763,68 @@ function renderTabNavigation() {
   }
 }
 
+function syncComposerSubmitButtonLabel() {
+  if (!dom.btnAddPresent) return;
+  const targetVal = dom.selectPresentTarget?.value || 'self';
+  dom.btnAddPresent.textContent = targetVal === 'self' ? 'Add to My Wishlist' : 'Add Wish';
+}
+
 function renderComposerTargetSelector() {
   if (!dom.selectPresentTarget) return;
   const prevVal = dom.selectPresentTarget.value || 'self';
   const mySg = getMySubgroup();
+  const subgroups = getSubgroups();
+  const managedPersons = getManagedPersons();
+  const isAdmin = isActiveGroupAdmin();
+  const myUserId = state.user?.id ? String(state.user.id) : '';
+  const otherMembers = isAdmin
+    ? getMembers().filter((m) => String(m.id) !== myUserId)
+    : [];
 
   dom.selectPresentTarget.replaceChildren();
   dom.selectPresentTarget.appendChild(el('option', { value: 'self', text: 'Myself' }));
 
-  if (mySg && mySg.id) {
-    const sgVal = `subgroup:${mySg.id}`;
-    dom.selectPresentTarget.appendChild(
-      el('option', { value: sgVal, text: `My family: ${mySg.name}` })
-    );
-    if (prevVal === sgVal) {
-      dom.selectPresentTarget.value = sgVal;
+  const validValues = new Set(['self']);
+
+  if (subgroups.length > 0) {
+    const sgGroup = el('optgroup', { label: 'Families / subgroups' });
+    for (const sg of subgroups) {
+      const val = `subgroup:${sg.id}`;
+      const isMine = Boolean(mySg && String(mySg.id) === String(sg.id));
+      sgGroup.appendChild(
+        el('option', {
+          value: val,
+          text: isMine ? `My family: ${sg.name}` : sg.name,
+        })
+      );
+      validValues.add(val);
     }
+    dom.selectPresentTarget.appendChild(sgGroup);
+  }
+
+  if (managedPersons.length > 0) {
+    const mpGroup = el('optgroup', { label: 'People without login' });
+    for (const person of managedPersons) {
+      const val = `person:${person.id}`;
+      mpGroup.appendChild(el('option', { value: val, text: person.name || 'Person' }));
+      validValues.add(val);
+    }
+    dom.selectPresentTarget.appendChild(mpGroup);
+  }
+
+  if (isAdmin && otherMembers.length > 0) {
+    const memberGroup = el('optgroup', { label: 'Circle members (Admin)' });
+    for (const member of otherMembers) {
+      const val = `user:${member.id}`;
+      memberGroup.appendChild(el('option', { value: val, text: member.name || 'Member' }));
+      validValues.add(val);
+    }
+    dom.selectPresentTarget.appendChild(memberGroup);
+  }
+
+  const hasExtraTargets = validValues.size > 1;
+  if (hasExtraTargets) {
+    dom.selectPresentTarget.value = validValues.has(prevVal) ? prevVal : 'self';
     if (dom.fieldPresentTarget) dom.fieldPresentTarget.hidden = false;
     if (dom.composerMetaRow) dom.composerMetaRow.classList.remove('composer-meta-row--single');
   } else {
@@ -714,10 +832,134 @@ function renderComposerTargetSelector() {
     if (dom.fieldPresentTarget) dom.fieldPresentTarget.hidden = true;
     if (dom.composerMetaRow) dom.composerMetaRow.classList.add('composer-meta-row--single');
   }
+
+  syncComposerSubmitButtonLabel();
+}
+
+function renderSurpriseShieldBanner() {
+  if (!dom.surpriseShieldBanner) return;
+
+  const isAdmin = isActiveGroupAdmin();
+  const revealed = canRevealOwnClaims();
+
+  if (dom.surpriseShieldActions) {
+    dom.surpriseShieldActions.replaceChildren();
+  }
+
+  if (!isAdmin) {
+    dom.surpriseShieldBanner.classList.remove('shield-banner--revealed');
+    if (dom.surpriseShieldIcon) {
+      dom.surpriseShieldIcon.replaceChildren(svgIcon('shield', 20));
+    }
+    if (dom.surpriseShieldTitle) {
+      dom.surpriseShieldTitle.textContent = 'Surprise Shield Active';
+    }
+    if (dom.surpriseShieldText) {
+      dom.surpriseShieldText.textContent =
+        'Others in this group can claim your gifts to avoid duplicates, but buyer status is strictly hidden from you on the server so every gift stays a surprise.';
+    }
+    if (dom.surpriseShieldSummary) {
+      dom.surpriseShieldSummary.textContent = '';
+      dom.surpriseShieldSummary.hidden = true;
+    }
+    if (dom.surpriseShieldActions) {
+      dom.surpriseShieldActions.hidden = true;
+    }
+  } else if (revealed) {
+    dom.surpriseShieldBanner.classList.add('shield-banner--revealed');
+    if (dom.surpriseShieldIcon) {
+      dom.surpriseShieldIcon.replaceChildren(svgIcon('eye', 20));
+    }
+    if (dom.surpriseShieldTitle) {
+      dom.surpriseShieldTitle.textContent = 'Bought Presents Visible (Admin View)';
+    }
+    if (dom.surpriseShieldText) {
+      dom.surpriseShieldText.textContent =
+        'Only you can see who claimed or bought your wishes in this circle. Hide them anytime to restore your Surprise Shield.';
+    }
+    if (dom.surpriseShieldSummary) {
+      const allOwn = [...state.myWishlist, ...state.mySubgroupWishlist];
+      if (allOwn.length > 0) {
+        const claimedCount = allOwn.filter((p) =>
+          Boolean(p.claimed_by_name || p.claimed_by_id || p.purchased === true)
+        ).length;
+        const purchasedCount = allOwn.filter((p) => p.purchased === true).length;
+        const availableCount = allOwn.length - claimedCount;
+        dom.surpriseShieldSummary.textContent =
+          `${claimedCount} claimed · ${purchasedCount} purchased · ${availableCount} available`;
+      } else {
+        dom.surpriseShieldSummary.textContent = 'No wishes on your list yet';
+      }
+      dom.surpriseShieldSummary.hidden = false;
+    }
+    if (dom.surpriseShieldActions) {
+      dom.surpriseShieldActions.appendChild(
+        el(
+          'button',
+          {
+            type: 'button',
+            id: 'btn-toggle-admin-reveal',
+            className: 'btn btn--shield-hide',
+            dataset: { action: 'toggle-admin-reveal' },
+          },
+          svgIcon('eye-off', 16),
+          el('span', { text: 'Hide Bought Presents' })
+        )
+      );
+      dom.surpriseShieldActions.hidden = false;
+    }
+  } else {
+    dom.surpriseShieldBanner.classList.remove('shield-banner--revealed');
+    if (dom.surpriseShieldIcon) {
+      dom.surpriseShieldIcon.replaceChildren(svgIcon('shield', 20));
+    }
+    if (dom.surpriseShieldTitle) {
+      dom.surpriseShieldTitle.textContent = 'Surprise Shield Active';
+    }
+    if (dom.surpriseShieldText) {
+      dom.surpriseShieldText.textContent =
+        'Others in this group can claim your gifts to avoid duplicates, but buyer status is strictly hidden from you on the server so every gift stays a surprise.';
+    }
+    if (dom.surpriseShieldSummary) {
+      dom.surpriseShieldSummary.textContent = '';
+      dom.surpriseShieldSummary.hidden = true;
+    }
+    if (dom.surpriseShieldActions) {
+      dom.surpriseShieldActions.appendChild(
+        el(
+          'button',
+          {
+            type: 'button',
+            id: 'btn-toggle-admin-reveal',
+            className: 'btn btn--shield-action',
+            dataset: { action: 'toggle-admin-reveal' },
+          },
+          svgIcon('eye', 16),
+          el('span', { text: 'Unhide Bought Presents' })
+        )
+      );
+      dom.surpriseShieldActions.hidden = false;
+    }
+  }
+
+  if (dom.mySubgroupShieldPill) {
+    dom.mySubgroupShieldPill.replaceChildren();
+    if (revealed) {
+      dom.mySubgroupShieldPill.className = 'shield-pill shield-pill--revealed';
+      dom.mySubgroupShieldPill.appendChild(svgIcon('eye', 14));
+      dom.mySubgroupShieldPill.appendChild(el('span', { text: 'Bought Presents Visible (Admin)' }));
+    } else {
+      dom.mySubgroupShieldPill.className = 'shield-pill';
+      dom.mySubgroupShieldPill.appendChild(svgIcon('shield', 14));
+      dom.mySubgroupShieldPill.appendChild(el('span', { text: 'Surprise Shield Active' }));
+    }
+  }
 }
 
 function renderMyWishlist() {
   const currency = getActiveCurrency();
+  const revealOwnClaims = canRevealOwnClaims();
+  renderSurpriseShieldBanner();
   renderComposerTargetSelector();
 
   const count = state.myWishlist.length;
@@ -736,11 +978,13 @@ function renderMyWishlist() {
   } else {
     dom.myWishlistGrid.className = 'presents-grid';
     for (const present of state.myWishlist) {
-      dom.myWishlistGrid.appendChild(buildMyWishlistCard(present, currency));
+      dom.myWishlistGrid.appendChild(
+        buildMyWishlistCard(present, currency, { revealOwnClaims })
+      );
     }
   }
 
-  // Strictly Surprise-Shielded Shared Subgroup Wishes
+  // Shared Subgroup Wishes (Surprise-Shielded by default, or Admin-revealed)
   const mySg = getMySubgroup();
   const sgPresents = state.mySubgroupWishlist;
   if (dom.mySubgroupWishlistSection && mySg && sgPresents.length > 0) {
@@ -753,7 +997,9 @@ function renderMyWishlist() {
     }
     dom.mySubgroupWishlistGrid.replaceChildren();
     for (const present of sgPresents) {
-      dom.mySubgroupWishlistGrid.appendChild(buildMyWishlistCard(present, currency));
+      dom.mySubgroupWishlistGrid.appendChild(
+        buildMyWishlistCard(present, currency, { revealOwnClaims })
+      );
     }
   } else if (dom.mySubgroupWishlistSection) {
     dom.mySubgroupWishlistSection.hidden = true;
@@ -765,6 +1011,7 @@ function renderMyWishlist() {
 
 function renderOthersWishlists() {
   const currency = getActiveCurrency();
+  const isAdmin = isActiveGroupAdmin();
   const subgroups = getVisibleOtherSubgroups();
   const managedPersons = state.othersManagedPersons;
   const members = state.othersWishlists;
@@ -839,7 +1086,7 @@ function renderOthersWishlists() {
     const sgId = entry.user?.subgroup_id ? String(entry.user.subgroup_id) : null;
     const sgName = entry.user?.subgroup_name || (sgId ? subgroupMap.get(sgId) || null : null);
     dom.othersContainer.appendChild(
-      buildRecipientSection(entry, state.busyPresentIds, currency, sgName)
+      buildRecipientSection(entry, state.busyPresentIds, currency, sgName, { isAdmin })
     );
   }
 }
@@ -900,12 +1147,63 @@ function renderMyBuying() {
   }
 }
 
+function renderAdminShieldControlCard() {
+  if (!dom.adminShieldControlCard || !dom.adminShieldControlActions) return;
+
+  const isAdmin = isActiveGroupAdmin();
+  dom.adminShieldControlActions.replaceChildren();
+
+  if (!isAdmin) {
+    dom.adminShieldControlCard.hidden = true;
+    return;
+  }
+
+  const revealed = canRevealOwnClaims();
+  dom.adminShieldControlCard.hidden = false;
+
+  if (dom.adminShieldCardInner) {
+    dom.adminShieldCardInner.classList.toggle('admin-shield-card--revealed', revealed);
+  }
+  if (dom.adminShieldControlIcon) {
+    dom.adminShieldControlIcon.replaceChildren(svgIcon(revealed ? 'eye' : 'shield', 18));
+  }
+  if (dom.adminShieldControlBadge) {
+    if (revealed) {
+      dom.adminShieldControlBadge.className = 'status-badge status-badge--other';
+      dom.adminShieldControlBadge.textContent = 'Bought Presents Visible';
+    } else {
+      dom.adminShieldControlBadge.className = 'status-badge status-badge--shield';
+      dom.adminShieldControlBadge.textContent = 'Hidden (Default)';
+    }
+  }
+  if (dom.adminShieldControlDesc) {
+    dom.adminShieldControlDesc.textContent = revealed
+      ? 'You can currently see who claimed or purchased wishes on your personal and shared family wishlists in this circle. Hide them anytime to restore your Surprise Shield.'
+      : 'Your Surprise Shield is active — buyer claims on your own wishes stay strictly hidden on the server unless you choose to unhide them.';
+  }
+
+  dom.adminShieldControlActions.appendChild(
+    el(
+      'button',
+      {
+        type: 'button',
+        className: revealed ? 'btn btn--shield-hide' : 'btn btn--shield-action',
+        dataset: { action: 'toggle-admin-reveal' },
+      },
+      svgIcon(revealed ? 'eye-off' : 'eye', 16),
+      el('span', { text: revealed ? 'Hide Bought Presents' : 'Unhide Bought Presents' })
+    )
+  );
+}
+
 function renderPeopleAndFamilies() {
   if (!dom.subgroupsGrid || !dom.peopleList) return;
 
+  const isAdmin = isActiveGroupAdmin();
   const subgroups = getSubgroups();
   const members = getMembers();
   const managedPersons = getManagedPersons();
+  const pendingMembers = getPendingMembers();
 
   if (dom.subgroupsCount) {
     dom.subgroupsCount.textContent = `${subgroups.length} ${subgroups.length === 1 ? 'family' : 'families'}`;
@@ -941,13 +1239,33 @@ function renderPeopleAndFamilies() {
     buildPeopleList(members, managedPersons, subgroups, state.user?.id, {
       mySubgroupId: mySg?.id || null,
       createdByUserId: state.activeGroupDetail?.created_by || null,
+      isAdmin,
     })
   );
 
-  if (dom.btnEmailReminder) {
-    dom.btnEmailReminder.hidden = !isActiveGroupCreator();
+  if (dom.pendingMembersSection && dom.pendingMembersList) {
+    if (pendingMembers.length > 0) {
+      dom.pendingMembersSection.hidden = false;
+      if (dom.pendingMembersCount) {
+        dom.pendingMembersCount.textContent = `${pendingMembers.length} pending`;
+      }
+      dom.pendingMembersList.replaceChildren(
+        buildPendingMembersList(pendingMembers, { isAdmin })
+      );
+    } else {
+      dom.pendingMembersSection.hidden = true;
+      dom.pendingMembersList.replaceChildren();
+    }
   }
 
+  if (dom.btnAdminAddMember) {
+    dom.btnAdminAddMember.hidden = !isAdmin;
+  }
+  if (dom.btnEmailReminder) {
+    dom.btnEmailReminder.hidden = !isAdmin;
+  }
+
+  renderAdminShieldControlCard();
   renderDangerZone();
 }
 
@@ -986,8 +1304,8 @@ function renderDangerZone() {
       dom.dangerZoneIcon.replaceChildren(svgIcon('lock', 18));
     }
     const noteText = creatorName
-      ? `Only the circle organizer (${creatorName}) can delete this circle.`
-      : 'Only the circle organizer can delete this circle.';
+      ? `Only the circle creator (${creatorName}) can permanently delete this circle.`
+      : 'Only the circle creator can permanently delete this circle.';
     dom.dangerZoneDescription.appendChild(
       el('p', {
         id: 'danger-zone-non-creator-note',
@@ -1028,6 +1346,9 @@ let activeDeletedGroupRecovery = null;
 function closeAllGroupScopedModals() {
   const groupModals = [
     dom.modalDeleteGroup,
+    dom.modalEditGroup,
+    dom.modalAdminAddMember,
+    dom.modalAdminRevealConfirm,
     dom.modalEditPresent,
     dom.modalAddTargetPresent,
     dom.modalEditBudgets,
@@ -1122,6 +1443,7 @@ async function loadActiveGroupWorkspace() {
     setGroupWorkspaceData({
       group: groupRes?.group || null,
       myWishlist: myWishlistRes?.presents || [],
+      myWishlistRevealOwnClaims: Boolean(myWishlistRes?.reveal_own_claims),
       mySubgroupWishlist: myWishlistRes?.subgroup_presents || [],
       mySubgroup: myWishlistRes?.my_subgroup || null,
       othersWishlists: othersRes?.members || [],
@@ -1179,11 +1501,13 @@ async function refreshMyWishlistData() {
 
     setGroupWorkspaceData({
       myWishlist: myRes?.presents || [],
+      myWishlistRevealOwnClaims: Boolean(myRes?.reveal_own_claims),
       mySubgroupWishlist: myRes?.subgroup_presents || [],
       mySubgroup: myRes?.my_subgroup || null,
     });
     renderTabNavigation();
     renderMyWishlist();
+    renderAdminShieldControlCard();
   } catch (err) {
     if (await handlePossibleDeletedGroupError(err, groupId)) return;
     throw err;
@@ -1623,6 +1947,7 @@ function renderMailStatusIndicators() {
     dom.emailReminderDisabledBanner.hidden = configured;
   }
   syncReminderSubmitButton();
+  syncAdminAddMemberInviteToggle();
 }
 
 function setMailTestResult(mode, message) {
@@ -2038,7 +2363,7 @@ function syncReminderTargetField() {
 }
 
 function openEmailReminderModal() {
-  if (!dom.modalEmailReminder || !state.activeGroupId || !isActiveGroupCreator()) return;
+  if (!dom.modalEmailReminder || !state.activeGroupId || !isActiveGroupAdmin()) return;
   if (dom.formEmailReminder) dom.formEmailReminder.reset();
   if (dom.selectReminderScope) dom.selectReminderScope.value = 'zero_wishes';
   syncReminderTargetField();
@@ -2050,7 +2375,7 @@ function openEmailReminderModal() {
 async function handleEmailReminderSubmit(event) {
   event.preventDefault();
   const groupId = state.activeGroupId;
-  if (!groupId || !isActiveGroupCreator() || !isMailConfigured()) return;
+  if (!groupId || !isActiveGroupAdmin() || !isMailConfigured()) return;
 
   const scope = dom.selectReminderScope?.value || 'zero_wishes';
   const needsTarget = scope === 'member' || scope === 'managed_person';
@@ -2613,11 +2938,26 @@ async function handleAddPresentSubmit(event) {
   };
 
   const targetVal = dom.selectPresentTarget?.value || 'self';
-  let addedForFamily = false;
+  let targetKind = 'self';
+  let targetLabel = '';
   if (targetVal.startsWith('subgroup:')) {
-    payload.target_kind = 'subgroup';
-    payload.target_id = targetVal.slice('subgroup:'.length);
-    addedForFamily = true;
+    const sgId = targetVal.slice('subgroup:'.length);
+    payload.target = { kind: 'subgroup', id: sgId };
+    targetKind = 'subgroup';
+    const sg = getSubgroups().find((s) => String(s.id) === sgId);
+    targetLabel = sg?.name || 'family';
+  } else if (targetVal.startsWith('person:')) {
+    const pId = targetVal.slice('person:'.length);
+    payload.target = { kind: 'managed_person', id: pId };
+    targetKind = 'managed_person';
+    const p = getManagedPersons().find((mp) => String(mp.id) === pId);
+    targetLabel = p?.name || 'person';
+  } else if (targetVal.startsWith('user:')) {
+    const uId = targetVal.slice('user:'.length);
+    payload.target = { kind: 'account_user', id: uId };
+    targetKind = 'account_user';
+    const member = getMembers().find((m) => String(m.id) === uId);
+    targetLabel = member?.name || 'member';
   }
 
   const groupId = state.activeGroupId;
@@ -2627,24 +2967,31 @@ async function handleAddPresentSubmit(event) {
   try {
     await api.createPresent(groupId, payload);
     resetPresentComposer();
-    await refreshMyWishlistData();
-    notify(
-      addedForFamily
-        ? `Added "${name}" to your shared family wishlist.`
-        : `Added "${name}" to your wishlist.`,
-      'success'
-    );
+    if (targetKind === 'self') {
+      await refreshMyWishlistData();
+      notify(`Added "${name}" to your wishlist.`, 'success');
+    } else {
+      await loadActiveGroupWorkspace();
+      if (targetKind === 'account_user') {
+        notify(`Added wish to ${targetLabel}'s wishlist!`, 'success');
+      } else if (targetKind === 'managed_person') {
+        notify(`Added "${name}" to ${targetLabel}'s wishlist.`, 'success');
+      } else {
+        notify(`Added "${name}" to ${targetLabel}'s shared wishlist.`, 'success');
+      }
+    }
   } catch (err) {
     if (await handlePossibleDeletedGroupError(err, groupId)) return;
     notify(err.message || 'Could not add wish.', 'error');
   } finally {
     dom.btnAddPresent.disabled = false;
-    dom.btnAddPresent.textContent = 'Add to My Wishlist';
+    syncComposerSubmitButtonLabel();
   }
 }
 
 function openEditPresentModal(presentId) {
-  const present = findMyPresentById(presentId);
+  const found = findAnyPresentById(presentId);
+  const present = found?.present || findMyPresentById(presentId);
   if (!present) return;
 
   dom.editPresentId.value = String(present.id);
@@ -2723,7 +3070,7 @@ async function handleEditPresentSubmit(event) {
       price_cents: priceParsed.value,
     });
     closeModal(dom.modalEditPresent);
-    await refreshMyWishlistData();
+    await Promise.all([refreshMyWishlistData(), refreshCoordinationData()]);
     notify(`Updated "${name}".`, 'success');
   } catch (err) {
     if (await handlePossibleDeletedGroupError(err, groupId)) return;
@@ -2735,13 +3082,16 @@ async function handleEditPresentSubmit(event) {
 }
 
 /* ==========================================================================
-   Add Gift for Non-Login Person (Child) or Family / Subgroup Modal
+   Add Gift for Member (Admin), Non-Login Person (Child) or Family / Subgroup
    ========================================================================== */
+
+let activeTargetPresentName = '';
 
 function openAddTargetPresentModal({ targetKind, targetId, targetName }) {
   if (!dom.modalAddTargetPresent) return;
   dom.formAddTargetPresent.reset();
   lastTargetAutoFetchedUrl = '';
+  activeTargetPresentName = targetName || 'Recipient';
   setFetchStatus(dom.targetFetchStatus, '', '');
   syncCurrencyUI();
 
@@ -2752,6 +3102,10 @@ function openAddTargetPresentModal({ targetKind, targetId, targetName }) {
     dom.modalAddTargetPresentTitle.textContent = `Add shared gift for ${targetName}`;
     dom.modalAddTargetPresentSubtitle.textContent =
       'Paste a store link to add a shared family gift that others in the circle can claim.';
+  } else if (targetKind === 'account_user') {
+    dom.modalAddTargetPresentTitle.textContent = `Add wish for ${targetName}`;
+    dom.modalAddTargetPresentSubtitle.textContent =
+      `As a group admin, you can add a wish directly to ${targetName}'s wishlist so others can coordinate claims.`;
   } else {
     dom.modalAddTargetPresentTitle.textContent = `Add gift for ${targetName}`;
     dom.modalAddTargetPresentSubtitle.textContent =
@@ -2823,12 +3177,18 @@ async function handleAddTargetPresentSubmit(event) {
       url,
       image_url,
       price_cents: priceParsed.value,
-      target_kind,
-      target_id,
+      target: {
+        kind: target_kind,
+        id: target_id,
+      },
     });
     closeModal(dom.modalAddTargetPresent);
     await loadActiveGroupWorkspace();
-    notify(`Added "${name}".`, 'success');
+    if (target_kind === 'account_user' && activeTargetPresentName) {
+      notify(`Added wish to ${activeTargetPresentName}'s wishlist!`, 'success');
+    } else {
+      notify(`Added "${name}".`, 'success');
+    }
   } catch (err) {
     if (await handlePossibleDeletedGroupError(err, groupId)) return;
     notify(err.message || 'Could not add gift.', 'error');
@@ -2865,18 +3225,28 @@ function configureConfirmDeleteModal({ heading, bodyPrefix, strongText, bodySuff
 }
 
 function openDeleteConfirmModal(presentId) {
-  const present = findMyPresentById(presentId);
+  const found = findAnyPresentById(presentId);
+  const present = found?.present || findMyPresentById(presentId);
   if (!present) return;
+
+  const source = found?.source || 'my';
+  const ownerName = found?.ownerName || '';
+  const whereText =
+    source === 'member' && ownerName
+      ? ` from ${ownerName}'s wishlist? This cannot be undone.`
+      : source === 'my_subgroup'
+        ? ' from your shared family wishlist? This cannot be undone.'
+        : ' from your wishlist? This cannot be undone.';
 
   state.pendingDeletePresent = present;
   configureConfirmDeleteModal({
     heading: 'Remove this wish?',
     bodyPrefix: 'Are you sure you want to remove ',
     strongText: present.name || 'this present',
-    bodySuffix: ' from your wishlist? This cannot be undone.',
+    bodySuffix: whereText,
     cancelLabel: 'Keep wish',
     confirmLabel: 'Remove wish',
-    action: { type: 'present', item: present },
+    action: { type: 'present', item: present, source, ownerName },
   });
 }
 
@@ -2925,8 +3295,12 @@ async function handleConfirmDelete() {
       state.pendingDeletePresent = null;
       state.pendingConfirmAction = null;
       closeModal(dom.modalConfirmDelete);
-      await refreshMyWishlistData();
-      notify(`Removed "${pending.item.name}" from your wishlist.`, 'info');
+      await Promise.all([refreshMyWishlistData(), refreshCoordinationData()]);
+      const toastMsg =
+        pending.source === 'member' && pending.ownerName
+          ? `Removed "${pending.item.name}" from ${pending.ownerName}'s wishlist.`
+          : `Removed "${pending.item.name}" from your wishlist.`;
+      notify(toastMsg, 'info');
     } else if (pending.type === 'subgroup') {
       await api.deleteSubgroup(groupId, pending.item.id);
       state.pendingConfirmAction = null;
@@ -2946,6 +3320,280 @@ async function handleConfirmDelete() {
   } finally {
     dom.btnConfirmDelete.disabled = false;
     dom.btnConfirmDelete.textContent = originalLabel;
+  }
+}
+
+/* ==========================================================================
+   Group Admin Actions (Edit Circle, Add Member, Admin Role, Pending, Shield)
+   ========================================================================== */
+
+let adminRevealToggleInFlight = false;
+
+function handleToggleAdminRevealClick() {
+  if (!state.activeGroupId || !isActiveGroupAdmin() || adminRevealToggleInFlight) return;
+  if (canRevealOwnClaims()) {
+    handleSetAdminRevealOwnClaims(false);
+  } else {
+    openModal(dom.modalAdminRevealConfirm);
+    dom.btnConfirmAdminReveal?.focus();
+  }
+}
+
+async function handleSetAdminRevealOwnClaims(nextReveal) {
+  const groupId = state.activeGroupId;
+  if (!groupId || !isActiveGroupAdmin() || adminRevealToggleInFlight) return;
+
+  adminRevealToggleInFlight = true;
+  if (dom.btnConfirmAdminReveal && nextReveal) {
+    dom.btnConfirmAdminReveal.disabled = true;
+    dom.btnConfirmAdminReveal.textContent = 'Updating…';
+  }
+  const toggleButtons = document.querySelectorAll('[data-action="toggle-admin-reveal"]');
+  for (const btn of toggleButtons) {
+    btn.disabled = true;
+  }
+
+  try {
+    const res = await api.setAdminRevealOwnClaims(groupId, nextReveal);
+    const actualReveal = Boolean(res?.reveal_own_claims ?? nextReveal);
+    setGroupWorkspaceData({
+      group: res?.group || state.activeGroupDetail,
+      myWishlistRevealOwnClaims: actualReveal,
+    });
+    if (nextReveal) {
+      closeModal(dom.modalAdminRevealConfirm);
+    }
+    await refreshMyWishlistData();
+    renderActiveGroupBar();
+    renderAdminShieldControlCard();
+    notify(
+      actualReveal
+        ? 'Bought presents are now visible to you in this circle.'
+        : 'Surprise Shield restored — your bought presents are hidden again.',
+      actualReveal ? 'info' : 'success'
+    );
+  } catch (err) {
+    if (await handlePossibleDeletedGroupError(err, groupId)) return;
+    notify(err.message || 'Could not update Surprise Shield setting.', 'error');
+  } finally {
+    adminRevealToggleInFlight = false;
+    if (dom.btnConfirmAdminReveal) {
+      dom.btnConfirmAdminReveal.disabled = false;
+      dom.btnConfirmAdminReveal.textContent = 'Yes, Unhide Bought Presents';
+    }
+    const freshButtons = document.querySelectorAll('[data-action="toggle-admin-reveal"]');
+    for (const btn of freshButtons) {
+      btn.disabled = false;
+    }
+  }
+}
+
+function openEditGroupModal() {
+  if (!dom.modalEditGroup || !state.activeGroupId || !isActiveGroupAdmin()) return;
+  const detail = state.activeGroupDetail;
+  const summary = getActiveGroupSummary();
+  const group = detail || summary;
+  if (!group) return;
+
+  if (dom.formEditGroup) dom.formEditGroup.reset();
+  if (dom.inputEditGroupName) dom.inputEditGroupName.value = group.name || '';
+  if (dom.selectEditGroupCurrency) dom.selectEditGroupCurrency.value = getActiveCurrency();
+  if (dom.inputEditGroupDesc) dom.inputEditGroupDesc.value = group.description || '';
+
+  openModal(dom.modalEditGroup);
+  dom.inputEditGroupName?.focus();
+}
+
+async function handleEditGroupSubmit(event) {
+  event.preventDefault();
+  const groupId = state.activeGroupId;
+  if (!groupId || !isActiveGroupAdmin()) return;
+
+  const name = dom.inputEditGroupName?.value.trim() || '';
+  const description = dom.inputEditGroupDesc?.value.trim() || '';
+  const currency = dom.selectEditGroupCurrency?.value || 'EUR';
+
+  if (!name) {
+    dom.inputEditGroupName?.focus();
+    notify('Circle name is required.', 'error');
+    return;
+  }
+  if (name.length > 100) {
+    dom.inputEditGroupName?.focus();
+    notify('Circle name must be 100 characters or fewer.', 'error');
+    return;
+  }
+  if (description.length > 500) {
+    dom.inputEditGroupDesc?.focus();
+    notify('Circle description must be 500 characters or fewer.', 'error');
+    return;
+  }
+
+  dom.btnSubmitEditGroup.disabled = true;
+  dom.btnSubmitEditGroup.textContent = 'Saving…';
+
+  try {
+    const res = await api.updateGroup(groupId, { name, description, currency });
+    if (res?.group) {
+      setGroupWorkspaceData({ group: res.group });
+    }
+    closeModal(dom.modalEditGroup);
+    await loadActiveGroupWorkspace();
+    notify(`Updated circle "${res?.group?.name || name}".`, 'success');
+  } catch (err) {
+    if (await handlePossibleDeletedGroupError(err, groupId)) return;
+    notify(err.message || 'Could not update circle details.', 'error');
+  } finally {
+    dom.btnSubmitEditGroup.disabled = false;
+    dom.btnSubmitEditGroup.textContent = 'Save Circle Changes';
+  }
+}
+
+function syncAdminAddMemberInviteToggle() {
+  if (!dom.inputAdminMemberSendInvite) return;
+  const configured = isMailConfigured();
+  dom.inputAdminMemberSendInvite.disabled = !configured;
+  if (!configured) {
+    dom.inputAdminMemberSendInvite.checked = false;
+  }
+  if (dom.rowAdminMemberSendInvite) {
+    dom.rowAdminMemberSendInvite.classList.toggle('mail-toggle-row--disabled', !configured);
+  }
+  if (dom.adminMemberSendInviteHint) {
+    dom.adminMemberSendInviteHint.textContent = configured
+      ? 'Email them a welcome invitation with the circle link right away.'
+      : 'Email delivery is not configured on this server yet — configure Resend to send invitations automatically.';
+  }
+}
+
+function populateAdminMemberSubgroupSelect() {
+  if (!dom.selectAdminMemberSubgroup) return;
+  dom.selectAdminMemberSubgroup.replaceChildren();
+  dom.selectAdminMemberSubgroup.appendChild(
+    el('option', { value: '', text: 'No family / Individual', selected: true })
+  );
+  for (const sg of getSubgroups()) {
+    dom.selectAdminMemberSubgroup.appendChild(
+      el('option', { value: String(sg.id), text: sg.name })
+    );
+  }
+}
+
+function openAdminAddMemberModal() {
+  if (!dom.modalAdminAddMember || !state.activeGroupId || !isActiveGroupAdmin()) return;
+  if (dom.formAdminAddMember) dom.formAdminAddMember.reset();
+  populateAdminMemberSubgroupSelect();
+  syncAdminAddMemberInviteToggle();
+  openModal(dom.modalAdminAddMember);
+  dom.inputAdminMemberEmail?.focus();
+}
+
+async function handleAdminAddMemberSubmit(event) {
+  event.preventDefault();
+  const groupId = state.activeGroupId;
+  if (!groupId || !isActiveGroupAdmin()) return;
+
+  const email = dom.inputAdminMemberEmail?.value.trim() || '';
+  const name = dom.inputAdminMemberName?.value.trim() || '';
+  const subgroup_id = dom.selectAdminMemberSubgroup?.value || null;
+  const is_admin = Boolean(dom.inputAdminMemberIsAdmin?.checked);
+  const send_invite_email =
+    isMailConfigured() && Boolean(dom.inputAdminMemberSendInvite?.checked);
+
+  if (!email || !/^[^\s@]+@[^\s@]+\.[^\s@]+$/.test(email)) {
+    dom.inputAdminMemberEmail?.focus();
+    notify('Please enter a valid email address.', 'error');
+    return;
+  }
+
+  dom.btnSubmitAdminAddMember.disabled = true;
+  dom.btnSubmitAdminAddMember.textContent = 'Adding…';
+
+  try {
+    const res = await api.adminAddMember(groupId, {
+      email,
+      name: name || null,
+      subgroup_id,
+      is_admin,
+      send_invite_email,
+    });
+    if (res?.group) {
+      setGroupWorkspaceData({ group: res.group });
+    }
+    closeModal(dom.modalAdminAddMember);
+    dom.formAdminAddMember?.reset();
+    await loadActiveGroupWorkspace();
+
+    const displayLabel = name || email;
+    const mailNote = res?.invite_email_sent ? ' Invitation email sent.' : '';
+    if (res?.outcome === 'member_added') {
+      notify(`Added ${displayLabel} directly to this circle.${mailNote}`, 'success');
+    } else {
+      notify(
+        `${displayLabel} added as pending — they'll join automatically when they sign in with Google.${mailNote}`,
+        'success'
+      );
+    }
+  } catch (err) {
+    if (await handlePossibleDeletedGroupError(err, groupId)) return;
+    notify(err.message || 'Could not add member.', 'error');
+  } finally {
+    dom.btnSubmitAdminAddMember.disabled = false;
+    dom.btnSubmitAdminAddMember.textContent = 'Add Member';
+  }
+}
+
+async function handleToggleMemberAdmin(buttonEl) {
+  const groupId = state.activeGroupId;
+  if (!groupId || !isActiveGroupAdmin() || !buttonEl) return;
+
+  const userId = buttonEl.dataset.userId;
+  const nextAdmin = buttonEl.dataset.nextAdmin === 'true';
+  if (!userId) return;
+
+  const member = getMembers().find((m) => String(m.id) === String(userId));
+  const memberName = member?.name || 'Member';
+
+  buttonEl.disabled = true;
+  try {
+    const res = await api.setMemberAdmin(groupId, userId, nextAdmin);
+    if (res?.group) {
+      setGroupWorkspaceData({ group: res.group });
+    }
+    await loadActiveGroupWorkspace();
+    notify(
+      nextAdmin
+        ? `Granted Group Admin role to ${memberName}.`
+        : `Removed Group Admin role from ${memberName}.`,
+      'success'
+    );
+  } catch (err) {
+    if (await handlePossibleDeletedGroupError(err, groupId)) return;
+    notify(err.message || 'Could not update admin role.', 'error');
+    buttonEl.disabled = false;
+  }
+}
+
+async function handleRemovePendingMember(buttonEl) {
+  const groupId = state.activeGroupId;
+  if (!groupId || !isActiveGroupAdmin() || !buttonEl) return;
+
+  const pendingId = buttonEl.dataset.pendingId;
+  const pendingLabel = buttonEl.dataset.pendingLabel || 'pending member';
+  if (!pendingId) return;
+
+  buttonEl.disabled = true;
+  try {
+    const res = await api.removePendingMember(groupId, pendingId);
+    if (res?.group) {
+      setGroupWorkspaceData({ group: res.group });
+    }
+    await loadActiveGroupWorkspace();
+    notify(`Removed pending member ${pendingLabel}.`, 'info');
+  } catch (err) {
+    if (await handlePossibleDeletedGroupError(err, groupId)) return;
+    notify(err.message || 'Could not remove pending member.', 'error');
+    buttonEl.disabled = false;
   }
 }
 
@@ -3515,6 +4163,26 @@ function bindEvents() {
   }
 
   // People & Families Management Buttons & Modals
+  if (dom.btnEditGroup) {
+    dom.btnEditGroup.addEventListener('click', openEditGroupModal);
+  }
+  if (dom.formEditGroup) {
+    dom.formEditGroup.addEventListener('submit', handleEditGroupSubmit);
+  }
+  if (dom.btnAdminAddMember) {
+    dom.btnAdminAddMember.addEventListener('click', openAdminAddMemberModal);
+  }
+  if (dom.formAdminAddMember) {
+    dom.formAdminAddMember.addEventListener('submit', handleAdminAddMemberSubmit);
+  }
+  if (dom.btnConfirmAdminReveal) {
+    dom.btnConfirmAdminReveal.addEventListener('click', () => {
+      handleSetAdminRevealOwnClaims(true);
+    });
+  }
+  if (dom.selectPresentTarget) {
+    dom.selectPresentTarget.addEventListener('change', syncComposerSubmitButtonLabel);
+  }
   if (dom.btnNewSubgroup) {
     dom.btnNewSubgroup.addEventListener('click', () => openSubgroupModal(null));
   }
@@ -3648,6 +4316,9 @@ function bindEvents() {
     const presentId = actionEl.dataset.presentId;
 
     switch (action) {
+      case 'toggle-admin-reveal':
+        handleToggleAdminRevealClick();
+        break;
       case 'edit-present':
         openEditPresentModal(presentId);
         break;
@@ -3700,6 +4371,19 @@ function bindEvents() {
         break;
       case 'edit-member-email':
         openMemberEmailModal(actionEl.dataset.userId);
+        break;
+      case 'toggle-member-admin':
+        handleToggleMemberAdmin(actionEl);
+        break;
+      case 'remove-pending-member':
+        handleRemovePendingMember(actionEl);
+        break;
+      case 'add-member-wish':
+        openAddTargetPresentModal({
+          targetKind: 'account_user',
+          targetId: actionEl.dataset.userId,
+          targetName: actionEl.dataset.userName || 'Member',
+        });
         break;
       case 'add-for-target':
         openAddTargetPresentModal({

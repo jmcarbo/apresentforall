@@ -1,0 +1,210 @@
+{
+  "contrast_checks": [
+    {
+      "label": "Reveal Confirm Callout",
+      "selector": "#modal-admin-reveal-confirm-desc",
+      "sample_text": "You will see who claimed or purchased wishes on your personal wi",
+      "fg_hex": "#8A4B08",
+      "bg_hex": "#FDF3E3",
+      "contrast_ratio": 6.18,
+      "wcag_grade": "AA",
+      "wcag_pass": true,
+      "font_size_px": 14
+    },
+    {
+      "label": "Creator Role Pill",
+      "selector": "#active-group-role-badge",
+      "sample_text": "Creator",
+      "fg_hex": "#9A3412",
+      "bg_hex": "#FCEEE9",
+      "contrast_ratio": 6.45,
+      "wcag_grade": "AA",
+      "wcag_pass": true,
+      "font_size_px": 12
+    },
+    {
+      "label": "Revealed Shield Banner",
+      "selector": "#surprise-shield-title",
+      "sample_text": "Bought Presents Visible (Admin View)",
+      "fg_hex": "#8A4B08",
+      "bg_hex": "#FDF3E3",
+      "contrast_ratio": 6.18,
+      "wcag_grade": "AA",
+      "wcag_pass": true,
+      "font_size_px": 14
+    },
+    {
+      "label": "Revealed Summary Pill",
+      "selector": "#surprise-shield-summary",
+      "sample_text": "2 claimed \u00b7 1 purchased \u00b7 1 available",
+      "fg_hex": "#8A4B08",
+      "bg_hex": "#FFFFFF",
+      "contrast_ratio": 6.79,
+      "wcag_grade": "AA",
+      "wcag_pass": true,
+      "font_size_px": 12
+    },
+    {
+      "label": "Hide Bought Presents Btn",
+      "selector": "#btn-toggle-admin-reveal",
+      "sample_text": "Hide Bought Presents",
+      "fg_hex": "#8A4B08",
+      "bg_hex": "#FFFFFF",
+      "contrast_ratio": 6.79,
+      "wcag_grade": "AA",
+      "wcag_pass": true,
+      "font_size_px": 14
+    },
+    {
+      "label": "Purchased Status Pill",
+      "selector": "#my-wishlist-grid .status-badge--purchased",
+      "sample_text": "Purchased by Carol Patel",
+      "fg_hex": "#246342",
+      "bg_hex": "#EAF4EE",
+      "contrast_ratio": 6.35,
+      "wcag_grade": "AA",
+      "wcag_pass": true,
+      "font_size_px": 12
+    },
+    {
+      "label": "Claimed Status Pill",
+      "selector": "#my-subgroup-wishlist-grid .status-badge--other",
+      "sample_text": "Claimed by Carol Patel",
+      "fg_hex": "#8A4B08",
+      "bg_hex": "#FDF3E3",
+      "contrast_ratio": 6.18,
+      "wcag_grade": "AA",
+      "wcag_pass": true,
+      "font_size_px": 12
+    },
+    {
+      "label": "Admin Role Pill",
+      "selector": "#people-list .role-badge--admin",
+      "sample_text": "Admin",
+      "fg_hex": "#2C436E",
+      "bg_hex": "#EEF2F8",
+      "contrast_ratio": 8.75,
+      "wcag_grade": "AAA",
+      "wcag_pass": true,
+      "font_size_px": 12
+    },
+    {
+      "label": "Admin Shield Card Title",
+      "selector": "#admin-shield-control-title",
+      "sample_text": "Admin Surprise Shield",
+      "fg_hex": "#8A4B08",
+      "bg_hex": "#FDF3E3",
+      "contrast_ratio": 6.18,
+      "wcag_grade": "AA",
+      "wcag_pass": true,
+      "font_size_px": 18
+    }
+  ],
+  "fitts_targets": [
+    {
+      "label": "Edit Circle (#btn-edit-group)",
+      "desktop_px": 44.0,
+      "mobile_px": 44.0
+    },
+    {
+      "label": "Hide/Unhide Banner Toggle (#btn-toggle-admin-reveal)",
+      "desktop_px": 44.0,
+      "mobile_px": 44.0
+    },
+    {
+      "label": "Confirm Unhide CTA (#btn-confirm-admin-reveal)",
+      "desktop_px": 44.0,
+      "mobile_px": 44.0
+    },
+    {
+      "label": "Add Member CTA (#btn-admin-add-member)",
+      "desktop_px": 44.0,
+      "mobile_px": 44.0
+    },
+    {
+      "label": "Make / Remove Admin Role Button",
+      "desktop_px": 44.0,
+      "mobile_px": 44.0
+    },
+    {
+      "label": "Remove Pending Member Button",
+      "desktop_px": 44.0,
+      "mobile_px": 44.0
+    },
+    {
+      "label": "Admin Shield Card Toggle Button",
+      "desktop_px": 44.0,
+      "mobile_px": 44.0
+    },
+    {
+      "label": "Group Wishlists '+ Add Wish' Button",
+      "desktop_px": 44.0,
+      "mobile_px": 44.0
+    }
+  ],
+  "overflow_checks": [
+    {
+      "view": "Desktop 1440\u00d7900 My Wishlist (Revealed)",
+      "overflow_px": 0
+    },
+    {
+      "view": "Desktop 1440\u00d7900 Group Wishlists (Admin)",
+      "overflow_px": 0
+    },
+    {
+      "view": "Desktop 1440\u00d7900 People & Families",
+      "overflow_px": 0
+    },
+    {
+      "view": "Mobile 390\u00d7844 People & Families",
+      "overflow_px": 0
+    },
+    {
+      "view": "Mobile 390\u00d7844 My Wishlist (Revealed)",
+      "overflow_px": 0
+    },
+    {
+      "view": "Mobile 390\u00d7844 Group Wishlists (Admin)",
+      "overflow_px": 0
+    },
+    {
+      "view": "Mobile 390\u00d7844 Edit Circle Modal",
+      "overflow_px": 0
+    }
+  ],
+  "wire_diff": {
+    "currency": "EUR",
+    "hidden_reveal_own_claims": false,
+    "hidden_leaked_keys": 0,
+    "revealed_reveal_own_claims": true,
+    "kettle_name": "Ceramic Pour-Over Kettle",
+    "kettle_price_cents": 6800,
+    "kettle_buyer": "Carol Patel",
+    "kettle_purchased": true,
+    "throw_name": "Merino Wool Throw",
+    "throw_price_cents": 9500,
+    "game_name": "Fireside Board Game",
+    "game_price_cents": 5500,
+    "game_buyer": "Carol Patel",
+    "game_purchased": false
+  },
+  "security_matrix": {
+    "carol_shield_status": 403,
+    "bob_isolated_reveal": false,
+    "bob_isolated_leaked_keys": 0,
+    "dave_isolated_reveal": false,
+    "dave_isolated_leaked_keys": 0,
+    "alice_self_claim_status": 403,
+    "demote_creator_status": 400,
+    "co_admin_delete_group_status": 403,
+    "demoted_bob_shield_status": 403,
+    "alice_rehidden_leaked_keys": 0
+  },
+  "artifacts": {
+    "video_mp4": "/home/antigravity/jmcarbo/apresentforall/proofs/demo_group_admins.mp4",
+    "video_webm": "/home/antigravity/jmcarbo/apresentforall/proofs/demo_group_admins.webm",
+    "storyboard_png": "/home/antigravity/jmcarbo/apresentforall/proofs/pr7_admin_storyboard.png",
+    "proof_1_png": "/home/antigravity/jmcarbo/apresentforall/proofs/pr7_proof_1_admin_roles_members_wishes.png",
+    "proof_2_png": "/home/antigravity/jmcarbo/apresentforall/proofs/pr7_proof_2_hide_unhide_bought_presents.png"
+  }
+}

@@ -135,6 +135,56 @@ export function getGroup(groupId) {
   return request(`/api/groups/${encodeURIComponent(groupId)}`, { method: 'GET' });
 }
 
+export function updateGroup(groupId, payload) {
+  const body = {};
+  if (payload.name !== undefined) body.name = payload.name;
+  if (payload.description !== undefined) body.description = payload.description;
+  if (payload.currency !== undefined) body.currency = payload.currency;
+  return request(`/api/groups/${encodeURIComponent(groupId)}`, {
+    method: 'PATCH',
+    json: body,
+  });
+}
+
+export function adminAddMember(groupId, payload) {
+  return request(`/api/groups/${encodeURIComponent(groupId)}/members`, {
+    method: 'POST',
+    json: {
+      email: String(payload.email || '').trim(),
+      name: payload.name && String(payload.name).trim() ? String(payload.name).trim() : null,
+      subgroup_id: payload.subgroup_id || null,
+      is_admin: Boolean(payload.is_admin),
+      send_invite_email: Boolean(payload.send_invite_email),
+    },
+  });
+}
+
+export function setMemberAdmin(groupId, userId, isAdmin) {
+  return request(
+    `/api/groups/${encodeURIComponent(groupId)}/members/${encodeURIComponent(userId)}/admin`,
+    {
+      method: 'PUT',
+      json: { is_admin: Boolean(isAdmin) },
+    }
+  );
+}
+
+export function removePendingMember(groupId, pendingId) {
+  return request(
+    `/api/groups/${encodeURIComponent(groupId)}/pending-members/${encodeURIComponent(pendingId)}`,
+    {
+      method: 'DELETE',
+    }
+  );
+}
+
+export function setAdminRevealOwnClaims(groupId, revealOwnClaims) {
+  return request(`/api/groups/${encodeURIComponent(groupId)}/admin/surprise-shield`, {
+    method: 'PUT',
+    json: { reveal_own_claims: Boolean(revealOwnClaims) },
+  });
+}
+
 export function getGroupDeletePreview(groupId) {
   return request(`/api/groups/${encodeURIComponent(groupId)}/delete-preview`, {
     method: 'GET',
@@ -270,11 +320,18 @@ export function createPresent(groupId, payload) {
     image_url: payload.image_url || '',
     price_cents: payload.price_cents ?? null,
   };
-  if (payload.target_kind) {
-    body.target_kind = payload.target_kind;
-  }
-  if (payload.target_id) {
-    body.target_id = payload.target_id;
+  if (payload.target && payload.target.kind && payload.target.id) {
+    body.target = {
+      kind: payload.target.kind,
+      id: payload.target.id,
+    };
+  } else {
+    if (payload.target_kind) {
+      body.target_kind = payload.target_kind;
+    }
+    if (payload.target_id) {
+      body.target_id = payload.target_id;
+    }
   }
   return request(`/api/groups/${encodeURIComponent(groupId)}/presents`, {
     method: 'POST',

@@ -2,13 +2,18 @@ use chrono::{DateTime, Utc};
 use serde::{Deserialize, Serialize};
 
 use crate::domain::entities::{BudgetStatus, Group, MailDeliveryStatus, User};
-use crate::domain::ids::{GroupId, InviteCode, ManagedPersonId, PresentId, SubgroupId, UserId};
+use crate::domain::ids::{
+    GroupId, InviteCode, ManagedPersonId, PendingMemberId, PresentId, SubgroupId, UserId,
+};
 
-/// Strictly blind projection of a present for its recipient (individual or subgroup co-member).
+/// Projection of a present for its recipient (individual or subgroup co-member).
 ///
-/// PRIVACY INVARIANT: By construction, this type has NO fields for
-/// `claimed_by`, `claimed_by_name`, `claimed_at`, `is_claimed`, or `purchased`.
-/// It is impossible for a recipient to observe buyer state through this view.
+/// PRIVACY INVARIANT:
+/// - For all non-admins and all admins with `reveal_own_claims == false` (the default),
+///   `claimed_by_id`, `claimed_by_name`, and `purchased` are strictly `None` and omitted
+///   from serialized JSON (`skip_serializing_if = "Option::is_none"`).
+/// - Only when a group admin explicitly enables `reveal_own_claims` for themselves in this
+///   circle may `project_for_recipient_wishlist` populate those three optional fields.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct RecipientPresentView {
     pub id: PresentId,
@@ -22,6 +27,12 @@ pub struct RecipientPresentView {
     pub url: String,
     pub image_url: Option<String>,
     pub price_cents: Option<u64>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub claimed_by_id: Option<UserId>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub claimed_by_name: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub purchased: Option<bool>,
     pub created_at: DateTime<Utc>,
     pub updated_at: DateTime<Utc>,
 }
@@ -81,6 +92,8 @@ pub struct MemberSummaryView {
     pub avatar_url: Option<String>,
     pub contact_email: Option<String>,
     pub subgroup_id: Option<SubgroupId>,
+    pub is_admin: bool,
+    pub is_creator: bool,
 }
 
 impl MemberSummaryView {
@@ -92,6 +105,8 @@ impl MemberSummaryView {
             avatar_url: user.avatar_url.clone(),
             contact_email: group.member_contact_emails.get(&user.id).cloned(),
             subgroup_id: group.member_subgroups.get(&user.id).cloned(),
+            is_admin: group.is_admin(&user.id),
+            is_creator: group.is_creator(&user.id),
         }
     }
 }
@@ -105,8 +120,22 @@ impl From<&User> for MemberSummaryView {
             avatar_url: user.avatar_url.clone(),
             contact_email: None,
             subgroup_id: None,
+            is_admin: false,
+            is_creator: false,
         }
     }
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct PendingMemberView {
+    pub id: PendingMemberId,
+    pub email: String,
+    pub name: String,
+    pub subgroup_id: Option<SubgroupId>,
+    pub subgroup_name: Option<String>,
+    pub make_admin: bool,
+    pub added_by: UserId,
+    pub created_at: DateTime<Utc>,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
@@ -141,7 +170,10 @@ pub struct GroupSummaryView {
     pub invite_code: InviteCode,
     pub created_by: UserId,
     pub is_creator: bool,
+    pub is_admin: bool,
+    pub reveal_own_claims: bool,
     pub member_count: usize,
+    pub pending_member_count: usize,
     pub subgroup_count: usize,
     pub managed_person_count: usize,
     pub created_at: DateTime<Utc>,
@@ -157,11 +189,23 @@ pub struct GroupDetailView {
     pub created_by: UserId,
     pub creator_name: String,
     pub is_creator: bool,
+    pub is_admin: bool,
+    pub reveal_own_claims: bool,
     pub member_count: usize,
     pub members: Vec<MemberSummaryView>,
+    pub pending_members: Vec<PendingMemberView>,
     pub subgroups: Vec<SubgroupView>,
     pub managed_persons: Vec<ManagedPersonView>,
     pub created_at: DateTime<Utc>,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct AdminAddMemberResultView {
+    pub outcome: String,
+    pub group: GroupDetailView,
+    pub added_user_id: Option<UserId>,
+    pub pending_member_id: Option<PendingMemberId>,
+    pub invite_email_sent: bool,
 }
 
 /// Safe deletion impact preview for the circle organizer.
@@ -218,6 +262,7 @@ pub struct SubgroupWishlistView {
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct MyWishlistView {
     pub currency: String,
+    pub reveal_own_claims: bool,
     pub presents: Vec<RecipientPresentView>,
     pub subgroup_presents: Vec<RecipientPresentView>,
     pub my_subgroup: Option<SubgroupView>,

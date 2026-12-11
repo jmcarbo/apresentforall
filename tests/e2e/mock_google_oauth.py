@@ -455,6 +455,7 @@ class MockGoogleOAuthServer:
                         {
                             "sub": user["sub"],
                             "email": user["email"],
+                            "email_verified": user.get("email_verified", True),
                             "name": user["name"],
                             "picture": f"{server_ref.base_url}/avatars/{user_key}.svg",
                         },

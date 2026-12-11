@@ -8,7 +8,8 @@ use crate::domain::entities::{
 };
 use crate::domain::errors::DomainError;
 use crate::domain::ids::{
-    GroupId, InviteCode, MailActivityId, ManagedPersonId, PresentId, SessionId, SubgroupId, UserId,
+    GroupId, InviteCode, MailActivityId, ManagedPersonId, PendingMemberId, PresentId, SessionId,
+    SubgroupId, UserId,
 };
 
 pub type PresentMutator = Box<dyn FnOnce(&mut Present) -> Result<(), DomainError> + Send>;
@@ -18,6 +19,7 @@ pub type GroupMutator = Box<dyn FnOnce(&mut Group) -> Result<(), DomainError> + 
 pub trait UserRepository: Send + Sync {
     async fn find_by_id(&self, id: &UserId) -> Result<Option<User>, DomainError>;
     async fn find_by_google_sub(&self, google_sub: &str) -> Result<Option<User>, DomainError>;
+    async fn find_by_email(&self, email: &str) -> Result<Option<User>, DomainError>;
     async fn find_many_by_ids(&self, ids: &[UserId]) -> Result<Vec<User>, DomainError>;
     async fn save(&self, user: &User) -> Result<(), DomainError>;
     /// Atomically creates or updates a user keyed by `google_sub` under a write lock,
@@ -35,6 +37,7 @@ pub trait GroupRepository: Send + Sync {
     async fn find_by_id(&self, id: &GroupId) -> Result<Option<Group>, DomainError>;
     async fn find_by_invite_code(&self, code: &InviteCode) -> Result<Option<Group>, DomainError>;
     async fn list_for_user(&self, user_id: &UserId) -> Result<Vec<Group>, DomainError>;
+    async fn list_all(&self) -> Result<Vec<Group>, DomainError>;
     async fn create(&self, group: &Group) -> Result<(), DomainError>;
     async fn mutate_group(
         &self,
@@ -191,6 +194,7 @@ pub trait IdGenerator: Send + Sync {
     fn next_session_id(&self) -> SessionId;
     fn next_invite_code(&self) -> InviteCode;
     fn next_mail_activity_id(&self) -> MailActivityId;
+    fn next_pending_member_id(&self) -> PendingMemberId;
     fn next_secret_token(&self) -> String;
 }
 

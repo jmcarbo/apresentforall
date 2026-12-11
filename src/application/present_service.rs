@@ -12,7 +12,7 @@ use crate::domain::rules::{
     apply_claim, apply_edit_present, apply_mark_purchased, apply_unclaim,
     build_managed_person_view, build_subgroup_view, can_manage_present, ensure_group_present_limit,
     is_present_recipient, project_for_buyer, project_for_group_member, project_for_recipient,
-    validate_present_input,
+    project_for_recipient_wishlist, validate_present_input,
 };
 use crate::domain::views::{
     GroupPresentView, ManagedPersonWishlistView, MemberSummaryView, MemberWishlistView,
@@ -74,7 +74,12 @@ impl PresentService {
             None => RecipientTarget::AccountUser(actor.clone()),
             Some(RecipientTarget::AccountUser(uid)) => {
                 if &uid != actor {
-                    return Err(DomainError::Forbidden);
+                    if !group.is_admin(actor) {
+                        return Err(DomainError::Forbidden);
+                    }
+                    if !group.is_member(&uid) {
+                        return Err(DomainError::NotFound);
+                    }
                 }
                 RecipientTarget::AccountUser(uid)
             }
@@ -96,10 +101,15 @@ impl PresentService {
         ensure_group_present_limit(existing_presents.len())?;
         let now = self.clock.now();
 
+        let recipient_id = match &resolved_target {
+            RecipientTarget::AccountUser(uid) => uid.clone(),
+            RecipientTarget::ManagedPerson(_) | RecipientTarget::Subgroup(_) => actor.clone(),
+        };
+
         let present = Present {
             id: self.id_gen.next_present_id(),
             group_id: group.id.clone(),
-            recipient_id: actor.clone(),
+            recipient_id,
             recipient_target: Some(resolved_target),
             created_by: Some(actor.clone()),
             name: input.name,
@@ -246,11 +256,13 @@ impl PresentService {
         own_presents.sort_by_key(|p| std::cmp::Reverse(p.created_at));
         subgroup_presents.sort_by_key(|p| std::cmp::Reverse(p.created_at));
 
+        let reveal_own_claims = group.can_reveal_own_claims(actor);
+
         let projected_own = own_presents
             .iter()
             .map(|p| {
                 let target_name = resolve_target_name(p, &group, &users_map);
-                project_for_recipient(p, actor, &group, target_name)
+                project_for_recipient_wishlist(p, actor, &group, target_name, &users_map)
             })
             .collect::<Result<Vec<_>, _>>()?;
 
@@ -258,12 +270,13 @@ impl PresentService {
             .iter()
             .map(|p| {
                 let target_name = resolve_target_name(p, &group, &users_map);
-                project_for_recipient(p, actor, &group, target_name)
+                project_for_recipient_wishlist(p, actor, &group, target_name, &users_map)
             })
             .collect::<Result<Vec<_>, _>>()?;
 
         Ok(MyWishlistView {
             currency: group.currency,
+            reveal_own_claims,
             presents: projected_own,
             subgroup_presents: projected_subgroup,
             my_subgroup,

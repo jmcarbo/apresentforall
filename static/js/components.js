@@ -299,6 +299,26 @@ export function svgIcon(name, size = 16) {
       add('path', { d: 'M22 21v-2a4 4 0 0 0-3-3.87' });
       add('path', { d: 'M16 3.13a4 4 0 0 1 0 7.75' });
       break;
+    case 'user-plus':
+      add('path', { d: 'M16 21v-2a4 4 0 0 0-4-4H5a4 4 0 0 0-4 4v2' });
+      add('circle', { cx: 8.5, cy: 7, r: 4 });
+      add('line', { x1: 20, y1: 8, x2: 20, y2: 14 });
+      add('line', { x1: 23, y1: 11, x2: 17, y2: 11 });
+      break;
+    case 'eye':
+      add('path', { d: 'M1 12s4-8 11-8 11 8 11 8-4 8-11 8-11-8-11-8z' });
+      add('circle', { cx: 12, cy: 12, r: 3 });
+      break;
+    case 'eye-off':
+      add('path', { d: 'M17.94 17.94A10.07 10.07 0 0 1 12 20c-7 0-11-8-11-8a18.45 18.45 0 0 1 5.06-5.94' });
+      add('path', { d: 'M9.9 4.24A9.12 9.12 0 0 1 12 4c7 0 11 8 11 8a18.5 18.5 0 0 1-2.16 3.19' });
+      add('path', { d: 'M14.12 14.12a3 3 0 1 1-4.24-4.24' });
+      add('line', { x1: 1, y1: 1, x2: 23, y2: 23 });
+      break;
+    case 'clock':
+      add('circle', { cx: 12, cy: 12, r: 9 });
+      add('polyline', { points: '12 7 12 12 15 14' });
+      break;
     default:
       add('circle', { cx: 12, cy: 12, r: 8 });
   }
@@ -623,15 +643,18 @@ function buildProgressBar({
 }
 
 /* ==========================================================================
-   View 1: My Wishlist Card (Private Surprise Zone — ZERO claim/buyer UI)
+   View 1: My Wishlist Card
+   Default (Surprise Shield Active): ZERO claim/buyer UI.
+   Admin Reveal Mode (revealOwnClaims === true): shows opt-in status pill.
    ========================================================================== */
 
 /**
  * @param {object} present
  * @param {string} [currency]
+ * @param {{ revealOwnClaims?: boolean }} [opts]
  * @returns {HTMLElement}
  */
-export function buildMyWishlistCard(present, currency = 'EUR') {
+export function buildMyWishlistCard(present, currency = 'EUR', { revealOwnClaims = false } = {}) {
   const safeStoreUrl = sanitizeHttpUrl(present.url);
   const card = el('article', {
     className: 'present-card',
@@ -642,9 +665,45 @@ export function buildMyWishlistCard(present, currency = 'EUR') {
 
   const body = el('div', { className: 'present-card__body' });
 
+  const statusItems = [];
+  if (revealOwnClaims === true) {
+    const buyerName = present.claimed_by_name || 'someone in your circle';
+    if (present.purchased === true) {
+      statusItems.push(
+        el(
+          'span',
+          { className: 'status-badge status-badge--purchased' },
+          svgIcon('check-circle', 14),
+          el('span', { text: `Purchased by ${buyerName}` })
+        )
+      );
+    } else if (present.claimed_by_name || present.claimed_by_id) {
+      statusItems.push(
+        el(
+          'span',
+          { className: 'status-badge status-badge--other' },
+          svgIcon('gift', 14),
+          el('span', { text: `Claimed by ${buyerName}` })
+        )
+      );
+    } else {
+      statusItems.push(
+        el(
+          'span',
+          { className: 'status-badge status-badge--neutral' },
+          el('span', { text: 'Available — not claimed yet' })
+        )
+      );
+    }
+  }
+
   const priceBadge = buildPriceBadge(present.price_cents, currency);
   if (priceBadge) {
-    body.appendChild(el('div', { className: 'present-card__status-row' }, priceBadge));
+    statusItems.push(priceBadge);
+  }
+
+  if (statusItems.length > 0) {
+    body.appendChild(el('div', { className: 'present-card__status-row' }, ...statusItems));
   }
 
   body.appendChild(el('h3', { className: 'present-card__title', text: present.name || 'Untitled wish' }));
@@ -688,6 +747,8 @@ export function buildMyWishlistCard(present, currency = 'EUR') {
 
   return card;
 }
+
+export const buildMyPresentCard = buildMyWishlistCard;
 
 /* ==========================================================================
    View 2: Group Wishlists (Coordination View)
@@ -797,9 +858,15 @@ export function buildMemberFilterPills({ subgroups = [], managedPersons = [], me
  * @param {object} present
  * @param {boolean} isBusy
  * @param {string} [currency]
+ * @param {{ canManage?: boolean }} [opts]
  * @returns {HTMLElement}
  */
-export function buildOtherPresentCard(present, isBusy = false, currency = 'EUR') {
+export function buildOtherPresentCard(
+  present,
+  isBusy = false,
+  currency = 'EUR',
+  { canManage = false } = {}
+) {
   const safeStoreUrl = sanitizeHttpUrl(present.url);
   const claimedByMe = Boolean(present.claimed_by_me);
   const claimedByOther = !claimedByMe && Boolean(present.claimed_by_id || present.claimed_by_name);
@@ -939,9 +1006,42 @@ export function buildOtherPresentCard(present, isBusy = false, currency = 'EUR')
     );
   }
 
+  if (canManage) {
+    footer.appendChild(
+      el(
+        'div',
+        { className: 'present-card__admin-actions' },
+        el(
+          'button',
+          {
+            type: 'button',
+            className: 'btn btn--ghost',
+            disabled: isBusy,
+            dataset: { action: 'edit-present', presentId: present.id },
+          },
+          svgIcon('edit', 15),
+          el('span', { text: 'Edit' })
+        ),
+        el(
+          'button',
+          {
+            type: 'button',
+            className: 'btn btn--danger-outline',
+            disabled: isBusy,
+            dataset: { action: 'delete-present', presentId: present.id },
+          },
+          svgIcon('trash', 15),
+          el('span', { text: 'Remove' })
+        )
+      )
+    );
+  }
+
   card.appendChild(footer);
   return card;
 }
+
+export const buildGroupPresentCard = buildOtherPresentCard;
 
 /**
  * Build a Shared Family / Subgroup wishlist section.
@@ -1139,13 +1239,15 @@ export function buildManagedPersonWishlistSection(entry, busyIds, currency = 'EU
  * @param {Set<string>} busyIds
  * @param {string} [currency]
  * @param {string | null} [subgroupNameFallback]
+ * @param {{ isAdmin?: boolean }} [opts]
  * @returns {HTMLElement}
  */
 export function buildRecipientSection(
   entry,
   busyIds,
   currency = 'EUR',
-  subgroupNameFallback = null
+  subgroupNameFallback = null,
+  { isAdmin = false } = {}
 ) {
   const user = entry.user || { id: '', name: 'Member' };
   const presents = Array.isArray(entry.presents) ? entry.presents : [];
@@ -1171,17 +1273,39 @@ export function buildRecipientSection(
     badges.childNodes.length > 0 ? badges : null
   );
 
-  const header = el(
+  const actions = el(
     'div',
-    { className: 'recipient-header' },
-    el('div', { className: 'recipient-header__identity' }, buildAvatar(user, 'md'), mainInfo),
+    { className: 'recipient-header__actions' },
     el('span', {
       className: 'recipient-header__meta',
       text:
         presents.length === 0
           ? 'No wishes added yet'
           : `${availableCount} of ${presents.length} available`,
-    })
+    }),
+    isAdmin
+      ? el(
+          'button',
+          {
+            type: 'button',
+            className: 'btn btn--secondary',
+            dataset: {
+              action: 'add-member-wish',
+              userId: user.id,
+              userName: user.name || 'Member',
+            },
+          },
+          svgIcon('plus', 15),
+          el('span', { text: 'Add Wish' })
+        )
+      : null
+  );
+
+  const header = el(
+    'div',
+    { className: 'recipient-header' },
+    el('div', { className: 'recipient-header__identity' }, buildAvatar(user, 'md'), mainInfo),
+    actions
   );
 
   section.appendChild(header);
@@ -1193,14 +1317,20 @@ export function buildRecipientSection(
         { className: 'empty-state' },
         el('p', {
           className: 'empty-state__text',
-          text: `${user.name} hasn't added any wishes to this circle yet.`,
+          text: isAdmin
+            ? `${user.name} hasn't added any wishes to this circle yet. As an admin, you can click “+ Add Wish” above to add one for them.`
+            : `${user.name} hasn't added any wishes to this circle yet.`,
         })
       )
     );
   } else {
     const grid = el('div', { className: 'presents-grid' });
     for (const present of presents) {
-      grid.appendChild(buildOtherPresentCard(present, busyIds.has(String(present.id)), currency));
+      grid.appendChild(
+        buildOtherPresentCard(present, busyIds.has(String(present.id)), currency, {
+          canManage: isAdmin,
+        })
+      );
     }
     section.appendChild(grid);
   }
@@ -1763,7 +1893,7 @@ function buildSubgroupSelect({
  * @param {Array<object>} managedPersons
  * @param {Array<object>} subgroups
  * @param {string | null} currentUserId
- * @param {{ mySubgroupId?: string | null, createdByUserId?: string | null }} [opts]
+ * @param {{ mySubgroupId?: string | null, createdByUserId?: string | null, isAdmin?: boolean }} [opts]
  * @returns {DocumentFragment}
  */
 export function buildPeopleList(
@@ -1771,23 +1901,40 @@ export function buildPeopleList(
   managedPersons = [],
   subgroups = [],
   currentUserId = null,
-  { mySubgroupId = null, createdByUserId = null } = {}
+  { mySubgroupId = null, createdByUserId = null, isAdmin = false } = {}
 ) {
   const frag = document.createDocumentFragment();
-  const isOrganizer =
-    !createdByUserId || (currentUserId && String(createdByUserId) === String(currentUserId));
+  const isCreatorFallback =
+    Boolean(createdByUserId && currentUserId && String(createdByUserId) === String(currentUserId));
+  const actorIsAdmin = Boolean(isAdmin || isCreatorFallback);
 
   // 1. Signed-In Members Group
   const membersList = el('div', { className: 'people-group__list' });
   for (const member of members) {
     const isMe = Boolean(currentUserId && String(member.id) === String(currentUserId));
-    const canEditEmail = isMe || isOrganizer;
+    const memberIsCreator =
+      typeof member.is_creator === 'boolean'
+        ? member.is_creator
+        : Boolean(createdByUserId && String(member.id) === String(createdByUserId));
+    const memberIsAdmin = Boolean(member.is_admin || memberIsCreator);
+    const canEditEmail = isMe || actorIsAdmin;
+    const canToggleAdmin = actorIsAdmin && !memberIsCreator && !isMe;
 
     const nameRow = el(
       'div',
       { className: 'person-row__name-row' },
       el('span', { className: 'person-row__name', text: isMe ? `${member.name} (You)` : member.name || 'Member' })
     );
+
+    if (memberIsCreator) {
+      nameRow.appendChild(
+        el('span', { className: 'role-badge role-badge--creator', text: 'Creator' })
+      );
+    } else if (memberIsAdmin) {
+      nameRow.appendChild(
+        el('span', { className: 'role-badge role-badge--admin', text: 'Admin' })
+      );
+    }
 
     if (member.contact_email) {
       nameRow.appendChild(
@@ -1832,6 +1979,22 @@ export function buildPeopleList(
             },
             svgIcon('mail', 15),
             el('span', { text: member.contact_email ? 'Edit email' : 'Add email' })
+          )
+        : null,
+      canToggleAdmin
+        ? el(
+            'button',
+            {
+              type: 'button',
+              className: memberIsAdmin ? 'btn btn--ghost' : 'btn btn--secondary',
+              dataset: {
+                action: 'toggle-member-admin',
+                userId: member.id,
+                nextAdmin: memberIsAdmin ? 'false' : 'true',
+              },
+            },
+            svgIcon('shield', 15),
+            el('span', { text: memberIsAdmin ? 'Remove Admin' : 'Make Admin' })
           )
         : null
     );
@@ -1984,6 +2147,83 @@ export function buildPeopleList(
     )
   );
 
+  return frag;
+}
+
+/**
+ * Build the Pending Members rows for #pending-members-list.
+ * @param {Array<object>} pendingMembers
+ * @param {{ isAdmin?: boolean }} [opts]
+ * @returns {DocumentFragment}
+ */
+export function buildPendingMembersList(pendingMembers = [], { isAdmin = false } = {}) {
+  const frag = document.createDocumentFragment();
+  for (const pm of pendingMembers) {
+    const displayName = (pm.name && pm.name.trim()) || pm.email || 'Pending member';
+    const nameRow = el(
+      'div',
+      { className: 'person-row__name-row' },
+      el('span', { className: 'person-row__name', text: displayName }),
+      el(
+        'span',
+        { className: 'recipient-badge recipient-badge--nologin' },
+        svgIcon('clock', 12),
+        el('span', { text: 'Waiting for sign-in' })
+      )
+    );
+
+    if (pm.subgroup_name) {
+      nameRow.appendChild(
+        el(
+          'span',
+          { className: 'recipient-badge recipient-badge--family' },
+          svgIcon('home', 12),
+          el('span', { text: pm.subgroup_name })
+        )
+      );
+    }
+
+    if (pm.make_admin) {
+      nameRow.appendChild(
+        el('span', { className: 'role-badge role-badge--admin', text: 'Will join as Admin' })
+      );
+    }
+
+    const identity = el(
+      'div',
+      { className: 'person-row__identity' },
+      buildAvatar({ name: displayName }, 'md', 'pending'),
+      el(
+        'div',
+        { className: 'person-row__info' },
+        nameRow,
+        el('p', { className: 'person-row__sub', text: pm.email || '' })
+      )
+    );
+
+    const controls = isAdmin
+      ? el(
+          'div',
+          { className: 'person-row__controls' },
+          el(
+            'button',
+            {
+              type: 'button',
+              className: 'btn btn--danger-outline',
+              dataset: {
+                action: 'remove-pending-member',
+                pendingId: pm.id,
+                pendingLabel: displayName,
+              },
+            },
+            svgIcon('trash', 15),
+            el('span', { text: 'Remove' })
+          )
+        )
+      : null;
+
+    frag.appendChild(el('div', { className: 'person-row' }, identity, controls));
+  }
   return frag;
 }
 

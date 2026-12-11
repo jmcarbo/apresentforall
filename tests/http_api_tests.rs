@@ -87,6 +87,7 @@ async fn spawn_mock_google_idp() -> (String, MockIdpState) {
                             Json(json!({
                                 "sub": "google-sub-alice",
                                 "email": "alice@example.com",
+                                "email_verified": true,
                                 "name": "Alice Wonderland",
                                 "picture": "https://img.example.com/alice.png"
                             })),
@@ -96,6 +97,7 @@ async fn spawn_mock_google_idp() -> (String, MockIdpState) {
                             Json(json!({
                                 "sub": "google-sub-bob",
                                 "email": "bob@example.com",
+                                "email_verified": true,
                                 "name": "Bob Builder",
                                 "picture": "https://img.example.com/bob.png"
                             })),
@@ -105,6 +107,7 @@ async fn spawn_mock_google_idp() -> (String, MockIdpState) {
                             Json(json!({
                                 "sub": "google-sub-carol",
                                 "email": "carol@example.com",
+                                "email_verified": true,
                                 "name": "Carol Danvers",
                                 "picture": "https://img.example.com/carol.png"
                             })),
@@ -114,6 +117,7 @@ async fn spawn_mock_google_idp() -> (String, MockIdpState) {
                             Json(json!({
                                 "sub": "google-sub-dave",
                                 "email": "dave@example.com",
+                                "email_verified": true,
                                 "name": "Dave Outsider",
                                 "picture": null
                             })),
@@ -1266,17 +1270,17 @@ async fn prices_budgets_optional_emails_children_and_subgroups_end_to_end() {
     .await;
     assert_eq!(status, StatusCode::BAD_REQUEST);
 
-    // Reject creating AccountUser present for ANOTHER user -> 403
+    // Reject non-admin creating AccountUser present for ANOTHER user -> 403
     let (status, _, _) = send_json(
         &app,
         Method::POST,
         &format!("/api/groups/{group_id}/presents"),
-        Some(&alice_sess),
+        Some(&bob_sess),
         Some(json!({
             "name": "Sneaky Gift",
             "description": "Not allowed",
             "url": "https://shop.example.com/sneaky",
-            "target": {"kind": "account_user", "id": bob_id}
+            "target": {"kind": "account_user", "id": carol_id}
         })),
     )
     .await;

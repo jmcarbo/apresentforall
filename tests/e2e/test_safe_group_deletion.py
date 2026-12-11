@@ -477,7 +477,7 @@ def run_safe_group_deletion_suite() -> dict[str, Any]:
                 non_creator_note = page_bob.locator("#danger-zone-non-creator-note")
                 non_creator_note.wait_for(state="visible", timeout=10000)
                 note_text = non_creator_note.inner_text().strip()
-                expected_note = "Only the circle organizer (Alice Rivera) can delete this circle."
+                expected_note = "Only the circle creator (Alice Rivera) can permanently delete this circle."
                 assert expected_note in note_text, (
                     f"Expected non-creator note {expected_note!r}, got {note_text!r}"
                 )

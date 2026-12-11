@@ -1,10 +1,11 @@
-use std::collections::BTreeMap;
+use std::collections::{BTreeMap, BTreeSet};
 
 use chrono::{DateTime, Utc};
 use serde::{Deserialize, Serialize};
 
 use crate::domain::ids::{
-    GroupId, InviteCode, MailActivityId, ManagedPersonId, PresentId, SessionId, SubgroupId, UserId,
+    GroupId, InviteCode, MailActivityId, ManagedPersonId, PendingMemberId, PresentId, SessionId,
+    SubgroupId, UserId,
 };
 
 pub fn default_currency() -> String {
@@ -80,6 +81,19 @@ pub struct Subgroup {
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct PendingMember {
+    pub id: PendingMemberId,
+    pub email: String,
+    pub name: String,
+    #[serde(default)]
+    pub subgroup_id: Option<SubgroupId>,
+    #[serde(default)]
+    pub make_admin: bool,
+    pub added_by: UserId,
+    pub created_at: DateTime<Utc>,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct Group {
     pub id: GroupId,
     pub name: String,
@@ -90,6 +104,12 @@ pub struct Group {
     pub invite_code: InviteCode,
     pub created_by: UserId,
     pub member_ids: Vec<UserId>,
+    #[serde(default)]
+    pub admin_ids: Vec<UserId>,
+    #[serde(default)]
+    pub pending_members: Vec<PendingMember>,
+    #[serde(default)]
+    pub admin_reveal_own_claims: BTreeSet<UserId>,
     #[serde(default)]
     pub subgroups: Vec<Subgroup>,
     #[serde(default)]
@@ -104,6 +124,19 @@ pub struct Group {
 impl Group {
     pub fn is_member(&self, user_id: &UserId) -> bool {
         self.member_ids.iter().any(|id| id == user_id)
+    }
+
+    pub fn is_creator(&self, user_id: &UserId) -> bool {
+        self.created_by == *user_id
+    }
+
+    pub fn is_admin(&self, user_id: &UserId) -> bool {
+        self.is_member(user_id)
+            && (self.created_by == *user_id || self.admin_ids.iter().any(|id| id == user_id))
+    }
+
+    pub fn can_reveal_own_claims(&self, user_id: &UserId) -> bool {
+        self.is_admin(user_id) && self.admin_reveal_own_claims.contains(user_id)
     }
 
     /// Adds a member if not already present. Returns `true` if newly added.
@@ -122,6 +155,10 @@ impl Group {
 
     pub fn find_managed_person(&self, person_id: &ManagedPersonId) -> Option<&ManagedPerson> {
         self.managed_persons.iter().find(|mp| &mp.id == person_id)
+    }
+
+    pub fn find_pending_member(&self, id: &PendingMemberId) -> Option<&PendingMember> {
+        self.pending_members.iter().find(|pm| &pm.id == id)
     }
 
     pub fn user_subgroup_id(&self, user_id: &UserId) -> Option<&SubgroupId> {

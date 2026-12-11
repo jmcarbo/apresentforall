@@ -54,6 +54,23 @@ impl UserRepository for FileUserRepository {
         .map_err(|e| DomainError::StorageError(format!("task join error: {e}")))?
     }
 
+    async fn find_by_email(&self, email: &str) -> Result<Option<User>, DomainError> {
+        let target = email.trim().to_ascii_lowercase();
+        if target.is_empty() {
+            return Ok(None);
+        }
+        let _guard = self.lock.read().await;
+        let dir = self.dir.clone();
+        tokio::task::spawn_blocking(move || {
+            let users = list_json_files::<User>(&dir)?;
+            Ok(users
+                .into_iter()
+                .find(|u| u.email.trim().eq_ignore_ascii_case(&target)))
+        })
+        .await
+        .map_err(|e| DomainError::StorageError(format!("task join error: {e}")))?
+    }
+
     async fn find_many_by_ids(&self, ids: &[UserId]) -> Result<Vec<User>, DomainError> {
         let _guard = self.lock.read().await;
         let dir = self.dir.clone();

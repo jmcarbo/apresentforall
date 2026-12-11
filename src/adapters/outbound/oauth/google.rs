@@ -57,6 +57,8 @@ struct TokenResponse {
 struct UserInfoResponse {
     sub: String,
     email: Option<String>,
+    #[serde(default)]
+    email_verified: Option<bool>,
     name: Option<String>,
     picture: Option<String>,
 }
@@ -173,11 +175,22 @@ impl OAuthGateway for GoogleOAuthGateway {
             ));
         }
 
+        if info.email_verified != Some(true) {
+            return Err(DomainError::ExternalServiceError(
+                "email_unverified: Google account email must be verified before signing in"
+                    .to_owned(),
+            ));
+        }
+
         let email = info
             .email
             .map(|e| e.trim().to_owned())
             .filter(|e| !e.is_empty())
-            .unwrap_or_else(|| format!("{}@users.local", info.sub));
+            .ok_or_else(|| {
+                DomainError::ExternalServiceError(
+                    "email_unverified: Google account email is missing or empty".to_owned(),
+                )
+            })?;
 
         let name = info
             .name

@@ -1,17 +1,18 @@
-use std::collections::BTreeMap;
+use std::collections::{BTreeMap, HashMap};
 
 use chrono::{DateTime, Utc};
 use url::Url;
 
 use crate::domain::entities::{
-    BudgetPlan, BudgetStatus, Group, MailEventKind, MailPreferences, ManagedPerson, Present,
-    RecipientTarget, Subgroup, User, ValidatedPresentInput,
+    BudgetPlan, BudgetStatus, Group, MailEventKind, MailPreferences, ManagedPerson, PendingMember,
+    Present, RecipientTarget, Subgroup, User, ValidatedPresentInput,
 };
 use crate::domain::errors::DomainError;
 use crate::domain::ids::{SubgroupId, UserId};
 use crate::domain::views::{
     BudgetBucketView, BudgetSummaryView, BuyingPresentView, GroupDeletePreviewView,
-    GroupPresentView, ManagedPersonView, RecipientPresentView, SubgroupView, UnassignedSpendView,
+    GroupPresentView, ManagedPersonView, PendingMemberView, RecipientPresentView, SubgroupView,
+    UnassignedSpendView,
 };
 
 const MAX_NAME_LEN: usize = 200;
@@ -32,6 +33,7 @@ pub const MAX_MEMBERS_PER_GROUP: usize = 100;
 pub const MAX_PRICE_CENTS: u64 = 100_000_000;
 pub const MAX_SUBGROUPS_PER_GROUP: usize = 50;
 pub const MAX_MANAGED_PERSONS_PER_GROUP: usize = 100;
+pub const MAX_PENDING_MEMBERS_PER_GROUP: usize = 50;
 pub const MAX_NOTES_LEN: usize = 300;
 pub const MAX_MAIL_NOTE_LEN: usize = 500;
 
@@ -86,6 +88,16 @@ pub fn ensure_group_managed_person_limit(current_count: usize) -> Result<(), Dom
     Ok(())
 }
 
+/// Ensures a group does not exceed `MAX_PENDING_MEMBERS_PER_GROUP` pending member invitations.
+pub fn ensure_group_pending_member_limit(current_count: usize) -> Result<(), DomainError> {
+    if current_count >= MAX_PENDING_MEMBERS_PER_GROUP {
+        return Err(DomainError::ValidationError(format!(
+            "group has reached the maximum of {MAX_PENDING_MEMBERS_PER_GROUP} pending member invitations"
+        )));
+    }
+    Ok(())
+}
+
 /// CRITICAL GENERALIZED RECIPIENT PREDICATE.
 ///
 /// Determines whether `actor` is a recipient of `present` within `group`:
@@ -102,19 +114,20 @@ pub fn is_present_recipient(present: &Present, actor: &UserId, group: &Group) ->
 
 /// Determines whether `actor` is allowed to edit or delete `present` within `group`.
 ///
-/// - `AccountUser(uid)` -> only `uid == actor`
+/// - `AccountUser(uid)` -> `uid == actor` OR any group admin (`group.is_admin(actor)`)
 /// - `ManagedPerson(_)` -> any member of `group` (so parents/family can manage children's lists)
-/// - `Subgroup(sg_id)`  -> members of `sg_id` OR the member who created the shared wish
+/// - `Subgroup(sg_id)`  -> members of `sg_id`, the member who created the shared wish, OR any group admin
 pub fn can_manage_present(present: &Present, actor: &UserId, group: &Group) -> bool {
     if !group.is_member(actor) {
         return false;
     }
     match present.effective_target() {
-        RecipientTarget::AccountUser(uid) => &uid == actor,
+        RecipientTarget::AccountUser(uid) => &uid == actor || group.is_admin(actor),
         RecipientTarget::ManagedPerson(_) => true,
         RecipientTarget::Subgroup(sg_id) => {
-            group.member_subgroups.get(actor) == Some(&sg_id)
+            group.user_subgroup_id(actor) == Some(&sg_id)
                 || present.created_by.as_ref() == Some(actor)
+                || group.is_admin(actor)
         }
     }
 }
@@ -373,7 +386,27 @@ pub fn build_managed_person_view(person: &ManagedPerson, group: &Group) -> Manag
     }
 }
 
-/// Projects a present strictly blindly (for its recipient or manager during add/edit),
+/// Builds a `PendingMemberView` from a `PendingMember` and its parent `Group`.
+pub fn build_pending_member_view(pending: &PendingMember, group: &Group) -> PendingMemberView {
+    let subgroup_name = pending
+        .subgroup_id
+        .as_ref()
+        .and_then(|sg_id| group.find_subgroup(sg_id))
+        .map(|sg| sg.name.clone());
+
+    PendingMemberView {
+        id: pending.id.clone(),
+        email: pending.email.clone(),
+        name: pending.name.clone(),
+        subgroup_id: pending.subgroup_id.clone(),
+        subgroup_name,
+        make_admin: pending.make_admin,
+        added_by: pending.added_by.clone(),
+        created_at: pending.created_at,
+    }
+}
+
+/// Projects a present strictly blindly (for its recipient or authorized manager during add/edit),
 /// stripping ALL claim and purchase state.
 ///
 /// Guarantees non-interference: two `Present` values that differ only in
@@ -410,6 +443,68 @@ pub fn project_for_recipient(
         url: present.url.clone(),
         image_url: present.image_url.clone(),
         price_cents: present.price_cents,
+        claimed_by_id: None,
+        claimed_by_name: None,
+        purchased: None,
+        created_at: present.created_at,
+        updated_at: present.updated_at,
+    })
+}
+
+/// Projects a present for its recipient's wishlist view (`GET /my-wishlist`).
+///
+/// SURPRISE SHIELD INVARIANT:
+/// - For all non-admins and all hidden admins (`!group.can_reveal_own_claims(viewer)`):
+///   `claimed_by_id`, `claimed_by_name`, and `purchased` are strictly `None` (identical to
+///   `project_for_recipient`, guaranteeing non-interference and zero JSON key emission).
+/// - ONLY when `group.can_reveal_own_claims(viewer)` is `true` (an admin who explicitly
+///   unhid their own bought presents in this circle): populates `claimed_by_id`,
+///   `claimed_by_name`, and `purchased`.
+pub fn project_for_recipient_wishlist(
+    present: &Present,
+    viewer: &UserId,
+    group: &Group,
+    target_name: String,
+    users_map: &HashMap<UserId, User>,
+) -> Result<RecipientPresentView, DomainError> {
+    if !group.is_member(viewer) {
+        return Err(DomainError::NotGroupMember);
+    }
+    if present.group_id != group.id {
+        return Err(DomainError::NotFound);
+    }
+    if !is_present_recipient(present, viewer, group) {
+        return Err(DomainError::Forbidden);
+    }
+
+    let target = present.effective_target();
+    let (claimed_by_id, claimed_by_name, purchased) = if group.can_reveal_own_claims(viewer) {
+        let buyer_name = present.claimed_by.as_ref().map(|uid| {
+            users_map
+                .get(uid)
+                .map(|u| u.name.clone())
+                .unwrap_or_else(|| "Group Member".to_owned())
+        });
+        (present.claimed_by.clone(), buyer_name, Some(present.purchased))
+    } else {
+        (None, None, None)
+    };
+
+    Ok(RecipientPresentView {
+        id: present.id.clone(),
+        group_id: present.group_id.clone(),
+        recipient_id: present.recipient_id.clone(),
+        target_kind: target.kind_str().to_owned(),
+        target_id: target.id_str().to_owned(),
+        target_name,
+        name: present.name.clone(),
+        description: present.description.clone(),
+        url: present.url.clone(),
+        image_url: present.image_url.clone(),
+        price_cents: present.price_cents,
+        claimed_by_id,
+        claimed_by_name,
+        purchased,
         created_at: present.created_at,
         updated_at: present.updated_at,
     })
@@ -743,6 +838,44 @@ pub fn validate_optional_email(email: Option<&str>) -> Result<Option<String>, Do
     Ok(Some(normalized))
 }
 
+/// Validates and normalizes a required email address (rejects empty/blank input).
+pub fn validate_required_email(raw: &str) -> Result<String, DomainError> {
+    validate_optional_email(Some(raw))?.ok_or_else(|| {
+        DomainError::ValidationError("email must not be empty".to_owned())
+    })
+}
+
+/// Derives a friendly display name from a normalized email address's local part when an
+/// admin invites a member without specifying an explicit name.
+pub fn derive_display_name_from_email(normalized_email: &str) -> String {
+    let local = normalized_email.split('@').next().unwrap_or("");
+    let words: Vec<String> = local
+        .split(['.', '_', '-', '+'])
+        .filter(|part| !part.is_empty())
+        .map(|part| {
+            let mut chars = part.chars();
+            match chars.next() {
+                Some(first) => {
+                    let mut s = first.to_uppercase().to_string();
+                    s.push_str(chars.as_str());
+                    s
+                }
+                None => String::new(),
+            }
+        })
+        .collect();
+
+    let joined = words.join(" ");
+    let trimmed = joined.trim();
+    if trimmed.is_empty() {
+        "Invited Member".to_owned()
+    } else if trimmed.chars().count() > MAX_PERSON_NAME_LEN {
+        trimmed.chars().take(MAX_PERSON_NAME_LEN).collect()
+    } else {
+        trimmed.to_owned()
+    }
+}
+
 fn is_valid_email_local_byte(b: u8) -> bool {
     b.is_ascii_alphanumeric()
         || matches!(
@@ -937,10 +1070,73 @@ pub fn ensure_group_organizer(group: &Group, actor: &UserId) -> Result<(), Domai
     Ok(())
 }
 
+/// Ensures `actor` is a member AND an admin of `group` (either the creator or in `group.admin_ids`).
+pub fn ensure_group_admin(group: &Group, actor: &UserId) -> Result<(), DomainError> {
+    if !group.is_member(actor) {
+        return Err(DomainError::NotGroupMember);
+    }
+    if !group.is_admin(actor) {
+        return Err(DomainError::Forbidden);
+    }
+    Ok(())
+}
+
+/// Pure domain transition: promote or demote a group member's admin role.
+///
+/// INVARIANTS:
+/// - Caller must be an admin of `group`.
+/// - Target must be a member of `group`.
+/// - The circle creator (`group.created_by`) can NEVER be demoted.
+/// - Promoting an admin NEVER enables `admin_reveal_own_claims` (always defaults to hidden).
+/// - Demoting an admin atomically removes them from BOTH `admin_ids` AND `admin_reveal_own_claims`.
+pub fn apply_set_member_admin(
+    group: &mut Group,
+    actor: &UserId,
+    target: &UserId,
+    make_admin: bool,
+) -> Result<(), DomainError> {
+    ensure_group_admin(group, actor)?;
+    if !group.is_member(target) {
+        return Err(DomainError::NotFound);
+    }
+    if !make_admin && *target == group.created_by {
+        return Err(DomainError::ValidationError(
+            "The circle creator is always a group admin and cannot be demoted.".to_owned(),
+        ));
+    }
+    if make_admin {
+        if *target != group.created_by && !group.admin_ids.iter().any(|id| id == target) {
+            group.admin_ids.push(target.clone());
+        }
+    } else {
+        group.admin_ids.retain(|id| id != target);
+        group.admin_reveal_own_claims.remove(target);
+    }
+    Ok(())
+}
+
+/// Pure domain transition: toggle an admin's own Surprise Shield override (`reveal_own_claims`).
+///
+/// Strictly per-admin: each admin may only reveal/hide claims on their OWN wishlist,
+/// and non-admins always receive `Forbidden`.
+pub fn apply_set_admin_reveal_own_claims(
+    group: &mut Group,
+    actor: &UserId,
+    reveal: bool,
+) -> Result<bool, DomainError> {
+    ensure_group_admin(group, actor)?;
+    if reveal {
+        group.admin_reveal_own_claims.insert(actor.clone());
+    } else {
+        group.admin_reveal_own_claims.remove(actor);
+    }
+    Ok(group.can_reveal_own_claims(actor))
+}
+
 /// Ensures `actor` is authorized to preview or execute deletion of `group`.
 ///
 /// Only the circle organizer (`group.created_by == *actor`) who is a member of `group`
-/// may delete the circle.
+/// may delete the circle (newly promoted co-admins cannot wipe the creator's circle).
 pub fn ensure_can_delete_group(group: &Group, actor: &UserId) -> Result<(), DomainError> {
     ensure_group_organizer(group, actor)
 }
@@ -1219,6 +1415,9 @@ mod tests {
             invite_code: InviteCode::new("GIFT-AAAA-BBBB"),
             created_by: UserId::new("alice"),
             member_ids: members.iter().map(|m| UserId::new(*m)).collect(),
+            admin_ids: vec![UserId::new("alice")],
+            pending_members: Vec::new(),
+            admin_reveal_own_claims: std::collections::BTreeSet::new(),
             subgroups: Vec::new(),
             managed_persons: Vec::new(),
             member_subgroups: BTreeMap::new(),
@@ -1773,6 +1972,9 @@ mod tests {
             invite_code: InviteCode::new("GIFT-FULL-0001"),
             created_by: UserId::new("usr_0"),
             member_ids: full_members,
+            admin_ids: vec![UserId::new("usr_0")],
+            pending_members: Vec::new(),
+            admin_reveal_own_claims: std::collections::BTreeSet::new(),
             subgroups: Vec::new(),
             managed_persons: Vec::new(),
             member_subgroups: BTreeMap::new(),
@@ -2136,5 +2338,164 @@ mod tests {
         assert_eq!(format_price_cents_display(3500, "GBP"), "£35.00");
         assert_eq!(format_price_cents_display(5000, "JPY"), "¥5000");
         assert_eq!(format_price_cents_display(1234, "CAD"), "CAD 12.34");
+    }
+
+    #[test]
+    fn group_admin_roles_creator_protection_and_per_admin_reveal_invariants() {
+        let mut group = sample_group(&["alice", "bob", "carol"]);
+        let alice = UserId::new("alice");
+        let bob = UserId::new("bob");
+        let carol = UserId::new("carol");
+        let mallory = UserId::new("mallory");
+
+        // Creator is always admin; defaults to hidden
+        assert!(group.is_creator(&alice));
+        assert!(group.is_admin(&alice));
+        assert!(!group.can_reveal_own_claims(&alice));
+        assert!(!group.is_admin(&bob));
+        assert!(!group.can_reveal_own_claims(&bob));
+        assert!(ensure_group_admin(&group, &alice).is_ok());
+        assert_eq!(ensure_group_admin(&group, &bob), Err(DomainError::Forbidden));
+        assert_eq!(
+            ensure_group_admin(&group, &mallory),
+            Err(DomainError::NotGroupMember)
+        );
+
+        // Non-admin cannot promote or toggle reveal
+        assert_eq!(
+            apply_set_member_admin(&mut group, &bob, &carol, true),
+            Err(DomainError::Forbidden)
+        );
+        assert_eq!(
+            apply_set_admin_reveal_own_claims(&mut group, &bob, true),
+            Err(DomainError::Forbidden)
+        );
+
+        // Creator cannot be demoted
+        assert!(matches!(
+            apply_set_member_admin(&mut group, &alice, &alice, false),
+            Err(DomainError::ValidationError(_))
+        ));
+
+        // Creator promotes Bob -> Bob is admin, still hidden by default, still cannot delete group
+        apply_set_member_admin(&mut group, &alice, &bob, true).unwrap();
+        assert!(group.is_admin(&bob));
+        assert!(!group.can_reveal_own_claims(&bob));
+        assert_eq!(
+            ensure_can_delete_group(&group, &bob),
+            Err(DomainError::Forbidden)
+        );
+
+        // Bob unhides his own bought presents -> Alice remains hidden (per-admin isolation)
+        assert!(apply_set_admin_reveal_own_claims(&mut group, &bob, true).unwrap());
+        assert!(group.can_reveal_own_claims(&bob));
+        assert!(!group.can_reveal_own_claims(&alice));
+
+        // Demoting Bob atomically clears admin AND reveal_own_claims
+        apply_set_member_admin(&mut group, &alice, &bob, false).unwrap();
+        assert!(!group.is_admin(&bob));
+        assert!(!group.can_reveal_own_claims(&bob));
+        assert!(!group.admin_reveal_own_claims.contains(&bob));
+
+        // Re-promoting Bob starts hidden again
+        apply_set_member_admin(&mut group, &alice, &bob, true).unwrap();
+        assert!(group.is_admin(&bob));
+        assert!(!group.can_reveal_own_claims(&bob));
+    }
+
+    #[test]
+    fn project_for_recipient_wishlist_reveals_only_when_admin_opted_in() {
+        let now = Utc::now();
+        let mut group = sample_group(&["alice", "bob", "carol"]);
+        let alice = UserId::new("alice");
+        let bob = UserId::new("bob");
+        let carol = UserId::new("carol");
+
+        let mut present = sample_present("alice");
+        present.claimed_by = Some(carol.clone());
+        present.claimed_at = Some(now);
+        present.purchased = true;
+
+        let mut users_map = HashMap::new();
+        users_map.insert(
+            carol.clone(),
+            User {
+                id: carol.clone(),
+                google_sub: "sub-carol".to_owned(),
+                email: "carol@example.com".to_owned(),
+                name: "Carol Patel".to_owned(),
+                avatar_url: None,
+                created_at: now,
+                updated_at: now,
+            },
+        );
+
+        // Hidden by default -> zero claim/purchased keys
+        let hidden = project_for_recipient_wishlist(
+            &present,
+            &alice,
+            &group,
+            "Alice".to_owned(),
+            &users_map,
+        )
+        .unwrap();
+        assert_eq!(hidden.claimed_by_id, None);
+        assert_eq!(hidden.claimed_by_name, None);
+        assert_eq!(hidden.purchased, None);
+        let hidden_json = serde_json::to_string(&hidden).unwrap();
+        assert!(!hidden_json.contains("claimed_by"));
+        assert!(!hidden_json.contains("purchased"));
+
+        // Alice enables reveal -> sees Carol Patel & purchased = true
+        apply_set_admin_reveal_own_claims(&mut group, &alice, true).unwrap();
+        let revealed = project_for_recipient_wishlist(
+            &present,
+            &alice,
+            &group,
+            "Alice".to_owned(),
+            &users_map,
+        )
+        .unwrap();
+        assert_eq!(revealed.claimed_by_id, Some(carol));
+        assert_eq!(revealed.claimed_by_name.as_deref(), Some("Carol Patel"));
+        assert_eq!(revealed.purchased, Some(true));
+
+        // Even while revealed, Alice still cannot claim/unclaim/purchase her own present!
+        let mut p_copy = present.clone();
+        assert_eq!(
+            apply_claim(&mut p_copy, &alice, &group, now),
+            Err(DomainError::SelfActionForbidden)
+        );
+        assert_eq!(
+            apply_unclaim(&mut p_copy, &alice, &group),
+            Err(DomainError::SelfActionForbidden)
+        );
+        assert_eq!(
+            apply_mark_purchased(&mut p_copy, &alice, &group, false),
+            Err(DomainError::SelfActionForbidden)
+        );
+
+        // Non-admin Bob is always forbidden from viewing Alice's recipient wishlist projection
+        assert_eq!(
+            project_for_recipient_wishlist(&present, &bob, &group, "Alice".to_owned(), &users_map),
+            Err(DomainError::Forbidden)
+        );
+    }
+
+    #[test]
+    fn required_email_and_derived_display_name_helpers() {
+        assert_eq!(
+            validate_required_email("  Dave.Smith@Example.COM ").unwrap(),
+            "dave.smith@example.com"
+        );
+        assert!(validate_required_email("   ").is_err());
+        assert_eq!(
+            derive_display_name_from_email("dave.smith@example.com"),
+            "Dave Smith"
+        );
+        assert_eq!(
+            derive_display_name_from_email("jane_doe-2@example.com"),
+            "Jane Doe 2"
+        );
     }
 }
