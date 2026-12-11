@@ -34,6 +34,7 @@ import {
   getVisibleOtherSubgroups,
   getAvailableOthersCount,
   getTotalOthersPresentsCount,
+  buyingCost,
   getBuyingCounts,
   findAnyPresentById,
   findSubgroupBudget,
@@ -577,6 +578,7 @@ const wishFormState = {
   target: createWishFormState(),
 };
 let workspaceLoadSeq = 0;
+let coordinationLoadSeq = 0;
 let groupStatusLoadSeq = 0;
 
 function setFetchButtonBusy(btn, busy) {
@@ -1538,12 +1540,13 @@ function renderSurpriseShieldBanner() {
   }
 }
 
-function sortPresentsByMode(list, sortBy, { statusRankFn = null } = {}) {
+function sortPresentsByMode(list, sortBy, { statusRankFn = null, priceFn = null } = {}) {
   const copy = [...list];
   const nameOf = (item) => String(item.present?.name ?? item.name ?? '');
   const priceOf = (item) => {
     const p = item.present ?? item;
-    return typeof p.price_cents === 'number' && Number.isFinite(p.price_cents) ? p.price_cents : null;
+    const price = priceFn ? priceFn(p) : p.price_cents;
+    return Number.isFinite(price) ? price : null;
   };
   const timeOf = (item) => {
     const p = item.present ?? item;
@@ -1917,6 +1920,7 @@ function renderOthersWishlists() {
       options: [
         { value: 'all', label: t('list_tools.opt_all') },
         { value: 'available', label: t('search.status_available') },
+        { value: 'joinable', label: t('shared.open') },
         { value: 'claimed_by_me', label: t('search.status_claimed_me') },
         { value: 'claimed_by_other', label: t('search.status_claimed_other') },
         { value: 'purchased', label: t('search.status_purchased') },
@@ -2083,13 +2087,18 @@ function renderOthersWishlists() {
     const p = item.present;
     if (
       !matchesSearchTokens(
-        [p.name, p.description, p.url, item.recipientName, item.subgroupName, p.claimed_by_name],
+        [
+          p.name, p.description, p.url, item.recipientName, item.subgroupName, p.claimed_by_name,
+          ...(p.shared_purchase?.buyers.map((buyer) => buyer.name) ?? []),
+        ],
         tokens
       )
     ) {
       return false;
     }
-    if (statusFacet !== 'all' && classifyOtherPresentStatus(p) !== statusFacet) return false;
+    if (statusFacet === 'joinable') {
+      if (!p.shared_purchase || p.claimed_by_me || p.purchased) return false;
+    } else if (statusFacet !== 'all' && classifyOtherPresentStatus(p) !== statusFacet) return false;
     if (recTypeFacet !== 'all' && item.recipientKind !== recTypeFacet) return false;
     const hasPrice = typeof p.price_cents === 'number' && Number.isFinite(p.price_cents);
     if (priceFacet === 'priced' && !hasPrice) return false;
@@ -2587,7 +2596,10 @@ function renderMyBuying() {
     const famName = familyNameOf(item);
     if (
       !matchesSearchTokens(
-        [item.name, item.description, item.target_name, item.recipient_name, famName, item.url],
+        [
+          item.name, item.description, item.target_name, item.recipient_name, famName, item.url,
+          ...(item.shared_purchase?.buyers.map((buyer) => buyer.name) ?? []),
+        ],
         buyTokens
       )
     ) {
@@ -2613,7 +2625,7 @@ function renderMyBuying() {
         compareLocalizedText(a.name, b.name)
     );
   } else {
-    filteredBuying = sortPresentsByMode(filteredBuying, buyState.sortBy);
+    filteredBuying = sortPresentsByMode(filteredBuying, buyState.sortBy, { priceFn: buyingCost });
   }
 
   syncListToolbar(
@@ -4134,6 +4146,9 @@ async function refreshCoordinationData({ includeStatus = true } = {}) {
   const groupId = state.activeGroupId;
   if (!groupId) return;
 
+  const seq = ++coordinationLoadSeq;
+  const workspace = workspaceLoadSeq;
+  const previousBudget = state.myBudget;
   const statusSeq = includeStatus ? ++groupStatusLoadSeq : null;
 
   try {
@@ -4144,15 +4159,20 @@ async function refreshCoordinationData({ includeStatus = true } = {}) {
       includeStatus ? api.getGroupStatus(groupId).catch(() => null) : Promise.resolve(null),
     ]);
 
-    if (String(state.activeGroupId) !== String(groupId)) return;
+    if (
+      seq !== coordinationLoadSeq ||
+      workspace !== workspaceLoadSeq ||
+      String(state.activeGroupId) !== String(groupId)
+    ) return;
 
     const patch = {
       othersWishlists: othersRes?.members || [],
       othersManagedPersons: othersRes?.managed_persons || [],
       othersSubgroups: othersRes?.subgroups || [],
       myBuying: buyingRes?.presents || [],
-      myBudget: budgetRes?.budget || budgetRes || null,
     };
+    // Keep a budget saved while this request was in flight.
+    if (state.myBudget === previousBudget) patch.myBudget = budgetRes?.budget || budgetRes || null;
     if (includeStatus && statusSeq === groupStatusLoadSeq && statusRes?.status) {
       patch.groupStatus = statusRes.status;
     }
@@ -4165,9 +4185,23 @@ async function refreshCoordinationData({ includeStatus = true } = {}) {
     if (includeStatus && statusSeq === groupStatusLoadSeq) {
       renderGroupStatus();
     }
+    return true;
   } catch (err) {
+    if (seq !== coordinationLoadSeq || workspace !== workspaceLoadSeq) return;
     if (await handlePossibleDeletedGroupError(err, groupId)) return;
     throw err;
+  }
+}
+
+async function handleRefreshCoordination(button) {
+  if (button.getAttribute('aria-disabled') === 'true') return;
+  button.setAttribute('aria-disabled', 'true');
+  try {
+    if (await refreshCoordinationData()) notify(t('shared.refreshed'), 'info');
+  } catch (err) {
+    notify(formatApiErrorToast(err, 'toast.group_load_error'), 'error');
+  } finally {
+    button.removeAttribute('aria-disabled');
   }
 }
 
@@ -7797,7 +7831,7 @@ async function handleAssignSubgroup(selectEl) {
    User Actions: Claim, Unclaim, Mark Purchased
    ========================================================================== */
 
-async function handleClaimPresent(presentId) {
+async function handleClaimPresent(presentId, action) {
   const groupId = state.activeGroupId;
   if (!groupId || !presentId) return;
   const key = String(presentId);
@@ -7810,7 +7844,7 @@ async function handleClaimPresent(presentId) {
     const found = findAnyPresentById(presentId, state.activeTab);
     if (!found) return;
     const expected = encodeTargetValueToApiPayload(resolvePresentTargetValue(found.present, found));
-    await api.claimPresent(groupId, presentId, expected);
+    await api.claimPresent(groupId, presentId, expected, action);
     await refreshCoordinationData();
 
     if (String(state.activeGroupId) !== String(groupId)) return;
@@ -7821,7 +7855,9 @@ async function handleClaimPresent(presentId) {
       claimed?.target_kind === 'subgroup' ? claimed.target_id : claimed?.subgroup_id;
     const sgBudget = sgId ? findSubgroupBudget(sgId) : null;
 
-    if (sgBudget && typeof sgBudget.budget_cents === 'number') {
+    if (action === 'share' || action === 'join') {
+      notify(action === 'share' ? t('shared.started') : t('shared.joined'), 'success');
+    } else if (sgBudget && typeof sgBudget.budget_cents === 'number') {
       const label = sgBudget.subgroup_name || t('people.family_fallback');
       notify(
         t('toast.claimed_family_budget', {
@@ -7866,10 +7902,10 @@ async function handleUnclaimPresent(presentId) {
   renderMyBuying();
 
   try {
-    await api.unclaimPresent(groupId, presentId);
+    const result = await api.unclaimPresent(groupId, presentId);
     await refreshCoordinationData();
     if (String(state.activeGroupId) !== String(groupId)) return;
-    notify(t('toast.unclaimed'), 'info');
+    notify(result.present.shared_purchase ? t('shared.left') : t('toast.unclaimed'), 'info');
   } catch (err) {
     if (await handlePossibleDeletedGroupError(err, groupId)) return;
     await refreshCoordinationData().catch(() => {});
@@ -7901,6 +7937,7 @@ async function handleTogglePurchase(presentId, currentlyPurchased) {
     notify(nextState ? t('toast.marked_purchased') : t('toast.marked_unpurchased'), 'success');
   } catch (err) {
     if (await handlePossibleDeletedGroupError(err, groupId)) return;
+    await refreshCoordinationData().catch(() => {});
     notify(formatApiErrorToast(err, 'toast.purchase_error'), 'error');
   } finally {
     state.busyPresentIds.delete(key);
@@ -9615,8 +9652,13 @@ function bindEvents() {
         setSelectedMemberId(actionEl.dataset.memberId || 'all');
         renderOthersWishlists();
         break;
+      case 'refresh-coordination':
+        handleRefreshCoordination(actionEl);
+        break;
       case 'claim':
-        handleClaimPresent(presentId);
+      case 'share':
+      case 'join':
+        handleClaimPresent(presentId, action);
         break;
       case 'unclaim':
         handleUnclaimPresent(presentId);

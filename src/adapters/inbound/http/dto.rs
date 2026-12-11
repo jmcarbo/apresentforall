@@ -27,7 +27,7 @@ use crate::domain::views::{
     MissingActionKind, MissingActionSeverity, MissingActionTargetKind, MissingActionTargetView,
     MissingActionView, MyBuyingView, MyWishlistView, OthersWishlistsView,
     PendingMemberStatusView, PendingMemberView, RecipientPresentView,
-    ResendPendingInviteResultView, StatusActionTab, SubgroupStatusView, SubgroupView,
+    ResendPendingInviteResultView, SharedPurchaseView, StatusActionTab, SubgroupStatusView, SubgroupView,
     SubgroupWishlistView, UnassignedSpendView, UnassignedStatusView,
 };
 use crate::domain::search::{
@@ -899,6 +899,8 @@ pub struct GroupPresentDto {
     pub claimed_by_id: Option<String>,
     pub claimed_by_name: Option<String>,
     pub claimed_by_me: bool,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub shared_purchase: Option<SharedPurchaseView>,
     pub purchased: bool,
     pub can_manage: bool,
     pub created_by_me: bool,
@@ -926,6 +928,7 @@ impl From<GroupPresentView> for GroupPresentDto {
             claimed_by_id: v.claimed_by_id.map(IntoString::into_string),
             claimed_by_name: v.claimed_by_name,
             claimed_by_me: v.claimed_by_me,
+            shared_purchase: v.shared_purchase,
             purchased: v.purchased,
             can_manage: v.can_manage,
             created_by_me: v.created_by_me,
@@ -951,6 +954,8 @@ pub struct BuyingPresentDto {
     pub url: String,
     pub image_url: Option<String>,
     pub price_cents: Option<u64>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub shared_purchase: Option<SharedPurchaseView>,
     pub purchased: bool,
     pub claimed_at: DateTime<Utc>,
 }
@@ -973,6 +978,7 @@ impl From<BuyingPresentView> for BuyingPresentDto {
             url: v.url,
             image_url: v.image_url,
             price_cents: v.price_cents,
+            shared_purchase: v.shared_purchase,
             purchased: v.purchased,
             claimed_at: v.claimed_at,
         }

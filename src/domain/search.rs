@@ -817,7 +817,7 @@ struct SearchCandidate {
 /// Stage 1: Projects authorized group snapshots into Surprise-Shield-safe candidates.
 ///
 /// INVARIANT: Whenever `is_present_recipient(present, viewer, group)` is true,
-/// `present.claimed_by`, `present.claimed_at`, `present.purchased`, and
+/// `present.claimed_by`, `present.co_buyers`, `present.claimed_at`, `present.purchased`, and
 /// `group.admin_reveal_own_claims` are NEVER READ.
 fn project_search_candidates(
     snapshots: &[SearchSnapshotGroup<'_>],
@@ -1360,23 +1360,23 @@ fn project_search_candidates(
             } else {
                 // Non-recipient wish: safe to project claim/purchase coordination state.
                 // Never resolve display names for non-member/departed claimers.
-                let claimed_by_me = present.claimed_by.as_ref() == Some(viewer);
+                let claimed_by_me = present.is_buyer(viewer);
                 let claimed_by_id = present.claimed_by.clone();
-                let claimed_by_name = claimed_by_id.as_ref().map(|cid| {
-                    if active_member_ids.contains(cid) {
-                        users_map
-                            .get(cid)
-                            .map(|u| u.name.clone())
-                            .filter(|n| !n.trim().is_empty())
-                            .unwrap_or_else(|| "Member".to_owned())
-                    } else {
-                        "Member".to_owned()
+                let buyer_name = |id: &UserId| {
+                    if !active_member_ids.contains(id) {
+                        return "Member";
                     }
-                });
+                    users_map
+                        .get(id)
+                        .map(|u| u.name.as_str())
+                        .filter(|name| !name.trim().is_empty())
+                        .unwrap_or("Member")
+                };
+                let claimed_by_name = claimed_by_id.as_ref().map(|id| buyer_name(id).to_owned());
                 let claim_status = match &present.claimed_by {
                     None => SearchClaimStatus::Available,
                     Some(_) if present.purchased => SearchClaimStatus::Purchased,
-                    Some(cid) if cid == viewer => SearchClaimStatus::ClaimedByMe,
+                    Some(_) if claimed_by_me => SearchClaimStatus::ClaimedByMe,
                     Some(_) => SearchClaimStatus::ClaimedByOther,
                 };
                 let (entity_kind, nav_tab, updated_at) = if claimed_by_me {
@@ -1392,10 +1392,15 @@ fn project_search_candidates(
                         present.updated_at,
                     )
                 };
-                let norm_claimed_by_name = claimed_by_name
+                // Keep the displayed claimer as the lead, but match all participating buyers.
+                let mut norm_claimed_by_name = claimed_by_name
                     .as_deref()
                     .map(normalize_search_text)
                     .unwrap_or_default();
+                for id in present.buyers().skip(1) {
+                    norm_claimed_by_name.push(' ');
+                    norm_claimed_by_name.push_str(&normalize_search_text(buyer_name(id)));
+                }
 
                 candidates.push(SearchCandidate {
                     result_key: format!("present:{}", present.id),
@@ -2053,6 +2058,7 @@ mod tests {
                 image_url: None,
                 price_cents: Some(4500),
                 claimed_by: personal_claim.0,
+                co_buyers: None,
                 claimed_at: personal_claim.1,
                 purchased: personal_claim.2,
                 created_at: ts(10),
@@ -2071,6 +2077,7 @@ mod tests {
                 image_url: None,
                 price_cents: Some(3200),
                 claimed_by: subgroup_claim.0,
+                co_buyers: None,
                 claimed_at: subgroup_claim.1,
                 purchased: subgroup_claim.2,
                 created_at: ts(11),
@@ -2089,6 +2096,7 @@ mod tests {
                 image_url: None,
                 price_cents: Some(1500),
                 claimed_by: dangling_claim.0,
+                co_buyers: None,
                 claimed_at: dangling_claim.1,
                 purchased: dangling_claim.2,
                 created_at: ts(12),
@@ -2107,6 +2115,7 @@ mod tests {
                 image_url: None,
                 price_cents: Some(8900),
                 claimed_by: None,
+                co_buyers: None,
                 claimed_at: None,
                 purchased: false,
                 created_at: ts(13),
@@ -2125,6 +2134,7 @@ mod tests {
                 image_url: None,
                 price_cents: Some(2400),
                 claimed_by: Some(alice.id.clone()),
+                co_buyers: None,
                 claimed_at: Some(ts(20)),
                 purchased: false,
                 created_at: ts(14),
@@ -2143,6 +2153,7 @@ mod tests {
                 image_url: None,
                 price_cents: None,
                 claimed_by: Some(bob.id.clone()),
+                co_buyers: None,
                 claimed_at: Some(ts(21)),
                 purchased: true,
                 created_at: ts(15),
@@ -2197,6 +2208,43 @@ mod tests {
         assert_eq!(stack[0].avatar_url, Some(photo.public_url()));
         assert_eq!(stack[1].name, "Leo Junior");
         assert_eq!(stack[2].name, "Dave Pending");
+    }
+
+    #[test]
+    fn shared_purchase_is_searchable_by_co_buyer_but_blind_to_recipient() {
+        let empty = (None, None, false);
+        let bob = UserId::new("u-bob");
+        let carol = UserId::new("u-carol");
+        let (alice, group, mut presents, users) =
+            make_fixture((Some(bob.clone()), Some(ts(100)), false), empty.clone(), empty);
+        let search = |viewer: &UserId, presents: &[Present], status: &str| {
+            let query = parse_search_query(RawSearchQuery {
+                q: Some("kettle diaz".to_owned()),
+                status: Some(status.to_owned()),
+                ..Default::default()
+            })
+            .unwrap();
+            let snapshot = [SearchSnapshotGroup {
+                group: &group,
+                presents,
+            }];
+            execute_global_search(&snapshot, viewer, &users, &query)
+        };
+        let blind = search(&alice, &presents, "all");
+        assert_eq!(blind.total_matches, 0);
+        presents[0].co_buyers = Some(vec![carol.clone()]);
+        assert_eq!(search(&alice, &presents, "all"), blind);
+        let buying = search(&carol, &presents, "claimed_by_me");
+        assert_eq!(buying.total_matches, 1);
+        assert_eq!(buying.results[0].entity_kind, SearchEntityKind::Buying);
+        assert_eq!(buying.results[0].navigation.tab, SearchNavigationTab::MyBuying);
+        assert_eq!(buying.results[0].claimed_by_id, Some(bob));
+        assert_eq!(buying.results[0].claimed_by_me, Some(true));
+        assert_eq!(search(&carol, &presents, "claimed_by_other").total_matches, 0);
+
+        presents[0].purchased = true;
+        assert_eq!(search(&alice, &presents, "all"), blind);
+        assert_eq!(search(&carol, &presents, "purchased").total_matches, 1);
     }
 
     #[test]

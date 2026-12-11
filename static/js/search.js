@@ -951,16 +951,16 @@ function buildSearchStatusBadge(item) {
         'span',
         { className: 'status-badge status-badge--purchased' },
         svgIcon('check', 12),
-        el('span', {
-          text: item.claimed_by_me ? t('present.status_purchased_by_you') : t('search.status_purchased'),
-        })
+        el('span', { text: t('search.status_purchased') })
       );
     case 'claimed_by_me':
       return el(
         'span',
         { className: 'status-badge status-badge--mine' },
         svgIcon('bag', 12),
-        el('span', { text: t('present.status_buying') })
+        el('span', {
+          text: item.claimed_by_id === state.user?.id ? t('present.status_buying') : t('shared.in'),
+        })
       );
     case 'claimed_by_other':
     default:

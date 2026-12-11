@@ -11,7 +11,7 @@ use axum::extract::DefaultBodyLimit;
 use axum::http::header::{HeaderName, HeaderValue};
 use axum::middleware;
 use axum::routing::{delete, get, post, put};
-use axum::{Json, Router};
+use axum::{Extension, Json, Router};
 use tower_http::services::{ServeDir, ServeFile};
 use tower_http::set_header::SetResponseHeaderLayer;
 use tower_http::trace::TraceLayer;
@@ -35,6 +35,7 @@ use crate::application::metadata_service::MetadataService;
 use crate::application::present_service::PresentService;
 use crate::application::search_service::SearchService;
 use crate::domain::avatar::MAX_AVATAR_BYTES;
+use crate::domain::rules::ClaimAction;
 
 const CONTENT_SECURITY_POLICY_PROD: &str = "default-src 'self'; script-src 'self'; style-src 'self' 'unsafe-inline'; font-src 'self' data:; img-src 'self' data: https:; connect-src 'self'; object-src 'none'; frame-ancestors 'none'; base-uri 'self'; form-action 'self'";
 const CONTENT_SECURITY_POLICY_DEV: &str = "default-src 'self'; script-src 'self'; style-src 'self' 'unsafe-inline'; font-src 'self' data:; img-src 'self' data: https: http:; connect-src 'self'; object-src 'none'; frame-ancestors 'none'; base-uri 'self'; form-action 'self'";
@@ -211,7 +212,17 @@ pub fn build_router(state: AppState, static_dir: PathBuf) -> Router {
         .route("/groups/{group_id}/my-buying", get(presents::get_my_buying))
         .route(
             "/groups/{group_id}/presents/{present_id}/claim",
-            post(presents::claim_present).delete(presents::unclaim_present),
+            post(presents::claim_present)
+                .layer(Extension(ClaimAction::Solo))
+                .delete(presents::unclaim_present),
+        )
+        .route(
+            "/groups/{group_id}/presents/{present_id}/share",
+            post(presents::claim_present).layer(Extension(ClaimAction::StartShared)),
+        )
+        .route(
+            "/groups/{group_id}/presents/{present_id}/join",
+            post(presents::claim_present).layer(Extension(ClaimAction::JoinShared)),
         )
         .route(
             "/groups/{group_id}/presents/{present_id}/purchase",

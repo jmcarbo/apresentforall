@@ -15,8 +15,8 @@ use crate::domain::views::{
     GroupStatusTotalsView, GroupStatusView, ManagedPersonStatusView, ManagedPersonView,
     MemberStatusView, MemberSummaryView, MissingActionKind, MissingActionSeverity,
     MissingActionTargetKind, MissingActionTargetView, MissingActionView, PendingMemberStatusView,
-    PendingMemberView, RecipientPresentView, StatusActionTab, SubgroupStatusView, SubgroupView,
-    UnassignedSpendView, UnassignedStatusView,
+    PendingMemberView, RecipientPresentView, SharedBuyerView, SharedPurchaseView, StatusActionTab,
+    SubgroupStatusView, SubgroupView, UnassignedSpendView, UnassignedStatusView,
 };
 
 const MAX_NAME_LEN: usize = 200;
@@ -250,7 +250,7 @@ pub fn ensure_assign_subgroup_oracle_safe(
 
 /// Prevents a member from being assigned to a subgroup while holding an active claim
 /// on a gift targeting that subgroup, preserving the global anti-self-claim invariant:
-/// `claimed_by(p) == Some(u) => !is_present_recipient(p, u, group)`.
+/// `p.is_buyer(u) => !is_present_recipient(p, u, group)`.
 pub fn can_assign_member_to_subgroup(
     user_id: &UserId,
     target_subgroup: Option<&SubgroupId>,
@@ -261,7 +261,7 @@ pub fn can_assign_member_to_subgroup(
     };
 
     let has_conflicting_claim = presents.iter().any(|p| {
-        p.claimed_by.as_ref() == Some(user_id)
+        p.is_buyer(user_id)
             && matches!(p.effective_target(), RecipientTarget::Subgroup(ref target) if target == sg_id)
     });
 
@@ -341,10 +341,7 @@ pub fn compute_budget_summary(
         if present.group_id != group.id {
             continue;
         }
-        if present.claimed_by.as_ref() != Some(actor) {
-            continue;
-        }
-        if is_present_recipient(present, actor, group) {
+        if is_present_recipient(present, actor, group) || !present.is_buyer(actor) {
             continue;
         }
 
@@ -356,7 +353,7 @@ pub fn compute_budget_summary(
         };
 
         bucket.item_count += 1;
-        match present.price_cents {
+        match present.share_cents(actor) {
             Some(price) => {
                 bucket.committed_cents = bucket.committed_cents.saturating_add(price);
                 if present.purchased {
@@ -706,6 +703,32 @@ pub fn project_for_recipient_wishlist(
     })
 }
 
+/// Only used after checking that the viewer is an eligible non-recipient.
+fn shared_purchase(
+    present: &Present,
+    viewer: &UserId,
+    users: &HashMap<UserId, User>,
+) -> Option<SharedPurchaseView> {
+    present.co_buyers.as_ref()?;
+    let buyers = present
+        .buyers()
+        .enumerate()
+        .map(|(index, id)| SharedBuyerView {
+            id: id.clone(),
+            name: users
+                .get(id)
+                .map(|u| u.name.clone())
+                .unwrap_or_else(|| "Unknown".to_owned()),
+            share_cents: present.share_at(index),
+        })
+        .collect();
+    Some(SharedPurchaseView {
+        buyers,
+        is_lead: present.claimed_by.as_ref() == Some(viewer),
+        my_share_cents: present.share_cents(viewer),
+    })
+}
+
 /// Projects a present for another member of the same group (strictly NOT a recipient).
 pub fn project_for_group_member(
     present: &Present,
@@ -713,17 +736,9 @@ pub fn project_for_group_member(
     group: &Group,
     target_name: String,
     recipient_avatar_url: Option<String>,
-    claimed_by_name: Option<String>,
+    users: &HashMap<UserId, User>,
 ) -> Result<GroupPresentView, DomainError> {
-    if !group.is_member(viewer) {
-        return Err(DomainError::NotGroupMember);
-    }
-    if present.group_id != group.id {
-        return Err(DomainError::NotFound);
-    }
-    if is_present_recipient(present, viewer, group) {
-        return Err(DomainError::SelfActionForbidden);
-    }
+    require_eligible_buyer(present, viewer, group)?;
 
     let target = present.effective_target();
     let subgroup_id = present_subgroup_bucket(present, group);
@@ -731,7 +746,6 @@ pub fn project_for_group_member(
         .as_ref()
         .and_then(|sg_id| group.find_subgroup(sg_id))
         .map(|sg| sg.name.clone());
-    let claimed_by_me = present.claimed_by.as_ref() == Some(viewer);
 
     Ok(GroupPresentView {
         id: present.id.clone(),
@@ -750,12 +764,13 @@ pub fn project_for_group_member(
         image_url: present.image_url.clone(),
         price_cents: present.price_cents,
         claimed_by_id: present.claimed_by.clone(),
-        claimed_by_name: if present.claimed_by.is_some() {
-            claimed_by_name
-        } else {
-            None
-        },
-        claimed_by_me,
+        claimed_by_name: present
+            .claimed_by
+            .as_ref()
+            .and_then(|id| users.get(id))
+            .map(|u| u.name.clone()),
+        claimed_by_me: present.is_buyer(viewer),
+        shared_purchase: shared_purchase(present, viewer, users),
         purchased: present.purchased,
         can_manage: can_manage_present(present, viewer, group),
         created_by_me: is_present_authored_by(present, viewer),
@@ -763,24 +778,18 @@ pub fn project_for_group_member(
     })
 }
 
-/// Projects a present for its active claimer ("My Buying" list).
+/// Projects a buyer's shopping list. For personal exports (no member directory),
+/// include only the buyer's own commitment and omit the other buyers entirely.
 pub fn project_for_buyer(
     present: &Present,
     viewer: &UserId,
     group: &Group,
     target_name: String,
     recipient_avatar_url: Option<String>,
+    users: Option<&HashMap<UserId, User>>,
 ) -> Result<BuyingPresentView, DomainError> {
-    if !group.is_member(viewer) {
-        return Err(DomainError::NotGroupMember);
-    }
-    if present.group_id != group.id {
-        return Err(DomainError::NotFound);
-    }
-    if is_present_recipient(present, viewer, group) {
-        return Err(DomainError::SelfActionForbidden);
-    }
-    if present.claimed_by.as_ref() != Some(viewer) {
+    require_eligible_buyer(present, viewer, group)?;
+    if !present.is_buyer(viewer) {
         return Err(DomainError::NotClaimer);
     }
 
@@ -807,97 +816,118 @@ pub fn project_for_buyer(
         description: present.description.clone(),
         url: present.url.clone(),
         image_url: present.image_url.clone(),
-        price_cents: present.price_cents,
+        price_cents: if users.is_some() {
+            present.price_cents
+        } else {
+            present.share_cents(viewer)
+        },
+        shared_purchase: users.and_then(|directory| shared_purchase(present, viewer, directory)),
         purchased: present.purchased,
         claimed_at,
     })
 }
 
-/// Pure domain transition: claim a present.
-///
-/// SECURITY / ORACLE-RESISTANCE INVARIANT:
-/// Checks group membership and `is_present_recipient(present, actor, group) -> SelfActionForbidden`
-/// BEFORE checking `present.claimed_by.is_some() -> AlreadyClaimed`.
-/// Thus, ANY recipient (individual OR subgroup co-member) calling claim ALWAYS gets
-/// `SelfActionForbidden` regardless of whether another member has claimed it.
+/// Always check the recipient before consulting any purchase state. All
+/// actions return the same error on a personal or family wish, even to admins.
+fn require_eligible_buyer(
+    present: &Present,
+    actor: &UserId,
+    group: &Group,
+) -> Result<(), DomainError> {
+    if !group.is_member(actor) {
+        return Err(DomainError::NotGroupMember);
+    }
+    if present.group_id != group.id {
+        return Err(DomainError::NotFound);
+    }
+    if is_present_recipient(present, actor, group) {
+        return Err(DomainError::SelfActionForbidden);
+    }
+    Ok(())
+}
+
+#[derive(Clone, Copy)]
+pub enum ClaimAction {
+    Solo,
+    StartShared,
+    JoinShared,
+}
+
 pub fn apply_claim(
     present: &mut Present,
     actor: &UserId,
     group: &Group,
     now: DateTime<Utc>,
 ) -> Result<(), DomainError> {
-    if !group.is_member(actor) {
-        return Err(DomainError::NotGroupMember);
-    }
-    if present.group_id != group.id {
-        return Err(DomainError::NotFound);
-    }
-    if is_present_recipient(present, actor, group) {
-        return Err(DomainError::SelfActionForbidden);
-    }
-    if present.claimed_by.is_some() {
-        return Err(DomainError::AlreadyClaimed);
-    }
+    apply_claim_action(present, actor, group, now, ClaimAction::Solo)
+}
 
-    present.claimed_by = Some(actor.clone());
-    present.claimed_at = Some(now);
-    present.purchased = false;
+/// Starting a group purchase explicitly opens a reservation. Joining can never
+/// create a new reservation or convert a solo buyer's existing commitment.
+pub fn apply_claim_action(
+    present: &mut Present,
+    actor: &UserId,
+    group: &Group,
+    now: DateTime<Utc>,
+    action: ClaimAction,
+) -> Result<(), DomainError> {
+    require_eligible_buyer(present, actor, group)?;
+    match action {
+        ClaimAction::Solo | ClaimAction::StartShared => {
+            if present.claimed_by.is_some() {
+                return Err(DomainError::AlreadyClaimed);
+            }
+            present.claimed_by = Some(actor.clone());
+            present.co_buyers = matches!(action, ClaimAction::StartShared).then(Vec::new);
+            present.claimed_at = Some(now);
+            present.purchased = false;
+        }
+        ClaimAction::JoinShared => {
+            if present.claimed_by.is_none() || present.purchased || present.is_buyer(actor) {
+                return Err(DomainError::Conflict(
+                    "Cannot join this group purchase".to_owned(),
+                ));
+            }
+            let buyers = present.co_buyers.as_mut().ok_or_else(|| {
+                DomainError::Conflict("This wish is reserved for a solo purchase".to_owned())
+            })?;
+            buyers.push(actor.clone());
+        }
+    }
     Ok(())
 }
 
-/// Pure domain transition: unclaim a present.
-///
-/// SECURITY / ORACLE-RESISTANCE INVARIANT:
-/// Checks `is_present_recipient(present, actor, group) -> SelfActionForbidden` BEFORE checking claimer.
-/// Only the current claimer can unclaim, resetting `claimed_by`, `claimed_at`, and `purchased`.
+/// Each member releases only their own share. Freeze group membership once
+/// bought so contributors cannot silently shift the cost to someone else.
 pub fn apply_unclaim(
     present: &mut Present,
     actor: &UserId,
     group: &Group,
 ) -> Result<(), DomainError> {
-    if !group.is_member(actor) {
-        return Err(DomainError::NotGroupMember);
-    }
-    if present.group_id != group.id {
-        return Err(DomainError::NotFound);
-    }
-    if is_present_recipient(present, actor, group) {
-        return Err(DomainError::SelfActionForbidden);
-    }
-    if present.claimed_by.as_ref() != Some(actor) {
+    require_eligible_buyer(present, actor, group)?;
+    if !present.is_buyer(actor) {
         return Err(DomainError::NotClaimer);
     }
-
-    present.claimed_by = None;
-    present.claimed_at = None;
-    present.purchased = false;
+    if present.co_buyers.is_some() && present.purchased {
+        return Err(DomainError::Conflict(
+            "Undo the purchase before leaving the group buy".to_owned(),
+        ));
+    }
+    present.remove_buyer(actor);
     Ok(())
 }
 
-/// Pure domain transition: toggle purchased status on a claimed present.
-///
-/// SECURITY / ORACLE-RESISTANCE INVARIANT:
-/// Checks `is_present_recipient(present, actor, group) -> SelfActionForbidden` BEFORE checking claimer.
-/// Only the current claimer can update `purchased`.
+/// One lead coordinates checkout even when several buyers share the price.
 pub fn apply_mark_purchased(
     present: &mut Present,
     actor: &UserId,
     group: &Group,
     purchased: bool,
 ) -> Result<(), DomainError> {
-    if !group.is_member(actor) {
-        return Err(DomainError::NotGroupMember);
-    }
-    if present.group_id != group.id {
-        return Err(DomainError::NotFound);
-    }
-    if is_present_recipient(present, actor, group) {
-        return Err(DomainError::SelfActionForbidden);
-    }
+    require_eligible_buyer(present, actor, group)?;
     if present.claimed_by.as_ref() != Some(actor) {
         return Err(DomainError::NotClaimer);
     }
-
     present.purchased = purchased;
     Ok(())
 }
@@ -953,9 +983,7 @@ pub fn apply_edit_present(
             RecipientTarget::ManagedPerson(_) | RecipientTarget::Subgroup(_) => actor.clone(),
         };
         present.recipient_target = Some(requested_target);
-        present.claimed_by = None;
-        present.claimed_at = None;
-        present.purchased = false;
+        present.clear_claim();
     }
 
     present.name = input.name;
@@ -1511,8 +1539,8 @@ pub fn compute_delete_group_preview(
             continue;
         }
 
-        if let Some(ref claimer) = present.claimed_by {
-            if claimer == actor {
+        if present.claimed_by.is_some() {
+            if present.is_buyer(actor) {
                 my_active_claims_count += 1;
             } else {
                 visible_other_claims_count += 1;
@@ -1567,7 +1595,7 @@ pub fn should_deliver_auto_mail(prefs: &MailPreferences, kind: MailEventKind) ->
 ///
 /// Guarantees that a present's recipient (personal OR subgroup co-member) NEVER receives
 /// any buyer/claim-correlated email:
-/// - `ClaimedWishEdited` | `ClaimedWishRemoved`: ONLY `present.claimed_by` if present,
+/// - `ClaimedWishEdited` | `ClaimedWishRemoved`: all active buyers,
 ///   `!= actor_id`, member of `group`, and `!is_present_recipient(present, buyer_id, group)`.
 /// - `ClaimReleased`: all group members `u != actor_id` where `!is_present_recipient(present, u, group)`.
 /// - `WishAdded`: all group members `u != actor_id`.
@@ -1582,18 +1610,13 @@ pub fn select_mail_recipients_for_present_event(
     }
 
     match kind {
-        MailEventKind::ClaimedWishEdited | MailEventKind::ClaimedWishRemoved => {
-            match present.claimed_by.as_ref() {
-                Some(buyer_id)
-                    if buyer_id != actor_id
-                        && group.is_member(buyer_id)
-                        && !is_present_recipient(present, buyer_id, group) =>
-                {
-                    vec![buyer_id.clone()]
-                }
-                _ => Vec::new(),
-            }
-        }
+        MailEventKind::ClaimedWishEdited | MailEventKind::ClaimedWishRemoved => present
+            .buyers()
+            .filter(|&id| {
+                id != actor_id && group.is_member(id) && !is_present_recipient(present, id, group)
+            })
+            .cloned()
+            .collect(),
         MailEventKind::ClaimReleased => {
             let mut out = Vec::new();
             for member_id in &group.member_ids {
@@ -2045,9 +2068,9 @@ pub fn compute_group_status(
             if present.price_cents.is_none() {
                 others_unpriced_wish_count += 1;
             }
-            if let Some(ref claimer) = present.claimed_by {
+            if present.claimed_by.is_some() {
                 raw_eligible_claimed_count += 1;
-                if claimer == viewer {
+                if present.is_buyer(viewer) {
                     viewer_claimed_eligible_count += 1;
                 }
             }
@@ -2995,6 +3018,7 @@ mod tests {
             image_url: Some("https://shop.example.com/espresso.jpg".to_owned()),
             price_cents: Some(49_999),
             claimed_by: None,
+            co_buyers: None,
             claimed_at: None,
             purchased: false,
             created_at: now,
@@ -3037,7 +3061,7 @@ mod tests {
             &group,
             "Alice".to_owned(),
             None,
-            None,
+            &HashMap::new(),
         )
         .unwrap_err();
         assert_eq!(err, DomainError::SelfActionForbidden);
@@ -3102,7 +3126,7 @@ mod tests {
                 &group,
                 "Alice & Bob Household".to_owned(),
                 None,
-                Some("Carol".to_owned())
+                &HashMap::new(),
             )
             .unwrap_err(),
             DomainError::SelfActionForbidden
@@ -3114,7 +3138,7 @@ mod tests {
                 &group,
                 "Alice & Bob Household".to_owned(),
                 None,
-                Some("Carol".to_owned())
+                &HashMap::new(),
             )
             .unwrap_err(),
             DomainError::SelfActionForbidden
@@ -3275,6 +3299,28 @@ mod tests {
 
         apply_claim(&mut present, &carol, &group, now).unwrap();
         assert_eq!(present.claimed_by, Some(carol));
+    }
+
+    #[test]
+    fn exact_shares_for_every_group_size_and_remainder() {
+        // Check the production implementation against the properties of Theorem 70.
+        let mut present = sample_present("alice");
+        present.claimed_by = Some(UserId::new("lead"));
+        for size in 1..=MAX_MEMBERS_PER_GROUP {
+            present.co_buyers = Some((1..size).map(|i| UserId::new(i.to_string())).collect());
+            for price in (0..size as u64).chain([49_999, MAX_PRICE_CENTS, u64::MAX]) {
+                present.price_cents = Some(price);
+                let shares: Vec<_> = present
+                    .buyers()
+                    .map(|id| present.share_cents(id).unwrap())
+                    .collect();
+                assert_eq!(shares.len(), size);
+                assert_eq!(shares.iter().sum::<u64>(), price);
+                assert!(shares.is_sorted_by(|a, b| a >= b));
+                assert!(shares[0] - shares[size - 1] <= 1);
+            }
+        }
+        assert_eq!(present.share_cents(&UserId::new("alice")), None);
     }
 
     #[test]
@@ -4111,6 +4157,7 @@ mod tests {
             image_url: None,
             price_cents,
             claimed_by: claimed_by.map(UserId::new),
+            co_buyers: None,
             claimed_at: claimed_by.map(|_| now),
             purchased,
             created_at: now,

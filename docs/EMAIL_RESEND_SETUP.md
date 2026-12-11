@@ -171,13 +171,13 @@ Every email capability enforces **Recipient Blindness ("Surprise Shield")** at t
 | # | Capability (`MailEventKind`) | Trigger | Who Receives It | Surprise Shield Guarantee | Preference Toggle |
 | :-: | --- | --- | --- | --- | --- |
 | 1 | **Circle Invite** (`circle_invite`) | Manual | Invited friend/family email address | Contains circle name, invite code, and join link only—never claim or wishlist status. | Direct user action |
-| 2 | **Shopping List Summary** (`shopping_list_summary`) | Manual | Authenticated buyer's own Google-OAuth-verified account email only | Sent **only** to the signed-in buyer; summarizes gifts they claimed/purchased for others. | Direct user action |
+| 2 | **Shopping List Summary** (`shopping_list_summary`) | Manual | Authenticated buyer's own Google-OAuth-verified account email only | Summarizes the signed-in buyer’s commitments. Group purchases show their role and individual share. | Direct user action |
 | 3 | **Wishlist Reminder** (`wishlist_reminder`) | Manual (organizer only) | Targeted member(s), zero-wish members, or managed person with email | Reminds recipients to add gift ideas—contains zero claim or buyer information. | `all_emails_enabled` + `notify_wishlist_updates` |
 | 4 | **Member Joined** (`member_joined`) | Automatic | **Circle organizer (`created_by`) only** (excluding the new joiner) | Announces the new circle member to the organizer without exposing any claim state. | `all_emails_enabled` + `notify_invites_and_membership` |
 | 5 | **Wish Added** (`wish_added`) | Automatic | **Opted-in circle members (excluding the actor who added the wish)** | Lets fellow gift-givers know a new wish was added without exposing claim state. | `all_emails_enabled` + `notify_wishlist_updates` |
-| 6 | **Claimed Wish Edited** (`claimed_wish_edited`) | Automatic | **Buyer at the time of the edit**, unless they made the edit | A recipient change releases the claim and privately alerts the previous buyer. Other edits leave the claim active. | `all_emails_enabled` + `notify_gift_coordination` |
-| 7 | **Claimed Wish Removed** (`claimed_wish_removed`) | Automatic | **Buyer only** (the member who claimed that deleted wish) | **Strict buyer-only:** Alerts the buyer so they don't purchase a removed gift; NEVER sent to or logged for the recipient. | `all_emails_enabled` + `notify_gift_coordination` |
-| 8 | **Claim Released** (`claim_released`) | Automatic | Other circle members **excluding** the recipient (and subgroup co-recipients) and the former buyer | Lets fellow givers know a gift is available again; NEVER sent to or logged for the recipient. | `all_emails_enabled` + `notify_gift_coordination` |
+| 6 | **Claimed Wish Edited** (`claimed_wish_edited`) | Automatic | **Each buyer at the time of the edit**, excluding the editor | A recipient change releases the claim and privately alerts each previous buyer. Other edits leave the claim active. | `all_emails_enabled` + `notify_gift_coordination` |
+| 7 | **Claimed Wish Removed** (`claimed_wish_removed`) | Automatic | **Each buyer of the removed wish**, excluding the person who removed it | Alerts buyers individually so they can remove the gift from their plans. | `all_emails_enabled` + `notify_gift_coordination` |
+| 8 | **Claim Released** (`claim_released`) | Automatic | Other circle members **excluding** the recipient (and subgroup co-recipients) and the former buyer | Sent when the last buyer voluntarily leaves and the gift is available again. | `all_emails_enabled` + `notify_gift_coordination` |
 | 9 | **Circle Deleted** (`group_deleted`) | Automatic | Circle members when the creator deletes a circle | Notifies members of circle closure while omitting all claim/buyer metadata from recipient emails. | `all_emails_enabled` + `notify_circle_lifecycle` |
 
 *(In addition, **Test Email** (`test_email`) lets a signed-in user send a self-addressed diagnostic email to verify Resend connectivity.)*
@@ -198,7 +198,7 @@ Each user controls their own email preferences (stored per user in plain JSON on
 
 ### Isolated Per-User Email Activity Logs
 
-Delivery history (`MailActivityRecord`) is partitioned by `owner_user_id`. Each member can see their own manual sends and automatic delivery attempts addressed to them. Only the buyer's log records a buyer alert, even when another member triggered it.
+Delivery history (`MailActivityRecord`) is partitioned by `owner_user_id`. Each member can see their own manual sends and automatic delivery attempts addressed to them. Each buyer alert appears only in the receiving buyer’s log.
 
 If a wish moves to the former buyer or their subgroup, the former buyer can still receive and see the notice about their own released claim. The notice omits the suggestion to claim the gift again. Moving a wish never triggers a group-wide `claim_released` notification.
 

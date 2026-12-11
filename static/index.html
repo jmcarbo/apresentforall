@@ -782,8 +782,11 @@
           >
             <div class="list-region">
               <div class="section-head">
-                <h2 data-i18n="others.heading">Wishlists from your circle</h2>
-                <span id="others-wishlists-summary" class="section-head__count"></span>
+                <div class="section-head__title-group">
+                  <h2 data-i18n="others.heading">Wishlists from your circle</h2>
+                  <span id="others-wishlists-summary" class="section-head__count"></span>
+                </div>
+                <button type="button" class="btn btn--secondary" data-action="refresh-coordination" data-i18n="status.refresh_btn">Refresh</button>
               </div>
 
               <div id="toolbar-others-wishlists" class="list-toolbar-mount" hidden aria-hidden="true"></div>
@@ -829,6 +832,7 @@
               <div class="section-head buying-section-head">
                 <div class="section-head__title-group">
                   <h2 data-i18n="mail.shopping_heading">Presents I’m buying</h2>
+                  <button type="button" class="btn btn--secondary" data-action="refresh-coordination" data-i18n="status.refresh_btn">Refresh</button>
                 </div>
                 <div class="buying-section-head__actions">
                   <button type="button" id="btn-email-shopping-list" class="btn btn--secondary">

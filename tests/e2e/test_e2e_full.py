@@ -46,6 +46,7 @@ from harness import (
 )
 from mock_google_oauth import MockGoogleOAuthServer
 from mock_store_server import MockStoreServer
+from test_shared_purchase import run as run_shared_purchase
 
 CSRF_HEADERS = {"X-Requested-With": "fetch"}
 
@@ -57,6 +58,8 @@ FORBIDDEN_BLIND_KEYS = {
     "is_claimed",
     "purchased",
     "claimed_at",
+    "shared_purchase",
+    "co_buyers",
 }
 
 
@@ -1264,6 +1267,12 @@ def run_e2e_suite() -> dict[str, Any]:
         store_server.stop()
         tmp_dir.cleanup()
 
+    run_shared_purchase()
+    record_pass(
+        "12. Shared purchases",
+        "Two buyers split an odd cent, track one purchase and transfer the lead without revealing it to the recipient",
+    )
+
     report_path = PROOFS_DIR / "e2e_test_report.json"
     report_path.parent.mkdir(parents=True, exist_ok=True)
     report_path.write_text(json.dumps(results, indent=2), encoding="utf-8")
@@ -1273,7 +1282,7 @@ def run_e2e_suite() -> dict[str, Any]:
 def test_e2e_full() -> None:
     """Pytest entrypoint."""
     res = run_e2e_suite()
-    assert len(res["checks"]) == 11
+    assert len(res["checks"]) == 12
     assert all(c["status"] == "PASS" for c in res["checks"])
 
 
@@ -1282,7 +1291,7 @@ if __name__ == "__main__":
     try:
         summary = run_e2e_suite()
         print(
-            f"\nALL {len(summary['checks'])}/11 E2E SUITES PASSED! Report -> {PROOFS_DIR / 'e2e_test_report.json'}",
+            f"\nALL {len(summary['checks'])}/12 E2E SUITES PASSED! Report -> {PROOFS_DIR / 'e2e_test_report.json'}",
             flush=True,
         )
     except Exception:

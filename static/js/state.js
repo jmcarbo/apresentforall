@@ -703,6 +703,10 @@ export function getTotalOthersPresentsCount() {
   );
 }
 
+export function buyingCost(item) {
+  return item.shared_purchase ? item.shared_purchase.my_share_cents : item.price_cents;
+}
+
 export function getBuyingCounts() {
   const total = state.myBuying.length;
   const purchased = state.myBuying.filter((p) => Boolean(p.purchased)).length;
@@ -710,11 +714,12 @@ export function getBuyingCounts() {
   let purchasedCents = 0;
   let pricedCount = 0;
   for (const item of state.myBuying) {
-    if (typeof item.price_cents === 'number' && Number.isFinite(item.price_cents)) {
-      committedCents += item.price_cents;
+    const cost = buyingCost(item);
+    if (Number.isFinite(cost)) {
+      committedCents += cost;
       pricedCount += 1;
       if (item.purchased) {
-        purchasedCents += item.price_cents;
+        purchasedCents += cost;
       }
     }
   }

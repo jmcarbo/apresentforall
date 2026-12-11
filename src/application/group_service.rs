@@ -1078,6 +1078,7 @@ impl GroupService {
         actor: &UserId,
         group_id: &GroupId,
     ) -> Result<GroupDeletePreviewView, DomainError> {
+        let _group_guard = self.group_lock.read_lock(group_id).await;
         let group = self
             .groups
             .find_by_id(group_id)
@@ -1538,8 +1539,8 @@ impl GroupService {
     /// SECURITY INVARIANTS:
     /// 1. Oracle resistance: checks `ensure_assign_subgroup_oracle_safe` BEFORE checking claims
     ///    so a member of `sg_id` cannot pull another user into `sg_id` to probe who claimed a gift.
-    /// 2. Anti-self-claim: serialized with `PresentService::claim_present` via `GroupLock` so
-    ///    `claimed_by(p) == Some(u) => !is_present_recipient(p, u, group)` can NEVER be violated.
+    /// 2. Anti-self-claim: serialized with claims and joins via `GroupLock` so
+    ///    `p.is_buyer(u) => !is_present_recipient(p, u, group)` can NEVER be violated.
     pub async fn assign_to_subgroup(
         &self,
         actor: &UserId,

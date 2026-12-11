@@ -44,6 +44,7 @@ impl BudgetService {
         actor: &UserId,
         group_id: &GroupId,
     ) -> Result<BudgetSummaryView, DomainError> {
+        let _group_guard = self.group_lock.read_lock(group_id).await;
         let group = self.require_group_membership(actor, group_id).await?;
         let presents = self.presents.list_by_group(group_id).await?;
         let plan = self.budgets.find(group_id, actor).await?;

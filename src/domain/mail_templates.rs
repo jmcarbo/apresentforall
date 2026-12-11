@@ -210,17 +210,23 @@ pub fn render_shopping_list_email(
         items_text.push_str("You haven't claimed any gifts in this circle yet.\n");
     } else {
         for item in items {
-            let status_label = if item.purchased {
-                "Purchased"
-            } else {
-                "To buy"
+            let status_label = match &item.shared_purchase {
+                _ if item.purchased => "Purchased",
+                Some(shared) if shared.is_lead => "You buy for the group",
+                Some(_) => "Contributing",
+                None => "To buy",
             };
             let status_bg = if item.purchased { "#E6F4EA" } else { "#FEF3E6" };
             let status_fg = if item.purchased { "#1E6F3D" } else { "#9A4A12" };
-            let price_display = item
-                .price_cents
-                .map(|c| format_price_cents_display(c, currency))
-                .unwrap_or_else(|| "Unpriced".to_owned());
+            let price = |cents: Option<u64>| {
+                cents
+                    .map(|c| format_price_cents_display(c, currency))
+                    .unwrap_or_else(|| "Unpriced".to_owned())
+            };
+            let price_display = match &item.shared_purchase {
+                Some(shared) => format!("Your share: {}", price(shared.my_share_cents)),
+                None => price(item.price_cents),
+            };
             let subgroup_badge = match item.subgroup_name.as_deref() {
                 Some(sg) => format!(
                     r#" <span style="display:inline-block;padding:2px 8px;border-radius:999px;background:#EEF2F8;color:#2C436E;font-size:12px;">{}</span>"#,
@@ -640,12 +646,12 @@ pub fn render_claimed_wish_edited_email(
         );
 
         let purchased_note_html = if previous.purchased {
-            r#"<p style="margin:0 0 14px 0;padding:10px 12px;background-color:#FFF7ED;border:1px solid #F5D0A9;border-radius:8px;font-size:13px;color:#7C3A00;"><strong>Note:</strong> You had previously marked this item as purchased. Please review your shopping list and budget.</p>"#
+            r#"<p style="margin:0 0 14px 0;padding:10px 12px;background-color:#FFF7ED;border:1px solid #F5D0A9;border-radius:8px;font-size:13px;color:#7C3A00;"><strong>Note:</strong> The lead buyer previously marked this item as purchased. Please review your shopping list and budget.</p>"#
         } else {
             ""
         };
         let purchased_note_text = if previous.purchased {
-            "\nNote: You had previously marked this item as purchased. Please review your shopping list and budget.\n"
+            "\nNote: The lead buyer previously marked this item as purchased. Please review your shopping list and budget.\n"
         } else {
             ""
         };
@@ -691,7 +697,7 @@ pub fn render_claimed_wish_edited_email(
             "Private Buyer Heads-Up",
             "A claimed gift was reassigned",
             &body_html,
-            "Only you received this notice because you previously claimed the gift.",
+            "You received this private notice because you previously claimed the gift.",
         );
 
         let text = format!(
@@ -713,7 +719,7 @@ pub fn render_claimed_wish_edited_email(
 
     let body_html = format!(
         r#"<p style="margin:0 0 14px 0;">Hi {},</p>
-<p style="margin:0 0 14px 0;">A gift you claimed for <strong>{}</strong> in <strong>{}</strong> was updated. Your claim is still active, so you may want to double-check the updated details before purchasing.</p>
+<p style="margin:0 0 14px 0;">A gift you claimed for <strong>{}</strong> in <strong>{}</strong> was updated. Your claim is still active. Check your shopping list and budget for changes.</p>
 <div style="margin:14px 0;padding:14px 16px;background-color:#FAF7F2;border:1px solid #E8E1D6;border-radius:10px;font-size:14px;">
   <div style="font-size:12px;font-weight:700;text-transform:uppercase;letter-spacing:0.06em;color:#8A5A44;margin-bottom:6px;">Before</div>
   <div><strong>{}</strong> · {}</div>
@@ -739,7 +745,7 @@ pub fn render_claimed_wish_edited_email(
         "Private Buyer Heads-Up",
         "A claimed gift was updated",
         &body_html,
-        "Sent strictly to you as the claimer. The recipient was NOT notified that anyone had claimed this wish.",
+        "Only buyers receive this notice. The recipient was not notified of the claim.",
     );
 
     let text = format!(
@@ -796,7 +802,7 @@ pub fn render_claimed_wish_removed_email(
         "Private Buyer Heads-Up",
         "A claimed gift was removed",
         &body_html,
-        "Sent strictly to you as the claimer. The recipient was NOT notified that anyone had claimed this wish.",
+        "Only buyers receive this notice. The recipient was not notified of the claim.",
     );
 
     let text = format!(
@@ -917,7 +923,7 @@ mod tests {
     use super::*;
     use crate::domain::entities::BudgetStatus;
     use crate::domain::ids::{GroupId, PresentId, UserId};
-    use crate::domain::views::UnassignedSpendView;
+    use crate::domain::views::{SharedBuyerView, SharedPurchaseView, UnassignedSpendView};
 
     fn sample_present() -> Present {
         let now = Utc::now();
@@ -933,6 +939,7 @@ mod tests {
             image_url: None,
             price_cents: Some(6800),
             claimed_by: None,
+            co_buyers: None,
             claimed_at: None,
             purchased: false,
             created_at: now,
@@ -1012,6 +1019,7 @@ mod tests {
             image_url: None,
             price_cents: Some(6800),
             purchased: true,
+            shared_purchase: None,
             claimed_at: now,
         }];
         let budget = BudgetSummaryView {
@@ -1045,6 +1053,40 @@ mod tests {
         assert!(list.html.contains("€100.00"));
         assert!(list.html.contains("Smith Family"));
         assert!(list.html.contains("Cast Iron &lt;Dutch&gt; Oven"));
+
+        let mut shared = buying[0].clone();
+        shared.purchased = false;
+        shared.price_cents = Some(13_601);
+        shared.shared_purchase = Some(SharedPurchaseView {
+            buyers: vec![
+                SharedBuyerView {
+                    id: UserId::new("usr_carol"),
+                    name: "Carol".to_owned(),
+                    share_cents: Some(6801),
+                },
+                SharedBuyerView {
+                    id: UserId::new("usr_bob"),
+                    name: "Bob".to_owned(),
+                    share_cents: Some(6800),
+                },
+            ],
+            is_lead: false,
+            my_share_cents: Some(6800),
+        });
+        let contribution = render_shopping_list_email(
+            "Bob",
+            "Holiday",
+            "https://gifts.example.com",
+            &[shared],
+            &budget,
+        );
+        for body in [&contribution.html, &contribution.text] {
+            assert!(body.contains("Contributing"));
+            assert!(body.contains("Your share: €68.00"));
+            assert!(!body.contains("€136.01"));
+            assert!(!body.contains("Carol"));
+            assert!(!body.contains("€68.01"));
+        }
 
         let mut updated = present.clone();
         updated.name = "Cast Iron Oven 7qt".to_owned();

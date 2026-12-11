@@ -1,4 +1,4 @@
-use axum::Json;
+use axum::{Extension, Json};
 use axum::extract::{Path, Query, State};
 use axum::http::StatusCode;
 
@@ -11,6 +11,7 @@ use crate::adapters::inbound::http::dto::{
 use crate::adapters::inbound::http::error::ApiError;
 use crate::adapters::inbound::http::extractors::AuthenticatedUser;
 use crate::domain::ids::{GroupId, PresentId};
+use crate::domain::rules::ClaimAction;
 
 pub async fn extract_url(
     State(state): State<AppState>,
@@ -137,6 +138,7 @@ pub async fn get_my_buying(
 }
 
 pub async fn claim_present(
+    Extension(action): Extension<ClaimAction>,
     State(state): State<AppState>,
     AuthenticatedUser(user): AuthenticatedUser,
     Query(expected): Query<ExpectedTargetQuery>,
@@ -149,6 +151,7 @@ pub async fn claim_present(
             &GroupId::new(group_id),
             &PresentId::new(present_id),
             expected.resolve()?,
+            action,
         )
         .await?;
     Ok(Json(GroupPresentResponse {

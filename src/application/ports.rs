@@ -147,10 +147,10 @@ pub trait PresentRepository: Send + Sync {
     ) -> Result<usize, DomainError>;
     /// Deletes all presents belonging to `group_id` and returns the count removed.
     async fn delete_by_group(&self, group_id: &GroupId) -> Result<usize, DomainError>;
-    /// Lists all presents across all groups currently claimed by `user_id`.
+    /// Lists all presents across all groups where `user_id` is the lead or a co-buyer.
     async fn list_by_claimer(&self, user_id: &UserId) -> Result<Vec<Present>, DomainError>;
-    /// Releases all active claims held by `user_id` within `group_id` (clearing `claimed_by`,
-    /// `claimed_at`, and `purchased` without modifying `updated_at`), returning the count released.
+    /// Removes `user_id` from all purchases within `group_id` and returns the count affected.
+    /// On erasure, preserve other buyers and their purchase status. Never change `updated_at`.
     async fn release_claims_by_user(
         &self,
         group_id: &GroupId,

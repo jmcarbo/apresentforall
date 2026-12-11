@@ -304,6 +304,7 @@ impl FormalUniverse {
             image_url: None,
             price_cents: Some(6_800),
             claimed_by: None,
+            co_buyers: None,
             claimed_at: None,
             purchased: false,
             created_at: self.t0,
@@ -678,7 +679,7 @@ fn theorem_2_strong_surprise_shield_non_interference_and_anti_laundering() {
                                         &u.group,
                                         u.resolve_target_name(&after_unclaimed),
                                         None,
-                                        None,
+                                        &u.users_map,
                                     )
                                     .unwrap();
                                     let g_c = project_for_group_member(
@@ -687,7 +688,7 @@ fn theorem_2_strong_surprise_shield_non_interference_and_anti_laundering() {
                                         &u.group,
                                         u.resolve_target_name(&after_claimed),
                                         None,
-                                        None,
+                                        &u.users_map,
                                     )
                                     .unwrap();
                                     assert_eq!(
