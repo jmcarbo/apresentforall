@@ -19,7 +19,9 @@ use url::Url;
 
 use apresentforall::adapters::outbound::oauth::google::GoogleOAuthConfig;
 use apresentforall::build_app;
-use apresentforall::config::{AppConfig, DEFAULT_DEPLOY_REPO_URL, MailConfig, MailProviderKind};
+use apresentforall::config::{
+    AppConfig, DEFAULT_DEPLOY_REPO_URL, LegalConfig, MailConfig, MailProviderKind,
+};
 
 #[derive(Clone)]
 struct MockIdpState {
@@ -273,6 +275,9 @@ fn assert_status_wire_privacy(payload: &Value, forbidden_secrets: &[&str]) {
         "claimed_by_id",
         "claimed_by_name",
         "claimed_by_me",
+        "is_claimed",
+        "claimed_at",
+        "buyer",
         "budget",
         "total_budget_cents",
         "subgroup_budgets",
@@ -283,6 +288,9 @@ fn assert_status_wire_privacy(payload: &Value, forbidden_secrets: &[&str]) {
         "reveal_own_claims",
         "email",
         "contact_email",
+        "notes",
+        "google_sub",
+        "parental_consent_attested",
     ] {
         assert!(
             !keys.iter().any(|k| k == forbidden_key),
@@ -330,6 +338,7 @@ async fn group_status_http_api_privacy_budgets_small_n_and_missing_actions() {
             app_public_url: "http://127.0.0.1:3000".to_owned(),
             allow_local_endpoint: false,
         },
+        legal: LegalConfig::default(),
     };
     let app = build_app(&config).unwrap();
 
@@ -486,7 +495,7 @@ async fn group_status_http_api_privacy_budgets_small_n_and_missing_actions() {
         assert_eq!(st, StatusCode::OK);
     }
 
-    // Add child Leo to Rivera Household + pending member Eva
+    // Add COPPA minor Leo to Rivera Household + pending member Eva
     let (st, _, mp_res) = api_request(
         &app,
         Method::POST,
@@ -495,7 +504,9 @@ async fn group_status_http_api_privacy_budgets_small_n_and_missing_actions() {
         Some(json!({
             "name": "Leo Rivera",
             "notes": "Age 7",
-            "subgroup_id": sg_rivera
+            "subgroup_id": sg_rivera,
+            "is_minor": true,
+            "parental_consent_attested": true
         })),
     )
     .await;
@@ -792,7 +803,16 @@ async fn group_status_http_api_privacy_budgets_small_n_and_missing_actions() {
         "Marking another member's gift as purchased MUST NOT change GET /status"
     );
 
-    // 9. Strict wire-level negative privacy scan
+    // 9. Strict wire-level negative privacy scan + COPPA is_minor projection
+    let rivera_sg = status_after_bob_purchased["status"]["subgroups"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .find(|s| s["id"] == sg_rivera)
+        .expect("Rivera Household subgroup");
+    assert_eq!(rivera_sg["managed_persons"][0]["name"], "Leo Rivera");
+    assert_eq!(rivera_sg["managed_persons"][0]["is_minor"], true);
+
     assert_status_wire_privacy(
         &status_after_bob_purchased,
         &[
@@ -801,6 +821,7 @@ async fn group_status_http_api_privacy_budgets_small_n_and_missing_actions() {
             "bob@example.com",
             "carol@example.com",
             "eva.pending@example.com",
+            "Age 7",
             "Secret Ceramic Teapot",
             "Family Espresso Set",
             "Secret Cast Iron Skillet",
@@ -816,4 +837,97 @@ async fn group_status_http_api_privacy_budgets_small_n_and_missing_actions() {
             "42000",
         ],
     );
+
+    // 10. Non-admin viewer perspective (Bob) -> viewer_is_admin=false, wire privacy intact
+    let (st, _, bob_status) = api_request(
+        &app,
+        Method::GET,
+        &format!("/api/groups/{group_id}/status"),
+        Some(&bob_cookie),
+        None,
+    )
+    .await;
+    assert_eq!(st, StatusCode::OK);
+    assert_eq!(bob_status["status"]["viewer_is_admin"], false);
+    assert_eq!(bob_status["status"]["viewer_is_creator"], false);
+    assert_status_wire_privacy(&bob_status, &[&invite_code, "alice@example.com", "Age 7"]);
+
+    // 11. Buyer-identity swap non-interference (Carol unclaims -> Dave joins & claims -> Alice's status identical in coordination)
+    let (st, _, _) = api_request(
+        &app,
+        Method::POST,
+        "/api/groups/join",
+        Some(&dave_cookie),
+        Some(json!({ "invite_code": invite_code })),
+    )
+    .await;
+    assert_eq!(st, StatusCode::OK);
+
+    // Capture Alice's status with Dave in the circle while Carol holds the claim
+    let (st, _, status_with_carol_buyer) = api_request(
+        &app,
+        Method::GET,
+        &format!("/api/groups/{group_id}/status"),
+        Some(&alice_cookie),
+        None,
+    )
+    .await;
+    assert_eq!(st, StatusCode::OK);
+
+    // Carol unclaims -> Dave claims the same wish
+    let (st, _, _) = api_request(
+        &app,
+        Method::DELETE,
+        &format!("/api/groups/{group_id}/presents/{bob_present_id}/claim"),
+        Some(&carol_cookie),
+        None,
+    )
+    .await;
+    assert_eq!(st, StatusCode::OK);
+    let (st, _, _) = api_request(
+        &app,
+        Method::POST,
+        &format!("/api/groups/{group_id}/presents/{bob_present_id}/claim"),
+        Some(&dave_cookie),
+        None,
+    )
+    .await;
+    assert_eq!(st, StatusCode::OK);
+
+    let (st, _, status_with_dave_buyer) = api_request(
+        &app,
+        Method::GET,
+        &format!("/api/groups/{group_id}/status"),
+        Some(&alice_cookie),
+        None,
+    )
+    .await;
+    assert_eq!(st, StatusCode::OK);
+    assert_eq!(
+        status_with_carol_buyer, status_with_dave_buyer,
+        "Swapping buyer identity from Carol to Dave MUST produce byte-for-byte identical GET /status for Alice"
+    );
+
+    // 12. GDPR Art. 17 Account Erasure interaction: Dave erases his account -> GET /status stays healthy & drops Dave
+    let (st, _, _) = api_request(
+        &app,
+        Method::DELETE,
+        "/api/compliance/account",
+        Some(&dave_cookie),
+        Some(json!({ "confirm": "DELETE MY ACCOUNT" })),
+    )
+    .await;
+    assert_eq!(st, StatusCode::OK);
+
+    let (st, _, status_after_erasure) = api_request(
+        &app,
+        Method::GET,
+        &format!("/api/groups/{group_id}/status"),
+        Some(&alice_cookie),
+        None,
+    )
+    .await;
+    assert_eq!(st, StatusCode::OK);
+    assert_eq!(status_after_erasure["status"]["totals"]["member_count"], 3);
+    assert_status_wire_privacy(&status_after_erasure, &[&invite_code, "dave@example.com"]);
 }

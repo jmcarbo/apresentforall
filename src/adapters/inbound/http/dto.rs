@@ -5,22 +5,26 @@ use serde::{Deserialize, Serialize};
 
 use crate::config::sanitize_deploy_repo_url;
 use crate::domain::entities::{
-    BudgetStatus, ExtractedPresentMetadata, MailActivityRecord, MailDeliveryStatus, MailDirection,
-    MailEventKind, MailPreferences, RecipientTarget, ReminderScope, SubgroupAssignmentTarget, User,
+    BudgetPlan, BudgetStatus, ConsentRecord, ExtractedPresentMetadata, MailActivityRecord,
+    MailDeliveryStatus, MailDirection, MailEventKind, MailPreferences, RecipientTarget,
+    ReminderScope, SubgroupAssignmentTarget, User,
 };
 use crate::domain::errors::DomainError;
 use crate::domain::ids::{ManagedPersonId, SubgroupId, UserId};
 use crate::domain::views::{
-    AdminAddMemberResultView, BudgetBucketView, BudgetSummaryView, BuyingPresentView,
-    CoordinationOverviewView, CoordinationVisibility, GroupDeletePreviewView,
+    AccountErasureResultView, AdminAddMemberResultView, BudgetBucketView, BudgetSummaryView,
+    BuyingPresentView, ConsentStatusView, CookieDisclosureView, CoordinationOverviewView,
+    CoordinationVisibility, DsarExportView, DsarGroupMembershipView, DsarManagedPersonView,
+    DsarProfileView, DsarSubgroupView, ExportedSessionView, GroupDeletePreviewView,
     GroupDeleteResultView, GroupDetailView, GroupPresentView, GroupStatusTotalsView,
-    GroupStatusView, GroupSummaryView, MailBatchDeliveryResultView, MailDeliveryResultView,
-    MailStatusView, ManagedPersonStatusView, ManagedPersonView, ManagedPersonWishlistView,
-    MemberStatusView, MemberSummaryView, MemberWishlistView, MissingActionKind,
-    MissingActionSeverity, MissingActionTargetKind, MissingActionTargetView, MissingActionView,
-    MyBuyingView, MyWishlistView, OthersWishlistsView, PendingMemberStatusView, PendingMemberView,
-    RecipientPresentView, StatusActionTab, SubgroupStatusView, SubgroupView, SubgroupWishlistView,
-    UnassignedSpendView, UnassignedStatusView,
+    GroupStatusView, GroupSummaryView, LegalNoticeView, MailBatchDeliveryResultView,
+    MailDeliveryResultView, MailStatusView, ManagedPersonStatusView, ManagedPersonView,
+    ManagedPersonWishlistView, MemberStatusView, MemberSummaryView, MemberWishlistView,
+    MissingActionKind, MissingActionSeverity, MissingActionTargetKind, MissingActionTargetView,
+    MissingActionView, MyBuyingView, MyWishlistView, OthersWishlistsView,
+    PendingMemberStatusView, PendingMemberView, RecipientPresentView, StatusActionTab,
+    SubgroupStatusView, SubgroupView, SubgroupWishlistView, UnassignedSpendView,
+    UnassignedStatusView,
 };
 
 #[derive(Debug, Serialize)]
@@ -242,6 +246,8 @@ pub struct ManagedPersonDto {
     pub notes: String,
     pub subgroup_id: Option<String>,
     pub subgroup_name: Option<String>,
+    pub is_minor: bool,
+    pub parental_consent_attested: bool,
     pub created_by: String,
     pub created_at: DateTime<Utc>,
 }
@@ -255,6 +261,8 @@ impl From<ManagedPersonView> for ManagedPersonDto {
             notes: mp.notes,
             subgroup_id: mp.subgroup_id.map(IntoString::into_string),
             subgroup_name: mp.subgroup_name,
+            is_minor: mp.is_minor,
+            parental_consent_attested: mp.parental_consent_attested,
             created_by: mp.created_by.into_string(),
             created_at: mp.created_at,
         }
@@ -328,6 +336,10 @@ pub struct UpsertManagedPersonRequest {
     pub notes: Option<String>,
     #[serde(default)]
     pub subgroup_id: Option<String>,
+    #[serde(default)]
+    pub is_minor: bool,
+    #[serde(default)]
+    pub parental_consent_attested: bool,
 }
 
 #[derive(Debug, Deserialize)]
@@ -1282,6 +1294,389 @@ impl SendWishlistReminderRequest {
 }
 
 #[derive(Debug, Serialize)]
+pub struct CookieDisclosureDto {
+    pub name: String,
+    pub category: String,
+    pub purpose: String,
+    pub retention: String,
+    pub http_only: bool,
+    pub same_site: String,
+}
+
+impl From<CookieDisclosureView> for CookieDisclosureDto {
+    fn from(c: CookieDisclosureView) -> Self {
+        Self {
+            name: c.name,
+            category: c.category,
+            purpose: c.purpose,
+            retention: c.retention,
+            http_only: c.http_only,
+            same_site: c.same_site,
+        }
+    }
+}
+
+#[derive(Debug, Serialize)]
+pub struct LegalNoticeDto {
+    pub locale: String,
+    pub supported_locales: Vec<String>,
+    pub operator_name: String,
+    pub operator_address: String,
+    pub contact_email: String,
+    pub dpo_email: Option<String>,
+    pub register_info: Option<String>,
+    pub vat_id: Option<String>,
+    pub jurisdiction: String,
+    pub privacy_policy_version: String,
+    pub operator_configured: bool,
+    pub hosting_region: Option<String>,
+    pub mail_subprocessor_enabled: bool,
+    pub mail_subprocessor_name: Option<String>,
+    pub mail_retention_max_entries: usize,
+    pub consent_ttl_days: i64,
+    pub cookies: Vec<CookieDisclosureDto>,
+}
+
+impl From<LegalNoticeView> for LegalNoticeDto {
+    fn from(v: LegalNoticeView) -> Self {
+        Self {
+            locale: v.locale,
+            supported_locales: v.supported_locales,
+            operator_name: v.operator_name,
+            operator_address: v.operator_address,
+            contact_email: v.contact_email,
+            dpo_email: v.dpo_email,
+            register_info: v.register_info,
+            vat_id: v.vat_id,
+            jurisdiction: v.jurisdiction,
+            privacy_policy_version: v.privacy_policy_version,
+            operator_configured: v.operator_configured,
+            hosting_region: v.hosting_region,
+            mail_subprocessor_enabled: v.mail_subprocessor_enabled,
+            mail_subprocessor_name: v.mail_subprocessor_name,
+            mail_retention_max_entries: v.mail_retention_max_entries,
+            consent_ttl_days: v.consent_ttl_days,
+            cookies: v.cookies.into_iter().map(CookieDisclosureDto::from).collect(),
+        }
+    }
+}
+
+#[derive(Debug, Serialize)]
+pub struct ConsentStatusDto {
+    pub has_choice: bool,
+    pub necessary: bool,
+    pub preferences: bool,
+    pub external_media: bool,
+    pub gpc_signal_detected: bool,
+    pub gpc_applied: bool,
+    pub locale: String,
+    pub policy_version: String,
+    pub updated_at: Option<DateTime<Utc>>,
+    pub expires_at: Option<DateTime<Utc>>,
+    pub ttl_days: i64,
+}
+
+impl From<ConsentStatusView> for ConsentStatusDto {
+    fn from(c: ConsentStatusView) -> Self {
+        Self {
+            has_choice: c.has_choice,
+            necessary: c.necessary,
+            preferences: c.preferences,
+            external_media: c.external_media,
+            gpc_signal_detected: c.gpc_signal_detected,
+            gpc_applied: c.gpc_applied,
+            locale: c.locale,
+            policy_version: c.policy_version,
+            updated_at: c.updated_at,
+            expires_at: c.expires_at,
+            ttl_days: c.ttl_days,
+        }
+    }
+}
+
+#[derive(Debug, Serialize)]
+pub struct ConsentResponse {
+    pub consent: ConsentStatusDto,
+}
+
+#[derive(Debug, Deserialize)]
+pub struct UpdateConsentRequest {
+    #[serde(default)]
+    pub preferences: bool,
+    #[serde(default)]
+    pub external_media: bool,
+    #[serde(default)]
+    pub locale: Option<String>,
+}
+
+#[derive(Debug, Serialize)]
+pub struct ConsentRecordDto {
+    pub subject_key: String,
+    pub necessary: bool,
+    pub preferences: bool,
+    pub external_media: bool,
+    pub gpc_applied: bool,
+    pub locale: String,
+    pub policy_version: String,
+    pub updated_at: DateTime<Utc>,
+    pub expires_at: DateTime<Utc>,
+}
+
+impl From<ConsentRecord> for ConsentRecordDto {
+    fn from(r: ConsentRecord) -> Self {
+        Self {
+            subject_key: r.subject_key,
+            necessary: r.necessary,
+            preferences: r.preferences,
+            external_media: r.external_media,
+            gpc_applied: r.gpc_applied,
+            locale: r.locale,
+            policy_version: r.policy_version,
+            updated_at: r.updated_at,
+            expires_at: r.expires_at,
+        }
+    }
+}
+
+#[derive(Debug, Serialize)]
+pub struct DsarProfileDto {
+    pub id: String,
+    pub google_sub: String,
+    pub email: String,
+    pub name: String,
+    pub avatar_url: Option<String>,
+    pub created_at: DateTime<Utc>,
+    pub updated_at: DateTime<Utc>,
+}
+
+impl From<DsarProfileView> for DsarProfileDto {
+    fn from(p: DsarProfileView) -> Self {
+        Self {
+            id: p.id.into_string(),
+            google_sub: p.google_sub,
+            email: p.email,
+            name: p.name,
+            avatar_url: p.avatar_url,
+            created_at: p.created_at,
+            updated_at: p.updated_at,
+        }
+    }
+}
+
+#[derive(Debug, Serialize)]
+pub struct DsarGroupMembershipDto {
+    pub group_id: String,
+    pub group_name: String,
+    pub currency: String,
+    pub is_creator: bool,
+    pub is_admin: bool,
+    pub reveal_own_claims: bool,
+    pub subgroup_id: Option<String>,
+    pub subgroup_name: Option<String>,
+    pub contact_email: Option<String>,
+    pub group_created_at: DateTime<Utc>,
+}
+
+impl From<DsarGroupMembershipView> for DsarGroupMembershipDto {
+    fn from(g: DsarGroupMembershipView) -> Self {
+        Self {
+            group_id: g.group_id.into_string(),
+            group_name: g.group_name,
+            currency: g.currency,
+            is_creator: g.is_creator,
+            is_admin: g.is_admin,
+            reveal_own_claims: g.reveal_own_claims,
+            subgroup_id: g.subgroup_id.map(IntoString::into_string),
+            subgroup_name: g.subgroup_name,
+            contact_email: g.contact_email,
+            group_created_at: g.group_created_at,
+        }
+    }
+}
+
+#[derive(Debug, Serialize)]
+pub struct DsarManagedPersonDto {
+    pub group_id: String,
+    pub group_name: String,
+    pub person: ManagedPersonDto,
+}
+
+impl From<DsarManagedPersonView> for DsarManagedPersonDto {
+    fn from(mp: DsarManagedPersonView) -> Self {
+        Self {
+            group_id: mp.group_id.into_string(),
+            group_name: mp.group_name,
+            person: ManagedPersonDto::from(mp.person),
+        }
+    }
+}
+
+#[derive(Debug, Serialize)]
+pub struct DsarSubgroupDto {
+    pub group_id: String,
+    pub group_name: String,
+    pub subgroup: SubgroupDto,
+}
+
+impl From<DsarSubgroupView> for DsarSubgroupDto {
+    fn from(sg: DsarSubgroupView) -> Self {
+        Self {
+            group_id: sg.group_id.into_string(),
+            group_name: sg.group_name,
+            subgroup: SubgroupDto::from(sg.subgroup),
+        }
+    }
+}
+
+#[derive(Debug, Serialize)]
+pub struct DsarBudgetPlanDto {
+    pub group_id: String,
+    pub total_budget_cents: Option<u64>,
+    pub subgroup_budgets: BTreeMap<String, u64>,
+    pub updated_at: DateTime<Utc>,
+}
+
+impl From<BudgetPlan> for DsarBudgetPlanDto {
+    fn from(b: BudgetPlan) -> Self {
+        Self {
+            group_id: b.group_id.into_string(),
+            total_budget_cents: b.total_budget_cents,
+            subgroup_budgets: b
+                .subgroup_budgets
+                .into_iter()
+                .map(|(k, v)| (k.into_string(), v))
+                .collect(),
+            updated_at: b.updated_at,
+        }
+    }
+}
+
+#[derive(Debug, Serialize)]
+pub struct ExportedSessionDto {
+    pub created_at: DateTime<Utc>,
+    pub expires_at: DateTime<Utc>,
+}
+
+impl From<ExportedSessionView> for ExportedSessionDto {
+    fn from(s: ExportedSessionView) -> Self {
+        Self {
+            created_at: s.created_at,
+            expires_at: s.expires_at,
+        }
+    }
+}
+
+#[derive(Debug, Serialize)]
+pub struct DsarExportDto {
+    pub exported_at: DateTime<Utc>,
+    pub policy_version: String,
+    pub profile: DsarProfileDto,
+    pub consent: Option<ConsentRecordDto>,
+    pub active_sessions: Vec<ExportedSessionDto>,
+    pub mail_preferences: MailPreferencesDto,
+    pub mail_activity: Vec<MailActivityDto>,
+    pub groups: Vec<DsarGroupMembershipDto>,
+    pub my_wishes: Vec<RecipientPresentDto>,
+    pub my_claims: Vec<BuyingPresentDto>,
+    pub my_budgets: Vec<DsarBudgetPlanDto>,
+    pub created_managed_persons: Vec<DsarManagedPersonDto>,
+    pub created_subgroups: Vec<DsarSubgroupDto>,
+}
+
+impl From<DsarExportView> for DsarExportDto {
+    fn from(e: DsarExportView) -> Self {
+        Self {
+            exported_at: e.exported_at,
+            policy_version: e.policy_version,
+            profile: DsarProfileDto::from(e.profile),
+            consent: e.consent.map(ConsentRecordDto::from),
+            active_sessions: e
+                .active_sessions
+                .into_iter()
+                .map(ExportedSessionDto::from)
+                .collect(),
+            mail_preferences: MailPreferencesDto::from(e.mail_preferences),
+            mail_activity: e
+                .mail_activity
+                .into_iter()
+                .map(MailActivityDto::from)
+                .collect(),
+            groups: e
+                .groups
+                .into_iter()
+                .map(DsarGroupMembershipDto::from)
+                .collect(),
+            my_wishes: e
+                .my_wishes
+                .into_iter()
+                .map(RecipientPresentDto::from)
+                .collect(),
+            my_claims: e
+                .my_claims
+                .into_iter()
+                .map(BuyingPresentDto::from)
+                .collect(),
+            my_budgets: e
+                .my_budgets
+                .into_iter()
+                .map(DsarBudgetPlanDto::from)
+                .collect(),
+            created_managed_persons: e
+                .created_managed_persons
+                .into_iter()
+                .map(DsarManagedPersonDto::from)
+                .collect(),
+            created_subgroups: e
+                .created_subgroups
+                .into_iter()
+                .map(DsarSubgroupDto::from)
+                .collect(),
+        }
+    }
+}
+
+#[derive(Debug, Deserialize)]
+pub struct EraseAccountRequest {
+    pub confirm: String,
+}
+
+#[derive(Debug, Serialize)]
+pub struct AccountErasureResultDto {
+    pub erased_user_id: String,
+    pub sessions_revoked: usize,
+    pub claims_released: usize,
+    pub presents_deleted: usize,
+    pub groups_left: usize,
+    pub groups_deleted: usize,
+    pub budgets_deleted: usize,
+    pub consents_deleted: usize,
+    pub mail_preferences_deleted: bool,
+    pub mail_activity_deleted: bool,
+}
+
+impl From<AccountErasureResultView> for AccountErasureResultDto {
+    fn from(r: AccountErasureResultView) -> Self {
+        Self {
+            erased_user_id: r.erased_user_id.into_string(),
+            sessions_revoked: r.sessions_revoked,
+            claims_released: r.claims_released,
+            presents_deleted: r.presents_deleted,
+            groups_left: r.groups_left,
+            groups_deleted: r.groups_deleted,
+            budgets_deleted: r.budgets_deleted,
+            consents_deleted: r.consents_deleted,
+            mail_preferences_deleted: r.mail_preferences_deleted,
+            mail_activity_deleted: r.mail_activity_deleted,
+        }
+    }
+}
+
+#[derive(Debug, Serialize)]
+pub struct EraseAccountResponse {
+    pub erased: AccountErasureResultDto,
+}
+
+#[derive(Debug, Serialize)]
 pub struct MissingActionTargetDto {
     pub kind: MissingActionTargetKind,
     pub id: String,
@@ -1348,10 +1743,10 @@ pub struct MemberStatusDto {
 impl From<MemberStatusView> for MemberStatusDto {
     fn from(v: MemberStatusView) -> Self {
         Self {
-            id: v.id.into_string(),
+            id: v.id.to_string(),
             name: v.name,
             avatar_url: v.avatar_url,
-            subgroup_id: v.subgroup_id.map(IntoString::into_string),
+            subgroup_id: v.subgroup_id.map(|id| id.to_string()),
             is_admin: v.is_admin,
             is_creator: v.is_creator,
             is_viewer: v.is_viewer,
@@ -1367,6 +1762,7 @@ impl From<MemberStatusView> for MemberStatusDto {
 pub struct ManagedPersonStatusDto {
     pub id: String,
     pub name: String,
+    pub is_minor: bool,
     pub subgroup_id: Option<String>,
     pub wish_count: usize,
     pub priced_wish_count: usize,
@@ -1377,9 +1773,10 @@ pub struct ManagedPersonStatusDto {
 impl From<ManagedPersonStatusView> for ManagedPersonStatusDto {
     fn from(v: ManagedPersonStatusView) -> Self {
         Self {
-            id: v.id.into_string(),
+            id: v.id.to_string(),
             name: v.name,
-            subgroup_id: v.subgroup_id.map(IntoString::into_string),
+            is_minor: v.is_minor,
+            subgroup_id: v.subgroup_id.map(|id| id.to_string()),
             wish_count: v.wish_count,
             priced_wish_count: v.priced_wish_count,
             unpriced_wish_count: v.unpriced_wish_count,
@@ -1399,9 +1796,9 @@ pub struct PendingMemberStatusDto {
 impl From<PendingMemberStatusView> for PendingMemberStatusDto {
     fn from(v: PendingMemberStatusView) -> Self {
         Self {
-            id: v.id.into_string(),
+            id: v.id.to_string(),
             name: v.name,
-            subgroup_id: v.subgroup_id.map(IntoString::into_string),
+            subgroup_id: v.subgroup_id.map(|id| id.to_string()),
             make_admin: v.make_admin,
         }
     }

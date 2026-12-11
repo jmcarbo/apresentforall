@@ -49,6 +49,8 @@ import {
   centsToInputValue,
   parsePriceToCents,
   sanitizeHttpUrl,
+  canLoadImageUrl,
+  buildExternalMediaPlaceholder,
   populateAvatar,
   buildMyWishlistCard,
   buildMemberFilterPills,
@@ -66,7 +68,6 @@ import {
   buildDeleteGroupImpactGrid,
   buildDeleteGroupClaimsWarning,
   buildEmptyState,
-  showToast,
   buildMailActivityList,
   buildInviteQuickPicks,
   buildStatusMissingActions,
@@ -75,6 +76,19 @@ import {
   buildStatusSubgroupsGrid,
   buildStatusKpiGrid,
 } from './components.js';
+import { t, tp, isRtl, formatNumber, onLocaleChange } from './i18n/index.js';
+import {
+  announce,
+  notify,
+  openModal,
+  closeModal,
+  setupModals,
+  loadComplianceAndConsent,
+  bindComplianceEvents,
+  renderCookieBannerAndBadges,
+  renderLegalModalDynamicContent,
+  renderPrivacyDataStatus,
+} from './compliance.js';
 
 /* ==========================================================================
    DOM References
@@ -115,7 +129,7 @@ const dom = {
   btnCopyInvite: document.getElementById('btn-copy-invite'),
   btnEmailInvite: document.getElementById('btn-email-invite'),
 
-  tabs: Array.from(document.querySelectorAll('[role="tab"]')),
+  tabs: Array.from(document.querySelectorAll('.workspace-tabs [role="tab"]')),
   badgeMyWishlist: document.getElementById('badge-my-wishlist'),
   badgeOthersAvailable: document.getElementById('badge-others-available'),
   badgeMyBuying: document.getElementById('badge-my-buying'),
@@ -272,7 +286,11 @@ const dom = {
   modalManagedPersonTitle: document.getElementById('modal-managed-person-title'),
   personId: document.getElementById('person-id'),
   inputPersonName: document.getElementById('input-person-name'),
+  inputPersonIsMinor: document.getElementById('input-person-is-minor'),
+  fieldPersonParentalConsent: document.getElementById('field-person-parental-consent'),
+  inputPersonParentalConsent: document.getElementById('input-person-parental-consent'),
   inputPersonEmail: document.getElementById('input-person-email'),
+  hintPersonEmail: document.getElementById('hint-person-email'),
   inputPersonNotes: document.getElementById('input-person-notes'),
   selectPersonSubgroup: document.getElementById('select-person-subgroup'),
   btnSavePerson: document.getElementById('btn-save-person'),
@@ -393,12 +411,8 @@ let workspaceLoadSeq = 0;
 let groupStatusLoadSeq = 0;
 
 /* ==========================================================================
-   Toast & Status Helpers
+   Status & Auth Error Helpers
    ========================================================================== */
-
-function notify(message, type = 'info') {
-  showToast(dom.toastContainer, message, type);
-}
 
 function setFetchStatus(container, mode, message) {
   if (!container) return;
@@ -416,31 +430,32 @@ function setFetchStatus(container, mode, message) {
   }
 }
 
-const AUTH_ERROR_MESSAGES = Object.freeze({
-  oauth_denied: 'Google sign-in was cancelled. You can try again whenever you are ready.',
-  access_denied: 'Google sign-in was cancelled. You can try again whenever you are ready.',
-  oauth_failed: 'Could not complete Google sign-in. Please try again.',
-  oauth_state_mismatch: 'Your sign-in session expired before completion. Please try signing in again.',
-  invalid_state: 'Your sign-in session expired before completion. Please try signing in again.',
-  session_expired: 'Your session expired. Please sign in again.',
-  missing_code: 'Google sign-in did not return an authorization code. Please try again.',
-  email_unverified: 'Your Google account email must be verified to sign in.',
-  provider_error: 'Google sign-in is temporarily unavailable. Please try again in a moment.',
-  oauth_not_configured: 'Google sign-in is not configured on this server yet.',
+const AUTH_ERROR_KEY_MAP = Object.freeze({
+  oauth_denied: 'auth.error.oauth_denied',
+  access_denied: 'auth.error.oauth_denied',
+  oauth_failed: 'auth.error.oauth_failed',
+  oauth_state_mismatch: 'auth.error.oauth_state_mismatch',
+  invalid_state: 'auth.error.oauth_state_mismatch',
+  session_expired: 'auth.error.session_expired',
+  missing_code: 'auth.error.missing_code',
+  email_unverified: 'auth.error.email_unverified',
+  provider_error: 'auth.error.provider_error',
+  oauth_not_configured: 'auth.error.oauth_not_configured',
 });
 
 function mapAuthError(rawCode) {
   if (typeof rawCode !== 'string') {
-    return 'Sign-in could not be completed. Please try again.';
+    return t('auth.error.generic');
   }
   const normalized = rawCode.trim().toLowerCase();
-  return Object.hasOwn(AUTH_ERROR_MESSAGES, normalized)
-    ? AUTH_ERROR_MESSAGES[normalized]
-    : 'Sign-in could not be completed. Please try again.';
+  return Object.hasOwn(AUTH_ERROR_KEY_MAP, normalized)
+    ? t(AUTH_ERROR_KEY_MAP[normalized])
+    : t('auth.error.generic');
 }
 
 function updateComposerImagePreview(rawUrl) {
   const box = dom.previewPresentImageBox;
+  if (!box) return;
   box.replaceChildren();
   box.className = 'composer-preview__box';
 
@@ -449,25 +464,31 @@ function updateComposerImagePreview(rawUrl) {
     if (dom.composerPreview) {
       dom.composerPreview.classList.add('composer-preview--empty');
     }
-    box.appendChild(el('span', { text: 'Image preview appears here' }));
+    box.appendChild(el('span', { text: t('composer.preview_placeholder') }));
     return;
   }
 
   if (dom.composerPreview) {
     dom.composerPreview.classList.remove('composer-preview--empty');
   }
+
+  if (!canLoadImageUrl(safeUrl)) {
+    box.appendChild(buildExternalMediaPlaceholder(safeUrl));
+    return;
+  }
+
   box.classList.add('composer-preview__box--filled');
   const img = el('img', {
     className: 'composer-preview__img',
     src: safeUrl,
-    alt: 'Selected gift preview',
+    alt: t('composer.preview_alt'),
     referrerpolicy: 'no-referrer',
   });
   img.addEventListener('error', () => {
     if (dom.composerPreview) {
       dom.composerPreview.classList.add('composer-preview--empty');
     }
-    box.replaceChildren(el('span', { text: 'Could not load image preview' }));
+    box.replaceChildren(el('span', { text: t('composer.preview_error') }));
     box.className = 'composer-preview__box';
   });
   box.appendChild(img);
@@ -505,74 +526,15 @@ function setupHeroIllustrationFallback() {
 }
 
 /* ==========================================================================
-   Modal Helpers
+   Group-Specific Modal Cleanup
    ========================================================================== */
 
-function openModal(dialog) {
-  if (!dialog) return;
-  if (typeof dialog.showModal === 'function') {
-    if (!dialog.open) {
-      dialog.showModal();
-    }
-  } else {
-    dialog.setAttribute('open', '');
-  }
-}
-
-function closeModal(dialog) {
-  if (!dialog) return;
-  if (typeof dialog.close === 'function') {
-    if (dialog.open) {
-      dialog.close();
-    }
-  } else {
-    dialog.removeAttribute('open');
-  }
-}
-
-function setupModals() {
-  const dialogs = [
-    dom.modalCreateGroup,
-    dom.modalJoinGroup,
-    dom.modalEditPresent,
-    dom.modalAddTargetPresent,
-    dom.modalEditBudgets,
-    dom.modalSubgroup,
-    dom.modalManagedPerson,
-    dom.modalMemberEmail,
-    dom.modalConfirmDelete,
-    dom.modalDeleteGroup,
-    dom.modalDeployFly,
-    dom.modalMailSettings,
-    dom.modalEmailInvite,
-    dom.modalEmailReminder,
-    dom.modalAdminRevealConfirm,
-    dom.modalEditGroup,
-    dom.modalAdminAddMember,
-  ];
-
-  for (const dialog of dialogs) {
-    if (!dialog) continue;
-    dialog.addEventListener('click', (event) => {
-      if (event.target === dialog) {
-        closeModal(dialog);
-      }
-    });
-  }
-
+function setupAppModalHooks() {
   if (dom.modalDeleteGroup) {
     dom.modalDeleteGroup.addEventListener('close', () => {
       resetDeleteGroupModalState();
     });
   }
-
-  document.addEventListener('click', (event) => {
-    const closeBtn = event.target.closest('[data-close-modal]');
-    if (!closeBtn) return;
-    const modalId = closeBtn.getAttribute('data-close-modal');
-    const target = modalId ? document.getElementById(modalId) : null;
-    closeModal(target);
-  });
 }
 
 /* ==========================================================================
@@ -619,7 +581,7 @@ function renderAuthInviteBanner() {
   if (!dom.authInviteBanner || !dom.authInviteBannerText) return;
   const code = getPendingInviteCode();
   if (code) {
-    dom.authInviteBannerText.textContent = `You've been invited to join a gift circle (code ${code}). Sign in with Google to join.`;
+    dom.authInviteBannerText.textContent = t('auth.invite_banner', { code });
     dom.authInviteBanner.hidden = false;
   } else {
     dom.authInviteBannerText.textContent = '';
@@ -665,7 +627,7 @@ function showAppView() {
 
 function renderUserProfile() {
   if (!state.user) return;
-  const displayName = state.user.name || state.user.email || 'Member';
+  const displayName = state.user.name || state.user.email || t('app.member_fallback');
   dom.userName.textContent = displayName;
   populateAvatar(dom.userAvatar, displayName, state.user.avatar_url);
 }
@@ -688,7 +650,7 @@ function renderGroupSwitcher() {
 
   if (state.groups.length === 0) {
     dom.groupSelect.disabled = true;
-    dom.groupSelect.appendChild(el('option', { value: '', text: 'No circles yet' }));
+    dom.groupSelect.appendChild(el('option', { value: '', text: t('app.no_circles_option') }));
     return;
   }
 
@@ -708,7 +670,7 @@ function renderActiveGroupBar() {
   const group = detail || summary;
   if (!group) return;
 
-  dom.activeGroupName.textContent = group.name || 'Gift Circle';
+  dom.activeGroupName.textContent = group.name || t('group_bar.default_name');
   syncCurrencyUI();
 
   const isCreator = isActiveGroupCreator();
@@ -716,11 +678,11 @@ function renderActiveGroupBar() {
 
   if (dom.activeGroupRoleBadge) {
     if (isCreator) {
-      dom.activeGroupRoleBadge.textContent = 'Creator';
+      dom.activeGroupRoleBadge.textContent = t('role.creator');
       dom.activeGroupRoleBadge.className = 'role-badge role-badge--creator';
       dom.activeGroupRoleBadge.hidden = false;
     } else if (isAdmin) {
-      dom.activeGroupRoleBadge.textContent = 'Admin';
+      dom.activeGroupRoleBadge.textContent = t('role.admin');
       dom.activeGroupRoleBadge.className = 'role-badge role-badge--admin';
       dom.activeGroupRoleBadge.hidden = false;
     } else {
@@ -753,9 +715,26 @@ function renderActiveGroupBar() {
     dom.groupMembersList.appendChild(
       el('span', {
         className: 'member-chip',
-        text: `${group.member_count} ${group.member_count === 1 ? 'member' : 'members'}`,
+        text: t(group.member_count === 1 ? 'group_bar.member_one' : 'group_bar.member_other', {
+          count: group.member_count,
+        }),
       })
     );
+  }
+}
+
+function getTabDisplayLabel(tabKey) {
+  switch (tabKey) {
+    case 'others-wishlists':
+      return t('tabs.others.label');
+    case 'my-buying':
+      return t('tabs.buying.label');
+    case 'people-families':
+      return t('tabs.people.label');
+    case 'group-status':
+      return t('tabs.status.label');
+    default:
+      return t('tabs.my_wishlist.label');
   }
 }
 
@@ -766,35 +745,53 @@ function renderTabNavigation() {
   const totalPeople = getTotalPeopleCount();
   const missingActionsCount = getMissingActionsCount();
 
-  dom.badgeMyWishlist.textContent = String(myTotalWishes);
-  dom.badgeOthersAvailable.textContent = `${availableOthers} open`;
-  dom.badgeMyBuying.textContent = String(myBuyingTotal);
+  dom.badgeMyWishlist.textContent = formatNumber(myTotalWishes);
+  dom.badgeOthersAvailable.textContent = t('tabs.others.open_badge', {
+    count: formatNumber(availableOthers),
+  });
+  dom.badgeMyBuying.textContent = formatNumber(myBuyingTotal);
   if (dom.badgePeopleFamilies) {
-    dom.badgePeopleFamilies.textContent = String(totalPeople);
+    dom.badgePeopleFamilies.textContent = formatNumber(totalPeople);
   }
   if (dom.badgeGroupStatus) {
     dom.badgeGroupStatus.classList.remove('tab-badge--attention', 'tab-badge--ready');
     dom.badgeGroupStatus.replaceChildren();
     if (!state.groupStatus) {
-      dom.badgeGroupStatus.textContent = '0';
-      dom.badgeGroupStatus.setAttribute('aria-label', 'Group status');
+      if (state.groupStatusError) {
+        dom.badgeGroupStatus.classList.add('tab-badge--attention');
+        dom.badgeGroupStatus.textContent = '!';
+        dom.badgeGroupStatus.setAttribute('aria-label', t('status.error_title'));
+      } else {
+        dom.badgeGroupStatus.textContent = '—';
+        dom.badgeGroupStatus.setAttribute('aria-label', t('tabs.status.label'));
+      }
     } else if (missingActionsCount > 0) {
       dom.badgeGroupStatus.classList.add('tab-badge--attention');
       dom.badgeGroupStatus.appendChild(
-        el('span', { className: 'tab-badge__num', text: String(missingActionsCount) })
+        el('span', { className: 'tab-badge__num', text: formatNumber(missingActionsCount) })
       );
       dom.badgeGroupStatus.appendChild(
-        el('span', { className: 'tab-badge__suffix', text: ' to do' })
+        el('span', {
+          className: 'tab-badge__suffix',
+          text: ` ${t('tabs.status.badge_todo_suffix')}`,
+        })
       );
       dom.badgeGroupStatus.setAttribute(
         'aria-label',
-        `${missingActionsCount} missing ${missingActionsCount === 1 ? 'action' : 'actions'}`
+        tp('tabs.status.badge_todo_aria', missingActionsCount, {
+          count: formatNumber(missingActionsCount),
+        })
       );
     } else {
       dom.badgeGroupStatus.classList.add('tab-badge--ready');
       dom.badgeGroupStatus.appendChild(el('span', { className: 'tab-badge__num', text: '✓' }));
-      dom.badgeGroupStatus.appendChild(el('span', { className: 'tab-badge__suffix', text: ' Ready' }));
-      dom.badgeGroupStatus.setAttribute('aria-label', 'All caught up, no missing actions');
+      dom.badgeGroupStatus.appendChild(
+        el('span', {
+          className: 'tab-badge__suffix',
+          text: ` ${t('tabs.status.badge_ready')}`,
+        })
+      );
+      dom.badgeGroupStatus.setAttribute('aria-label', t('tabs.status.badge_ready_aria'));
     }
   }
 
@@ -818,7 +815,8 @@ function renderTabNavigation() {
 function syncComposerSubmitButtonLabel() {
   if (!dom.btnAddPresent) return;
   const targetVal = dom.selectPresentTarget?.value || 'self';
-  dom.btnAddPresent.textContent = targetVal === 'self' ? 'Add to My Wishlist' : 'Add Wish';
+  dom.btnAddPresent.textContent =
+    targetVal === 'self' ? t('composer.submit') : t('admin.add_wish_btn');
 }
 
 function renderComposerTargetSelector() {
@@ -834,19 +832,19 @@ function renderComposerTargetSelector() {
     : [];
 
   dom.selectPresentTarget.replaceChildren();
-  dom.selectPresentTarget.appendChild(el('option', { value: 'self', text: 'Myself' }));
+  dom.selectPresentTarget.appendChild(el('option', { value: 'self', text: t('composer.target_self') }));
 
   const validValues = new Set(['self']);
 
   if (subgroups.length > 0) {
-    const sgGroup = el('optgroup', { label: 'Families / subgroups' });
+    const sgGroup = el('optgroup', { label: t('admin.composer_group_subgroups') });
     for (const sg of subgroups) {
       const val = `subgroup:${sg.id}`;
       const isMine = Boolean(mySg && String(mySg.id) === String(sg.id));
       sgGroup.appendChild(
         el('option', {
           value: val,
-          text: isMine ? `My family: ${sg.name}` : sg.name,
+          text: isMine ? t('composer.target_family', { name: sg.name }) : sg.name,
         })
       );
       validValues.add(val);
@@ -855,20 +853,24 @@ function renderComposerTargetSelector() {
   }
 
   if (managedPersons.length > 0) {
-    const mpGroup = el('optgroup', { label: 'People without login' });
+    const mpGroup = el('optgroup', { label: t('admin.composer_group_managed') });
     for (const person of managedPersons) {
       const val = `person:${person.id}`;
-      mpGroup.appendChild(el('option', { value: val, text: person.name || 'Person' }));
+      mpGroup.appendChild(
+        el('option', { value: val, text: person.name || t('people.person_fallback') })
+      );
       validValues.add(val);
     }
     dom.selectPresentTarget.appendChild(mpGroup);
   }
 
   if (isAdmin && otherMembers.length > 0) {
-    const memberGroup = el('optgroup', { label: 'Circle members (Admin)' });
+    const memberGroup = el('optgroup', { label: t('admin.composer_group_members') });
     for (const member of otherMembers) {
       const val = `user:${member.id}`;
-      memberGroup.appendChild(el('option', { value: val, text: member.name || 'Member' }));
+      memberGroup.appendChild(
+        el('option', { value: val, text: member.name || t('app.member_fallback') })
+      );
       validValues.add(val);
     }
     dom.selectPresentTarget.appendChild(memberGroup);
@@ -904,11 +906,10 @@ function renderSurpriseShieldBanner() {
       dom.surpriseShieldIcon.replaceChildren(svgIcon('shield', 20));
     }
     if (dom.surpriseShieldTitle) {
-      dom.surpriseShieldTitle.textContent = 'Surprise Shield Active';
+      dom.surpriseShieldTitle.textContent = t('shield.title');
     }
     if (dom.surpriseShieldText) {
-      dom.surpriseShieldText.textContent =
-        'Others in this group can claim your gifts to avoid duplicates, but buyer status is strictly hidden from you on the server so every gift stays a surprise.';
+      dom.surpriseShieldText.textContent = t('shield.text');
     }
     if (dom.surpriseShieldSummary) {
       dom.surpriseShieldSummary.textContent = '';
@@ -923,11 +924,10 @@ function renderSurpriseShieldBanner() {
       dom.surpriseShieldIcon.replaceChildren(svgIcon('eye', 20));
     }
     if (dom.surpriseShieldTitle) {
-      dom.surpriseShieldTitle.textContent = 'Bought Presents Visible (Admin View)';
+      dom.surpriseShieldTitle.textContent = t('admin.banner_revealed_title');
     }
     if (dom.surpriseShieldText) {
-      dom.surpriseShieldText.textContent =
-        'Only you can see who claimed or bought your wishes in this circle. Hide them anytime to restore your Surprise Shield.';
+      dom.surpriseShieldText.textContent = t('admin.banner_revealed_text');
     }
     if (dom.surpriseShieldSummary) {
       const allOwn = [...state.myWishlist, ...state.mySubgroupWishlist];
@@ -937,10 +937,13 @@ function renderSurpriseShieldBanner() {
         ).length;
         const purchasedCount = allOwn.filter((p) => p.purchased === true).length;
         const availableCount = allOwn.length - claimedCount;
-        dom.surpriseShieldSummary.textContent =
-          `${claimedCount} claimed · ${purchasedCount} purchased · ${availableCount} available`;
+        dom.surpriseShieldSummary.textContent = t('admin.banner_summary', {
+          claimed: claimedCount,
+          purchased: purchasedCount,
+          available: availableCount,
+        });
       } else {
-        dom.surpriseShieldSummary.textContent = 'No wishes on your list yet';
+        dom.surpriseShieldSummary.textContent = t('admin.banner_summary_empty');
       }
       dom.surpriseShieldSummary.hidden = false;
     }
@@ -955,7 +958,7 @@ function renderSurpriseShieldBanner() {
             dataset: { action: 'toggle-admin-reveal' },
           },
           svgIcon('eye-off', 16),
-          el('span', { text: 'Hide Bought Presents' })
+          el('span', { text: t('admin.btn_hide_bought') })
         )
       );
       dom.surpriseShieldActions.hidden = false;
@@ -966,11 +969,10 @@ function renderSurpriseShieldBanner() {
       dom.surpriseShieldIcon.replaceChildren(svgIcon('shield', 20));
     }
     if (dom.surpriseShieldTitle) {
-      dom.surpriseShieldTitle.textContent = 'Surprise Shield Active';
+      dom.surpriseShieldTitle.textContent = t('shield.title');
     }
     if (dom.surpriseShieldText) {
-      dom.surpriseShieldText.textContent =
-        'Others in this group can claim your gifts to avoid duplicates, but buyer status is strictly hidden from you on the server so every gift stays a surprise.';
+      dom.surpriseShieldText.textContent = t('shield.text');
     }
     if (dom.surpriseShieldSummary) {
       dom.surpriseShieldSummary.textContent = '';
@@ -987,7 +989,7 @@ function renderSurpriseShieldBanner() {
             dataset: { action: 'toggle-admin-reveal' },
           },
           svgIcon('eye', 16),
-          el('span', { text: 'Unhide Bought Presents' })
+          el('span', { text: t('admin.btn_unhide_bought') })
         )
       );
       dom.surpriseShieldActions.hidden = false;
@@ -999,11 +1001,11 @@ function renderSurpriseShieldBanner() {
     if (revealed) {
       dom.mySubgroupShieldPill.className = 'shield-pill shield-pill--revealed';
       dom.mySubgroupShieldPill.appendChild(svgIcon('eye', 14));
-      dom.mySubgroupShieldPill.appendChild(el('span', { text: 'Bought Presents Visible (Admin)' }));
+      dom.mySubgroupShieldPill.appendChild(el('span', { text: t('admin.subgroup_revealed_badge') }));
     } else {
       dom.mySubgroupShieldPill.className = 'shield-pill';
       dom.mySubgroupShieldPill.appendChild(svgIcon('shield', 14));
-      dom.mySubgroupShieldPill.appendChild(el('span', { text: 'Surprise Shield Active' }));
+      dom.mySubgroupShieldPill.appendChild(el('span', { text: t('shield.title') }));
     }
   }
 }
@@ -1015,7 +1017,10 @@ function renderMyWishlist() {
   renderComposerTargetSelector();
 
   const count = state.myWishlist.length;
-  dom.myWishlistCount.textContent = `${count} ${count === 1 ? 'item' : 'items'}`;
+  dom.myWishlistCount.textContent = t(
+    count === 1 ? 'my_wishlist.count_one' : 'my_wishlist.count_other',
+    { count }
+  );
   dom.myWishlistGrid.replaceChildren();
 
   if (count === 0) {
@@ -1023,8 +1028,8 @@ function renderMyWishlist() {
     dom.myWishlistGrid.appendChild(
       buildEmptyState({
         icon: 'gift',
-        title: 'Your wishlist is waiting for its first wish',
-        text: 'Paste a product link above or type something you would love to receive. Your circle will coordinate privately behind the Surprise Shield.',
+        title: t('my_wishlist.empty_title'),
+        text: t('my_wishlist.empty_text'),
       })
     );
   } else {
@@ -1042,10 +1047,13 @@ function renderMyWishlist() {
   if (dom.mySubgroupWishlistSection && mySg && sgPresents.length > 0) {
     dom.mySubgroupWishlistSection.hidden = false;
     if (dom.mySubgroupWishlistTitle) {
-      dom.mySubgroupWishlistTitle.textContent = `Shared wishes for ${mySg.name}`;
+      dom.mySubgroupWishlistTitle.textContent = t('my_wishlist.shared_heading', { name: mySg.name });
     }
     if (dom.mySubgroupWishlistCount) {
-      dom.mySubgroupWishlistCount.textContent = `${sgPresents.length} ${sgPresents.length === 1 ? 'item' : 'items'}`;
+      dom.mySubgroupWishlistCount.textContent = t(
+        sgPresents.length === 1 ? 'my_wishlist.count_one' : 'my_wishlist.count_other',
+        { count: sgPresents.length }
+      );
     }
     dom.mySubgroupWishlistGrid.replaceChildren();
     for (const present of sgPresents) {
@@ -1073,7 +1081,7 @@ function renderOthersWishlists() {
   dom.othersSummary.textContent =
     total === 0
       ? ''
-      : `${available} available · ${total} total ${total === 1 ? 'wish' : 'wishes'}`;
+      : t(total === 1 ? 'others.summary_one' : 'others.summary_other', { available, total });
 
   dom.memberFilterBar.replaceChildren();
   dom.othersContainer.replaceChildren();
@@ -1082,9 +1090,9 @@ function renderOthersWishlists() {
     dom.othersContainer.appendChild(
       buildEmptyState({
         icon: 'users',
-        title: 'Invite your circle or add family members',
-        text: 'Once family or friends join with your invite code — or once you add children or families in People & Families — their wishlists will appear right here.',
-        actionLabel: 'Copy invite code',
+        title: t('others.empty_title'),
+        text: t('others.empty_text'),
+        actionLabel: t('group_bar.copy_code'),
         actionName: 'copy-invite',
       })
     );
@@ -1118,21 +1126,18 @@ function renderOthersWishlists() {
     visibleMembers = members.filter((e) => String(e.user?.id) === String(filter));
   }
 
-  // 1. Shared Family / Subgroup Gifts (for other subgroups — never show private budgets here)
   for (const entry of visibleSubgroups) {
     dom.othersContainer.appendChild(
       buildSubgroupWishlistSection(entry, state.busyPresentIds, currency)
     );
   }
 
-  // 2. People Without Login (Children & Relatives)
   for (const entry of visibleManaged) {
     dom.othersContainer.appendChild(
       buildManagedPersonWishlistSection(entry, state.busyPresentIds, currency)
     );
   }
 
-  // 3. Signed-In Members
   const subgroupMap = new Map(getSubgroups().map((s) => [String(s.id), s.name]));
   for (const entry of visibleMembers) {
     const sgId = entry.user?.subgroup_id ? String(entry.user.subgroup_id) : null;
@@ -1155,10 +1160,9 @@ function renderMyBuying() {
 
   if (dom.btnEditBudgets) {
     dom.btnEditBudgets.hidden = !hasAnyBudgetCap;
-    dom.btnEditBudgets.textContent = 'Edit Budgets';
+    dom.btnEditBudgets.textContent = t('budget.edit_btn');
   }
 
-  // Private Budget Overview Card
   if (dom.budgetTotalSummary) {
     dom.budgetTotalSummary.replaceChildren(buildBudgetTotalSummary(budget, currency));
   }
@@ -1168,11 +1172,15 @@ function renderMyBuying() {
     dom.budgetSubgroupsGrid.hidden = dom.budgetSubgroupsGrid.childNodes.length === 0;
   }
 
-  // Shopping Checklist Summary
   const { total, purchased, committedCents, pricedCount } = getBuyingCounts();
-  const baseStats = `${total} ${total === 1 ? 'gift' : 'gifts'} committed · ${purchased} purchased`;
+  const baseStats = t(total === 1 ? 'buying.stats_one' : 'buying.stats_other', {
+    total,
+    purchased,
+  });
   dom.myBuyingStats.textContent =
-    pricedCount > 0 ? `${baseStats} · ${formatCents(committedCents, currency)} priced` : baseStats;
+    pricedCount > 0
+      ? t('buying.stats_priced', { base: baseStats, amount: formatCents(committedCents, currency) })
+      : baseStats;
 
   dom.myBuyingList.replaceChildren();
 
@@ -1180,9 +1188,9 @@ function renderMyBuying() {
     dom.myBuyingList.appendChild(
       buildEmptyState({
         icon: 'bag',
-        title: 'Your shopping list is empty',
-        text: 'Browse Group Wishlists and click "I\'ll buy this" on any available present to reserve it and track your spending here.',
-        actionLabel: 'Browse Group Wishlists',
+        title: t('buying.empty_title'),
+        text: t('buying.empty_text'),
+        actionLabel: t('buying.empty_cta'),
         actionName: 'go-others-tab',
       })
     );
@@ -1222,16 +1230,16 @@ function renderAdminShieldControlCard() {
   if (dom.adminShieldControlBadge) {
     if (revealed) {
       dom.adminShieldControlBadge.className = 'status-badge status-badge--other';
-      dom.adminShieldControlBadge.textContent = 'Bought Presents Visible';
+      dom.adminShieldControlBadge.textContent = t('admin.shield_badge_visible');
     } else {
       dom.adminShieldControlBadge.className = 'status-badge status-badge--shield';
-      dom.adminShieldControlBadge.textContent = 'Hidden (Default)';
+      dom.adminShieldControlBadge.textContent = t('admin.shield_badge_hidden');
     }
   }
   if (dom.adminShieldControlDesc) {
     dom.adminShieldControlDesc.textContent = revealed
-      ? 'You can currently see who claimed or purchased wishes on your personal and shared family wishlists in this circle. Hide them anytime to restore your Surprise Shield.'
-      : 'Your Surprise Shield is active — buyer claims on your own wishes stay strictly hidden on the server unless you choose to unhide them.';
+      ? t('admin.shield_desc_visible')
+      : t('admin.shield_desc_hidden');
   }
 
   dom.adminShieldControlActions.appendChild(
@@ -1243,7 +1251,7 @@ function renderAdminShieldControlCard() {
         dataset: { action: 'toggle-admin-reveal' },
       },
       svgIcon(revealed ? 'eye-off' : 'eye', 16),
-      el('span', { text: revealed ? 'Hide Bought Presents' : 'Unhide Bought Presents' })
+      el('span', { text: revealed ? t('admin.btn_hide_bought') : t('admin.btn_unhide_bought') })
     )
   );
 }
@@ -1258,11 +1266,17 @@ function renderPeopleAndFamilies() {
   const pendingMembers = getPendingMembers();
 
   if (dom.subgroupsCount) {
-    dom.subgroupsCount.textContent = `${subgroups.length} ${subgroups.length === 1 ? 'family' : 'families'}`;
+    dom.subgroupsCount.textContent = t(
+      subgroups.length === 1 ? 'people.families_count_one' : 'people.families_count_other',
+      { count: subgroups.length }
+    );
   }
   if (dom.peopleCount) {
     const totalPeople = members.length + managedPersons.length;
-    dom.peopleCount.textContent = `${totalPeople} ${totalPeople === 1 ? 'person' : 'people'}`;
+    dom.peopleCount.textContent = t(
+      totalPeople === 1 ? 'people.people_count_one' : 'people.people_count_other',
+      { count: totalPeople }
+    );
   }
 
   dom.subgroupsGrid.replaceChildren();
@@ -1271,9 +1285,9 @@ function renderPeopleAndFamilies() {
     dom.subgroupsGrid.appendChild(
       buildEmptyState({
         icon: 'home',
-        title: 'No families or subgroups yet',
-        text: 'Group people into households (like “The Chen Family”) so you can add shared household wishes and set per-family private budgets.',
-        actionLabel: '+ New Family / Subgroup',
+        title: t('people.families_empty_title'),
+        text: t('people.families_empty_text'),
+        actionLabel: t('people.new_family_btn'),
         actionName: 'open-new-subgroup',
       })
     );
@@ -1299,7 +1313,9 @@ function renderPeopleAndFamilies() {
     if (pendingMembers.length > 0) {
       dom.pendingMembersSection.hidden = false;
       if (dom.pendingMembersCount) {
-        dom.pendingMembersCount.textContent = `${pendingMembers.length} pending`;
+        dom.pendingMembersCount.textContent = t('admin.pending_count', {
+          count: pendingMembers.length,
+        });
       }
       dom.pendingMembersList.replaceChildren(
         buildPendingMembersList(pendingMembers, { isAdmin })
@@ -1345,7 +1361,7 @@ function renderDangerZone() {
     dom.dangerZoneDescription.appendChild(
       el('p', {
         className: 'danger-zone-card__desc',
-        text: 'Permanently delete this circle and all of its wishes, subgroups, non-login profiles, and private budgets.',
+        text: t('danger.creator_desc'),
       })
     );
     dom.dangerZoneAction.hidden = false;
@@ -1356,8 +1372,8 @@ function renderDangerZone() {
       dom.dangerZoneIcon.replaceChildren(svgIcon('lock', 18));
     }
     const noteText = creatorName
-      ? `Only the circle creator (${creatorName}) can permanently delete this circle.`
-      : 'Only the circle creator can permanently delete this circle.';
+      ? t('danger.non_creator_with_name', { name: creatorName })
+      : t('danger.non_creator_generic');
     dom.dangerZoneDescription.appendChild(
       el('p', {
         id: 'danger-zone-non-creator-note',
@@ -1383,20 +1399,37 @@ function renderGroupStatus() {
       );
     }
     if (dom.statusMissingActionsBadge) {
-      dom.statusMissingActionsBadge.className = 'status-badge status-badge--neutral';
-      dom.statusMissingActionsBadge.textContent = 'Loading…';
+      dom.statusMissingActionsBadge.className = state.groupStatusError
+        ? 'status-badge status-badge--priority-high'
+        : 'status-badge status-badge--neutral';
+      dom.statusMissingActionsBadge.textContent = state.groupStatusError
+        ? t('status.error_title')
+        : t('status.loading_badge');
     }
     if (dom.statusMissingSeverityStrip) dom.statusMissingSeverityStrip.replaceChildren();
     if (dom.statusChartsSubtitle) dom.statusChartsSubtitle.textContent = '';
     if (dom.statusSubgroupsCount) dom.statusSubgroupsCount.textContent = '';
     if (dom.statusMissingActionsList) {
-      dom.statusMissingActionsList.replaceChildren(
-        buildEmptyState({
-          icon: 'bar-chart',
-          title: 'Loading circle status…',
-          text: 'Aggregating members, subgroups, wishes, and missing actions.',
-        })
-      );
+      const emptyCard = buildEmptyState({
+        icon: state.groupStatusError ? 'alert-triangle' : 'bar-chart',
+        title: state.groupStatusError ? t('status.error_title') : t('status.loading_title'),
+        text: state.groupStatusError ? t('status.error_desc') : t('status.loading_desc'),
+      });
+      if (state.groupStatusError) {
+        emptyCard.appendChild(
+          el(
+            'button',
+            {
+              type: 'button',
+              className: 'btn btn--secondary',
+              dataset: { action: 'refresh-group-status' },
+            },
+            svgIcon('refresh-cw', 15),
+            el('span', { text: t('status.retry_btn') })
+          )
+        );
+      }
+      dom.statusMissingActionsList.replaceChildren(emptyCard);
     }
     if (dom.statusGaugesGrid) dom.statusGaugesGrid.replaceChildren();
     if (dom.statusSubgroupChartLegend) dom.statusSubgroupChartLegend.replaceChildren();
@@ -1431,13 +1464,17 @@ function renderGroupStatus() {
     dom.statusMissingActionsBadge.className = 'status-badge';
     if (actions.length === 0) {
       dom.statusMissingActionsBadge.classList.add('status-badge--available');
-      dom.statusMissingActionsBadge.textContent = 'All caught up';
+      dom.statusMissingActionsBadge.textContent = t('status.all_caught_up_pill');
     } else if (highCount > 0) {
       dom.statusMissingActionsBadge.classList.add('status-badge--priority-high');
-      dom.statusMissingActionsBadge.textContent = `${actions.length} ${actions.length === 1 ? 'action' : 'actions'}`;
+      dom.statusMissingActionsBadge.textContent = tp('status.actions_count', actions.length, {
+        count: formatNumber(actions.length),
+      });
     } else {
       dom.statusMissingActionsBadge.classList.add('status-badge--priority-medium');
-      dom.statusMissingActionsBadge.textContent = `${actions.length} ${actions.length === 1 ? 'action' : 'actions'}`;
+      dom.statusMissingActionsBadge.textContent = tp('status.actions_count', actions.length, {
+        count: formatNumber(actions.length),
+      });
     }
   }
 
@@ -1447,7 +1484,7 @@ function renderGroupStatus() {
       dom.statusMissingSeverityStrip.appendChild(
         el('span', {
           className: 'status-severity-pill status-severity-pill--high',
-          text: `${highCount} high priority`,
+          text: t('status.severity.high_count', { count: formatNumber(highCount) }),
         })
       );
     }
@@ -1455,7 +1492,7 @@ function renderGroupStatus() {
       dom.statusMissingSeverityStrip.appendChild(
         el('span', {
           className: 'status-severity-pill status-severity-pill--medium',
-          text: `${mediumCount} needs attention`,
+          text: t('status.severity.medium_count', { count: formatNumber(mediumCount) }),
         })
       );
     }
@@ -1463,7 +1500,7 @@ function renderGroupStatus() {
       dom.statusMissingSeverityStrip.appendChild(
         el('span', {
           className: 'status-severity-pill status-severity-pill--low',
-          text: `${lowCount} optional`,
+          text: t('status.severity.low_count', { count: formatNumber(lowCount) }),
         })
       );
     }
@@ -1480,8 +1517,13 @@ function renderGroupStatus() {
 
   // Band 3: Donut Gauges & Subgroup Comparison Chart
   if (dom.statusChartsSubtitle) {
-    const t = status.totals || {};
-    dom.statusChartsSubtitle.textContent = `${t.active_people_count || 0} active · ${t.total_wish_count || 0} wishes · ${status.currency || 'EUR'}`;
+    const totals = status.totals || {};
+    const totalWishes = totals.total_wish_count || 0;
+    dom.statusChartsSubtitle.textContent = t('status.gauges_meta_live', {
+      active: formatNumber(totals.active_people_count || 0),
+      wishes: tp('status.wish_count', totalWishes, { count: formatNumber(totalWishes) }),
+      currency: status.currency || 'EUR',
+    });
   }
   if (dom.statusGaugesGrid) {
     dom.statusGaugesGrid.replaceChildren(buildStatusGauges(status));
@@ -1497,11 +1539,18 @@ function renderGroupStatus() {
     const sgCount = status.totals?.subgroup_count || 0;
     const unassignedActive = status.totals?.unassigned_active_people_count || 0;
     if (sgCount === 0) {
-      dom.statusSubgroupsCount.textContent = `${status.totals?.active_people_count || 0} people · no families yet`;
+      dom.statusSubgroupsCount.textContent = t('status.families_none_meta', {
+        active: formatNumber(status.totals?.active_people_count || 0),
+      });
     } else if (unassignedActive > 0) {
-      dom.statusSubgroupsCount.textContent = `${sgCount} ${sgCount === 1 ? 'family' : 'families'} · ${unassignedActive} unassigned`;
+      dom.statusSubgroupsCount.textContent = tp('status.families_with_unassigned', sgCount, {
+        count: formatNumber(sgCount),
+        unassigned: formatNumber(unassignedActive),
+      });
     } else {
-      dom.statusSubgroupsCount.textContent = `${sgCount} ${sgCount === 1 ? 'family' : 'families'}`;
+      dom.statusSubgroupsCount.textContent = tp('status.families_count', sgCount, {
+        count: formatNumber(sgCount),
+      });
     }
   }
   if (dom.statusSubgroupsGrid) {
@@ -1520,6 +1569,7 @@ function renderWorkspace() {
   if (state.groups.length === 0 || !state.activeGroupId) {
     dom.emptyGroupsView.hidden = false;
     dom.workspaceView.hidden = true;
+    renderGroupStatus();
     return;
   }
 
@@ -1597,7 +1647,7 @@ async function handlePossibleDeletedGroupError(err, failedGroupId) {
       clearActiveGroupWorkspace();
       setGroups(groups);
       renderWorkspace();
-      notify('That circle was removed by its organizer.', 'info');
+      notify(t('delete_group.peer_removed_toast'), 'info');
 
       if (state.activeGroupId) {
         await loadActiveGroupWorkspace();
@@ -1631,13 +1681,17 @@ async function loadActiveGroupWorkspace() {
   const statusSeq = ++groupStatusLoadSeq;
 
   try {
+    let statusFailed = false;
     const [groupRes, myWishlistRes, othersRes, buyingRes, budgetRes, statusRes] = await Promise.all([
       api.getGroup(groupId),
       api.getMyWishlist(groupId),
       api.getOthersWishlists(groupId),
       api.getMyBuying(groupId),
       api.getMyBudget(groupId).catch(() => null),
-      api.getGroupStatus(groupId).catch(() => null),
+      api.getGroupStatus(groupId).catch(() => {
+        statusFailed = true;
+        return null;
+      }),
     ]);
 
     if (seq !== workspaceLoadSeq) return;
@@ -1646,6 +1700,8 @@ async function loadActiveGroupWorkspace() {
       group: groupRes?.group || null,
       groupStatus:
         statusSeq === groupStatusLoadSeq ? statusRes?.status || null : state.groupStatus,
+      groupStatusError:
+        statusSeq === groupStatusLoadSeq ? statusFailed && !statusRes?.status : undefined,
       myWishlist: myWishlistRes?.presents || [],
       myWishlistRevealOwnClaims: Boolean(myWishlistRes?.reveal_own_claims),
       mySubgroupWishlist: myWishlistRes?.subgroup_presents || [],
@@ -1661,7 +1717,7 @@ async function loadActiveGroupWorkspace() {
   } catch (err) {
     if (seq !== workspaceLoadSeq) return;
     if (await handlePossibleDeletedGroupError(err, groupId)) return;
-    notify(err.message || 'Could not load group wishlists.', 'error');
+    notify(err.message || t('toast.group_load_error'), 'error');
   }
 }
 
@@ -1780,7 +1836,7 @@ async function copyWithButtonFeedback(button, defaultLabel, text, successMessage
     if (button) {
       const existingTimer = copyFeedbackTimers.get(button);
       if (existingTimer) window.clearTimeout(existingTimer);
-      button.textContent = 'Copied ✓';
+      button.textContent = t('group_bar.copied');
       const timer = window.setTimeout(() => {
         button.textContent = defaultLabel;
         copyFeedbackTimers.delete(button);
@@ -1860,6 +1916,37 @@ const FLY_DEPLOY_DEFAULTS = Object.freeze({
     'Single-machine stateful mode (--ha=false) keeps plain-file locks consistent on a 1 GB Fly Volume.',
 });
 
+const FLY_SECRET_I18N_MAP = Object.freeze({
+  FLY_API_TOKEN: {
+    scopeKey: 'modal.fly.scope_github',
+    descKey: 'modal.fly.secret_fly_token_desc',
+  },
+  GOOGLE_CLIENT_ID: {
+    scopeKey: 'modal.fly.scope_both',
+    descKey: 'modal.fly.secret_google_id_desc',
+  },
+  GOOGLE_CLIENT_SECRET: {
+    scopeKey: 'modal.fly.scope_both',
+    descKey: 'modal.fly.secret_google_secret_desc',
+  },
+  RESEND_API_KEY: {
+    scopeKey: 'modal.fly.scope_both',
+    descKey: 'modal.fly.secret_resend_key_desc',
+  },
+  MAIL_FROM: {
+    scopeKey: 'modal.fly.scope_both',
+    descKey: 'modal.fly.secret_mail_from_desc',
+  },
+  MAIL_REPLY_TO: {
+    scopeKey: 'modal.fly.scope_both',
+    descKey: 'modal.fly.secret_mail_reply_to_desc',
+  },
+  APP_PUBLIC_URL: {
+    scopeKey: 'modal.fly.scope_both',
+    descKey: 'modal.fly.secret_app_public_url_desc',
+  },
+});
+
 const flyDeployState = {
   workflowUrl: FLY_DEPLOY_DEFAULTS.workflow_url,
   callbackPath: FLY_DEPLOY_DEFAULTS.callback_path,
@@ -1867,20 +1954,27 @@ const flyDeployState = {
   userEditedAppName: false,
   userEditedRegion: false,
   lastValidAppName: FLY_DEPLOY_DEFAULTS.default_app_name,
+  lastInfo: null,
   fetchSeq: 0,
 };
 
-function renderFlySecretsInto(listEl, secrets, fallbackItems, defaultScope) {
+function renderFlySecretsInto(listEl, secrets, fallbackItems, defaultScopeKey) {
   if (!listEl) return;
   const items = Array.isArray(secrets) && secrets.length > 0 ? secrets : fallbackItems;
+  const defaultScope = t(defaultScopeKey);
 
   const frag = document.createDocumentFragment();
   for (const item of items) {
     if (!item || typeof item !== 'object') continue;
     const name = String(item.name || item.key || '').trim();
     if (!name) continue;
-    const scope = String(item.scope || item.required_in || item.target || defaultScope).trim();
-    const description = String(item.description || '').trim();
+    const mapped = Object.hasOwn(FLY_SECRET_I18N_MAP, name) ? FLY_SECRET_I18N_MAP[name] : null;
+    const scope = mapped
+      ? t(mapped.scopeKey)
+      : String(item.scope || item.required_in || item.target || defaultScope).trim();
+    const description = mapped
+      ? t(mapped.descKey)
+      : String(item.description || '').trim();
 
     const li = el(
       'li',
@@ -1904,7 +1998,7 @@ function renderFlySecretsList(secrets) {
     dom.flySecretsList,
     secrets,
     FLY_DEPLOY_DEFAULTS.required_secrets,
-    'Required secret'
+    'modal.fly.scope_required'
   );
 }
 
@@ -1913,7 +2007,7 @@ function renderFlyOptionalSecretsList(secrets) {
     dom.flyOptionalSecretsList,
     secrets,
     FLY_DEPLOY_DEFAULTS.optional_secrets,
-    'Optional secret'
+    'modal.fly.scope_optional'
   );
 }
 
@@ -1930,12 +2024,12 @@ function renderFlyMailStatusBadge(info) {
     dom.flyMailStatusBadge.className = 'status-badge status-badge--on-track';
     dom.flyMailStatusBadge.appendChild(svgIcon('check-circle', 13));
     dom.flyMailStatusBadge.appendChild(
-      el('span', { text: `Configured · ${providerLabel}` })
+      el('span', { text: t('mail.fly_status_connected', { provider: providerLabel }) })
     );
   } else {
     dom.flyMailStatusBadge.className = 'status-badge status-badge--neutral';
     dom.flyMailStatusBadge.appendChild(svgIcon('mail', 13));
-    dom.flyMailStatusBadge.appendChild(el('span', { text: 'Optional · Not configured' }));
+    dom.flyMailStatusBadge.appendChild(el('span', { text: t('mail.fly_status_optional') }));
   }
 }
 
@@ -2001,9 +2095,7 @@ function updateFlyDeployPreviews() {
     dom.inputFlyAppName.setAttribute('aria-invalid', 'true');
     if (dom.flyAppNameError) {
       dom.flyAppNameError.textContent =
-        rawApp.length < 3
-          ? 'Use 3–63 lowercase letters, numbers, or hyphens.'
-          : 'Use lowercase letters, numbers, and hyphens only; start and end with a letter or number.';
+        rawApp.length < 3 ? t('modal.fly.err_short') : t('modal.fly.err_chars');
       dom.flyAppNameError.hidden = false;
     }
     const previewApp = flyDeployState.lastValidAppName || FLY_DEPLOY_DEFAULTS.default_app_name;
@@ -2019,6 +2111,7 @@ function updateFlyDeployPreviews() {
 }
 
 function applyFlyDeployInfo(info) {
+  flyDeployState.lastInfo = info || FLY_DEPLOY_DEFAULTS;
   const safeWorkflowUrl =
     sanitizeHttpUrl(info?.workflow_url) || sanitizeHttpUrl(FLY_DEPLOY_DEFAULTS.workflow_url);
   if (safeWorkflowUrl && dom.btnFlyGithubDeploy) {
@@ -2118,12 +2211,12 @@ function renderMailStatusIndicators() {
   }
   if (dom.btnMailSettings) {
     const label = configured
-      ? 'Email and notifications settings — Resend connected'
-      : 'Email and notifications settings — Email not configured';
+      ? t('mail.header_aria_connected')
+      : t('mail.header_aria_unconfigured');
     dom.btnMailSettings.setAttribute('aria-label', label);
     dom.btnMailSettings.title = configured
-      ? `Resend connected (${fromAddr || 'configured'})`
-      : 'Email delivery is not configured yet';
+      ? t('mail.header_title_connected', { from: fromAddr || t('mail.configured_fallback') })
+      : t('mail.header_title_unconfigured');
   }
 
   if (dom.mailProviderPill) {
@@ -2131,34 +2224,34 @@ function renderMailStatusIndicators() {
     if (configured) {
       dom.mailProviderPill.className = 'status-badge status-badge--on-track';
       dom.mailProviderPill.appendChild(svgIcon('check-circle', 13));
-      dom.mailProviderPill.appendChild(el('span', { text: 'Resend Connected' }));
+      dom.mailProviderPill.appendChild(el('span', { text: t('mail.status_connected') }));
     } else {
       dom.mailProviderPill.className = 'status-badge status-badge--near-limit';
       dom.mailProviderPill.appendChild(svgIcon('alert-circle', 13));
-      dom.mailProviderPill.appendChild(el('span', { text: 'Email Not Configured' }));
+      dom.mailProviderPill.appendChild(el('span', { text: t('mail.status_not_configured') }));
     }
   }
 
   if (dom.mailProviderDetail) {
     dom.mailProviderDetail.textContent = configured
       ? fromAddr
-        ? `Sending via Resend from ${fromAddr}`
-        : 'Sending via Resend is active for this server.'
-      : 'Set RESEND_API_KEY & MAIL_FROM to enable email delivery.';
+        ? t('mail.detail_connected_from', { from: fromAddr })
+        : t('mail.detail_connected_generic')
+      : t('mail.detail_not_configured');
   }
 
   if (dom.btnSendTestEmail) {
     dom.btnSendTestEmail.disabled = !configured;
     dom.btnSendTestEmail.title = configured
-      ? 'Send a verification test email to your address'
-      : 'Set RESEND_API_KEY and MAIL_FROM to enable test emails';
+      ? t('mail.test_btn_title_ready')
+      : t('mail.test_btn_title_disabled');
   }
 
   if (dom.btnEmailShoppingList) {
     dom.btnEmailShoppingList.disabled = !configured;
     dom.btnEmailShoppingList.title = configured
-      ? 'Email a private copy of your shopping list to yourself'
-      : 'Email delivery is not configured on this server yet';
+      ? t('mail.shopping_btn_title_ready')
+      : t('mail.shopping_btn_title_disabled');
   }
   if (dom.shoppingListMailHint) {
     dom.shoppingListMailHint.hidden = configured;
@@ -2176,6 +2269,9 @@ function renderMailStatusIndicators() {
   }
   syncReminderSubmitButton();
   syncAdminAddMemberInviteToggle();
+  if (state.activeGroupId && state.groupStatus) {
+    renderGroupStatus();
+  }
 }
 
 function setMailTestResult(mode, message) {
@@ -2259,7 +2355,7 @@ async function loadMailStatus() {
 async function refreshMailActivity({ silent = false } = {}) {
   if (dom.btnRefreshMailActivity && !silent) {
     dom.btnRefreshMailActivity.disabled = true;
-    dom.btnRefreshMailActivity.textContent = 'Refreshing…';
+    dom.btnRefreshMailActivity.textContent = t('mail.activity_refreshing');
   }
   try {
     const res = await api.getMailActivity(30);
@@ -2267,12 +2363,12 @@ async function refreshMailActivity({ silent = false } = {}) {
     renderMailActivity();
   } catch (err) {
     if (!silent) {
-      notify(err.message || 'Could not load email activity.', 'error');
+      notify(err.message || t('mail.activity_load_error'), 'error');
     }
   } finally {
     if (dom.btnRefreshMailActivity && !silent) {
       dom.btnRefreshMailActivity.disabled = false;
-      dom.btnRefreshMailActivity.textContent = 'Refresh';
+      dom.btnRefreshMailActivity.textContent = t('mail.activity_refresh');
     }
   }
 }
@@ -2310,7 +2406,7 @@ async function openMailSettingsModal() {
     }
   } catch (err) {
     if (seq === mailSettingsLoadSeq) {
-      notify(err.message || 'Could not load email settings.', 'error');
+      notify(err.message || t('mail.load_error'), 'error');
     }
   }
 }
@@ -2321,7 +2417,7 @@ async function handleSendTestEmail() {
   const origNodes = Array.from(dom.btnSendTestEmail.childNodes);
   dom.btnSendTestEmail.replaceChildren(
     el('span', { className: 'spinner', 'aria-hidden': 'true' }),
-    el('span', { text: 'Sending test email…' })
+    el('span', { text: t('mail.test_sending') })
   );
   setMailTestResult('', '');
 
@@ -2332,19 +2428,22 @@ async function handleSendTestEmail() {
       const idSuffix = delivery.provider_message_id
         ? ` · ID ${delivery.provider_message_id}`
         : '';
-      const recipientSuffix = delivery.recipient_email ? ` to ${delivery.recipient_email}` : '';
-      setMailTestResult('success', `Delivered via Resend${recipientSuffix}${idSuffix}`);
-      notify(`Test email sent${recipientSuffix}.`, 'success');
+      const recipientSuffix = delivery.recipient_email ? ` (${delivery.recipient_email})` : '';
+      setMailTestResult(
+        'success',
+        t('mail.test_delivered', { recipient: recipientSuffix, id: idSuffix })
+      );
+      notify(t('mail.test_toast', { recipient: recipientSuffix }), 'success');
     } else if (delivery.status === 'skipped_disabled') {
-      setMailTestResult('warning', 'Email delivery is currently disabled on this server.');
+      setMailTestResult('warning', t('mail.test_disabled'));
     } else {
-      const reason = delivery.error_summary || 'Email provider reported a delivery failure.';
+      const reason = delivery.error_summary || t('mail.test_failed');
       setMailTestResult('error', reason);
       notify(reason, 'error');
     }
     await refreshMailActivity({ silent: true });
   } catch (err) {
-    const msg = err.message || 'Could not send test email.';
+    const msg = err.message || t('mail.test_failed');
     setMailTestResult('error', msg);
     notify(msg, 'error');
   } finally {
@@ -2366,7 +2465,7 @@ async function handleSaveMailPreferences(event) {
   };
 
   dom.btnSaveMailPrefs.disabled = true;
-  dom.btnSaveMailPrefs.textContent = 'Saving…';
+  dom.btnSaveMailPrefs.textContent = t('modal.saving');
 
   try {
     const res = await api.updateMailPreferences(payload);
@@ -2374,12 +2473,12 @@ async function handleSaveMailPreferences(event) {
       setMailPreferences(res.preferences);
       applyMailPreferencesToForm(res.preferences);
     }
-    notify('Email notification preferences saved.', 'success');
+    notify(t('mail.prefs_saved_toast'), 'success');
   } catch (err) {
-    notify(err.message || 'Could not save email preferences.', 'error');
+    notify(err.message || t('mail.prefs_save_error'), 'error');
   } finally {
     dom.btnSaveMailPrefs.disabled = false;
-    dom.btnSaveMailPrefs.textContent = 'Save Preferences';
+    dom.btnSaveMailPrefs.textContent = t('mail.prefs_save');
   }
 }
 
@@ -2392,7 +2491,7 @@ function openEmailInviteModal({ prefillEmail = '', prefillName = '' } = {}) {
   const code = String(group?.invite_code || dom.groupInviteCode?.textContent || '').trim();
 
   if (dom.emailInviteGroupName) {
-    dom.emailInviteGroupName.textContent = group?.name || 'Gift Circle';
+    dom.emailInviteGroupName.textContent = group?.name || t('group_bar.default_name');
   }
   if (dom.emailInviteCodePill) {
     dom.emailInviteCodePill.textContent = code || '------';
@@ -2414,9 +2513,11 @@ function openEmailInviteModal({ prefillEmail = '', prefillName = '' } = {}) {
     dom.inputInviteRecipientName.value = prefillName ? String(prefillName).trim() : '';
   }
 
-  // Quick-picks from non-login managed persons with optional email
+  // Quick-picks from non-login ADULT managed persons with optional email (minors excluded)
   if (dom.emailInviteQuickpicks && dom.emailInviteQuickpicksList) {
-    const managedWithEmail = getManagedPersons().filter((p) => String(p?.email || '').trim());
+    const managedWithEmail = getManagedPersons().filter(
+      (p) => !p?.is_minor && String(p?.email || '').trim()
+    );
     dom.emailInviteQuickpicksList.replaceChildren();
     if (managedWithEmail.length > 0) {
       dom.emailInviteQuickpicksList.appendChild(buildInviteQuickPicks(managedWithEmail));
@@ -2446,18 +2547,18 @@ async function handleEmailInviteSubmit(event) {
 
   if (!email || !/^[^\s@]+@[^\s@]+\.[^\s@]+$/.test(email)) {
     dom.inputInviteEmail?.focus();
-    notify('Please enter a valid recipient email address.', 'error');
+    notify(t('mail.invite_email_invalid'), 'error');
     return;
   }
 
   if (note.length > 500) {
     dom.inputInviteNote?.focus();
-    notify('Personal note must be 500 characters or fewer.', 'error');
+    notify(t('mail.invite_note_max'), 'error');
     return;
   }
 
   dom.btnSubmitEmailInvite.disabled = true;
-  dom.btnSubmitEmailInvite.textContent = 'Sending…';
+  dom.btnSubmitEmailInvite.textContent = t('mail.sending');
 
   try {
     const res = await api.sendGroupInviteEmail(groupId, { email, recipient_name, note });
@@ -2468,19 +2569,22 @@ async function handleEmailInviteSubmit(event) {
       const idNote = delivery.provider_message_id
         ? ` (Resend ID ${delivery.provider_message_id})`
         : '';
-      notify(`Invitation emailed to ${delivery.recipient_email || email}${idNote}.`, 'success');
+      notify(
+        t('mail.invite_sent_toast', { email: delivery.recipient_email || email, idNote }),
+        'success'
+      );
       refreshMailActivity({ silent: true });
     } else if (delivery.status === 'skipped_disabled') {
-      notify('Email delivery is not configured on this server.', 'info');
+      notify(t('mail.invite_disabled_toast'), 'info');
     } else {
-      notify(delivery.error_summary || 'Could not deliver invitation email.', 'error');
+      notify(delivery.error_summary || t('mail.invite_failed_toast'), 'error');
     }
   } catch (err) {
     if (await handlePossibleDeletedGroupError(err, groupId)) return;
-    notify(err.message || 'Could not send invitation email.', 'error');
+    notify(err.message || t('mail.invite_send_error'), 'error');
   } finally {
     dom.btnSubmitEmailInvite.disabled = !isMailConfigured();
-    dom.btnSubmitEmailInvite.textContent = 'Send Invite Email';
+    dom.btnSubmitEmailInvite.textContent = t('mail.invite_submit');
   }
 }
 
@@ -2490,30 +2594,32 @@ async function handleEmailShoppingList() {
 
   dom.btnEmailShoppingList.disabled = true;
   if (dom.btnEmailShoppingListLabel) {
-    dom.btnEmailShoppingListLabel.textContent = 'Sending…';
+    dom.btnEmailShoppingListLabel.textContent = t('mail.sending');
   }
 
   try {
     const res = await api.sendShoppingListEmail(groupId);
     const delivery = res?.delivery || {};
     if (delivery.status === 'sent') {
-      const targetEmail = delivery.recipient_email || state.user?.email || 'your email';
-      const idNote = delivery.provider_message_id
-        ? ` (Resend ID ${delivery.provider_message_id})`
-        : '';
-      notify(`Sent your private shopping list to ${targetEmail}${idNote}.`, 'success');
+      const targetEmail = delivery.recipient_email || state.user?.email || '';
+      notify(
+        targetEmail
+          ? t('mail.shopping_sent_toast', { email: targetEmail })
+          : t('mail.shopping_sent_generic'),
+        'success'
+      );
       refreshMailActivity({ silent: true });
     } else if (delivery.status === 'skipped_disabled') {
-      notify('Email delivery is not configured on this server.', 'info');
+      notify(t('mail.invite_disabled_toast'), 'info');
     } else {
-      notify(delivery.error_summary || 'Could not email your shopping list.', 'error');
+      notify(delivery.error_summary || t('mail.shopping_failed_toast'), 'error');
     }
   } catch (err) {
     if (await handlePossibleDeletedGroupError(err, groupId)) return;
-    notify(err.message || 'Could not email your shopping list.', 'error');
+    notify(err.message || t('mail.shopping_failed_toast'), 'error');
   } finally {
     if (dom.btnEmailShoppingListLabel) {
-      dom.btnEmailShoppingListLabel.textContent = 'Email My Shopping List';
+      dom.btnEmailShoppingListLabel.textContent = t('mail.shopping_btn');
     }
     dom.btnEmailShoppingList.disabled = !isMailConfigured();
   }
@@ -2546,12 +2652,14 @@ function syncReminderTargetField() {
 
   if (scope === 'member') {
     dom.fieldReminderTarget.hidden = false;
-    if (dom.labelReminderTarget) dom.labelReminderTarget.textContent = 'Select circle member';
+    if (dom.labelReminderTarget) {
+      dom.labelReminderTarget.textContent = t('mail.reminder_target_member_label');
+    }
     const members = getMembers();
     if (members.length === 0) {
-      dom.selectReminderTarget.appendChild(el('option', { value: '', text: 'No members available' }));
+      dom.selectReminderTarget.appendChild(el('option', { value: '', text: t('mail.reminder_no_members') }));
       if (dom.hintReminderTarget) {
-        dom.hintReminderTarget.textContent = 'No signed-in members found in this circle.';
+        dom.hintReminderTarget.textContent = t('mail.reminder_no_members');
         dom.hintReminderTarget.hidden = false;
       }
     } else {
@@ -2564,16 +2672,17 @@ function syncReminderTargetField() {
   } else if (scope === 'managed_person') {
     dom.fieldReminderTarget.hidden = false;
     if (dom.labelReminderTarget) {
-      dom.labelReminderTarget.textContent = 'Select non-login contact';
+      dom.labelReminderTarget.textContent = t('mail.reminder_target_managed_label');
     }
-    const eligible = getManagedPersons().filter((p) => String(p?.email || '').trim());
+    const eligible = getManagedPersons().filter(
+      (p) => !p?.is_minor && String(p?.email || '').trim()
+    );
     if (eligible.length === 0) {
       dom.selectReminderTarget.appendChild(
-        el('option', { value: '', text: 'No non-login contacts with email' })
+        el('option', { value: '', text: t('mail.reminder_no_managed_email') })
       );
       if (dom.hintReminderTarget) {
-        dom.hintReminderTarget.textContent =
-          'Add an optional email to a non-login person first to send them a reminder.';
+        dom.hintReminderTarget.textContent = t('mail.reminder_no_managed_email');
         dom.hintReminderTarget.hidden = false;
       }
     } else {
@@ -2611,18 +2720,18 @@ async function handleEmailReminderSubmit(event) {
   const note = dom.inputReminderNote?.value.trim() || null;
 
   if (needsTarget && !target_id) {
-    notify('Please choose a recipient for this reminder.', 'error');
+    notify(t('mail.reminder_target_required'), 'error');
     return;
   }
 
   if (note && note.length > 500) {
     dom.inputReminderNote?.focus();
-    notify('Custom message must be 500 characters or fewer.', 'error');
+    notify(t('mail.invite_note_max'), 'error');
     return;
   }
 
   dom.btnSubmitEmailReminder.disabled = true;
-  dom.btnSubmitEmailReminder.textContent = 'Sending…';
+  dom.btnSubmitEmailReminder.textContent = t('mail.sending');
 
   try {
     const res = await api.sendWishlistReminderEmail(groupId, { scope, target_id, note });
@@ -2635,24 +2744,26 @@ async function handleEmailReminderSubmit(event) {
     const failed = Number(batch.failed) || 0;
 
     if (sent === 0 && skipped === 0 && failed === 0) {
-      notify('No matching members needed a wishlist reminder.', 'info');
+      notify(t('mail.reminder_none_matched'), 'info');
     } else if (failed > 0) {
       notify(
-        `Sent ${sent} ${sent === 1 ? 'reminder' : 'reminders'}, ${skipped} skipped, ${failed} failed.`,
+        t('mail.reminder_sent_with_failed', { sent, skipped, failed }),
         sent > 0 ? 'info' : 'error'
       );
-    } else {
+    } else if (skipped > 0) {
       notify(
-        `Sent ${sent} ${sent === 1 ? 'reminder' : 'reminders'}, ${skipped} skipped.`,
+        t('mail.reminder_sent_with_skipped', { sent, skipped }),
         sent > 0 ? 'success' : 'info'
       );
+    } else {
+      notify(t('mail.reminder_sent_simple', { sent }), 'success');
     }
     refreshMailActivity({ silent: true });
   } catch (err) {
     if (await handlePossibleDeletedGroupError(err, groupId)) return;
-    notify(err.message || 'Could not send wishlist reminder.', 'error');
+    notify(err.message || t('mail.reminder_send_error'), 'error');
   } finally {
-    dom.btnSubmitEmailReminder.textContent = 'Send Reminder';
+    dom.btnSubmitEmailReminder.textContent = t('mail.reminder_submit');
     syncReminderSubmitButton();
   }
 }
@@ -2667,10 +2778,10 @@ async function handleCopyInviteCode() {
 
   await copyWithButtonFeedback(
     dom.btnCopyInvite,
-    'Copy code',
+    t('group_bar.copy_code'),
     code,
-    `Invite code "${code}" copied to clipboard.`,
-    `Invite code: ${code}`
+    t('group_bar.copy_success', { code }),
+    t('group_bar.copy_fallback', { code })
   );
 }
 
@@ -2682,24 +2793,24 @@ async function handleCreateGroupSubmit(event) {
 
   if (!name) {
     dom.inputGroupName.focus();
-    notify('Please give your gift circle a name.', 'error');
+    notify(t('toast.group_name_required'), 'error');
     return;
   }
 
   if (name.length > 100) {
     dom.inputGroupName.focus();
-    notify('Circle name must be 100 characters or fewer.', 'error');
+    notify(t('toast.group_name_max'), 'error');
     return;
   }
 
   if (description.length > 500) {
     dom.inputGroupDesc.focus();
-    notify('Circle description must be 500 characters or fewer.', 'error');
+    notify(t('toast.group_desc_max'), 'error');
     return;
   }
 
   dom.btnSubmitGroup.disabled = true;
-  dom.btnSubmitGroup.textContent = 'Creating…';
+  dom.btnSubmitGroup.textContent = t('modal.create_group.submitting');
 
   try {
     const res = await api.createGroup({ name, description, currency });
@@ -2708,17 +2819,20 @@ async function handleCreateGroupSubmit(event) {
     dom.formCreateGroup.reset();
 
     const listRes = await api.listGroups();
+    workspaceLoadSeq += 1;
+    groupStatusLoadSeq += 1;
     setGroups(listRes?.groups || []);
     if (created?.id) {
       setActiveGroupId(created.id);
     }
+    renderWorkspace();
     await loadActiveGroupWorkspace();
-    notify(`Created "${created?.name || name}". Share the invite code with your circle!`, 'success');
+    notify(t('toast.group_created', { name: created?.name || name }), 'success');
   } catch (err) {
-    notify(err.message || 'Could not create group.', 'error');
+    notify(err.message || t('toast.group_create_error'), 'error');
   } finally {
     dom.btnSubmitGroup.disabled = false;
-    dom.btnSubmitGroup.textContent = 'Create Group';
+    dom.btnSubmitGroup.textContent = t('modal.create_group.submit');
   }
 }
 
@@ -2728,12 +2842,12 @@ async function handleJoinGroupSubmit(event) {
 
   if (!inviteCode) {
     dom.inputInviteCode.focus();
-    notify('Please enter an invite code.', 'error');
+    notify(t('toast.invite_required'), 'error');
     return;
   }
 
   dom.btnSubmitJoin.disabled = true;
-  dom.btnSubmitJoin.textContent = 'Joining…';
+  dom.btnSubmitJoin.textContent = t('modal.join_group.submitting');
 
   try {
     const res = await api.joinGroup(inviteCode);
@@ -2742,17 +2856,20 @@ async function handleJoinGroupSubmit(event) {
     dom.formJoinGroup.reset();
 
     const listRes = await api.listGroups();
+    workspaceLoadSeq += 1;
+    groupStatusLoadSeq += 1;
     setGroups(listRes?.groups || []);
     if (joined?.id) {
       setActiveGroupId(joined.id);
     }
+    renderWorkspace();
     await loadActiveGroupWorkspace();
-    notify(`Joined "${joined?.name || 'gift circle'}"!`, 'success');
+    notify(t('toast.group_joined', { name: joined?.name || t('group_bar.default_name') }), 'success');
   } catch (err) {
-    notify(err.message || 'Invalid or expired invite code.', 'error');
+    notify(err.message || t('toast.group_join_error'), 'error');
   } finally {
     dom.btnSubmitJoin.disabled = false;
-    dom.btnSubmitJoin.textContent = 'Join Group';
+    dom.btnSubmitJoin.textContent = t('modal.join_group.submit');
   }
 }
 
@@ -2799,7 +2916,7 @@ function resetDeleteGroupModalState() {
   if (dom.btnCancelDeleteGroup) dom.btnCancelDeleteGroup.disabled = false;
   if (dom.btnConfirmDeleteGroup) {
     dom.btnConfirmDeleteGroup.disabled = true;
-    dom.btnConfirmDeleteGroup.textContent = 'Delete Circle Permanently';
+    dom.btnConfirmDeleteGroup.textContent = t('delete_group.submit');
   }
 }
 
@@ -2881,7 +2998,7 @@ async function openDeleteGroupModal() {
     if (dom.deleteGroupContent) dom.deleteGroupContent.hidden = true;
     if (dom.deleteGroupPreviewError) {
       dom.deleteGroupPreviewError.textContent =
-        err.message || 'Could not load circle impact details. Please try again.';
+        err.message || t('delete_group.preview_error');
       dom.deleteGroupPreviewError.hidden = false;
     }
     syncDeleteGroupConfirmState();
@@ -2907,7 +3024,7 @@ async function handleDeleteGroupSubmit(event) {
   deleteGroupModalState.isSubmitting = true;
   if (dom.btnConfirmDeleteGroup) {
     dom.btnConfirmDeleteGroup.disabled = true;
-    dom.btnConfirmDeleteGroup.textContent = 'Deleting…';
+    dom.btnConfirmDeleteGroup.textContent = t('delete_group.deleting');
   }
   if (dom.btnCancelDeleteGroup) dom.btnCancelDeleteGroup.disabled = true;
   if (dom.inputDeleteGroupConfirm) dom.inputDeleteGroupConfirm.disabled = true;
@@ -2919,7 +3036,7 @@ async function handleDeleteGroupSubmit(event) {
     workspaceLoadSeq += 1;
     groupStatusLoadSeq += 1;
     clearActiveGroupWorkspace();
-    notify(`Deleted "${expectedName}" permanently.`, 'success');
+    notify(t('delete_group.deleted_toast', { name: expectedName }), 'success');
     await loadGroupsAndWorkspace();
   } catch (err) {
     if (await handlePossibleDeletedGroupError(err, groupId)) {
@@ -2930,10 +3047,10 @@ async function handleDeleteGroupSubmit(event) {
     if (dom.inputDeleteGroupConfirm) dom.inputDeleteGroupConfirm.disabled = false;
     if (dom.inputDeleteGroupAck) dom.inputDeleteGroupAck.disabled = false;
     if (dom.btnConfirmDeleteGroup) {
-      dom.btnConfirmDeleteGroup.textContent = 'Delete Circle Permanently';
+      dom.btnConfirmDeleteGroup.textContent = t('delete_group.submit');
     }
     syncDeleteGroupConfirmState();
-    notify(err.message || 'Could not delete this circle.', 'error');
+    notify(err.message || t('delete_group.delete_error'), 'error');
   }
 }
 
@@ -2945,7 +3062,7 @@ async function handleExtractUrl(rawUrl, { isAuto = false } = {}) {
   const safeUrl = sanitizeHttpUrl(rawUrl);
   if (!safeUrl) {
     if (!isAuto) {
-      setFetchStatus(dom.fetchStatus, 'error', 'Enter a valid link starting with https:// or http://.');
+      setFetchStatus(dom.fetchStatus, 'error', t('toast.url_invalid'));
       dom.inputPresentUrl.focus();
     }
     return;
@@ -2958,7 +3075,7 @@ async function handleExtractUrl(rawUrl, { isAuto = false } = {}) {
 
   const seq = ++lastExtractSeq;
   dom.btnFetchUrl.disabled = true;
-  setFetchStatus(dom.fetchStatus, 'loading', 'Fetching product details from link…');
+  setFetchStatus(dom.fetchStatus, 'loading', t('toast.url_fetching'));
 
   try {
     const meta = await api.extractUrlMetadata(safeUrl);
@@ -2989,18 +3106,14 @@ async function handleExtractUrl(rawUrl, { isAuto = false } = {}) {
     }
 
     if (filledAny) {
-      const source = meta.site_name ? ` from ${meta.site_name}` : '';
-      setFetchStatus(dom.fetchStatus, 'success', `Details auto-filled${source}. Review or edit before saving.`);
+      const source = meta.site_name ? t('toast.url_filled_from', { site: meta.site_name }) : '';
+      setFetchStatus(dom.fetchStatus, 'success', t('toast.url_filled', { source }));
     } else {
-      setFetchStatus(dom.fetchStatus, 'error', 'Link reached, but no product details were found — you can type them below.');
+      setFetchStatus(dom.fetchStatus, 'error', t('toast.url_no_details'));
     }
   } catch (err) {
     if (seq !== lastExtractSeq) return;
-    setFetchStatus(
-      dom.fetchStatus,
-      'error',
-      err.message || 'Could not fetch details from that link — feel free to fill them in manually.'
-    );
+    setFetchStatus(dom.fetchStatus, 'error', err.message || t('toast.url_fetch_error'));
   } finally {
     if (seq === lastExtractSeq) {
       dom.btnFetchUrl.disabled = false;
@@ -3011,14 +3124,14 @@ async function handleExtractUrl(rawUrl, { isAuto = false } = {}) {
 async function handleEditExtractUrl() {
   const safeUrl = sanitizeHttpUrl(dom.editPresentUrl.value);
   if (!safeUrl) {
-    setFetchStatus(dom.editFetchStatus, 'error', 'Enter a valid http:// or https:// link first.');
+    setFetchStatus(dom.editFetchStatus, 'error', t('toast.url_invalid'));
     dom.editPresentUrl.focus();
     return;
   }
 
   const seq = ++lastEditExtractSeq;
   dom.btnEditFetchUrl.disabled = true;
-  setFetchStatus(dom.editFetchStatus, 'loading', 'Fetching product details…');
+  setFetchStatus(dom.editFetchStatus, 'loading', t('toast.url_fetching_short'));
 
   try {
     const meta = await api.extractUrlMetadata(safeUrl);
@@ -3032,10 +3145,10 @@ async function handleEditExtractUrl() {
     if (meta?.image_url && sanitizeHttpUrl(meta.image_url)) {
       dom.editPresentImageUrl.value = meta.image_url;
     }
-    setFetchStatus(dom.editFetchStatus, 'success', 'Details updated from link.');
+    setFetchStatus(dom.editFetchStatus, 'success', t('toast.url_updated'));
   } catch (err) {
     if (seq !== lastEditExtractSeq) return;
-    setFetchStatus(dom.editFetchStatus, 'error', err.message || 'Could not extract details from link.');
+    setFetchStatus(dom.editFetchStatus, 'error', err.message || t('toast.url_extract_error'));
   } finally {
     if (seq === lastEditExtractSeq) {
       dom.btnEditFetchUrl.disabled = false;
@@ -3047,7 +3160,7 @@ async function handleTargetExtractUrl(rawUrl, { isAuto = false } = {}) {
   const safeUrl = sanitizeHttpUrl(rawUrl);
   if (!safeUrl) {
     if (!isAuto) {
-      setFetchStatus(dom.targetFetchStatus, 'error', 'Enter a valid http:// or https:// link first.');
+      setFetchStatus(dom.targetFetchStatus, 'error', t('toast.url_invalid'));
       dom.inputTargetPresentUrl?.focus();
     }
     return;
@@ -3060,7 +3173,7 @@ async function handleTargetExtractUrl(rawUrl, { isAuto = false } = {}) {
 
   const seq = ++lastTargetExtractSeq;
   if (dom.btnTargetFetchUrl) dom.btnTargetFetchUrl.disabled = true;
-  setFetchStatus(dom.targetFetchStatus, 'loading', 'Fetching product details…');
+  setFetchStatus(dom.targetFetchStatus, 'loading', t('toast.url_fetching_short'));
 
   try {
     const meta = await api.extractUrlMetadata(safeUrl);
@@ -3089,13 +3202,13 @@ async function handleTargetExtractUrl(rawUrl, { isAuto = false } = {}) {
     }
 
     if (filledAny) {
-      setFetchStatus(dom.targetFetchStatus, 'success', 'Details auto-filled from link.');
+      setFetchStatus(dom.targetFetchStatus, 'success', t('toast.url_filled_short'));
     } else {
-      setFetchStatus(dom.targetFetchStatus, 'error', 'Link reached, but no details found — fill them in below.');
+      setFetchStatus(dom.targetFetchStatus, 'error', t('toast.url_no_details'));
     }
   } catch (err) {
     if (seq !== lastTargetExtractSeq) return;
-    setFetchStatus(dom.targetFetchStatus, 'error', err.message || 'Could not extract details from link.');
+    setFetchStatus(dom.targetFetchStatus, 'error', err.message || t('toast.url_extract_error'));
   } finally {
     if (seq === lastTargetExtractSeq && dom.btnTargetFetchUrl) {
       dom.btnTargetFetchUrl.disabled = false;
@@ -3123,26 +3236,26 @@ async function handleAddPresentSubmit(event) {
 
   if (!rawUrl) {
     dom.inputPresentUrl.focus();
-    notify('Please include a product link where your circle can find this present.', 'error');
+    notify(t('toast.present_url_required'), 'error');
     return;
   }
 
   const url = sanitizeHttpUrl(rawUrl);
   if (!url) {
     dom.inputPresentUrl.focus();
-    notify('Product link must be a valid URL starting with https:// or http://.', 'error');
+    notify(t('toast.present_url_invalid'), 'error');
     return;
   }
 
   if (!name) {
     dom.inputPresentName.focus();
-    notify('Please enter a name for your wish.', 'error');
+    notify(t('toast.present_name_required'), 'error');
     return;
   }
 
   if (!description) {
     dom.inputPresentDescription.focus();
-    notify('Please add a short description (color, size, edition, or notes).', 'error');
+    notify(t('toast.present_desc_required'), 'error');
     return;
   }
 
@@ -3155,7 +3268,7 @@ async function handleAddPresentSubmit(event) {
   const image_url = rawImageUrl ? sanitizeHttpUrl(rawImageUrl) : '';
   if (rawImageUrl && !image_url) {
     dom.inputPresentImageUrl.focus();
-    notify('Image URL must start with https:// or http://.', 'error');
+    notify(t('toast.image_url_invalid'), 'error');
     return;
   }
 
@@ -3175,44 +3288,44 @@ async function handleAddPresentSubmit(event) {
     payload.target = { kind: 'subgroup', id: sgId };
     targetKind = 'subgroup';
     const sg = getSubgroups().find((s) => String(s.id) === sgId);
-    targetLabel = sg?.name || 'family';
+    targetLabel = sg?.name || t('people.family_fallback');
   } else if (targetVal.startsWith('person:')) {
     const pId = targetVal.slice('person:'.length);
     payload.target = { kind: 'managed_person', id: pId };
     targetKind = 'managed_person';
     const p = getManagedPersons().find((mp) => String(mp.id) === pId);
-    targetLabel = p?.name || 'person';
+    targetLabel = p?.name || t('people.person_fallback');
   } else if (targetVal.startsWith('user:')) {
     const uId = targetVal.slice('user:'.length);
     payload.target = { kind: 'account_user', id: uId };
     targetKind = 'account_user';
     const member = getMembers().find((m) => String(m.id) === uId);
-    targetLabel = member?.name || 'member';
+    targetLabel = member?.name || t('app.member_fallback');
   }
 
   const groupId = state.activeGroupId;
   dom.btnAddPresent.disabled = true;
-  dom.btnAddPresent.textContent = 'Adding…';
+  dom.btnAddPresent.textContent = t('composer.submitting');
 
   try {
     await api.createPresent(groupId, payload);
     resetPresentComposer();
     if (targetKind === 'self') {
       await refreshMyWishlistData();
-      notify(`Added "${name}" to your wishlist.`, 'success');
+      notify(t('toast.present_added', { name }), 'success');
     } else {
       await loadActiveGroupWorkspace();
       if (targetKind === 'account_user') {
-        notify(`Added wish to ${targetLabel}'s wishlist!`, 'success');
+        notify(t('admin.added_member_wish_toast', { name: targetLabel }), 'success');
       } else if (targetKind === 'managed_person') {
-        notify(`Added "${name}" to ${targetLabel}'s wishlist.`, 'success');
+        notify(t('admin.added_person_wish_toast', { item: name, name: targetLabel }), 'success');
       } else {
-        notify(`Added "${name}" to ${targetLabel}'s shared wishlist.`, 'success');
+        notify(t('admin.added_family_wish_toast', { item: name, name: targetLabel }), 'success');
       }
     }
   } catch (err) {
     if (await handlePossibleDeletedGroupError(err, groupId)) return;
-    notify(err.message || 'Could not add wish.', 'error');
+    notify(err.message || t('toast.present_add_error'), 'error');
   } finally {
     dom.btnAddPresent.disabled = false;
     syncComposerSubmitButtonLabel();
@@ -3251,26 +3364,26 @@ async function handleEditPresentSubmit(event) {
 
   if (!rawUrl) {
     dom.editPresentUrl.focus();
-    notify('Product link is required.', 'error');
+    notify(t('toast.present_url_required'), 'error');
     return;
   }
 
   const url = sanitizeHttpUrl(rawUrl);
   if (!url) {
     dom.editPresentUrl.focus();
-    notify('Product link must be a valid URL starting with https:// or http://.', 'error');
+    notify(t('toast.present_url_invalid'), 'error');
     return;
   }
 
   if (!name) {
     dom.editPresentName.focus();
-    notify('Present name is required.', 'error');
+    notify(t('toast.present_name_required'), 'error');
     return;
   }
 
   if (!description) {
     dom.editPresentDescription.focus();
-    notify('Description is required.', 'error');
+    notify(t('toast.present_desc_required'), 'error');
     return;
   }
 
@@ -3283,13 +3396,13 @@ async function handleEditPresentSubmit(event) {
   const image_url = rawImageUrl ? sanitizeHttpUrl(rawImageUrl) : '';
   if (rawImageUrl && !image_url) {
     dom.editPresentImageUrl.focus();
-    notify('Image URL must start with https:// or http://.', 'error');
+    notify(t('toast.image_url_invalid'), 'error');
     return;
   }
 
   const groupId = state.activeGroupId;
   dom.btnSavePresent.disabled = true;
-  dom.btnSavePresent.textContent = 'Saving…';
+  dom.btnSavePresent.textContent = t('modal.saving');
 
   try {
     await api.updatePresent(groupId, presentId, {
@@ -3304,13 +3417,13 @@ async function handleEditPresentSubmit(event) {
       refreshMyWishlistData(),
       refreshCoordinationData({ includeStatus: false }),
     ]);
-    notify(`Updated "${name}".`, 'success');
+    notify(t('toast.present_updated', { name }), 'success');
   } catch (err) {
     if (await handlePossibleDeletedGroupError(err, groupId)) return;
-    notify(err.message || 'Could not save changes.', 'error');
+    notify(err.message || t('toast.present_save_error'), 'error');
   } finally {
     dom.btnSavePresent.disabled = false;
-    dom.btnSavePresent.textContent = 'Save Changes';
+    dom.btnSavePresent.textContent = t('modal.save_changes');
   }
 }
 
@@ -3324,7 +3437,7 @@ function openAddTargetPresentModal({ targetKind, targetId, targetName }) {
   if (!dom.modalAddTargetPresent) return;
   dom.formAddTargetPresent.reset();
   lastTargetAutoFetchedUrl = '';
-  activeTargetPresentName = targetName || 'Recipient';
+  activeTargetPresentName = targetName || t('people.person_fallback');
   setFetchStatus(dom.targetFetchStatus, '', '');
   syncCurrencyUI();
 
@@ -3332,17 +3445,22 @@ function openAddTargetPresentModal({ targetKind, targetId, targetName }) {
   dom.targetPresentId.value = String(targetId);
 
   if (targetKind === 'subgroup') {
-    dom.modalAddTargetPresentTitle.textContent = `Add shared gift for ${targetName}`;
-    dom.modalAddTargetPresentSubtitle.textContent =
-      'Paste a store link to add a shared family gift that others in the circle can claim.';
+    dom.modalAddTargetPresentTitle.textContent = t('modal.target_present.family_title', {
+      name: targetName,
+    });
+    dom.modalAddTargetPresentSubtitle.textContent = t('modal.target_present.family_subtitle');
   } else if (targetKind === 'account_user') {
-    dom.modalAddTargetPresentTitle.textContent = `Add wish for ${targetName}`;
-    dom.modalAddTargetPresentSubtitle.textContent =
-      `As a group admin, you can add a wish directly to ${targetName}'s wishlist so others can coordinate claims.`;
+    dom.modalAddTargetPresentTitle.textContent = t('admin.target_member_title', {
+      name: targetName,
+    });
+    dom.modalAddTargetPresentSubtitle.textContent = t('admin.target_member_subtitle', {
+      name: targetName,
+    });
   } else {
-    dom.modalAddTargetPresentTitle.textContent = `Add gift for ${targetName}`;
-    dom.modalAddTargetPresentSubtitle.textContent =
-      'Everyone in the circle can coordinate claims for this gift so nobody buys a duplicate.';
+    dom.modalAddTargetPresentTitle.textContent = t('modal.target_present.person_title', {
+      name: targetName,
+    });
+    dom.modalAddTargetPresentSubtitle.textContent = t('modal.target_present.person_subtitle');
   }
 
   openModal(dom.modalAddTargetPresent);
@@ -3363,26 +3481,26 @@ async function handleAddTargetPresentSubmit(event) {
 
   if (!rawUrl) {
     dom.inputTargetPresentUrl.focus();
-    notify('Please include a product link.', 'error');
+    notify(t('toast.present_url_required'), 'error');
     return;
   }
 
   const url = sanitizeHttpUrl(rawUrl);
   if (!url) {
     dom.inputTargetPresentUrl.focus();
-    notify('Product link must start with https:// or http://.', 'error');
+    notify(t('toast.present_url_invalid'), 'error');
     return;
   }
 
   if (!name) {
     dom.inputTargetPresentName.focus();
-    notify('Please enter a present name.', 'error');
+    notify(t('toast.present_name_required'), 'error');
     return;
   }
 
   if (!description) {
     dom.inputTargetPresentDescription.focus();
-    notify('Please add a short description.', 'error');
+    notify(t('toast.present_desc_required'), 'error');
     return;
   }
 
@@ -3395,13 +3513,13 @@ async function handleAddTargetPresentSubmit(event) {
   const image_url = rawImageUrl ? sanitizeHttpUrl(rawImageUrl) : '';
   if (rawImageUrl && !image_url) {
     dom.inputTargetPresentImageUrl.focus();
-    notify('Image URL must start with https:// or http://.', 'error');
+    notify(t('toast.image_url_invalid'), 'error');
     return;
   }
 
   const groupId = state.activeGroupId;
   dom.btnSubmitTargetPresent.disabled = true;
-  dom.btnSubmitTargetPresent.textContent = 'Adding…';
+  dom.btnSubmitTargetPresent.textContent = t('composer.submitting');
 
   try {
     await api.createPresent(groupId, {
@@ -3418,16 +3536,16 @@ async function handleAddTargetPresentSubmit(event) {
     closeModal(dom.modalAddTargetPresent);
     await loadActiveGroupWorkspace();
     if (target_kind === 'account_user' && activeTargetPresentName) {
-      notify(`Added wish to ${activeTargetPresentName}'s wishlist!`, 'success');
+      notify(t('admin.added_member_wish_toast', { name: activeTargetPresentName }), 'success');
     } else {
-      notify(`Added "${name}".`, 'success');
+      notify(t('toast.target_added', { name }), 'success');
     }
   } catch (err) {
     if (await handlePossibleDeletedGroupError(err, groupId)) return;
-    notify(err.message || 'Could not add gift.', 'error');
+    notify(err.message || t('toast.target_add_error'), 'error');
   } finally {
     dom.btnSubmitTargetPresent.disabled = false;
-    dom.btnSubmitTargetPresent.textContent = 'Add Gift';
+    dom.btnSubmitTargetPresent.textContent = t('modal.target_present.submit');
   }
 }
 
@@ -3466,19 +3584,19 @@ function openDeleteConfirmModal(presentId) {
   const ownerName = found?.ownerName || '';
   const whereText =
     source === 'member' && ownerName
-      ? ` from ${ownerName}'s wishlist? This cannot be undone.`
+      ? t('admin.delete_member_wish_suffix', { name: ownerName })
       : source === 'my_subgroup'
-        ? ' from your shared family wishlist? This cannot be undone.'
-        : ' from your wishlist? This cannot be undone.';
+        ? t('admin.delete_family_wish_suffix')
+        : t('modal.delete.present_suffix');
 
   state.pendingDeletePresent = present;
   configureConfirmDeleteModal({
-    heading: 'Remove this wish?',
-    bodyPrefix: 'Are you sure you want to remove ',
-    strongText: present.name || 'this present',
+    heading: t('modal.delete.present_title'),
+    bodyPrefix: t('modal.delete.present_prefix'),
+    strongText: present.name || t('modal.delete.present_fallback'),
     bodySuffix: whereText,
-    cancelLabel: 'Keep wish',
-    confirmLabel: 'Remove wish',
+    cancelLabel: t('modal.delete.present_cancel'),
+    confirmLabel: t('modal.delete.present_confirm'),
     action: { type: 'present', item: present, source, ownerName },
   });
 }
@@ -3488,12 +3606,12 @@ function openDeleteSubgroupConfirmModal(subgroupId) {
   if (!sg) return;
 
   configureConfirmDeleteModal({
-    heading: 'Delete this family / subgroup?',
-    bodyPrefix: 'Are you sure you want to delete ',
-    strongText: sg.name || 'this family',
-    bodySuffix: '? Assigned people will remain in the circle as individuals.',
-    cancelLabel: 'Keep family',
-    confirmLabel: 'Delete family',
+    heading: t('modal.delete.family_title'),
+    bodyPrefix: t('modal.delete.family_prefix'),
+    strongText: sg.name || t('modal.delete.family_fallback'),
+    bodySuffix: t('modal.delete.family_suffix'),
+    cancelLabel: t('modal.delete.family_cancel'),
+    confirmLabel: t('modal.delete.family_confirm'),
     action: { type: 'subgroup', item: sg },
   });
 }
@@ -3503,12 +3621,12 @@ function openDeleteManagedPersonConfirmModal(personId) {
   if (!person) return;
 
   configureConfirmDeleteModal({
-    heading: 'Remove this person?',
-    bodyPrefix: 'Are you sure you want to remove ',
-    strongText: person.name || 'this person',
-    bodySuffix: ' and their wishlist from this circle? This cannot be undone.',
-    cancelLabel: 'Keep person',
-    confirmLabel: 'Remove person',
+    heading: t('modal.delete.person_title'),
+    bodyPrefix: t('modal.delete.person_prefix'),
+    strongText: person.name || t('modal.delete.person_fallback'),
+    bodySuffix: t('modal.delete.person_suffix'),
+    cancelLabel: t('modal.delete.person_cancel'),
+    confirmLabel: t('modal.delete.person_confirm'),
     action: { type: 'managed_person', item: person },
   });
 }
@@ -3518,9 +3636,9 @@ async function handleConfirmDelete() {
   const groupId = state.activeGroupId;
   if (!pending || !groupId) return;
 
-  const originalLabel = dom.btnConfirmDelete.textContent || 'Remove';
+  const originalLabel = dom.btnConfirmDelete.textContent || t('admin.remove_btn');
   dom.btnConfirmDelete.disabled = true;
-  dom.btnConfirmDelete.textContent = 'Removing…';
+  dom.btnConfirmDelete.textContent = t('modal.delete.removing');
 
   try {
     if (pending.type === 'present') {
@@ -3534,25 +3652,28 @@ async function handleConfirmDelete() {
       ]);
       const toastMsg =
         pending.source === 'member' && pending.ownerName
-          ? `Removed "${pending.item.name}" from ${pending.ownerName}'s wishlist.`
-          : `Removed "${pending.item.name}" from your wishlist.`;
+          ? t('admin.removed_member_wish_toast', {
+              item: pending.item.name,
+              name: pending.ownerName,
+            })
+          : t('toast.present_removed', { name: pending.item.name });
       notify(toastMsg, 'info');
     } else if (pending.type === 'subgroup') {
       await api.deleteSubgroup(groupId, pending.item.id);
       state.pendingConfirmAction = null;
       closeModal(dom.modalConfirmDelete);
       await loadActiveGroupWorkspace();
-      notify(`Deleted family "${pending.item.name}".`, 'info');
+      notify(t('toast.family_deleted', { name: pending.item.name }), 'info');
     } else if (pending.type === 'managed_person') {
       await api.deleteManagedPerson(groupId, pending.item.id);
       state.pendingConfirmAction = null;
       closeModal(dom.modalConfirmDelete);
       await loadActiveGroupWorkspace();
-      notify(`Removed "${pending.item.name}" from this circle.`, 'info');
+      notify(t('toast.person_removed', { name: pending.item.name }), 'info');
     }
   } catch (err) {
     if (await handlePossibleDeletedGroupError(err, groupId)) return;
-    notify(err.message || 'Could not complete removal.', 'error');
+    notify(err.message || t('toast.remove_error'), 'error');
   } finally {
     dom.btnConfirmDelete.disabled = false;
     dom.btnConfirmDelete.textContent = originalLabel;
@@ -3582,7 +3703,7 @@ async function handleSetAdminRevealOwnClaims(nextReveal) {
   adminRevealToggleInFlight = true;
   if (dom.btnConfirmAdminReveal && nextReveal) {
     dom.btnConfirmAdminReveal.disabled = true;
-    dom.btnConfirmAdminReveal.textContent = 'Updating…';
+    dom.btnConfirmAdminReveal.textContent = t('present.updating');
   }
   const toggleButtons = document.querySelectorAll('[data-action="toggle-admin-reveal"]');
   for (const btn of toggleButtons) {
@@ -3603,19 +3724,17 @@ async function handleSetAdminRevealOwnClaims(nextReveal) {
     renderActiveGroupBar();
     renderAdminShieldControlCard();
     notify(
-      actualReveal
-        ? 'Bought presents are now visible to you in this circle.'
-        : 'Surprise Shield restored — your bought presents are hidden again.',
+      actualReveal ? t('admin.reveal_enabled_toast') : t('admin.reveal_disabled_toast'),
       actualReveal ? 'info' : 'success'
     );
   } catch (err) {
     if (await handlePossibleDeletedGroupError(err, groupId)) return;
-    notify(err.message || 'Could not update Surprise Shield setting.', 'error');
+    notify(err.message || t('admin.reveal_error'), 'error');
   } finally {
     adminRevealToggleInFlight = false;
     if (dom.btnConfirmAdminReveal) {
       dom.btnConfirmAdminReveal.disabled = false;
-      dom.btnConfirmAdminReveal.textContent = 'Yes, Unhide Bought Presents';
+      dom.btnConfirmAdminReveal.textContent = t('admin.reveal_modal_confirm');
     }
     const freshButtons = document.querySelectorAll('[data-action="toggle-admin-reveal"]');
     for (const btn of freshButtons) {
@@ -3651,22 +3770,22 @@ async function handleEditGroupSubmit(event) {
 
   if (!name) {
     dom.inputEditGroupName?.focus();
-    notify('Circle name is required.', 'error');
+    notify(t('admin.edit_group_name_required'), 'error');
     return;
   }
   if (name.length > 100) {
     dom.inputEditGroupName?.focus();
-    notify('Circle name must be 100 characters or fewer.', 'error');
+    notify(t('toast.group_name_max'), 'error');
     return;
   }
   if (description.length > 500) {
     dom.inputEditGroupDesc?.focus();
-    notify('Circle description must be 500 characters or fewer.', 'error');
+    notify(t('toast.group_desc_max'), 'error');
     return;
   }
 
   dom.btnSubmitEditGroup.disabled = true;
-  dom.btnSubmitEditGroup.textContent = 'Saving…';
+  dom.btnSubmitEditGroup.textContent = t('modal.saving');
 
   try {
     const res = await api.updateGroup(groupId, { name, description, currency });
@@ -3675,13 +3794,13 @@ async function handleEditGroupSubmit(event) {
     }
     closeModal(dom.modalEditGroup);
     await loadActiveGroupWorkspace();
-    notify(`Updated circle "${res?.group?.name || name}".`, 'success');
+    notify(t('admin.edit_group_updated_toast', { name: res?.group?.name || name }), 'success');
   } catch (err) {
     if (await handlePossibleDeletedGroupError(err, groupId)) return;
-    notify(err.message || 'Could not update circle details.', 'error');
+    notify(err.message || t('admin.edit_group_error'), 'error');
   } finally {
     dom.btnSubmitEditGroup.disabled = false;
-    dom.btnSubmitEditGroup.textContent = 'Save Circle Changes';
+    dom.btnSubmitEditGroup.textContent = t('admin.edit_group_submit');
   }
 }
 
@@ -3697,8 +3816,8 @@ function syncAdminAddMemberInviteToggle() {
   }
   if (dom.adminMemberSendInviteHint) {
     dom.adminMemberSendInviteHint.textContent = configured
-      ? 'Email them a welcome invitation with the circle link right away.'
-      : 'Email delivery is not configured on this server yet — configure Resend to send invitations automatically.';
+      ? t('admin.add_member_send_invite_hint')
+      : t('admin.add_member_send_invite_disabled_hint');
   }
 }
 
@@ -3706,7 +3825,7 @@ function populateAdminMemberSubgroupSelect() {
   if (!dom.selectAdminMemberSubgroup) return;
   dom.selectAdminMemberSubgroup.replaceChildren();
   dom.selectAdminMemberSubgroup.appendChild(
-    el('option', { value: '', text: 'No family / Individual', selected: true })
+    el('option', { value: '', text: t('people.no_family_option'), selected: true })
   );
   for (const sg of getSubgroups()) {
     dom.selectAdminMemberSubgroup.appendChild(
@@ -3738,12 +3857,12 @@ async function handleAdminAddMemberSubmit(event) {
 
   if (!email || !/^[^\s@]+@[^\s@]+\.[^\s@]+$/.test(email)) {
     dom.inputAdminMemberEmail?.focus();
-    notify('Please enter a valid email address.', 'error');
+    notify(t('admin.add_member_email_invalid'), 'error');
     return;
   }
 
   dom.btnSubmitAdminAddMember.disabled = true;
-  dom.btnSubmitAdminAddMember.textContent = 'Adding…';
+  dom.btnSubmitAdminAddMember.textContent = t('composer.submitting');
 
   try {
     const res = await api.adminAddMember(groupId, {
@@ -3761,21 +3880,18 @@ async function handleAdminAddMemberSubmit(event) {
     await loadActiveGroupWorkspace();
 
     const displayLabel = name || email;
-    const mailNote = res?.invite_email_sent ? ' Invitation email sent.' : '';
+    const mailNote = res?.invite_email_sent ? t('admin.add_member_invite_sent_note') : '';
     if (res?.outcome === 'member_added') {
-      notify(`Added ${displayLabel} directly to this circle.${mailNote}`, 'success');
+      notify(t('admin.add_member_added_direct', { name: displayLabel, mailNote }), 'success');
     } else {
-      notify(
-        `${displayLabel} added as pending — they'll join automatically when they sign in with Google.${mailNote}`,
-        'success'
-      );
+      notify(t('admin.add_member_added_pending', { name: displayLabel, mailNote }), 'success');
     }
   } catch (err) {
     if (await handlePossibleDeletedGroupError(err, groupId)) return;
-    notify(err.message || 'Could not add member.', 'error');
+    notify(err.message || t('admin.add_member_error'), 'error');
   } finally {
     dom.btnSubmitAdminAddMember.disabled = false;
-    dom.btnSubmitAdminAddMember.textContent = 'Add Member';
+    dom.btnSubmitAdminAddMember.textContent = t('admin.add_member_submit');
   }
 }
 
@@ -3788,7 +3904,7 @@ async function handleToggleMemberAdmin(buttonEl) {
   if (!userId) return;
 
   const member = getMembers().find((m) => String(m.id) === String(userId));
-  const memberName = member?.name || 'Member';
+  const memberName = member?.name || t('app.member_fallback');
 
   buttonEl.disabled = true;
   try {
@@ -3799,13 +3915,13 @@ async function handleToggleMemberAdmin(buttonEl) {
     await loadActiveGroupWorkspace();
     notify(
       nextAdmin
-        ? `Granted Group Admin role to ${memberName}.`
-        : `Removed Group Admin role from ${memberName}.`,
+        ? t('admin.role_granted_toast', { name: memberName })
+        : t('admin.role_revoked_toast', { name: memberName }),
       'success'
     );
   } catch (err) {
     if (await handlePossibleDeletedGroupError(err, groupId)) return;
-    notify(err.message || 'Could not update admin role.', 'error');
+    notify(err.message || t('admin.role_update_error'), 'error');
     buttonEl.disabled = false;
   }
 }
@@ -3815,7 +3931,7 @@ async function handleRemovePendingMember(buttonEl) {
   if (!groupId || !isActiveGroupAdmin() || !buttonEl) return;
 
   const pendingId = buttonEl.dataset.pendingId;
-  const pendingLabel = buttonEl.dataset.pendingLabel || 'pending member';
+  const pendingLabel = buttonEl.dataset.pendingLabel || t('admin.pending_fallback');
   if (!pendingId) return;
 
   buttonEl.disabled = true;
@@ -3825,10 +3941,10 @@ async function handleRemovePendingMember(buttonEl) {
       setGroupWorkspaceData({ group: res.group });
     }
     await loadActiveGroupWorkspace();
-    notify(`Removed pending member ${pendingLabel}.`, 'info');
+    notify(t('admin.pending_removed_toast', { name: pendingLabel }), 'info');
   } catch (err) {
     if (await handlePossibleDeletedGroupError(err, groupId)) return;
-    notify(err.message || 'Could not remove pending member.', 'error');
+    notify(err.message || t('admin.pending_remove_error'), 'error');
     buttonEl.disabled = false;
   }
 }
@@ -3853,7 +3969,7 @@ function openEditBudgetsModal() {
     dom.editSubgroupBudgetsList.appendChild(
       el('p', {
         className: 'field__hint',
-        text: 'Create families or subgroups in the People & Families tab to set per-family budgets.',
+        text: t('modal.budgets.no_families'),
       })
     );
   } else {
@@ -3863,7 +3979,11 @@ function openEditBudgetsModal() {
       const field = el(
         'div',
         { className: 'field' },
-        el('label', { for: inputId, className: 'field__label', text: `${sg.name} budget (optional)` }),
+        el('label', {
+          for: inputId,
+          className: 'field__label',
+          text: t('modal.budgets.family_field_label', { name: sg.name }),
+        }),
         el(
           'div',
           { className: 'input-currency' },
@@ -3873,7 +3993,7 @@ function openEditBudgetsModal() {
             type: 'text',
             inputmode: 'decimal',
             className: 'input input-currency__field',
-            placeholder: 'e.g. 150.00',
+            placeholder: t('modal.budgets.family_placeholder'),
             autocomplete: 'off',
             value: centsToInputValue(existing?.budget_cents),
             dataset: { subgroupBudgetId: String(sg.id) },
@@ -3895,7 +4015,7 @@ async function handleSaveBudgetsSubmit(event) {
   const totalParsed = parsePriceToCents(dom.inputTotalBudget.value);
   if (!totalParsed.ok) {
     dom.inputTotalBudget.focus();
-    notify(`Total budget: ${totalParsed.error}`, 'error');
+    notify(t('toast.budget_total_error', { error: totalParsed.error }), 'error');
     return;
   }
 
@@ -3906,7 +4026,7 @@ async function handleSaveBudgetsSubmit(event) {
     const parsed = parsePriceToCents(input.value);
     if (!parsed.ok) {
       input.focus();
-      notify(`Family budget: ${parsed.error}`, 'error');
+      notify(t('toast.budget_family_error', { error: parsed.error }), 'error');
       return;
     }
     if (parsed.value !== null) {
@@ -3916,7 +4036,7 @@ async function handleSaveBudgetsSubmit(event) {
 
   const groupId = state.activeGroupId;
   dom.btnSaveBudgets.disabled = true;
-  dom.btnSaveBudgets.textContent = 'Saving…';
+  dom.btnSaveBudgets.textContent = t('modal.saving');
 
   try {
     const res = await api.updateMyBudget(groupId, {
@@ -3927,13 +4047,13 @@ async function handleSaveBudgetsSubmit(event) {
     closeModal(dom.modalEditBudgets);
     renderMyBuying();
     renderOthersWishlists();
-    notify('Your private budgets have been saved.', 'success');
+    notify(t('toast.budgets_saved'), 'success');
   } catch (err) {
     if (await handlePossibleDeletedGroupError(err, groupId)) return;
-    notify(err.message || 'Could not save budgets.', 'error');
+    notify(err.message || t('toast.budgets_error'), 'error');
   } finally {
     dom.btnSaveBudgets.disabled = false;
-    dom.btnSaveBudgets.textContent = 'Save Budgets';
+    dom.btnSaveBudgets.textContent = t('modal.budgets.submit');
   }
 }
 
@@ -3948,15 +4068,15 @@ function openSubgroupModal(subgroupId = null) {
   if (subgroupId) {
     const sg = getSubgroups().find((s) => String(s.id) === String(subgroupId));
     if (!sg) return;
-    dom.modalSubgroupTitle.textContent = 'Edit family / subgroup';
+    dom.modalSubgroupTitle.textContent = t('modal.subgroup.edit_title');
     dom.subgroupId.value = String(sg.id);
     dom.inputSubgroupName.value = sg.name || '';
     dom.inputSubgroupDesc.value = sg.description || '';
-    dom.btnSaveSubgroup.textContent = 'Save Changes';
+    dom.btnSaveSubgroup.textContent = t('modal.save_changes');
   } else {
-    dom.modalSubgroupTitle.textContent = 'New family / subgroup';
+    dom.modalSubgroupTitle.textContent = t('modal.subgroup.new_title');
     dom.subgroupId.value = '';
-    dom.btnSaveSubgroup.textContent = 'Create Family';
+    dom.btnSaveSubgroup.textContent = t('modal.subgroup.create_btn');
   }
 
   openModal(dom.modalSubgroup);
@@ -3973,28 +4093,28 @@ async function handleSubgroupSubmit(event) {
 
   if (!name) {
     dom.inputSubgroupName.focus();
-    notify('Please enter a name for this family or subgroup.', 'error');
+    notify(t('toast.family_name_required'), 'error');
     return;
   }
 
   const groupId = state.activeGroupId;
   dom.btnSaveSubgroup.disabled = true;
   const origLabel = dom.btnSaveSubgroup.textContent;
-  dom.btnSaveSubgroup.textContent = 'Saving…';
+  dom.btnSaveSubgroup.textContent = t('modal.saving');
 
   try {
     if (id) {
       await api.updateSubgroup(groupId, id, { name, description });
-      notify(`Updated family "${name}".`, 'success');
+      notify(t('toast.family_updated', { name }), 'success');
     } else {
       await api.createSubgroup(groupId, { name, description });
-      notify(`Created family "${name}".`, 'success');
+      notify(t('toast.family_created', { name }), 'success');
     }
     closeModal(dom.modalSubgroup);
     await loadActiveGroupWorkspace();
   } catch (err) {
     if (await handlePossibleDeletedGroupError(err, groupId)) return;
-    notify(err.message || 'Could not save family.', 'error');
+    notify(err.message || t('toast.family_save_error'), 'error');
   } finally {
     dom.btnSaveSubgroup.disabled = false;
     dom.btnSaveSubgroup.textContent = origLabel;
@@ -4005,7 +4125,7 @@ function populatePersonSubgroupSelect(selectedId = '') {
   if (!dom.selectPersonSubgroup) return;
   dom.selectPersonSubgroup.replaceChildren();
   dom.selectPersonSubgroup.appendChild(
-    el('option', { value: '', text: 'No family / Individual', selected: !selectedId })
+    el('option', { value: '', text: t('people.no_family_option'), selected: !selectedId })
   );
   for (const sg of getSubgroups()) {
     dom.selectPersonSubgroup.appendChild(
@@ -4018,6 +4138,32 @@ function populatePersonSubgroupSelect(selectedId = '') {
   }
 }
 
+/**
+ * Enforce COPPA / GDPR Art. 8 minor data minimization inside #modal-managed-person.
+ */
+function syncManagedPersonMinorState() {
+  const isMinor = Boolean(dom.inputPersonIsMinor?.checked);
+  if (dom.fieldPersonParentalConsent) {
+    dom.fieldPersonParentalConsent.hidden = !isMinor;
+  }
+  if (dom.inputPersonEmail) {
+    if (isMinor) {
+      dom.inputPersonEmail.value = '';
+      dom.inputPersonEmail.disabled = true;
+    } else {
+      dom.inputPersonEmail.disabled = false;
+    }
+  }
+  if (dom.hintPersonEmail) {
+    dom.hintPersonEmail.textContent = isMinor
+      ? t('modal.person.email_hint_minor')
+      : t('modal.person.email_hint');
+  }
+  if (!isMinor && dom.inputPersonParentalConsent) {
+    dom.inputPersonParentalConsent.checked = false;
+  }
+}
+
 function openManagedPersonModal(personId = null) {
   if (!dom.modalManagedPerson) return;
   dom.formManagedPerson.reset();
@@ -4025,20 +4171,29 @@ function openManagedPersonModal(personId = null) {
   if (personId) {
     const person = getManagedPersons().find((p) => String(p.id) === String(personId));
     if (!person) return;
-    dom.modalManagedPersonTitle.textContent = `Edit ${person.name}`;
+    dom.modalManagedPersonTitle.textContent = t('modal.person.edit_title', { name: person.name });
     dom.personId.value = String(person.id);
     dom.inputPersonName.value = person.name || '';
-    dom.inputPersonEmail.value = person.email || '';
+    if (dom.inputPersonIsMinor) {
+      dom.inputPersonIsMinor.checked = Boolean(person.is_minor);
+    }
+    if (dom.inputPersonParentalConsent) {
+      dom.inputPersonParentalConsent.checked = Boolean(person.parental_consent_attested);
+    }
+    dom.inputPersonEmail.value = person.is_minor ? '' : person.email || '';
     dom.inputPersonNotes.value = person.notes || '';
     populatePersonSubgroupSelect(person.subgroup_id || '');
-    dom.btnSavePerson.textContent = 'Save Changes';
+    dom.btnSavePerson.textContent = t('modal.save_changes');
   } else {
-    dom.modalManagedPersonTitle.textContent = 'Add person without login';
+    dom.modalManagedPersonTitle.textContent = t('modal.person.add_title');
     dom.personId.value = '';
+    if (dom.inputPersonIsMinor) dom.inputPersonIsMinor.checked = false;
+    if (dom.inputPersonParentalConsent) dom.inputPersonParentalConsent.checked = false;
     populatePersonSubgroupSelect('');
-    dom.btnSavePerson.textContent = 'Add Person';
+    dom.btnSavePerson.textContent = t('modal.person.add_btn');
   }
 
+  syncManagedPersonMinorState();
   openModal(dom.modalManagedPerson);
   dom.inputPersonName.focus();
 }
@@ -4049,40 +4204,58 @@ async function handleManagedPersonSubmit(event) {
 
   const id = dom.personId.value.trim();
   const name = dom.inputPersonName.value.trim();
-  const email = dom.inputPersonEmail.value.trim();
+  const is_minor = Boolean(dom.inputPersonIsMinor?.checked);
+  const parental_consent_attested = is_minor
+    ? Boolean(dom.inputPersonParentalConsent?.checked)
+    : false;
+  const email = is_minor ? '' : dom.inputPersonEmail.value.trim();
   const notes = dom.inputPersonNotes.value.trim();
   const subgroup_id = dom.selectPersonSubgroup.value || null;
 
   if (!name) {
     dom.inputPersonName.focus();
-    notify('Please enter a name.', 'error');
+    notify(t('toast.person_name_required'), 'error');
     return;
   }
 
-  if (email && !/^[^\s@]+@[^\s@]+\.[^\s@]+$/.test(email)) {
+  if (is_minor && !parental_consent_attested) {
+    dom.inputPersonParentalConsent?.focus();
+    notify(t('toast.person_guardian_required'), 'error');
+    return;
+  }
+
+  if (!is_minor && email && !/^[^\s@]+@[^\s@]+\.[^\s@]+$/.test(email)) {
     dom.inputPersonEmail.focus();
-    notify('Please enter a valid email address, or leave it blank.', 'error');
+    notify(t('toast.email_invalid'), 'error');
     return;
   }
 
   const groupId = state.activeGroupId;
   dom.btnSavePerson.disabled = true;
   const origLabel = dom.btnSavePerson.textContent;
-  dom.btnSavePerson.textContent = 'Saving…';
+  dom.btnSavePerson.textContent = t('modal.saving');
 
   try {
+    const payload = {
+      name,
+      email: is_minor ? null : email || null,
+      notes,
+      subgroup_id,
+      is_minor,
+      parental_consent_attested,
+    };
     if (id) {
-      await api.updateManagedPerson(groupId, id, { name, email, notes, subgroup_id });
-      notify(`Updated "${name}".`, 'success');
+      await api.updateManagedPerson(groupId, id, payload);
+      notify(t('toast.person_updated', { name }), 'success');
     } else {
-      await api.createManagedPerson(groupId, { name, email, notes, subgroup_id });
-      notify(`Added "${name}" to this circle.`, 'success');
+      await api.createManagedPerson(groupId, payload);
+      notify(t('toast.person_added', { name }), 'success');
     }
     closeModal(dom.modalManagedPerson);
     await loadActiveGroupWorkspace();
   } catch (err) {
     if (await handlePossibleDeletedGroupError(err, groupId)) return;
-    notify(err.message || 'Could not save person.', 'error');
+    notify(err.message || t('toast.person_save_error'), 'error');
   } finally {
     dom.btnSavePerson.disabled = false;
     dom.btnSavePerson.textContent = origLabel;
@@ -4099,8 +4272,8 @@ function openMemberEmailModal(userId) {
   dom.inputMemberContactEmail.value = member.contact_email || '';
   if (dom.memberEmailContext) {
     dom.memberEmailContext.textContent = member.email
-      ? `Editing optional contact email for ${member.name} (Google: ${member.email}).`
-      : `Editing optional contact email for ${member.name}.`;
+      ? t('modal.member_email.context_with_google', { name: member.name, email: member.email })
+      : t('modal.member_email.context_no_google', { name: member.name });
   }
 
   openModal(dom.modalMemberEmail);
@@ -4116,25 +4289,25 @@ async function handleMemberEmailSubmit(event) {
 
   if (email && !/^[^\s@]+@[^\s@]+\.[^\s@]+$/.test(email)) {
     dom.inputMemberContactEmail.focus();
-    notify('Please enter a valid email address, or leave blank to clear.', 'error');
+    notify(t('toast.email_invalid'), 'error');
     return;
   }
 
   const groupId = state.activeGroupId;
   dom.btnSaveMemberEmail.disabled = true;
-  dom.btnSaveMemberEmail.textContent = 'Saving…';
+  dom.btnSaveMemberEmail.textContent = t('modal.saving');
 
   try {
     await api.updateMemberEmail(groupId, userId, email || null);
     closeModal(dom.modalMemberEmail);
     await loadActiveGroupWorkspace();
-    notify(email ? 'Contact email updated.' : 'Contact email cleared.', 'success');
+    notify(email ? t('toast.contact_email_updated') : t('toast.contact_email_cleared'), 'success');
   } catch (err) {
     if (await handlePossibleDeletedGroupError(err, groupId)) return;
-    notify(err.message || 'Could not update contact email.', 'error');
+    notify(err.message || t('toast.contact_email_error'), 'error');
   } finally {
     dom.btnSaveMemberEmail.disabled = false;
-    dom.btnSaveMemberEmail.textContent = 'Save Email';
+    dom.btnSaveMemberEmail.textContent = t('modal.member_email.submit');
   }
 }
 
@@ -4149,10 +4322,10 @@ async function handleAssignSubgroup(selectEl) {
   try {
     await api.assignSubgroup(groupId, { target_kind, target_id, subgroup_id });
     await loadActiveGroupWorkspace();
-    notify(subgroup_id ? 'Family assignment updated.' : 'Moved to Individual / No family.', 'success');
+    notify(subgroup_id ? t('toast.family_assigned') : t('toast.family_unassigned'), 'success');
   } catch (err) {
     if (await handlePossibleDeletedGroupError(err, groupId)) return;
-    notify(err.message || 'Could not update family assignment.', 'error');
+    notify(err.message || t('toast.family_assign_error'), 'error');
     await loadActiveGroupWorkspace().catch(() => {});
   } finally {
     selectEl.disabled = false;
@@ -4185,23 +4358,30 @@ async function handleClaimPresent(presentId) {
     const sgBudget = sgId ? findSubgroupBudget(sgId) : null;
 
     if (sgBudget && typeof sgBudget.budget_cents === 'number') {
-      const label = sgBudget.subgroup_name || 'Family budget';
+      const label = sgBudget.subgroup_name || t('people.family_fallback');
       notify(
-        `Claimed! ${label}: ${formatCents(sgBudget.committed_cents || 0, currency)} / ${formatCents(sgBudget.budget_cents, currency)}`,
+        t('toast.claimed_family_budget', {
+          label,
+          committed: formatCents(sgBudget.committed_cents || 0, currency),
+          budget: formatCents(sgBudget.budget_cents, currency),
+        }),
         'success'
       );
     } else if (state.myBudget && typeof state.myBudget.total_budget_cents === 'number') {
       notify(
-        `Claimed! Total budget: ${formatCents(state.myBudget.total_committed_cents || 0, currency)} / ${formatCents(state.myBudget.total_budget_cents, currency)}`,
+        t('toast.claimed_total_budget', {
+          committed: formatCents(state.myBudget.total_committed_cents || 0, currency),
+          budget: formatCents(state.myBudget.total_budget_cents, currency),
+        }),
         'success'
       );
     } else {
-      notify("Reserved! Added to your 'Shopping & Budgets' list.", 'success');
+      notify(t('toast.claimed_default'), 'success');
     }
   } catch (err) {
     if (await handlePossibleDeletedGroupError(err, groupId)) return;
     await refreshCoordinationData().catch(() => {});
-    notify(err.message || 'Could not claim this present.', 'error');
+    notify(err.message || t('toast.claim_error'), 'error');
   } finally {
     state.busyPresentIds.delete(key);
     if (String(state.activeGroupId) === String(groupId)) {
@@ -4225,11 +4405,11 @@ async function handleUnclaimPresent(presentId) {
     await api.unclaimPresent(groupId, presentId);
     await refreshCoordinationData();
     if (String(state.activeGroupId) !== String(groupId)) return;
-    notify('Claim released — others in the circle can now buy this gift.', 'info');
+    notify(t('toast.unclaimed'), 'info');
   } catch (err) {
     if (await handlePossibleDeletedGroupError(err, groupId)) return;
     await refreshCoordinationData().catch(() => {});
-    notify(err.message || 'Could not release claim.', 'error');
+    notify(err.message || t('toast.unclaim_error'), 'error');
   } finally {
     state.busyPresentIds.delete(key);
     if (String(state.activeGroupId) === String(groupId)) {
@@ -4251,12 +4431,13 @@ async function handleTogglePurchase(presentId, currentlyPurchased) {
 
   try {
     await api.setPurchaseStatus(groupId, presentId, nextState);
-    await refreshCoordinationData();
+    // Purchase state is strictly buyer-private and never affects /status (Zero-Bought-Gift-Disclosure)
+    await refreshCoordinationData({ includeStatus: false });
     if (String(state.activeGroupId) !== String(groupId)) return;
-    notify(nextState ? 'Marked as purchased ✓' : 'Marked as not yet purchased.', 'success');
+    notify(nextState ? t('toast.marked_purchased') : t('toast.marked_unpurchased'), 'success');
   } catch (err) {
     if (await handlePossibleDeletedGroupError(err, groupId)) return;
-    notify(err.message || 'Could not update purchase status.', 'error');
+    notify(err.message || t('toast.purchase_error'), 'error');
   } finally {
     state.busyPresentIds.delete(key);
     if (String(state.activeGroupId) === String(groupId)) {
@@ -4275,8 +4456,11 @@ function bindEvents() {
   dom.groupSelect.addEventListener('change', async () => {
     const nextId = dom.groupSelect.value;
     if (!nextId) return;
+    workspaceLoadSeq += 1;
     groupStatusLoadSeq += 1;
+    closeAllGroupScopedModals();
     setActiveGroupId(nextId);
+    renderWorkspace();
     await loadActiveGroupWorkspace();
   });
 
@@ -4311,15 +4495,17 @@ function bindEvents() {
       // Proceed to signed-out UI even if session was already cleared
     } finally {
       dom.btnLogout.disabled = false;
+      closeAllGroupScopedModals();
       workspaceLoadSeq += 1;
       groupStatusLoadSeq += 1;
       resetState();
+      renderWorkspace();
       showAuthView();
-      notify('You have been signed out.', 'info');
+      notify(t('auth.signed_out'), 'info');
     }
   });
 
-  // Primary navigation tabs (click + WAI-ARIA keyboard arrow support)
+  // Primary navigation tabs (click + RTL-aware WAI-ARIA keyboard arrow support)
   for (let i = 0; i < dom.tabs.length; i += 1) {
     const tabBtn = dom.tabs[i];
     tabBtn.addEventListener('click', () => {
@@ -4330,21 +4516,34 @@ function bindEvents() {
         if (targetTab === 'group-status') {
           refreshGroupStatusSilent();
         }
+        announce(t('sr.tab_switched', { tab: getTabDisplayLabel(targetTab) }));
       }
     });
 
     tabBtn.addEventListener('keydown', (event) => {
+      const rtl = isRtl();
       let nextIdx = null;
-      if (event.key === 'ArrowRight') nextIdx = (i + 1) % dom.tabs.length;
-      else if (event.key === 'ArrowLeft') nextIdx = (i - 1 + dom.tabs.length) % dom.tabs.length;
-      else if (event.key === 'Home') nextIdx = 0;
-      else if (event.key === 'End') nextIdx = dom.tabs.length - 1;
+      if (event.key === 'ArrowRight') {
+        nextIdx = rtl
+          ? (i - 1 + dom.tabs.length) % dom.tabs.length
+          : (i + 1) % dom.tabs.length;
+      } else if (event.key === 'ArrowLeft') {
+        nextIdx = rtl
+          ? (i + 1) % dom.tabs.length
+          : (i - 1 + dom.tabs.length) % dom.tabs.length;
+      } else if (event.key === 'Home') {
+        nextIdx = 0;
+      } else if (event.key === 'End') {
+        nextIdx = dom.tabs.length - 1;
+      }
 
       if (nextIdx !== null) {
         event.preventDefault();
         const nextBtn = dom.tabs[nextIdx];
-        setActiveTab(nextBtn.dataset.tab);
+        const targetTab = nextBtn.dataset.tab;
+        setActiveTab(targetTab);
         renderTabNavigation();
+        announce(t('sr.tab_switched', { tab: getTabDisplayLabel(targetTab) }));
         nextBtn.focus();
         if (nextBtn.dataset.tab === 'group-status') {
           refreshGroupStatusSilent();
@@ -4437,6 +4636,9 @@ function bindEvents() {
   if (dom.btnAddManagedPerson) {
     dom.btnAddManagedPerson.addEventListener('click', () => openManagedPersonModal(null));
   }
+  if (dom.inputPersonIsMinor) {
+    dom.inputPersonIsMinor.addEventListener('change', syncManagedPersonMinorState);
+  }
   if (dom.formManagedPerson) {
     dom.formManagedPerson.addEventListener('submit', handleManagedPersonSubmit);
   }
@@ -4479,9 +4681,9 @@ function bindEvents() {
       const uri = dom.flyRedirectUriPreview?.textContent?.trim() || '';
       copyWithButtonFeedback(
         dom.btnCopyFlyRedirect,
-        'Copy',
+        t('modal.copy'),
         uri,
-        'Google OAuth2 Redirect URI copied to clipboard.'
+        t('modal.fly.copied_redirect')
       );
     });
   }
@@ -4491,9 +4693,9 @@ function bindEvents() {
       const cmd = dom.flyCliPreview?.textContent?.trim() || '';
       copyWithButtonFeedback(
         dom.btnCopyFlyCli,
-        'Copy',
+        t('modal.copy'),
         cmd,
-        'CLI deploy command copied to clipboard.'
+        t('modal.fly.copied_cli')
       );
     });
   }
@@ -4554,7 +4756,6 @@ function bindEvents() {
     const actionEl = event.target.closest('[data-action]');
     if (!actionEl) return;
 
-    // Ignore select elements on click (handled by change listener)
     if (actionEl.tagName === 'SELECT') return;
 
     const action = actionEl.dataset.action;
@@ -4589,6 +4790,7 @@ function bindEvents() {
       case 'go-others-tab':
         setActiveTab('others-wishlists');
         renderTabNavigation();
+        announce(t('sr.tab_switched', { tab: getTabDisplayLabel('others-wishlists') }));
         break;
       case 'open-edit-budgets':
         openEditBudgetsModal();
@@ -4627,14 +4829,14 @@ function bindEvents() {
         openAddTargetPresentModal({
           targetKind: 'account_user',
           targetId: actionEl.dataset.userId,
-          targetName: actionEl.dataset.userName || 'Member',
+          targetName: actionEl.dataset.userName || t('app.member_fallback'),
         });
         break;
       case 'add-for-target':
         openAddTargetPresentModal({
           targetKind: actionEl.dataset.targetKind,
           targetId: actionEl.dataset.targetId,
-          targetName: actionEl.dataset.targetName || 'Recipient',
+          targetName: actionEl.dataset.targetName || t('people.person_fallback'),
         });
         break;
       case 'open-delete-group':
@@ -4660,6 +4862,97 @@ function bindEvents() {
     if (!selectEl) return;
     handleAssignSubgroup(selectEl);
   });
+
+  // Re-render dynamic views immediately whenever user switches language
+  onLocaleChange(() => {
+    renderAuthInviteBanner();
+    renderCookieBannerAndBadges();
+    renderLegalModalDynamicContent();
+    renderPrivacyDataStatus();
+    renderMailStatusIndicators();
+    renderMailActivity();
+    if (flyDeployState.lastInfo) {
+      applyFlyDeployInfo(flyDeployState.lastInfo);
+    } else {
+      updateFlyDeployPreviews();
+    }
+    if (dom.inputPresentImageUrl) {
+      updateComposerImagePreview(dom.inputPresentImageUrl.value);
+    }
+    if (state.user) {
+      renderUserProfile();
+      renderWorkspace();
+    }
+  });
+
+  // Wire PR #8 Compliance, Consent, Legal, Privacy Data Center & Accessibility Events
+  bindComplianceEvents({
+    onConsentVisualChange: () => {
+      if (state.user) {
+        renderUserProfile();
+        renderWorkspace();
+        if (dom.inputPresentImageUrl) {
+          updateComposerImagePreview(dom.inputPresentImageUrl.value);
+        }
+      }
+    },
+    onAccountErased: () => {
+      closeAllGroupScopedModals();
+      workspaceLoadSeq += 1;
+      groupStatusLoadSeq += 1;
+      renderWorkspace();
+      showAuthView();
+    },
+  });
+}
+
+function prefersReducedMotionNow() {
+  return Boolean(
+    state.a11y?.reducedMotion ||
+      (typeof window !== 'undefined' &&
+        typeof window.matchMedia === 'function' &&
+        window.matchMedia('(prefers-reduced-motion: reduce)').matches)
+  );
+}
+
+function scrollElementIntoView(targetEl) {
+  if (!targetEl || typeof targetEl.scrollIntoView !== 'function') return;
+  targetEl.scrollIntoView({
+    behavior: prefersReducedMotionNow() ? 'auto' : 'smooth',
+    block: 'start',
+  });
+}
+
+function focusElementSafely(targetEl) {
+  if (!targetEl || typeof targetEl.focus !== 'function') return false;
+  if (!targetEl.hasAttribute('tabindex') && targetEl.tabIndex < 0) {
+    targetEl.setAttribute('tabindex', '-1');
+  }
+  try {
+    targetEl.focus({ preventScroll: true });
+  } catch {
+    targetEl.focus();
+  }
+  return document.activeElement === targetEl;
+}
+
+function navigateToTabAndFocus(tabKey, { scrollTarget = null, focusTarget = null, afterSwitch = null } = {}) {
+  setActiveTab(tabKey);
+  renderTabNavigation();
+  if (typeof afterSwitch === 'function') {
+    afterSwitch();
+  }
+  announce(t('sr.tab_switched', { tab: getTabDisplayLabel(tabKey) }));
+  if (scrollTarget) {
+    scrollElementIntoView(scrollTarget);
+  }
+  const focused =
+    (focusTarget && focusElementSafely(focusTarget)) ||
+    (scrollTarget && focusElementSafely(scrollTarget));
+  if (!focused) {
+    const activeTabBtn = dom.tabs?.find((btn) => btn.dataset.tab === tabKey);
+    activeTabBtn?.focus?.();
+  }
 }
 
 async function refreshGroupStatusSilent() {
@@ -4676,7 +4969,12 @@ async function refreshGroupStatusSilent() {
     renderGroupStatus();
   } catch (err) {
     if (statusSeq !== groupStatusLoadSeq) return;
-    await handlePossibleDeletedGroupError(err, groupId);
+    if (await handlePossibleDeletedGroupError(err, groupId)) return;
+    if (!state.groupStatus) {
+      setGroupStatus(null, { error: true });
+      renderTabNavigation();
+      renderGroupStatus();
+    }
   }
 }
 
@@ -4696,13 +4994,18 @@ async function handleRefreshGroupStatus() {
     setGroupStatus(res?.status || null);
     renderTabNavigation();
     renderGroupStatus();
-    notify('Group status refreshed.', 'info');
+    notify(t('status.refreshed_toast'), 'info');
   } catch (err) {
     if (statusSeq !== groupStatusLoadSeq) return;
     if (await handlePossibleDeletedGroupError(err, groupId)) return;
-    notify(err.message || 'Could not refresh group status.', 'error');
+    if (!state.groupStatus) {
+      setGroupStatus(null, { error: true });
+      renderTabNavigation();
+      renderGroupStatus();
+    }
+    notify(err.message || t('status.refresh_error_toast'), 'error');
   } finally {
-    if (btn) btn.disabled = false;
+    if (btn && statusSeq === groupStatusLoadSeq) btn.disabled = false;
   }
 }
 
@@ -4720,14 +5023,16 @@ function handleStatusResolveAction(actionEl) {
       }
       break;
     case 'viewer_missing_wishes':
-      setActiveTab('my-wishlist');
-      renderTabNavigation();
-      if (dom.selectPresentTarget) {
-        dom.selectPresentTarget.value = 'self';
-        syncComposerSubmitButtonLabel();
-      }
-      dom.addPresentForm?.scrollIntoView({ behavior: 'smooth', block: 'start' });
-      dom.inputPresentUrl?.focus();
+      navigateToTabAndFocus('my-wishlist', {
+        scrollTarget: dom.addPresentForm,
+        focusTarget: dom.inputPresentUrl,
+        afterSwitch: () => {
+          if (dom.selectPresentTarget) {
+            dom.selectPresentTarget.value = 'self';
+            syncComposerSubmitButtonLabel();
+          }
+        },
+      });
       break;
     case 'members_missing_wishes':
       if (isActiveGroupAdmin() && isMailConfigured()) {
@@ -4736,13 +5041,14 @@ function handleStatusResolveAction(actionEl) {
         openAddTargetPresentModal({
           targetKind: 'account_user',
           targetId,
-          targetName: targetName || 'Member',
+          targetName: targetName || t('app.member_fallback'),
         });
       } else {
-        setActiveTab('others-wishlists');
         setSelectedMemberId(targetId || 'all');
-        renderTabNavigation();
-        renderOthersWishlists();
+        navigateToTabAndFocus('others-wishlists', {
+          scrollTarget: dom.othersContainer,
+          afterSwitch: () => renderOthersWishlists(),
+        });
       }
       break;
     case 'managed_persons_missing_wishes':
@@ -4750,56 +5056,62 @@ function handleStatusResolveAction(actionEl) {
         openAddTargetPresentModal({
           targetKind: 'managed_person',
           targetId,
-          targetName: targetName || 'Person',
+          targetName: targetName || t('people.person_fallback'),
         });
       } else {
-        setActiveTab('others-wishlists');
-        renderTabNavigation();
+        navigateToTabAndFocus('others-wishlists', {
+          scrollTarget: dom.othersContainer,
+        });
       }
       break;
     case 'pending_members_waiting':
-      setActiveTab('people-families');
-      renderTabNavigation();
-      dom.pendingMembersSection?.scrollIntoView({ behavior: 'smooth', block: 'start' });
+      navigateToTabAndFocus('people-families', {
+        scrollTarget:
+          dom.pendingMembersSection && !dom.pendingMembersSection.hidden
+            ? dom.pendingMembersSection
+            : document.getElementById('people-section'),
+      });
       break;
     case 'empty_subgroups':
-      setActiveTab('people-families');
-      renderTabNavigation();
-      document.getElementById('subgroups-section')?.scrollIntoView({ behavior: 'smooth', block: 'start' });
+      navigateToTabAndFocus('people-families', {
+        scrollTarget: document.getElementById('subgroups-section'),
+      });
       break;
     case 'subgroups_missing_wishes':
       if (targetId) {
         openAddTargetPresentModal({
           targetKind: 'subgroup',
           targetId,
-          targetName: targetName || 'Family',
+          targetName: targetName || t('people.family_fallback'),
         });
       } else {
-        setActiveTab('others-wishlists');
-        renderTabNavigation();
+        navigateToTabAndFocus('others-wishlists', {
+          scrollTarget: dom.othersContainer,
+        });
       }
       break;
     case 'unclaimed_others_wishes':
     case 'others_wishes_missing_price':
-      setActiveTab('others-wishlists');
       setSelectedMemberId('all');
-      renderTabNavigation();
-      renderOthersWishlists();
-      dom.othersContainer?.scrollIntoView({ behavior: 'smooth', block: 'start' });
+      navigateToTabAndFocus('others-wishlists', {
+        scrollTarget: dom.othersContainer,
+        afterSwitch: () => renderOthersWishlists(),
+      });
       break;
     case 'unassigned_people':
-      setActiveTab('people-families');
-      renderTabNavigation();
-      document.getElementById('people-section')?.scrollIntoView({ behavior: 'smooth', block: 'start' });
+      navigateToTabAndFocus('people-families', {
+        scrollTarget: document.getElementById('people-section'),
+      });
       break;
     case 'viewer_wishes_missing_price':
-      setActiveTab('my-wishlist');
-      renderTabNavigation();
-      dom.myWishlistGrid?.scrollIntoView({ behavior: 'smooth', block: 'start' });
+      navigateToTabAndFocus('my-wishlist', {
+        scrollTarget: dom.myWishlistGrid,
+      });
       break;
     default:
-      setActiveTab('others-wishlists');
-      renderTabNavigation();
+      navigateToTabAndFocus('others-wishlists', {
+        scrollTarget: dom.othersContainer,
+      });
       break;
   }
 }
@@ -4808,16 +5120,19 @@ function handleStatusViewSubgroup(actionEl) {
   const subgroupId = actionEl.dataset.subgroupId || '';
   const isMine = actionEl.dataset.isMine === 'true';
   if (isMine) {
-    setActiveTab('my-wishlist');
-    renderTabNavigation();
-    dom.mySubgroupWishlistSection?.scrollIntoView({ behavior: 'smooth', block: 'start' });
+    navigateToTabAndFocus('my-wishlist', {
+      scrollTarget:
+        dom.mySubgroupWishlistSection && !dom.mySubgroupWishlistSection.hidden
+          ? dom.mySubgroupWishlistSection
+          : dom.myWishlistGrid,
+    });
     return;
   }
-  setActiveTab('others-wishlists');
   setSelectedMemberId(subgroupId ? `subgroup:${subgroupId}` : 'all');
-  renderTabNavigation();
-  renderOthersWishlists();
-  dom.othersContainer?.scrollIntoView({ behavior: 'smooth', block: 'start' });
+  navigateToTabAndFocus('others-wishlists', {
+    scrollTarget: dom.othersContainer,
+    afterSwitch: () => renderOthersWishlists(),
+  });
 }
 
 /* ==========================================================================
@@ -4827,15 +5142,21 @@ function handleStatusViewSubgroup(actionEl) {
 async function bootstrap() {
   setupHeroIllustrationFallback();
   setupModals();
+  setupAppModalHooks();
   initFlyDeployModal();
   bindEvents();
 
+  // Load compliance, consent, GPC, locale & accessibility BEFORE rendering views or images
+  await loadComplianceAndConsent();
+
   api.setUnauthorizedHandler(() => {
+    closeAllGroupScopedModals();
     workspaceLoadSeq += 1;
     groupStatusLoadSeq += 1;
     resetState();
+    renderWorkspace();
     showAuthView();
-    notify('Your session expired. Please sign in again.', 'info');
+    notify(t('auth.error.session_expired'), 'info');
   });
 
   const params = new URLSearchParams(window.location.search);
@@ -4878,7 +5199,7 @@ async function bootstrap() {
       }
     } else {
       showAuthView();
-      notify(err.message || 'Unable to connect right now. Please refresh to try again.', 'error');
+      notify(err.message || t('auth.connect_error'), 'error');
     }
   }
 }

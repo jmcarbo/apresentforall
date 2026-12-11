@@ -16,6 +16,8 @@ Run directly:
 from __future__ import annotations
 
 import json
+import os
+import re
 import sys
 import tempfile
 import traceback
@@ -32,6 +34,7 @@ from harness import (
     RustAppServer,
     assert_no_horizontal_overflow,
     create_context,
+    dismiss_cookie_banner,
     launch_chromium,
     sign_in_via_google_oauth,
 )
@@ -58,6 +61,9 @@ FORBIDDEN_STATUS_WIRE_KEYS = (
     "claimed_by_id",
     "claimed_by_name",
     "claimed_by_me",
+    "is_claimed",
+    "claimed_at",
+    "buyer",
     "budget",
     "total_budget_cents",
     "subgroup_budgets",
@@ -68,7 +74,15 @@ FORBIDDEN_STATUS_WIRE_KEYS = (
     "reveal_own_claims",
     "email",
     "contact_email",
+    "notes",
+    "google_sub",
+    "parental_consent_attested",
 )
+
+RAW_I18N_KEY_RE = re.compile(
+    r"\b(?:status|tabs|people|admin|role|app|mail|a11y|cookie|legal)\.[a-z0-9_]+(?:\.[a-z0-9_]+)*\b"
+)
+ARABIC_SCRIPT_RE = re.compile(r"[\u0600-\u06FF]")
 
 
 def assert_status_payload_private(payload: Any, forbidden_substrings: list[str]) -> None:
@@ -88,6 +102,7 @@ def run_suite() -> dict[str, Any]:
         "fitts_checks": [],
         "responsive_checks": [],
         "privacy_checks": [],
+        "i18n_checks": [],
     }
 
     def record(name: str, passed: bool, details: str = "") -> None:
@@ -133,11 +148,12 @@ def run_suite() -> dict[str, Any]:
                 # 1. Solo circle initial state & Missing Actions Spotlight
                 # -----------------------------------------------------------
                 sign_in_via_google_oauth(page_alice, server.base_url, "alice", "Alice Rivera")
+                dismiss_cookie_banner(page_alice, accept=False)
                 group_id, invite_code = create_circle(
                     page_alice,
                     "Solstice Circle 2026",
                     "Warm family & friends gift exchange",
-                    "EUR",
+                    first_circle=True,
                 )
 
                 open_tab(page_alice, "tab-group-status")
@@ -148,15 +164,17 @@ def run_suite() -> dict[str, Any]:
                 record(
                     "1. Solo circle shows high-priority Missing Actions & NoEligibleWishes",
                     True,
-                    "group_needs_members + viewer_missing_wishes visible",
+                    "group_needs_members + viewer_missing_wishes visible (with Reject-All cookies)",
                 )
 
                 # -----------------------------------------------------------
-                # 2. Subgroups, members, children (no-login) & pending invite
+                # 2. Subgroups, members, COPPA minor (no-login) & pending invite
                 # -----------------------------------------------------------
                 sign_in_via_google_oauth(page_bob, server.base_url, "bob", "Bob Chen")
+                dismiss_cookie_banner(page_bob, accept=False)
                 join_circle_by_code(page_bob, invite_code, "Solstice Circle 2026")
                 sign_in_via_google_oauth(page_carol, server.base_url, "carol", "Carol Patel")
+                dismiss_cookie_banner(page_carol, accept=False)
                 join_circle_by_code(page_carol, invite_code, "Solstice Circle 2026")
 
                 page_alice.reload(wait_until="networkidle")
@@ -180,7 +198,13 @@ def run_suite() -> dict[str, Any]:
                     page_alice,
                     "POST",
                     f"/api/groups/{group_id}/managed-persons",
-                    {"name": "Leo Rivera", "notes": "Age 7", "subgroup_id": sg_rivera},
+                    {
+                        "name": "Leo Rivera",
+                        "notes": "Age 7",
+                        "subgroup_id": sg_rivera,
+                        "is_minor": True,
+                        "parental_consent_attested": True,
+                    },
                 )
                 assert st == 201
                 leo_id = [p["id"] for p in mp1["group"]["managed_persons"] if p["name"] == "Leo Rivera"][0]
@@ -211,10 +235,11 @@ def run_suite() -> dict[str, Any]:
                 page_alice.reload(wait_until="networkidle")
                 open_tab(page_alice, "tab-group-status")
 
-                # Verify graphical SVG charts & cards
+                # Verify graphical SVG charts, COPPA minor badge & cards
                 assert page_alice.locator("#status-gauges-grid svg.status-donut").count() == 3
                 assert page_alice.locator("#status-subgroup-chart-body svg.status-chart-svg--desktop").count() == 1
                 assert page_alice.locator("#status-subgroups-grid .status-subgroup-card").count() == 4
+                assert page_alice.locator("#status-subgroups-grid .status-mini-tag--minor").count() == 1
                 for kind in (
                     "viewer_missing_wishes",
                     "members_missing_wishes",
@@ -226,16 +251,23 @@ def run_suite() -> dict[str, Any]:
                 ):
                     assert page_alice.locator(f'[data-action-kind="{kind}"]').is_visible(), f"Missing action {kind} not shown"
                 record(
-                    "2. Graphical SVG charts, subgroup cards & all structural Missing Actions render",
+                    "2. Graphical SVG charts, COPPA minor badge, subgroup cards & Missing Actions render",
                     True,
-                    "3 donut gauges, dual-channel SVG bar chart, 4 family/unassigned cards, 7 missing actions",
+                    "3 donut gauges, dual-channel SVG bar chart, 4 family/unassigned cards, COPPA minor badge, 7 missing actions",
                 )
 
                 # -----------------------------------------------------------
-                # 3. One-click Missing Action CTA navigation & live update
+                # 3. One-click Missing Action CTAs, focus restoration & live update
                 # -----------------------------------------------------------
+                page_alice.locator('[data-action-kind="empty_subgroups"] button[data-action="status-resolve"]').click()
+                assert page_alice.locator("#tab-people-families").get_attribute("aria-selected") == "true"
+                active_tag = page_alice.evaluate("document.activeElement?.tagName || ''")
+                assert active_tag and active_tag != "BODY", f"Focus dropped to {active_tag} after CTA"
+                open_tab(page_alice, "tab-group-status")
+
                 page_alice.locator('[data-action-kind="viewer_missing_wishes"] button[data-action="status-resolve"]').click()
                 assert page_alice.locator("#tab-my-wishlist").get_attribute("aria-selected") == "true"
+                assert page_alice.evaluate("document.activeElement?.id") == "input-present-url"
 
                 # Add Alice's personal wish & Rivera Family shared wish
                 st, p_alice = api_call(
@@ -337,7 +369,7 @@ def run_suite() -> dict[str, Any]:
                 )
 
                 # -----------------------------------------------------------
-                # 5. Aggregated coverage (>= 3 eligible) + Purchased-State invariance
+                # 5. Self-Claim Subtraction Guard + Aggregated coverage + Purchased-State invariance
                 # -----------------------------------------------------------
                 st, p_carol = api_call(
                     page_carol,
@@ -353,14 +385,33 @@ def run_suite() -> dict[str, Any]:
                 assert st == 201
                 carol_present_id = p_carol["present"]["id"]
 
-                # Carol claims Leo's wish (not purchased yet)
+                # With 3 eligible wishes where Alice herself claimed 1 (Bob's), only 2 non-viewer wishes remain (< 3),
+                # so Alice's self-claim subtraction guard MUST keep coordination suppressed!
+                _, self_claim_guarded = api_call(page_alice, "GET", f"/api/groups/{group_id}/status")
+                assert self_claim_guarded["status"]["coordination"]["visibility"] == "suppressed_small_sample"
+
+                # Add a 4th eligible wish (Bob's 2nd wish) so non-viewer pool reaches 3 >= threshold
+                st, p_bob2 = api_call(
+                    page_bob,
+                    "POST",
+                    f"/api/groups/{group_id}/presents",
+                    {
+                        "name": "Artisan Pour-Over Carafe",
+                        "description": "Hand-blown borosilicate glass",
+                        "url": f"{store.base_url}/products/carafe",
+                        "price_cents": 4400,
+                    },
+                )
+                assert st == 201
+
+                # Carol claims Leo's wish (not purchased yet) -> 2 of 4 covered (50%)
                 st, _ = api_call(page_carol, "POST", f"/api/groups/{group_id}/presents/{leo_present_id}/claim")
                 assert st == 200
                 _, agg_claimed = api_call(page_alice, "GET", f"/api/groups/{group_id}/status")
                 assert agg_claimed["status"]["coordination"]["visibility"] == "aggregated"
                 assert agg_claimed["status"]["coordination"]["claimed_wish_count"] == 2
-                assert agg_claimed["status"]["coordination"]["unclaimed_wish_count"] == 1
-                assert agg_claimed["status"]["coordination"]["coverage_percent"] == 66
+                assert agg_claimed["status"]["coordination"]["unclaimed_wish_count"] == 2
+                assert agg_claimed["status"]["coordination"]["coverage_percent"] == 50
 
                 # Carol marks Leo's wish as purchased -> Alice's status MUST stay byte-for-byte identical!
                 st, _ = api_call(
@@ -373,9 +424,9 @@ def run_suite() -> dict[str, Any]:
                 _, agg_purchased = api_call(page_alice, "GET", f"/api/groups/{group_id}/status")
                 assert agg_claimed == agg_purchased, "Marking another gift purchased leaked into Group Status!"
                 record(
-                    "5. Aggregated coverage (>= 3) & Purchased-State Non-Interference",
+                    "5. Self-Claim Guard, Aggregated coverage & Purchased-State Non-Interference",
                     True,
-                    "2/3 covered (66%), byte-identical before & after Carol marked Leo's gift purchased",
+                    "pool=2 suppressed, 2/4 covered (50%), byte-identical before & after Carol marked Leo's gift purchased",
                 )
 
                 # -----------------------------------------------------------
@@ -526,11 +577,110 @@ def run_suite() -> dict[str, Any]:
                 )
 
                 # -----------------------------------------------------------
+                # 8b. 6-Locale i18n, Arabic RTL Mirrored SVG & Zero Key Leaks
+                # -----------------------------------------------------------
+                for loc in ("es", "ca", "fr", "de", "ar"):
+                    page_alice.select_option("#lang-select-app", loc)
+                    page_alice.wait_for_timeout(120)
+                    expected_dir = "rtl" if loc == "ar" else "ltr"
+                    assert page_alice.evaluate("document.documentElement.dir") == expected_dir
+                    assert page_alice.evaluate("document.documentElement.lang") == loc
+                    status_text = page_alice.locator("#panel-group-status").inner_text()
+                    tab_text = page_alice.locator("#tab-group-status").inner_text()
+                    leaked_keys = RAW_I18N_KEY_RE.findall(status_text + "\n" + tab_text)
+                    assert not leaked_keys, f"Raw i18n keys leaked in locale={loc}: {leaked_keys}"
+                    assert_no_horizontal_overflow(page_alice, f"desktop-1440-status-{loc}")
+
+                    if loc == "ar":
+                        assert ARABIC_SCRIPT_RE.search(status_text), "Expected authentic Arabic text in Group Status"
+                        assert ARABIC_SCRIPT_RE.search(tab_text), "Expected authentic Arabic text in Group Status tab"
+                        # Verify desktop SVG chart mirrors cleanly in RTL with zero clipped text
+                        svg_geom = page_alice.evaluate(
+                            """() => {
+                                const svg = document.querySelector('#status-subgroup-chart-body svg.status-chart-svg--desktop');
+                                if (!svg) return null;
+                                const svgRect = svg.getBoundingClientRect();
+                                const texts = Array.from(svg.querySelectorAll('text')).map(el => {
+                                    const r = el.getBoundingClientRect();
+                                    return {
+                                        text: el.textContent,
+                                        left: r.left - svgRect.left,
+                                        right: r.right - svgRect.left,
+                                        width: r.width,
+                                    };
+                                });
+                                return {
+                                    direction: svg.getAttribute('direction'),
+                                    svgWidth: svgRect.width,
+                                    texts,
+                                };
+                            }"""
+                        )
+                        assert svg_geom is not None and svg_geom["direction"] == "rtl", f"SVG RTL missing: {svg_geom}"
+                        for item in svg_geom["texts"]:
+                            assert item["left"] >= -2.0 and item["right"] <= svg_geom["svgWidth"] + 2.0, (
+                                f"Arabic RTL SVG text clipped outside viewBox: {item} (svgWidth={svg_geom['svgWidth']})"
+                            )
+
+                    if loc in ("de", "ar"):
+                        page_alice.set_viewport_size({"width": 390, "height": 844})
+                        page_alice.wait_for_timeout(120)
+                        assert_no_horizontal_overflow(page_alice, f"mobile-390-status-{loc}")
+                        page_alice.set_viewport_size({"width": 1440, "height": 900})
+                        page_alice.wait_for_timeout(100)
+
+                    audit["i18n_checks"].append({"locale": loc, "dir": expected_dir, "raw_key_leaks": 0})
+
+                # Switch back to English before remaining English assertions
+                page_alice.select_option("#lang-select-app", "en")
+                page_alice.wait_for_timeout(120)
+                record(
+                    "8b. 6-Locale i18n (EN/ES/CA/FR/DE/AR) & Arabic RTL Mirrored SVG Chart",
+                    True,
+                    "0 raw key leaks across all 6 locales, 0px overflow (DE/AR 1440+390), Arabic RTL SVG unclipped",
+                )
+
+                # -----------------------------------------------------------
+                # 8c. WCAG 2.2 AA / EAA High Contrast AAA + 130% + Reading + Reduced Motion
+                # -----------------------------------------------------------
+                page_alice.click("#btn-a11y-app")
+                page_alice.wait_for_selector("#modal-a11y[open]", state="visible", timeout=5000)
+                page_alice.check("#toggle-a11y-high-contrast")
+                page_alice.select_option("#select-a11y-text-scale", "130")
+                page_alice.check("#toggle-a11y-reading-spacing")
+                page_alice.check("#toggle-a11y-reduced-motion")
+                page_alice.keyboard.press("Escape")
+                page_alice.wait_for_selector("#modal-a11y[open]", state="hidden", timeout=5000)
+                page_alice.wait_for_timeout(120)
+
+                assert_no_horizontal_overflow(page_alice, "desktop-1440-status-hc-130-reading")
+                hc_title = measure_contrast(page_alice, "#status-missing-actions-title", "HC Missing Actions Heading")
+                assert hc_title["contrast_ratio"] >= 7.0, f"Expected AAA >= 7:1 in High Contrast mode: {hc_title}"
+
+                page_alice.set_viewport_size({"width": 390, "height": 844})
+                page_alice.wait_for_timeout(150)
+                assert_no_horizontal_overflow(page_alice, "mobile-390-status-hc-130-reading")
+                page_alice.set_viewport_size({"width": 1440, "height": 900})
+
+                # Reset accessibility defaults
+                page_alice.click("#btn-a11y-app")
+                page_alice.wait_for_selector("#modal-a11y[open]", state="visible", timeout=5000)
+                page_alice.click("#btn-a11y-reset")
+                page_alice.keyboard.press("Escape")
+                page_alice.wait_for_selector("#modal-a11y[open]", state="hidden", timeout=5000)
+                record(
+                    "8c. High Contrast AAA (>=7:1), 130% Scale, Reading Spacing & Reduced Motion",
+                    True,
+                    f"HC title={hc_title['contrast_ratio']}:1 AAA, 0px overflow on 1440 & 390",
+                )
+
+                # -----------------------------------------------------------
                 # 9. All Caught Up Celebration State
                 # -----------------------------------------------------------
                 # Dave signs in (auto-joins Chen Family), adds a priced wish; Maya gets a priced wish;
                 # Carol gets assigned to Patel Family; Alice claims Carol's wish!
                 sign_in_via_google_oauth(page_dave, server.base_url, "dave", "Dave Lin")
+                dismiss_cookie_banner(page_dave, accept=False)
                 st, _ = api_call(
                     page_dave,
                     "POST",
@@ -628,9 +778,15 @@ def run_suite() -> dict[str, Any]:
         "scenarios": results,
         "audit": audit,
     }
-    PROOFS_DIR.mkdir(parents=True, exist_ok=True)
-    (PROOFS_DIR / "group_status_e2e_report.json").write_text(json.dumps(report, indent=2) + "\n")
+    if os.environ.get("WRITE_E2E_REPORT") == "1":
+        PROOFS_DIR.mkdir(parents=True, exist_ok=True)
+        (PROOFS_DIR / "group_status_e2e_report.json").write_text(json.dumps(report, indent=2) + "\n")
     return report
+
+
+def test_group_status() -> None:
+    report = run_suite()
+    assert report["failed"] == 0, f"Group Status E2E had failures: {report}"
 
 
 def main() -> int:

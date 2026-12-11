@@ -384,6 +384,8 @@ pub fn build_managed_person_view(person: &ManagedPerson, group: &Group) -> Manag
         notes: person.notes.clone(),
         subgroup_id: person.subgroup_id.clone(),
         subgroup_name,
+        is_minor: person.is_minor,
+        parental_consent_attested: person.parental_consent_attested,
         created_by: person.created_by.clone(),
         created_at: person.created_at,
     }
@@ -1404,8 +1406,10 @@ pub fn format_price_cents_display(cents: u64, currency: &str) -> String {
     }
 }
 
-/// Minimum number of non-recipient wishes required before showing circle-wide aggregate
-/// claim coverage (prevents singling out individual gifts in tiny circles).
+/// Minimum number of non-viewer-claimed, non-recipient wishes required before showing
+/// circle-wide aggregate claim coverage (prevents singling out individual gifts in tiny circles
+/// or via self-claim subtraction). Note: this is a UI-level overview safeguard rather than an
+/// access-control boundary against `/others-wishlists`.
 pub const MIN_COORDINATION_AGGREGATE_WISHES: usize = 3;
 
 #[derive(Debug, Default, Clone, Copy)]
@@ -1433,7 +1437,7 @@ struct BucketWishStats {
     shared_wish_count: usize,
     priced_wish_count: usize,
     unpriced_wish_count: usize,
-    wishlist_total_value_cents: u64,
+    wishlist_total_value_cents: u128,
 }
 
 impl BucketWishStats {
@@ -1446,8 +1450,9 @@ impl BucketWishStats {
         match price_cents {
             Some(price) => {
                 self.priced_wish_count += 1;
-                self.wishlist_total_value_cents =
-                    self.wishlist_total_value_cents.saturating_add(price);
+                self.wishlist_total_value_cents = self
+                    .wishlist_total_value_cents
+                    .saturating_add(u128::from(price));
             }
             None => {
                 self.unpriced_wish_count += 1;
@@ -1458,22 +1463,36 @@ impl BucketWishStats {
     fn total_wish_count(&self) -> usize {
         self.member_wish_count + self.managed_person_wish_count + self.shared_wish_count
     }
+
+    fn clamped_total_value_cents(&self) -> u64 {
+        self.wishlist_total_value_cents.min(u128::from(u64::MAX)) as u64
+    }
 }
 
 fn exact_percent(part: usize, total: usize) -> Option<u8> {
     if total == 0 {
         None
+    } else if part == 0 {
+        Some(0)
+    } else if part >= total {
+        Some(100)
     } else {
-        let pct = (u128::try_from(part).unwrap_or(0) * 100) / u128::try_from(total).unwrap_or(1);
-        Some(pct.min(100) as u8)
+        let p = u128::try_from(part).unwrap_or(0);
+        let t = u128::try_from(total).unwrap_or(1);
+        // Half-up rounding clamped to 1..=99 so non-zero progress never shows 0%
+        // and incomplete progress never falsely shows 100%.
+        let rounded = (p * 100 + t / 2) / t;
+        Some(rounded.clamp(1, 99) as u8)
     }
 }
 
-fn exact_average_cents(total_cents: u64, priced_count: usize) -> Option<u64> {
+fn exact_average_cents(total_cents: u128, priced_count: usize) -> Option<u64> {
     if priced_count == 0 {
         None
     } else {
-        Some(total_cents / (priced_count as u64))
+        let count = u128::try_from(priced_count).unwrap_or(1);
+        let avg = (total_cents.saturating_add(count / 2)) / count;
+        Some(avg.min(u128::from(u64::MAX)) as u64)
     }
 }
 
@@ -1486,9 +1505,10 @@ fn exact_average_cents(total_cents: u64, priced_count: usize) -> Option<u64> {
 /// 4. NEVER takes or reads `BudgetPlan` (zero individual budget disclosure).
 /// 5. Per-member, per-managed-person, per-subgroup, and unassigned sections depend ONLY on
 ///    structural membership and public wish metadata (zero claim/buyer/purchase fields).
-/// 6. Circle-wide coordination coverage strictly excludes `is_present_recipient(p, viewer, group)`,
-///    never inspects buyer identity, and suppresses aggregate counts when
-///    `eligible_wish_count < MIN_COORDINATION_AGGREGATE_WISHES` (3).
+/// 6. Circle-wide coordination coverage strictly excludes `is_present_recipient(p, viewer, group)`
+///    and dangling deleted-subgroup presents (fail-closed), never exposes any buyer identity,
+///    and suppresses aggregate counts when fewer than `MIN_COORDINATION_AGGREGATE_WISHES` (3)
+///    non-viewer-claimed eligible wishes exist.
 pub fn compute_group_status(
     group: &Group,
     viewer: &UserId,
@@ -1499,6 +1519,42 @@ pub fn compute_group_status(
         return Err(DomainError::NotGroupMember);
     }
 
+    // Precompute deduplicated lookup sets/maps once (eliminates O(N^2) scans and protects
+    // partition invariants against stale/duplicate entity records).
+    let mut active_member_ids: BTreeSet<&UserId> = BTreeSet::new();
+    let mut active_member_emails: BTreeSet<String> = BTreeSet::new();
+    for uid in &group.member_ids {
+        if active_member_ids.insert(uid)
+            && let Some(u) = users_map.get(uid)
+        {
+            let norm = u.email.trim().to_ascii_lowercase();
+            if !norm.is_empty() {
+                active_member_emails.insert(norm);
+            }
+        }
+    }
+
+    let mut active_managed_ids: BTreeSet<&ManagedPersonId> = BTreeSet::new();
+    let mut unique_managed_persons: Vec<&ManagedPerson> = Vec::new();
+    for mp in &group.managed_persons {
+        if active_managed_ids.insert(&mp.id) {
+            unique_managed_persons.push(mp);
+        }
+    }
+
+    let mut seen_subgroup_ids: BTreeSet<&SubgroupId> = BTreeSet::new();
+    let mut unique_subgroups: Vec<&Subgroup> = Vec::new();
+    let mut subgroup_names: HashMap<&SubgroupId, &str> = HashMap::new();
+    for sg in &group.subgroups {
+        if seen_subgroup_ids.insert(&sg.id) {
+            subgroup_names.insert(&sg.id, sg.name.as_str());
+            unique_subgroups.push(sg);
+        }
+    }
+
+    let mut admin_ids: BTreeSet<&UserId> = group.admin_ids.iter().collect();
+    admin_ids.insert(&group.created_by);
+
     let mut user_wishes: HashMap<UserId, WishAccumulator> = HashMap::new();
     let mut managed_wishes: HashMap<ManagedPersonId, WishAccumulator> = HashMap::new();
     let mut subgroup_wish_stats: HashMap<SubgroupId, BucketWishStats> = HashMap::new();
@@ -1507,7 +1563,7 @@ pub fn compute_group_status(
     let mut eligible_wish_count = 0usize;
     let mut shielded_own_wish_count = 0usize;
     let mut raw_eligible_claimed_count = 0usize;
-    let mut viewer_unpriced_wish_count = 0usize;
+    let mut viewer_claimed_eligible_count = 0usize;
     let mut others_unpriced_wish_count = 0usize;
     let mut min_price_cents: Option<u64> = None;
     let mut max_price_cents: Option<u64> = None;
@@ -1518,24 +1574,34 @@ pub fn compute_group_status(
         }
 
         let target = present.effective_target();
-        match &target {
+        let is_dangling_subgroup_present = match &target {
             RecipientTarget::AccountUser(uid) => {
+                // Skip orphaned presents for removed/non-member accounts so partitions stay exact.
+                if !active_member_ids.contains(uid) {
+                    continue;
+                }
                 user_wishes
                     .entry(uid.clone())
                     .or_default()
                     .record(present.price_cents);
+                false
             }
             RecipientTarget::ManagedPerson(mp_id) => {
+                // Skip orphaned presents for deleted managed persons so partitions stay exact.
+                if !active_managed_ids.contains(mp_id) {
+                    continue;
+                }
                 managed_wishes
                     .entry(mp_id.clone())
                     .or_default()
                     .record(present.price_cents);
+                false
             }
-            RecipientTarget::Subgroup(_) => {}
-        }
+            RecipientTarget::Subgroup(sg_id) => !subgroup_names.contains_key(sg_id),
+        };
 
         match present_subgroup_bucket(present, group) {
-            Some(sg_id) if group.find_subgroup(&sg_id).is_some() => {
+            Some(sg_id) if subgroup_names.contains_key(&sg_id) => {
                 subgroup_wish_stats
                     .entry(sg_id)
                     .or_default()
@@ -1553,20 +1619,21 @@ pub fn compute_group_status(
 
         // CRITICAL SURPRISE SHIELD & ZERO BOUGHT-GIFT DISCLOSURE:
         // - Never read `present.purchased` anywhere in this function.
-        // - Never read `present.claimed_by` when `is_present_recipient(present, viewer, group)`.
-        // - Never inspect which `UserId` is inside `present.claimed_by` (boolean presence only).
-        if is_present_recipient(present, viewer, group) {
+        // - Never read `present.claimed_by` when `is_present_recipient(present, viewer, group)`
+        //   or for dangling deleted-subgroup presents (fail-closed privacy).
+        // - Never expose any buyer identity; only check `is_some()` and self-claim count for Small-N.
+        if is_present_recipient(present, viewer, group) || is_dangling_subgroup_present {
             shielded_own_wish_count += 1;
-            if present.price_cents.is_none() {
-                viewer_unpriced_wish_count += 1;
-            }
         } else {
             eligible_wish_count += 1;
             if present.price_cents.is_none() {
                 others_unpriced_wish_count += 1;
             }
-            if present.claimed_by.is_some() {
+            if let Some(ref claimer) = present.claimed_by {
                 raw_eligible_claimed_count += 1;
+                if claimer == viewer {
+                    viewer_claimed_eligible_count += 1;
+                }
             }
         }
     }
@@ -1586,7 +1653,7 @@ pub fn compute_group_status(
         let effective_sg = group
             .member_subgroups
             .get(uid)
-            .filter(|sg_id| group.find_subgroup(sg_id).is_some())
+            .filter(|sg_id| subgroup_names.contains_key(*sg_id))
             .cloned();
         let acc = user_wishes.get(uid).copied().unwrap_or_default();
         let row = MemberStatusView {
@@ -1594,8 +1661,8 @@ pub fn compute_group_status(
             name,
             avatar_url,
             subgroup_id: effective_sg.clone(),
-            is_admin: group.is_admin(uid),
-            is_creator: group.is_creator(uid),
+            is_admin: admin_ids.contains(uid),
+            is_creator: uid == &group.created_by,
             is_viewer: uid == viewer,
             wish_count: acc.total,
             priced_wish_count: acc.priced,
@@ -1611,16 +1678,17 @@ pub fn compute_group_status(
 
     let mut subgroup_managed: HashMap<SubgroupId, Vec<ManagedPersonStatusView>> = HashMap::new();
     let mut unassigned_managed: Vec<ManagedPersonStatusView> = Vec::new();
-    for mp in &group.managed_persons {
+    for mp in unique_managed_persons {
         let effective_sg = mp
             .subgroup_id
             .as_ref()
-            .filter(|sg_id| group.find_subgroup(sg_id).is_some())
+            .filter(|sg_id| subgroup_names.contains_key(*sg_id))
             .cloned();
         let acc = managed_wishes.get(&mp.id).copied().unwrap_or_default();
         let row = ManagedPersonStatusView {
             id: mp.id.clone(),
             name: mp.name.clone(),
+            is_minor: mp.is_minor,
             subgroup_id: effective_sg.clone(),
             wish_count: acc.total,
             priced_wish_count: acc.priced,
@@ -1636,11 +1704,23 @@ pub fn compute_group_status(
 
     let mut subgroup_pending: HashMap<SubgroupId, Vec<PendingMemberStatusView>> = HashMap::new();
     let mut unassigned_pending: Vec<PendingMemberStatusView> = Vec::new();
+    let mut seen_pending_ids: BTreeSet<&crate::domain::ids::PendingMemberId> = BTreeSet::new();
+    let mut seen_pending_emails: BTreeSet<String> = BTreeSet::new();
     for pm in &group.pending_members {
+        if !seen_pending_ids.insert(&pm.id) {
+            continue;
+        }
+        let norm_email = pm.email.trim().to_ascii_lowercase();
+        if !norm_email.is_empty()
+            && (active_member_emails.contains(&norm_email)
+                || !seen_pending_emails.insert(norm_email))
+        {
+            continue;
+        }
         let effective_sg = pm
             .subgroup_id
             .as_ref()
-            .filter(|sg_id| group.find_subgroup(sg_id).is_some())
+            .filter(|sg_id| subgroup_names.contains_key(*sg_id))
             .cloned();
         let row = PendingMemberStatusView {
             id: pm.id.clone(),
@@ -1655,16 +1735,13 @@ pub fn compute_group_status(
         }
     }
 
-    let mut sorted_subgroups: Vec<&Subgroup> = group.subgroups.iter().collect();
-    sorted_subgroups.sort_by(|a, b| {
-        a.name
-            .to_lowercase()
-            .cmp(&b.name.to_lowercase())
-            .then_with(|| a.id.as_str().cmp(b.id.as_str()))
-    });
+    unique_subgroups.sort_by_cached_key(|sg| (sg.name.to_lowercase(), sg.id.as_str().to_owned()));
 
-    let viewer_subgroup_id = group.user_subgroup_id(viewer).cloned();
-    let mut subgroup_views = Vec::with_capacity(sorted_subgroups.len());
+    let viewer_subgroup_id = group
+        .user_subgroup_id(viewer)
+        .filter(|sg_id| subgroup_names.contains_key(*sg_id))
+        .cloned();
+    let mut subgroup_views = Vec::with_capacity(unique_subgroups.len());
 
     let mut empty_subgroup_count = 0usize;
     let mut subgroups_without_wishes_count = 0usize;
@@ -1678,30 +1755,15 @@ pub fn compute_group_status(
     let mut total_shared_wishes = 0usize;
     let mut total_priced_wishes = 0usize;
     let mut total_unpriced_wishes = 0usize;
-    let mut total_wishlist_value_cents = 0u64;
+    let mut total_wishlist_value_cents = 0u128;
 
-    for sg in sorted_subgroups {
+    for sg in unique_subgroups {
         let mut members = subgroup_members.remove(&sg.id).unwrap_or_default();
-        members.sort_by(|a, b| {
-            a.name
-                .to_lowercase()
-                .cmp(&b.name.to_lowercase())
-                .then_with(|| a.id.as_str().cmp(b.id.as_str()))
-        });
+        members.sort_by_cached_key(|m| (m.name.to_lowercase(), m.id.as_str().to_owned()));
         let mut managed_persons = subgroup_managed.remove(&sg.id).unwrap_or_default();
-        managed_persons.sort_by(|a, b| {
-            a.name
-                .to_lowercase()
-                .cmp(&b.name.to_lowercase())
-                .then_with(|| a.id.as_str().cmp(b.id.as_str()))
-        });
+        managed_persons.sort_by_cached_key(|mp| (mp.name.to_lowercase(), mp.id.as_str().to_owned()));
         let mut pending_members = subgroup_pending.remove(&sg.id).unwrap_or_default();
-        pending_members.sort_by(|a, b| {
-            a.name
-                .to_lowercase()
-                .cmp(&b.name.to_lowercase())
-                .then_with(|| a.id.as_str().cmp(b.id.as_str()))
-        });
+        pending_members.sort_by_cached_key(|pm| (pm.name.to_lowercase(), pm.id.as_str().to_owned()));
 
         let stats = subgroup_wish_stats.remove(&sg.id).unwrap_or_default();
         let member_count = members.len();
@@ -1757,7 +1819,7 @@ pub fn compute_group_status(
             priced_wish_count: stats.priced_wish_count,
             unpriced_wish_count: stats.unpriced_wish_count,
             price_coverage_percent: exact_percent(stats.priced_wish_count, total_wish_count),
-            wishlist_total_value_cents: stats.wishlist_total_value_cents,
+            wishlist_total_value_cents: stats.clamped_total_value_cents(),
             wishlist_average_value_cents: exact_average_cents(
                 stats.wishlist_total_value_cents,
                 stats.priced_wish_count,
@@ -1770,24 +1832,9 @@ pub fn compute_group_status(
         });
     }
 
-    unassigned_members.sort_by(|a, b| {
-        a.name
-            .to_lowercase()
-            .cmp(&b.name.to_lowercase())
-            .then_with(|| a.id.as_str().cmp(b.id.as_str()))
-    });
-    unassigned_managed.sort_by(|a, b| {
-        a.name
-            .to_lowercase()
-            .cmp(&b.name.to_lowercase())
-            .then_with(|| a.id.as_str().cmp(b.id.as_str()))
-    });
-    unassigned_pending.sort_by(|a, b| {
-        a.name
-            .to_lowercase()
-            .cmp(&b.name.to_lowercase())
-            .then_with(|| a.id.as_str().cmp(b.id.as_str()))
-    });
+    unassigned_members.sort_by_cached_key(|m| (m.name.to_lowercase(), m.id.as_str().to_owned()));
+    unassigned_managed.sort_by_cached_key(|mp| (mp.name.to_lowercase(), mp.id.as_str().to_owned()));
+    unassigned_pending.sort_by_cached_key(|pm| (pm.name.to_lowercase(), pm.id.as_str().to_owned()));
 
     let unassigned_member_count = unassigned_members.len();
     let unassigned_managed_count = unassigned_managed.len();
@@ -1832,7 +1879,7 @@ pub fn compute_group_status(
             unassigned_wish_stats.priced_wish_count,
             unassigned_total_wishes,
         ),
-        wishlist_total_value_cents: unassigned_wish_stats.wishlist_total_value_cents,
+        wishlist_total_value_cents: unassigned_wish_stats.clamped_total_value_cents(),
         wishlist_average_value_cents: exact_average_cents(
             unassigned_wish_stats.wishlist_total_value_cents,
             unassigned_wish_stats.priced_wish_count,
@@ -1863,7 +1910,7 @@ pub fn compute_group_status(
         wishlist_readiness_percent: exact_percent(total_people_with_wishes, active_people_count),
         invite_acceptance_percent: exact_percent(
             total_member_count,
-            total_member_count + total_pending_count,
+            total_member_count.saturating_add(total_pending_count),
         ),
         subgroup_assignment_percent: if subgroup_count == 0 {
             None
@@ -1877,7 +1924,7 @@ pub fn compute_group_status(
         priced_wish_count: total_priced_wishes,
         unpriced_wish_count: total_unpriced_wishes,
         price_coverage_percent: exact_percent(total_priced_wishes, total_wish_count),
-        wishlist_total_value_cents: total_wishlist_value_cents,
+        wishlist_total_value_cents: total_wishlist_value_cents.min(u128::from(u64::MAX)) as u64,
         wishlist_average_value_cents: exact_average_cents(
             total_wishlist_value_cents,
             total_priced_wishes,
@@ -1886,6 +1933,7 @@ pub fn compute_group_status(
         wishlist_max_price_cents: max_price_cents,
     };
 
+    let non_viewer_claimed_pool = eligible_wish_count.saturating_sub(viewer_claimed_eligible_count);
     let coordination = if eligible_wish_count == 0 {
         CoordinationOverviewView {
             visibility: CoordinationVisibility::NoEligibleWishes,
@@ -1896,7 +1944,9 @@ pub fn compute_group_status(
             unclaimed_wish_count: None,
             coverage_percent: None,
         }
-    } else if eligible_wish_count < MIN_COORDINATION_AGGREGATE_WISHES {
+    } else if eligible_wish_count < MIN_COORDINATION_AGGREGATE_WISHES
+        || non_viewer_claimed_pool < MIN_COORDINATION_AGGREGATE_WISHES
+    {
         CoordinationOverviewView {
             visibility: CoordinationVisibility::SuppressedSmallSample,
             min_aggregate_threshold: MIN_COORDINATION_AGGREGATE_WISHES,
@@ -1920,12 +1970,6 @@ pub fn compute_group_status(
         }
     };
 
-    let subgroup_names: HashMap<&SubgroupId, &str> = group
-        .subgroups
-        .iter()
-        .map(|sg| (&sg.id, sg.name.as_str()))
-        .collect();
-
     let mut missing_actions: Vec<MissingActionView> = Vec::new();
 
     // 1. GroupNeedsMembers (High)
@@ -1942,14 +1986,14 @@ pub fn compute_group_status(
     }
 
     // 2. ViewerMissingWishes (High)
-    let viewer_wish_count = user_wishes.get(viewer).map_or(0, |a| a.total);
-    if viewer_wish_count == 0 {
+    let viewer_acc = user_wishes.get(viewer).copied().unwrap_or_default();
+    if viewer_acc.total == 0 {
         let viewer_name = users_map
             .get(viewer)
             .map(|u| u.name.clone())
             .unwrap_or_else(|| "You".to_owned());
-        let viewer_sg_name = group
-            .user_subgroup_id(viewer)
+        let viewer_sg_name = viewer_subgroup_id
+            .as_ref()
             .and_then(|sg_id| subgroup_names.get(sg_id).copied())
             .map(str::to_owned);
         missing_actions.push(MissingActionView {
@@ -1985,12 +2029,7 @@ pub fn compute_group_status(
                 .map(str::to_owned),
         })
         .collect();
-    other_members_without_wishes.sort_by(|a, b| {
-        a.name
-            .to_lowercase()
-            .cmp(&b.name.to_lowercase())
-            .then_with(|| a.id.cmp(&b.id))
-    });
+    other_members_without_wishes.sort_by_cached_key(|a| (a.name.to_lowercase(), a.id.clone()));
     if !other_members_without_wishes.is_empty() {
         let count = other_members_without_wishes.len();
         let title = if count == 1 {
@@ -2026,12 +2065,7 @@ pub fn compute_group_status(
                 .map(str::to_owned),
         })
         .collect();
-    managed_without_wishes.sort_by(|a, b| {
-        a.name
-            .to_lowercase()
-            .cmp(&b.name.to_lowercase())
-            .then_with(|| a.id.cmp(&b.id))
-    });
+    managed_without_wishes.sort_by_cached_key(|a| (a.name.to_lowercase(), a.id.clone()));
     if !managed_without_wishes.is_empty() {
         let count = managed_without_wishes.len();
         let title = if count == 1 {
@@ -2066,12 +2100,7 @@ pub fn compute_group_status(
                 .map(str::to_owned),
         })
         .collect();
-    pending_targets.sort_by(|a, b| {
-        a.name
-            .to_lowercase()
-            .cmp(&b.name.to_lowercase())
-            .then_with(|| a.id.cmp(&b.id))
-    });
+    pending_targets.sort_by_cached_key(|a| (a.name.to_lowercase(), a.id.clone()));
     if !pending_targets.is_empty() {
         let count = pending_targets.len();
         let title = if count == 1 {
@@ -2192,11 +2221,14 @@ pub fn compute_group_status(
                     }),
             )
             .collect();
-        unassigned_targets.sort_by(|a, b| {
-            a.name
-                .to_lowercase()
-                .cmp(&b.name.to_lowercase())
-                .then_with(|| a.id.cmp(&b.id))
+        unassigned_targets.sort_by_cached_key(|a| {
+            let kind_rank = match a.kind {
+                MissingActionTargetKind::AccountUser => 0u8,
+                MissingActionTargetKind::ManagedPerson => 1u8,
+                MissingActionTargetKind::PendingMember => 2u8,
+                MissingActionTargetKind::Subgroup => 3u8,
+            };
+            (a.name.to_lowercase(), kind_rank, a.id.clone())
         });
         let count = unassigned_targets.len();
         let title = if count == 1 {
@@ -2215,18 +2247,20 @@ pub fn compute_group_status(
         });
     }
 
-    // 10. ViewerWishesMissingPrice (Low)
-    if viewer_unpriced_wish_count > 0 {
-        let title = if viewer_unpriced_wish_count == 1 {
+    // 10. ViewerWishesMissingPrice (Low — scoped strictly to viewer's personal wishes so it never
+    // contradicts ViewerMissingWishes when personal wishlist is empty)
+    let viewer_personal_unpriced = viewer_acc.unpriced;
+    if viewer_personal_unpriced > 0 {
+        let title = if viewer_personal_unpriced == 1 {
             "1 of your wishes is missing a price".to_owned()
         } else {
-            format!("{viewer_unpriced_wish_count} of your wishes are missing a price")
+            format!("{viewer_personal_unpriced} of your wishes are missing a price")
         };
         missing_actions.push(MissingActionView {
             kind: MissingActionKind::ViewerWishesMissingPrice,
             severity: MissingActionSeverity::Low,
             suggested_tab: StatusActionTab::MyWishlist,
-            count: viewer_unpriced_wish_count,
+            count: viewer_personal_unpriced,
             title,
             description: "Adding optional prices helps others plan their own private shopping budgets.".to_owned(),
             affected_targets: Vec::new(),
@@ -2262,8 +2296,8 @@ pub fn compute_group_status(
         group_name: group.name.clone(),
         group_description: group.description.clone(),
         currency: group.currency.clone(),
-        viewer_is_admin: group.is_admin(viewer),
-        viewer_is_creator: group.is_creator(viewer),
+        viewer_is_admin: admin_ids.contains(viewer),
+        viewer_is_creator: viewer == &group.created_by,
         totals,
         coordination,
         subgroups: subgroup_views,
@@ -2272,6 +2306,208 @@ pub fn compute_group_status(
         missing_action_count,
         high_priority_action_count,
     })
+}
+
+
+/// CNIL 6-month (180-day) maximum consent validity window.
+pub const CONSENT_TTL_DAYS: i64 = 180;
+
+/// Supported UI & legal-notice locales (including Arabic RTL).
+pub const SUPPORTED_LOCALES: [&str; 6] = ["en", "es", "ca", "fr", "de", "ar"];
+
+/// Normalizes an optional locale tag (e.g., `"es-ES"`, `"ca_ES"`, `"ar-SA"`) to one of
+/// `SUPPORTED_LOCALES`, defaulting to `"en"`.
+pub fn normalize_locale(raw: Option<&str>) -> String {
+    let Some(candidate) = raw.map(str::trim).filter(|s| !s.is_empty()) else {
+        return "en".to_owned();
+    };
+    let lower = candidate.to_ascii_lowercase().replace('_', "-");
+    let primary = lower.split('-').next().unwrap_or("");
+    if SUPPORTED_LOCALES.contains(&primary) {
+        primary.to_owned()
+    } else {
+        "en".to_owned()
+    }
+}
+
+/// Parses an HTTP `Accept-Language` header (RFC 9110) with `q` quality weights and selects
+/// the highest-priority supported locale, defaulting to `"en"`.
+pub fn parse_accept_language(header: Option<&str>) -> String {
+    let Some(raw) = header.map(str::trim).filter(|s| !s.is_empty()) else {
+        return "en".to_owned();
+    };
+
+    let mut weighted: Vec<(u16, usize, &'static str)> = Vec::new();
+    for (idx, part) in raw.split(',').enumerate() {
+        let mut segments = part.split(';');
+        let tag = segments.next().unwrap_or("").trim();
+        if tag.is_empty() || tag == "*" {
+            continue;
+        }
+        let mut q_milli: u16 = 1000;
+        let mut valid_q = true;
+        for param in segments {
+            let param = param.trim();
+            if let Some(val) = param
+                .strip_prefix("q=")
+                .or_else(|| param.strip_prefix("Q="))
+            {
+                match val.trim().parse::<f32>() {
+                    Ok(q) if (0.0..=1.0).contains(&q) => {
+                        q_milli = (q * 1000.0).round() as u16;
+                    }
+                    _ => {
+                        valid_q = false;
+                    }
+                }
+            }
+        }
+        if !valid_q || q_milli == 0 {
+            continue;
+        }
+
+        let lower = tag.to_ascii_lowercase().replace('_', "-");
+        let primary = lower.split('-').next().unwrap_or("");
+        if let Some(&supported) = SUPPORTED_LOCALES.iter().find(|&&loc| loc == primary) {
+            weighted.push((q_milli, idx, supported));
+        }
+    }
+
+    weighted.sort_by(|a, b| b.0.cmp(&a.0).then_with(|| a.1.cmp(&b.1)));
+    weighted
+        .first()
+        .map(|(_, _, loc)| (*loc).to_owned())
+        .unwrap_or_else(|| "en".to_owned())
+}
+
+/// Enforces COPPA & GDPR Art. 8 data minimization and parental consent rules for child/minor
+/// non-login managed profiles.
+pub fn validate_managed_person_coppa(
+    is_minor: bool,
+    email: Option<&str>,
+    parental_consent_attested: bool,
+) -> Result<(), DomainError> {
+    if !is_minor {
+        return Ok(());
+    }
+    if email.is_some_and(|e| !e.trim().is_empty()) {
+        return Err(DomainError::ValidationError(
+            "COPPA / GDPR Art. 8: email addresses cannot be stored for children/minors.".to_owned(),
+        ));
+    }
+    if !parental_consent_attested {
+        return Err(DomainError::ValidationError(
+            "Parental/guardian consent attestation is required to create a child/minor profile."
+                .to_owned(),
+        ));
+    }
+    Ok(())
+}
+
+/// Resolves effective `(preferences, external_media, gpc_applied)` consent values.
+///
+/// GLOBAL PRIVACY CONTROL (CCPA/CPRA & EU ePrivacy):
+/// When `gpc_signal` is `true`, non-essential consent categories are unconditionally
+/// suppressed to `(false, false, true)` regardless of requested toggles.
+pub fn resolve_consent_update(
+    requested_preferences: bool,
+    requested_external_media: bool,
+    gpc_signal: bool,
+) -> (bool, bool, bool) {
+    if gpc_signal {
+        (false, false, true)
+    } else {
+        (requested_preferences, requested_external_media, false)
+    }
+}
+
+/// Validates exact typed confirmation phrase for GDPR Art. 17 account erasure.
+pub fn validate_account_erasure_confirmation(confirm: &str) -> Result<(), DomainError> {
+    if confirm != "DELETE MY ACCOUNT" {
+        return Err(DomainError::ValidationError(
+            "Account erasure requires exact confirmation text \"DELETE MY ACCOUNT\".".to_owned(),
+        ));
+    }
+    Ok(())
+}
+
+/// Outcome of removing an erased user from a `Group`.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum GroupErasureOutcome {
+    /// No members remain; caller must delete all group presents, budgets, and the group itself.
+    DeletedEmptyGroup,
+    /// At least one member remains; creator ownership and dangling creator references were
+    /// reassigned to `new_creator` (preferring an existing co-admin).
+    RetainedWithTransfer { new_creator: UserId },
+}
+
+/// Pure domain transition for GDPR Art. 17 erasure of `actor` from `group`.
+///
+/// INVARIANTS:
+/// - Removes `actor` from `member_ids`, `member_subgroups`, `member_contact_emails`,
+///   `admin_ids`, and `admin_reveal_own_claims`.
+/// - Removes any `PendingMember` whose email matches `actor_email` (case-insensitively).
+/// - If `member_ids` becomes empty, returns `DeletedEmptyGroup`.
+/// - Otherwise, if `group.created_by == *actor`, transfers `created_by` to the FIRST remaining
+///   admin in `admin_ids` who is still in `member_ids` (or else `member_ids[0]`), and ensures
+///   `admin_ids` contains the new creator.
+/// - Scrubs `created_by == *actor` on remaining `subgroups` and `managed_persons`, and
+///   `added_by == *actor` on remaining `pending_members`, leaving zero dangling references.
+pub fn apply_erase_user_from_group(
+    group: &mut Group,
+    actor: &UserId,
+    actor_email: &str,
+) -> GroupErasureOutcome {
+    group.member_ids.retain(|id| id != actor);
+    group.member_subgroups.remove(actor);
+    group.member_contact_emails.remove(actor);
+    group.admin_ids.retain(|id| id != actor);
+    group.admin_reveal_own_claims.remove(actor);
+
+    let trimmed_email = actor_email.trim();
+    if !trimmed_email.is_empty() {
+        group
+            .pending_members
+            .retain(|pm| !pm.email.eq_ignore_ascii_case(trimmed_email));
+    }
+
+    if group.member_ids.is_empty() {
+        return GroupErasureOutcome::DeletedEmptyGroup;
+    }
+
+    if group.created_by == *actor {
+        let new_creator = group
+            .admin_ids
+            .iter()
+            .find(|id| group.member_ids.contains(id))
+            .cloned()
+            .unwrap_or_else(|| group.member_ids[0].clone());
+        group.created_by = new_creator.clone();
+        if !group.admin_ids.contains(&new_creator) {
+            group.admin_ids.push(new_creator);
+        }
+    }
+
+    let replacement = group.created_by.clone();
+    for sg in &mut group.subgroups {
+        if sg.created_by == *actor {
+            sg.created_by = replacement.clone();
+        }
+    }
+    for mp in &mut group.managed_persons {
+        if mp.created_by == *actor {
+            mp.created_by = replacement.clone();
+        }
+    }
+    for pm in &mut group.pending_members {
+        if pm.added_by == *actor {
+            pm.added_by = replacement.clone();
+        }
+    }
+
+    GroupErasureOutcome::RetainedWithTransfer {
+        new_creator: replacement,
+    }
 }
 
 #[cfg(test)]
@@ -2670,6 +2906,8 @@ mod tests {
             email: None,
             notes: "Age 6".to_owned(),
             subgroup_id: Some(sg_a.clone()),
+            is_minor: true,
+            parental_consent_attested: true,
             created_by: UserId::new("bob"),
             created_at: now,
         });
@@ -2932,6 +3170,8 @@ mod tests {
             email: None,
             notes: String::new(),
             subgroup_id: Some(sg_carol.clone()),
+            is_minor: true,
+            parental_consent_attested: true,
             created_by: UserId::new("carol"),
             created_at: now,
         });
@@ -3563,7 +3803,7 @@ mod tests {
         );
         assert_eq!(alice_base.coordination.claimed_wish_count, Some(2));
         assert_eq!(alice_base.coordination.unclaimed_wish_count, Some(1));
-        assert_eq!(alice_base.coordination.coverage_percent, Some(66));
+        assert_eq!(alice_base.coordination.coverage_percent, Some(67));
 
         // 2. Purchased-State Non-Interference: mark non-recipient claimed wishes as purchased
         let mut purchased_mutated = base_presents.clone();
@@ -3641,6 +3881,43 @@ mod tests {
             s_unclaimed, s_claimed,
             "When eligible_wish_count < 3, claimed vs unclaimed MUST produce identical GroupStatusView"
         );
+
+        // Self-Claim Subtraction Attack guard: 3 eligible wishes where viewer claimed 1 ->
+        // non-viewer pool (3 - 1 = 2 < 3) must remain SuppressedSmallSample.
+        let three_with_self_claim = vec![
+            make_present_for(
+                "p1",
+                "grp-1",
+                RecipientTarget::AccountUser(UserId::new("bob")),
+                Some(1000),
+                Some("alice"),
+                false,
+            ),
+            make_present_for(
+                "p2",
+                "grp-1",
+                RecipientTarget::AccountUser(UserId::new("bob")),
+                Some(2000),
+                None,
+                false,
+            ),
+            make_present_for(
+                "p3",
+                "grp-1",
+                RecipientTarget::AccountUser(UserId::new("bob")),
+                Some(3000),
+                None,
+                false,
+            ),
+        ];
+        let s_self_sub =
+            compute_group_status(&group, &UserId::new("alice"), &users, &three_with_self_claim)
+                .unwrap();
+        assert_eq!(
+            s_self_sub.coordination.visibility,
+            CoordinationVisibility::SuppressedSmallSample
+        );
+        assert_eq!(s_self_sub.coordination.claimed_wish_count, None);
     }
 
     #[test]
@@ -3680,15 +3957,19 @@ mod tests {
             email: None,
             notes: String::new(),
             subgroup_id: Some(sg_ready.clone()),
+            is_minor: true,
+            parental_consent_attested: true,
             created_by: UserId::new("alice"),
             created_at: now,
         });
         group.managed_persons.push(ManagedPerson {
             id: child_without_wish.clone(),
             name: "Maya".to_owned(),
-            email: None,
-            notes: String::new(),
+            email: Some("maya.adult@example.com".to_owned()),
+            notes: "Prefers books".to_owned(),
             subgroup_id: None,
+            is_minor: false,
+            parental_consent_attested: false,
             created_by: UserId::new("alice"),
             created_at: now,
         });
@@ -3801,6 +4082,7 @@ mod tests {
         let kinds: Vec<MissingActionKind> =
             status.missing_actions.iter().map(|a| a.kind).collect();
         assert!(kinds.contains(&MissingActionKind::ViewerMissingWishes));
+        assert!(!kinds.contains(&MissingActionKind::ViewerWishesMissingPrice));
         assert!(kinds.contains(&MissingActionKind::MembersMissingWishes));
         assert!(kinds.contains(&MissingActionKind::ManagedPersonsMissingWishes));
         assert!(kinds.contains(&MissingActionKind::PendingMembersWaiting));
@@ -3808,8 +4090,33 @@ mod tests {
         assert!(kinds.contains(&MissingActionKind::SubgroupsMissingWishes));
         assert!(kinds.contains(&MissingActionKind::UnclaimedOthersWishes));
         assert!(kinds.contains(&MissingActionKind::UnassignedPeople));
-        assert!(kinds.contains(&MissingActionKind::ViewerWishesMissingPrice));
         assert!(kinds.contains(&MissingActionKind::OthersWishesMissingPrice));
+
+        // Adding a personal unpriced wish for Alice clears ViewerMissingWishes and triggers ViewerWishesMissingPrice
+        let mut with_personal_unpriced = presents.clone();
+        with_personal_unpriced.push(make_present_for(
+            "p-alice-unpriced",
+            "grp-1",
+            RecipientTarget::AccountUser(UserId::new("alice")),
+            None,
+            None,
+            false,
+        ));
+        let status_personal =
+            compute_group_status(&group, &UserId::new("alice"), &users, &with_personal_unpriced)
+                .unwrap();
+        let personal_kinds: Vec<MissingActionKind> = status_personal
+            .missing_actions
+            .iter()
+            .map(|a| a.kind)
+            .collect();
+        assert!(!personal_kinds.contains(&MissingActionKind::ViewerMissingWishes));
+        assert!(personal_kinds.contains(&MissingActionKind::ViewerWishesMissingPrice));
+
+        // COPPA is_minor projection verified
+        let alpha_sg = status.subgroups.iter().find(|s| s.id == sg_ready).unwrap();
+        assert!(alpha_sg.managed_persons[0].is_minor);
+        assert!(!status.unassigned.managed_persons[0].is_minor);
 
         // EmptySubgroups (Beta) and SubgroupsMissingWishes (Gamma) must be disjoint
         let empty_action = status
@@ -3853,6 +4160,8 @@ mod tests {
             email: None,
             notes: String::new(),
             subgroup_id: Some(deleted_sg.clone()),
+            is_minor: true,
+            parental_consent_attested: true,
             created_by: UserId::new("alice"),
             created_at: now,
         });
@@ -3880,6 +4189,18 @@ mod tests {
             .unwrap();
 
         assert_eq!(s1, s2, "Dangling deleted subgroup wish must remain Surprise-Shielded");
+        let mut cleaned_group = group.clone();
+        cleaned_group.member_subgroups.clear();
+        let s_cleaned = compute_group_status(
+            &cleaned_group,
+            &UserId::new("alice"),
+            &users,
+            &presents_bought,
+        )
+        .unwrap();
+        assert_eq!(s_cleaned.coordination.eligible_wish_count, 0);
+        assert_eq!(s_cleaned.coordination.shielded_own_wish_count, 1);
+
         assert_eq!(s1.subgroups.len(), 0);
         assert_eq!(s1.unassigned.member_count, 2);
         assert_eq!(s1.unassigned.managed_person_count, 1);
@@ -3889,5 +4210,153 @@ mod tests {
             s1.unassigned.wishlist_total_value_cents,
             s1.totals.wishlist_total_value_cents
         );
+    }
+
+    #[test]
+    fn locale_normalization_and_accept_language_negotiation() {
+        assert_eq!(normalize_locale(None), "en");
+        assert_eq!(normalize_locale(Some("  ")), "en");
+        assert_eq!(normalize_locale(Some("es-ES")), "es");
+        assert_eq!(normalize_locale(Some("ca_ES")), "ca");
+        assert_eq!(normalize_locale(Some("FR-ca")), "fr");
+        assert_eq!(normalize_locale(Some("de-AT")), "de");
+        assert_eq!(normalize_locale(Some("ar-SA")), "ar");
+        assert_eq!(normalize_locale(Some("ja-JP")), "en");
+
+        assert_eq!(parse_accept_language(None), "en");
+        assert_eq!(
+            parse_accept_language(Some("ja-JP, fr-FR;q=0.7, ca-ES;q=0.9")),
+            "ca"
+        );
+        assert_eq!(
+            parse_accept_language(Some("es;q=0, de-DE;q=0.8, en;q=0.5")),
+            "de"
+        );
+        assert_eq!(parse_accept_language(Some("ar-EG,en;q=0.5")), "ar");
+        assert_eq!(parse_accept_language(Some("*;q=0.8")), "en");
+    }
+
+    #[test]
+    fn coppa_minor_validation_enforces_email_minimization_and_parental_attestation() {
+        // Non-minor may have email without parental attestation
+        assert!(validate_managed_person_coppa(false, Some("grandma@example.com"), false).is_ok());
+
+        // Minor with email is rejected even if parental consent is attested
+        assert!(validate_managed_person_coppa(true, Some("kid@example.com"), true).is_err());
+
+        // Minor without parental attestation is rejected even with no email
+        assert!(validate_managed_person_coppa(true, None, false).is_err());
+        assert!(validate_managed_person_coppa(true, Some("   "), false).is_err());
+
+        // Minor with parental attestation and no email is accepted
+        assert!(validate_managed_person_coppa(true, None, true).is_ok());
+        assert!(validate_managed_person_coppa(true, Some("   "), true).is_ok());
+    }
+
+    #[test]
+    fn consent_gpc_override_and_erasure_confirmation() {
+        assert_eq!(resolve_consent_update(true, true, false), (true, true, false));
+        assert_eq!(
+            resolve_consent_update(true, false, false),
+            (true, false, false)
+        );
+        assert_eq!(
+            resolve_consent_update(true, true, true),
+            (false, false, true)
+        );
+        assert_eq!(
+            resolve_consent_update(false, false, true),
+            (false, false, true)
+        );
+
+        assert!(validate_account_erasure_confirmation("DELETE MY ACCOUNT").is_ok());
+        assert!(validate_account_erasure_confirmation("delete my account").is_err());
+        assert!(validate_account_erasure_confirmation("DELETE").is_err());
+        assert!(validate_account_erasure_confirmation("").is_err());
+    }
+
+    #[test]
+    fn apply_erase_user_from_group_transfers_creator_to_coadmin_and_scrubs_refs() {
+        use crate::domain::ids::PendingMemberId;
+
+        let now = Utc::now();
+        let alice = UserId::new("alice");
+        let bob = UserId::new("bob");
+        let carol = UserId::new("carol");
+        let sg_id = SubgroupId::new("sg-1");
+
+        let mut group = sample_group(&["alice", "bob", "carol"]);
+        // Carol is a co-admin; Bob is a regular member (even though Bob appears first in member_ids)
+        group.admin_ids = vec![alice.clone(), carol.clone()];
+        group.admin_reveal_own_claims.insert(alice.clone());
+        group.member_subgroups.insert(alice.clone(), sg_id.clone());
+        group
+            .member_contact_emails
+            .insert(alice.clone(), "alice@example.com".to_owned());
+        group.subgroups.push(Subgroup {
+            id: sg_id,
+            name: "Family".to_owned(),
+            description: String::new(),
+            created_by: alice.clone(),
+            created_at: now,
+        });
+        group.managed_persons.push(ManagedPerson {
+            id: ManagedPersonId::new("mp-1"),
+            name: "Kid".to_owned(),
+            email: None,
+            notes: String::new(),
+            subgroup_id: None,
+            is_minor: true,
+            parental_consent_attested: true,
+            created_by: alice.clone(),
+            created_at: now,
+        });
+        group.pending_members.push(PendingMember {
+            id: PendingMemberId::new("pm-1"),
+            email: "alice@example.com".to_owned(),
+            name: "Alice Pending".to_owned(),
+            subgroup_id: None,
+            make_admin: false,
+            added_by: bob.clone(),
+            created_at: now,
+        });
+        group.pending_members.push(PendingMember {
+            id: PendingMemberId::new("pm-2"),
+            email: "dave@example.com".to_owned(),
+            name: "Dave".to_owned(),
+            subgroup_id: None,
+            make_admin: false,
+            added_by: alice.clone(),
+            created_at: now,
+        });
+
+        let outcome = apply_erase_user_from_group(&mut group, &alice, "ALICE@example.com");
+        assert_eq!(
+            outcome,
+            GroupErasureOutcome::RetainedWithTransfer {
+                new_creator: carol.clone()
+            }
+        );
+        assert!(!group.is_member(&alice));
+        assert!(!group.admin_ids.contains(&alice));
+        assert!(!group.admin_reveal_own_claims.contains(&alice));
+        assert!(!group.member_subgroups.contains_key(&alice));
+        assert!(!group.member_contact_emails.contains_key(&alice));
+        assert_eq!(group.created_by, carol);
+        assert!(group.is_creator(&carol));
+        assert!(group.is_admin(&carol));
+        assert_eq!(group.subgroups[0].created_by, carol);
+        assert_eq!(group.managed_persons[0].created_by, carol);
+        assert_eq!(group.pending_members.len(), 1);
+        assert_eq!(group.pending_members[0].email, "dave@example.com");
+        assert_eq!(group.pending_members[0].added_by, carol);
+
+        // Solo-member group returns DeletedEmptyGroup
+        let mut solo = sample_group(&["alice"]);
+        assert_eq!(
+            apply_erase_user_from_group(&mut solo, &alice, "alice@example.com"),
+            GroupErasureOutcome::DeletedEmptyGroup
+        );
+        assert!(solo.member_ids.is_empty());
     }
 }

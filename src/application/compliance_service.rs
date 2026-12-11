@@ -1,0 +1,603 @@
+use std::collections::HashMap;
+use std::sync::Arc;
+
+use chrono::Duration;
+
+use crate::application::ports::{
+    BudgetRepository, Clock, ConsentRepository, GroupLock, GroupRepository, MailActivityRepository,
+    MailPreferencesRepository, PresentRepository, SessionRepository, UserRepository,
+};
+use crate::config::LegalConfig;
+use crate::domain::entities::{
+    ConsentRecord, Group, MailPreferences, Present, RecipientTarget, User,
+};
+use crate::domain::errors::DomainError;
+use crate::domain::ids::UserId;
+use crate::domain::rules::{
+    CONSENT_TTL_DAYS, GroupErasureOutcome, SUPPORTED_LOCALES, apply_erase_user_from_group,
+    build_managed_person_view, build_subgroup_view, is_present_recipient, normalize_locale,
+    parse_accept_language, project_for_buyer, project_for_recipient, resolve_consent_update,
+    validate_account_erasure_confirmation,
+};
+use crate::domain::views::{
+    AccountErasureResultView, ConsentStatusView, CookieDisclosureView, DsarExportView,
+    DsarGroupMembershipView, DsarManagedPersonView, DsarProfileView, DsarSubgroupView,
+    ExportedSessionView, LegalNoticeView,
+};
+
+pub fn user_consent_subject_key(user_id: &UserId) -> String {
+    format!("user:{}", user_id.as_str())
+}
+
+pub fn anon_consent_subject_key(consent_id: &str) -> String {
+    format!("anon:{consent_id}")
+}
+
+/// Application service orchestrating multi-country regulatory compliance workflows:
+/// - Legal Notice & Impressum / Sub-processor disclosures (DDG / LSSI-CE / LCEN / GDPR Art. 13)
+/// - ePrivacy / CNIL 180-day consent management with CCPA/CPRA `Sec-GPC: 1` enforcement
+/// - GDPR Art. 15/20 portable DSAR export with Art. 15(4) Surprise Shield blindness
+/// - GDPR Art. 17 right to erasure with session-first revocation, claim release, creator transfer,
+///   and empty-group garbage collection under `GroupLock`
+pub struct ComplianceService {
+    users: Arc<dyn UserRepository>,
+    groups: Arc<dyn GroupRepository>,
+    presents: Arc<dyn PresentRepository>,
+    budgets: Arc<dyn BudgetRepository>,
+    sessions: Arc<dyn SessionRepository>,
+    consents: Arc<dyn ConsentRepository>,
+    mail_prefs: Arc<dyn MailPreferencesRepository>,
+    mail_activity: Arc<dyn MailActivityRepository>,
+    group_lock: Arc<dyn GroupLock>,
+    clock: Arc<dyn Clock>,
+    legal: LegalConfig,
+    hosting_region: Option<String>,
+    mail_subprocessor_enabled: bool,
+    mail_subprocessor_name: Option<String>,
+    mail_retention_max_entries: usize,
+}
+
+impl ComplianceService {
+    #[allow(clippy::too_many_arguments)]
+    pub fn new(
+        users: Arc<dyn UserRepository>,
+        groups: Arc<dyn GroupRepository>,
+        presents: Arc<dyn PresentRepository>,
+        budgets: Arc<dyn BudgetRepository>,
+        sessions: Arc<dyn SessionRepository>,
+        consents: Arc<dyn ConsentRepository>,
+        mail_prefs: Arc<dyn MailPreferencesRepository>,
+        mail_activity: Arc<dyn MailActivityRepository>,
+        group_lock: Arc<dyn GroupLock>,
+        clock: Arc<dyn Clock>,
+        legal: LegalConfig,
+        hosting_region: Option<String>,
+        mail_subprocessor_enabled: bool,
+        mail_subprocessor_name: Option<String>,
+        mail_retention_max_entries: usize,
+    ) -> Self {
+        Self {
+            users,
+            groups,
+            presents,
+            budgets,
+            sessions,
+            consents,
+            mail_prefs,
+            mail_activity,
+            group_lock,
+            clock,
+            legal,
+            hosting_region,
+            mail_subprocessor_enabled,
+            mail_subprocessor_name,
+            mail_retention_max_entries,
+        }
+    }
+
+    pub fn get_legal_notice(
+        &self,
+        accept_language: Option<&str>,
+        explicit_locale: Option<&str>,
+    ) -> LegalNoticeView {
+        let locale = match explicit_locale.map(str::trim).filter(|s| !s.is_empty()) {
+            Some(raw) => normalize_locale(Some(raw)),
+            None => parse_accept_language(accept_language),
+        };
+
+        LegalNoticeView {
+            locale,
+            supported_locales: SUPPORTED_LOCALES.iter().map(|s| (*s).to_owned()).collect(),
+            operator_name: self.legal.operator_name.clone(),
+            operator_address: self.legal.operator_address.clone(),
+            contact_email: self.legal.contact_email.clone(),
+            dpo_email: self.legal.dpo_email.clone(),
+            register_info: self.legal.register_info.clone(),
+            vat_id: self.legal.vat_id.clone(),
+            jurisdiction: self.legal.jurisdiction.clone(),
+            privacy_policy_version: self.legal.privacy_policy_version.clone(),
+            operator_configured: self.legal.is_configured(),
+            hosting_region: self.hosting_region.clone(),
+            mail_subprocessor_enabled: self.mail_subprocessor_enabled,
+            mail_subprocessor_name: self.mail_subprocessor_name.clone(),
+            mail_retention_max_entries: self.mail_retention_max_entries,
+            consent_ttl_days: CONSENT_TTL_DAYS,
+            cookies: vec![
+                CookieDisclosureView {
+                    name: "apfa_session".to_owned(),
+                    category: "essential".to_owned(),
+                    purpose: "Maintains your authenticated login session.".to_owned(),
+                    retention: "14 days".to_owned(),
+                    http_only: true,
+                    same_site: "Lax".to_owned(),
+                },
+                CookieDisclosureView {
+                    name: "apfa_oauth_state".to_owned(),
+                    category: "essential".to_owned(),
+                    purpose: "Protects Google OAuth 2.0 PKCE login against CSRF attacks."
+                        .to_owned(),
+                    retention: "10 minutes".to_owned(),
+                    http_only: true,
+                    same_site: "Lax".to_owned(),
+                },
+                CookieDisclosureView {
+                    name: "apfa_consent_id".to_owned(),
+                    category: "essential".to_owned(),
+                    purpose: "Links an anonymous visitor to their server-stored privacy and cookie consent record."
+                        .to_owned(),
+                    retention: format!("{CONSENT_TTL_DAYS} days"),
+                    http_only: true,
+                    same_site: "Lax".to_owned(),
+                },
+            ],
+        }
+    }
+
+    /// Reads the effective consent status for `subject_key` (with optional fallback key, e.g.
+    /// anonymous visitor cookie when an authenticated user has not yet saved an account-level choice).
+    ///
+    /// Missing, expired (> 180 days), or outdated-policy records default strictly to DENY
+    /// (`has_choice: false, preferences: false, external_media: false`).
+    /// When `gpc_signal` (`Sec-GPC: 1`) is true, non-essential toggles are ALWAYS suppressed.
+    pub async fn get_consent(
+        &self,
+        primary_subject_key: Option<&str>,
+        fallback_subject_key: Option<&str>,
+        gpc_signal: bool,
+        accept_language: Option<&str>,
+    ) -> Result<ConsentStatusView, DomainError> {
+        let now = self.clock.now();
+        let fallback_locale = parse_accept_language(accept_language);
+
+        let mut loaded: Option<ConsentRecord> = None;
+        if let Some(key) = primary_subject_key {
+            loaded = self.consents.find(key).await?;
+        }
+        if loaded.is_none()
+            && let Some(fallback_key) = fallback_subject_key
+        {
+            loaded = self.consents.find(fallback_key).await?;
+        }
+
+        let valid_record = loaded.filter(|rec| {
+            !rec.is_expired(now) && rec.policy_version == self.legal.privacy_policy_version
+        });
+
+        match valid_record {
+            Some(record) => {
+                let (preferences, external_media, gpc_applied) = if gpc_signal {
+                    (false, false, true)
+                } else {
+                    (
+                        record.effective_allows_preferences(now),
+                        record.effective_allows_external_media(now),
+                        record.gpc_applied,
+                    )
+                };
+
+                Ok(ConsentStatusView {
+                    has_choice: true,
+                    necessary: true,
+                    preferences,
+                    external_media,
+                    gpc_signal_detected: gpc_signal,
+                    gpc_applied,
+                    locale: record.locale,
+                    policy_version: record.policy_version,
+                    updated_at: Some(record.updated_at),
+                    expires_at: Some(record.expires_at),
+                    ttl_days: CONSENT_TTL_DAYS,
+                })
+            }
+            None => Ok(ConsentStatusView {
+                has_choice: false,
+                necessary: true,
+                preferences: false,
+                external_media: false,
+                gpc_signal_detected: gpc_signal,
+                gpc_applied: gpc_signal,
+                locale: fallback_locale,
+                policy_version: self.legal.privacy_policy_version.clone(),
+                updated_at: None,
+                expires_at: None,
+                ttl_days: CONSENT_TTL_DAYS,
+            }),
+        }
+    }
+
+    /// Saves a consent choice under `subject_key` with CNIL 180-day TTL and unconditional
+    /// `Sec-GPC: 1` suppression of non-essential categories.
+    pub async fn save_consent(
+        &self,
+        subject_key: &str,
+        requested_preferences: bool,
+        requested_external_media: bool,
+        requested_locale: Option<&str>,
+        accept_language: Option<&str>,
+        gpc_signal: bool,
+    ) -> Result<ConsentStatusView, DomainError> {
+        let (preferences, external_media, gpc_applied) = resolve_consent_update(
+            requested_preferences,
+            requested_external_media,
+            gpc_signal,
+        );
+        let locale = match requested_locale.map(str::trim).filter(|s| !s.is_empty()) {
+            Some(raw) => normalize_locale(Some(raw)),
+            None => parse_accept_language(accept_language),
+        };
+        let now = self.clock.now();
+        let expires_at = now + Duration::days(CONSENT_TTL_DAYS);
+
+        let record = ConsentRecord {
+            subject_key: subject_key.to_owned(),
+            necessary: true,
+            preferences,
+            external_media,
+            gpc_applied,
+            locale: locale.clone(),
+            policy_version: self.legal.privacy_policy_version.clone(),
+            updated_at: now,
+            expires_at,
+        };
+        self.consents.save(&record).await?;
+
+        Ok(ConsentStatusView {
+            has_choice: true,
+            necessary: true,
+            preferences,
+            external_media,
+            gpc_signal_detected: gpc_signal,
+            gpc_applied,
+            locale,
+            policy_version: record.policy_version,
+            updated_at: Some(now),
+            expires_at: Some(expires_at),
+            ttl_days: CONSENT_TTL_DAYS,
+        })
+    }
+
+    /// Returns `true` if a persisted consent record currently exists for `subject_key`.
+    pub async fn consent_exists(&self, subject_key: &str) -> Result<bool, DomainError> {
+        Ok(self.consents.find(subject_key).await?.is_some())
+    }
+
+    /// Deletes a persisted consent record by `subject_key`, returning `true` if a file existed.
+    pub async fn delete_consent(&self, subject_key: &str) -> Result<bool, DomainError> {
+        self.consents.delete(subject_key).await
+    }
+
+    /// Prunes all expired consent audit files (`now >= expires_at`).
+    pub async fn prune_expired_consents(&self) -> Result<usize, DomainError> {
+        self.consents.prune_expired(self.clock.now()).await
+    }
+
+    /// Builds a complete GDPR Art. 15 / Art. 20 portable data export for `actor`.
+    ///
+    /// CRITICAL PRIVACY INVARIANT (GDPR Art. 15(4) — rights and freedoms of others):
+    /// Every wish in `my_wishes` (both personal AND subgroup wishes) is projected strictly via
+    /// blind `project_for_recipient(...)`, guaranteeing ZERO `claimed_by_id`, `claimed_by_name`,
+    /// or `purchased` fields EVEN IF `actor` had `admin_reveal_own_claims` enabled!
+    pub async fn export_my_data(&self, actor: &UserId) -> Result<DsarExportView, DomainError> {
+        let user = self
+            .users
+            .find_by_id(actor)
+            .await?
+            .ok_or(DomainError::Unauthorized)?;
+        let now = self.clock.now();
+
+        let profile = DsarProfileView {
+            id: user.id.clone(),
+            google_sub: user.google_sub,
+            email: user.email,
+            name: user.name,
+            avatar_url: user.avatar_url,
+            created_at: user.created_at,
+            updated_at: user.updated_at,
+        };
+
+        let consent = self.consents.find(&user_consent_subject_key(actor)).await?;
+        let active_sessions = self
+            .sessions
+            .list_active_for_user(actor, now)
+            .await?
+            .into_iter()
+            .map(|s| ExportedSessionView {
+                created_at: s.created_at,
+                expires_at: s.expires_at,
+            })
+            .collect();
+        let mail_preferences = self
+            .mail_prefs
+            .find(actor)
+            .await?
+            .unwrap_or_else(|| MailPreferences::default_for(actor.clone(), now));
+        let mail_activity = self
+            .mail_activity
+            .list_for_user(actor, self.mail_retention_max_entries)
+            .await?;
+
+        let mut user_groups = self.groups.list_for_user(actor).await?;
+        user_groups.sort_by_key(|g| std::cmp::Reverse(g.created_at));
+
+        let mut groups = Vec::with_capacity(user_groups.len());
+        let mut my_wishes = Vec::new();
+        let mut my_claims = Vec::new();
+        let mut created_managed_persons = Vec::new();
+        let mut created_subgroups = Vec::new();
+
+        for group in &user_groups {
+            let subgroup_id = group.user_subgroup_id(actor).cloned();
+            let subgroup_name = subgroup_id
+                .as_ref()
+                .and_then(|sg_id| group.find_subgroup(sg_id))
+                .map(|sg| sg.name.clone());
+
+            groups.push(DsarGroupMembershipView {
+                group_id: group.id.clone(),
+                group_name: group.name.clone(),
+                currency: group.currency.clone(),
+                is_creator: group.is_creator(actor),
+                is_admin: group.is_admin(actor),
+                reveal_own_claims: group.can_reveal_own_claims(actor),
+                subgroup_id,
+                subgroup_name,
+                contact_email: group.member_contact_emails.get(actor).cloned(),
+                group_created_at: group.created_at,
+            });
+
+            for mp in &group.managed_persons {
+                if mp.created_by == *actor {
+                    created_managed_persons.push(DsarManagedPersonView {
+                        group_id: group.id.clone(),
+                        group_name: group.name.clone(),
+                        person: build_managed_person_view(mp, group),
+                    });
+                }
+            }
+
+            for sg in &group.subgroups {
+                if sg.created_by == *actor {
+                    created_subgroups.push(DsarSubgroupView {
+                        group_id: group.id.clone(),
+                        group_name: group.name.clone(),
+                        subgroup: build_subgroup_view(sg, group),
+                    });
+                }
+            }
+
+            let members = self.users.find_many_by_ids(&group.member_ids).await?;
+            let users_map: HashMap<UserId, User> =
+                members.into_iter().map(|u| (u.id.clone(), u)).collect();
+
+            let group_presents = self.presents.list_by_group(&group.id).await?;
+            for present in &group_presents {
+                if is_present_recipient(present, actor, group) {
+                    let target_name = resolve_target_name(present, group, &users_map);
+                    // STRICT GDPR Art. 15(4) Surprise Shield: ALWAYS use blind `project_for_recipient`
+                    // (never `project_for_recipient_wishlist`), even if actor is an unhidden admin!
+                    my_wishes.push(project_for_recipient(present, actor, group, target_name)?);
+                } else if present.claimed_by.as_ref() == Some(actor) {
+                    let target_name = resolve_target_name(present, group, &users_map);
+                    let recipient_avatar = match present.effective_target() {
+                        RecipientTarget::AccountUser(uid) => {
+                            users_map.get(&uid).and_then(|u| u.avatar_url.clone())
+                        }
+                        RecipientTarget::ManagedPerson(_) | RecipientTarget::Subgroup(_) => None,
+                    };
+                    my_claims.push(project_for_buyer(
+                        present,
+                        actor,
+                        group,
+                        target_name,
+                        recipient_avatar,
+                    )?);
+                }
+            }
+        }
+
+        my_wishes.sort_by_key(|p| std::cmp::Reverse(p.created_at));
+        my_claims.sort_by_key(|p| std::cmp::Reverse(p.claimed_at));
+        created_managed_persons.sort_by_key(|mp| std::cmp::Reverse(mp.person.created_at));
+        created_subgroups.sort_by_key(|sg| std::cmp::Reverse(sg.subgroup.created_at));
+
+        let my_budgets = self.budgets.list_by_user(actor).await?;
+
+        Ok(DsarExportView {
+            exported_at: now,
+            policy_version: self.legal.privacy_policy_version.clone(),
+            profile,
+            consent,
+            active_sessions,
+            mail_preferences,
+            mail_activity,
+            groups,
+            my_wishes,
+            my_claims,
+            my_budgets,
+            created_managed_persons,
+            created_subgroups,
+        })
+    }
+
+    /// Permanently erases `actor`'s account and all personal data (GDPR Art. 17 right to erasure).
+    ///
+    /// Ordering invariants:
+    /// 1. Validates exact confirmation `"DELETE MY ACCOUNT"` BEFORE mutating any state.
+    /// 2. Revokes ALL active sessions for `actor` FIRST so concurrent tabs/devices are immediately
+    ///    logged out and cannot mutate state mid-erasure.
+    /// 3. Under per-group `GroupLock`, for every group where `actor` is a member or pending invitee:
+    ///    - Releases active claims held by `actor` (preserving `updated_at`).
+    ///    - Deletes all `AccountUser(actor)` presents.
+    ///    - Applies `apply_erase_user_from_group`:
+    ///      - If empty, deletes remaining presents & budgets FIRST, then deletes the empty group.
+    ///      - If other members remain, scrubs `created_by` on surviving presents to `new_creator`
+    ///        (preferring a remaining co-admin) and commits the group mutation atomically.
+    /// 4. Deletes remaining private budgets, mail preferences, mail activity, consent records,
+    ///    and finally `users/<actor>.json`.
+    pub async fn erase_my_account(
+        &self,
+        actor: &UserId,
+        confirm: &str,
+        anon_consent_subject: Option<&str>,
+    ) -> Result<AccountErasureResultView, DomainError> {
+        validate_account_erasure_confirmation(confirm)?;
+
+        let user = self
+            .users
+            .find_by_id(actor)
+            .await?
+            .ok_or(DomainError::Unauthorized)?;
+
+        // Step 1: Invalidate ALL sessions FIRST to block concurrent requests mid-erasure.
+        let sessions_revoked = self.sessions.delete_all_for_user(actor).await?;
+
+        let all_groups = self.groups.list_all().await?;
+        let candidate_groups: Vec<Group> = all_groups
+            .into_iter()
+            .filter(|g| {
+                g.is_member(actor)
+                    || g.pending_members
+                        .iter()
+                        .any(|pm| pm.email.eq_ignore_ascii_case(&user.email))
+            })
+            .collect();
+
+        let mut claims_released = 0usize;
+        let mut presents_deleted = 0usize;
+        let mut groups_left = 0usize;
+        let mut groups_deleted = 0usize;
+        let mut budgets_deleted = 0usize;
+
+        // Step 2: Clean up every affected group under its exclusive GroupLock.
+        for candidate in &candidate_groups {
+            let _group_guard = self.group_lock.lock(&candidate.id).await;
+
+            let Some(fresh_group) = self.groups.find_by_id(&candidate.id).await? else {
+                continue;
+            };
+
+            let was_member = fresh_group.is_member(actor);
+            if was_member {
+                claims_released += self
+                    .presents
+                    .release_claims_by_user(&candidate.id, actor)
+                    .await?;
+                presents_deleted += self
+                    .presents
+                    .delete_by_target(&candidate.id, &RecipientTarget::AccountUser(actor.clone()))
+                    .await?;
+            }
+
+            let mut preview = fresh_group.clone();
+            match apply_erase_user_from_group(&mut preview, actor, &user.email) {
+                GroupErasureOutcome::DeletedEmptyGroup => {
+                    presents_deleted += self.presents.delete_by_group(&candidate.id).await?;
+                    budgets_deleted += self.budgets.delete_by_group(&candidate.id).await?;
+                    self.groups.delete(&candidate.id).await?;
+                    groups_deleted += 1;
+                }
+                GroupErasureOutcome::RetainedWithTransfer { new_creator } => {
+                    self.presents
+                        .scrub_creator_in_group(&candidate.id, actor, &new_creator)
+                        .await?;
+
+                    let actor_id = actor.clone();
+                    let actor_email = user.email.clone();
+                    match self
+                        .groups
+                        .mutate_group(
+                            &candidate.id,
+                            Box::new(move |g| {
+                                let _ = apply_erase_user_from_group(g, &actor_id, &actor_email);
+                                Ok(())
+                            }),
+                        )
+                        .await
+                    {
+                        Ok(_) => {
+                            if was_member {
+                                groups_left += 1;
+                            }
+                        }
+                        Err(DomainError::NotFound) => {}
+                        Err(err) => return Err(err),
+                    }
+                }
+            }
+        }
+
+        // Step 3: Delete remaining personal collections and user profile.
+        budgets_deleted += self.budgets.delete_by_user(actor).await?;
+
+        let mail_preferences_deleted = self.mail_prefs.find(actor).await?.is_some();
+        self.mail_prefs.delete(actor).await?;
+
+        let mail_activity_deleted = !self.mail_activity.list_for_user(actor, 1).await?.is_empty();
+        self.mail_activity.delete_by_user(actor).await?;
+
+        let mut consents_deleted = usize::from(
+            self.consents
+                .delete(&user_consent_subject_key(actor))
+                .await?,
+        );
+        if let Some(anon_key) = anon_consent_subject {
+            consents_deleted += usize::from(self.consents.delete(anon_key).await?);
+        }
+
+        self.users.delete(actor).await?;
+
+        Ok(AccountErasureResultView {
+            erased_user_id: actor.clone(),
+            sessions_revoked,
+            claims_released,
+            presents_deleted,
+            groups_left,
+            groups_deleted,
+            budgets_deleted,
+            consents_deleted,
+            mail_preferences_deleted,
+            mail_activity_deleted,
+        })
+    }
+}
+
+fn resolve_target_name(
+    present: &Present,
+    group: &Group,
+    users_map: &HashMap<UserId, User>,
+) -> String {
+    match present.effective_target() {
+        RecipientTarget::AccountUser(uid) => users_map
+            .get(&uid)
+            .map(|u| u.name.clone())
+            .unwrap_or_else(|| "Unknown".to_owned()),
+        RecipientTarget::ManagedPerson(mp_id) => group
+            .find_managed_person(&mp_id)
+            .map(|mp| mp.name.clone())
+            .unwrap_or_else(|| "Unknown".to_owned()),
+        RecipientTarget::Subgroup(sg_id) => group
+            .find_subgroup(&sg_id)
+            .map(|sg| sg.name.clone())
+            .unwrap_or_else(|| "Unknown".to_owned()),
+    }
+}

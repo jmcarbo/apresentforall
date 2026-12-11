@@ -19,7 +19,7 @@ from typing import Any
 
 from playwright.sync_api import Browser, BrowserContext, Page, Playwright
 
-REPO_ROOT = Path("/home/antigravity/jmcarbo/apresentforall")
+REPO_ROOT = Path(__file__).resolve().parents[2]
 STATIC_DIR = REPO_ROOT / "static"
 PROOFS_DIR = REPO_ROOT / "proofs"
 CHROMIUM_CANDIDATE = Path("/opt/ms-playwright/chromium-1255/chrome-linux64/chrome")
@@ -342,4 +342,18 @@ def take_clean_screenshot(
     if settle_ms > 0:
         page.wait_for_timeout(settle_ms)
     page.screenshot(path=str(path), full_page=full_page)
+
+
+def dismiss_cookie_banner(page: Page, *, accept: bool = False, timeout_ms: int = 2500) -> bool:
+    """Dismiss the GDPR/ePrivacy cookie consent banner if visible."""
+    btn_sel = "#btn-cookie-accept" if accept else "#btn-cookie-reject"
+    banner = page.locator("#cookie-banner")
+    try:
+        banner.wait_for(state="visible", timeout=timeout_ms)
+    except Exception:
+        return False
+    page.click(btn_sel)
+    banner.wait_for(state="hidden", timeout=5000)
+    return True
+
 

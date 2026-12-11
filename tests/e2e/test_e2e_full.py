@@ -75,6 +75,18 @@ def find_forbidden_keys(obj: Any, path: str = "$") -> list[str]:
     return hits
 
 
+def accept_cookies_if_shown(page: Page) -> None:
+    """Explicitly opt into preferences & external store previews for legacy image/storage checks."""
+    banner = page.locator("#cookie-banner")
+    if banner.is_visible():
+        with page.expect_response(
+            lambda r: r.url.endswith("/api/compliance/consent") and r.status == 200,
+            timeout=10000,
+        ):
+            page.click("#btn-cookie-accept")
+        banner.wait_for(state="hidden", timeout=10000)
+
+
 def fetch_and_add_present(
     page: Page,
     product_url: str,
@@ -277,6 +289,7 @@ def run_e2e_suite() -> dict[str, Any]:
                 timeout=10000,
             )
             assert oauth_server.state.stats["pkce_verified"] == 1
+            accept_cookies_if_shown(page_alice)
             record_pass(
                 "2. Alice Google OAuth2 + PKCE Sign-In",
                 f"Signed in as Alice Rivera; PKCE S256 verified ({oauth_server.state.stats['pkce_verified']}x)",
@@ -406,6 +419,7 @@ def run_e2e_suite() -> dict[str, Any]:
 
             sign_in_via_google_oauth(page_bob, rust_server.base_url, "bob", "Bob Chen")
             assert oauth_server.state.stats["pkce_verified"] == 2
+            accept_cookies_if_shown(page_bob)
 
             page_bob.click("#btn-empty-join-group")
             page_bob.wait_for_selector("#modal-join-group[open]", state="visible", timeout=10000)
@@ -466,6 +480,7 @@ def run_e2e_suite() -> dict[str, Any]:
 
             sign_in_via_google_oauth(page_carol, rust_server.base_url, "carol", "Carol Patel")
             assert oauth_server.state.stats["pkce_verified"] == 3
+            accept_cookies_if_shown(page_carol)
 
             page_carol.click("#btn-empty-join-group")
             page_carol.fill("#input-invite-code", invite_code)
@@ -1148,9 +1163,9 @@ def run_e2e_suite() -> dict[str, Any]:
             )
 
             # ------------------------------------------------------------------
-            # 11. Responsive (1440x900 & 390x844 Across ALL 4 Tabs) + Keyboard A11y + Zero Errors
+            # 11. Responsive (1440x900 & 390x844 Across ALL 5 Tabs) + Keyboard A11y + Zero Errors
             # ------------------------------------------------------------------
-            # Desktop keyboard ArrowRight traversal across all 4 tabs
+            # Desktop keyboard ArrowRight traversal across all 5 tabs
             page_bob.focus("#tab-my-wishlist")
             page_bob.keyboard.press("ArrowRight")
             assert page_bob.locator("#tab-others-wishlists").get_attribute("aria-selected") == "true"
@@ -1158,14 +1173,17 @@ def run_e2e_suite() -> dict[str, Any]:
             assert page_bob.locator("#tab-my-buying").get_attribute("aria-selected") == "true"
             page_bob.keyboard.press("ArrowRight")
             assert page_bob.locator("#tab-people-families").get_attribute("aria-selected") == "true"
+            page_bob.keyboard.press("ArrowRight")
+            assert page_bob.locator("#tab-group-status").get_attribute("aria-selected") == "true"
             page_bob.keyboard.press("Home")
             assert page_bob.locator("#tab-my-wishlist").get_attribute("aria-selected") == "true"
 
-            # Mobile viewport (390x844) checks across Landing, Fly Modal & ALL 4 workspace tabs
+            # Mobile viewport (390x844) checks across Landing, Fly Modal & ALL 5 workspace tabs
             ctx_mobile = create_context(browser, {"width": 390, "height": 844})
             page_mobile = ctx_mobile.new_page()
             err_mobile = PageErrorTracker(page_mobile, "mobile-390")
             page_mobile.goto(rust_server.base_url, wait_until="networkidle")
+            accept_cookies_if_shown(page_mobile)
             page_mobile.wait_for_selector("#btn-google-signin", state="visible", timeout=10000)
             page_mobile.wait_for_selector("#btn-deploy-fly", state="visible", timeout=10000)
             mobile_deploy_box = page_mobile.locator("#btn-deploy-fly").bounding_box()
@@ -1190,12 +1208,13 @@ def run_e2e_suite() -> dict[str, Any]:
             page_mobile.wait_for_selector("#modal-deploy-fly[open]", state="hidden", timeout=5000)
 
             sign_in_via_google_oauth(page_mobile, rust_server.base_url, "bob", "Bob Chen")
+            accept_cookies_if_shown(page_mobile)
             page_mobile.wait_for_selector("#workspace-view", state="visible", timeout=10000)
 
-            # Verify compact 2x2 .workspace-tabs grid on 390px mobile (<= 140px total height, each tab >= 48px tall!)
+            # Verify compact 2-row 5-tab .workspace-tabs grid on 390px mobile (<= 140px total height, each tab >= 48px tall!)
             tabs_bar_box = page_mobile.locator(".workspace-tabs").bounding_box()
             assert tabs_bar_box is not None and tabs_bar_box["height"] <= 140, (
-                f"Expected compact 2x2 mobile .workspace-tabs height <= 140px, got {tabs_bar_box}"
+                f"Expected compact 2-row mobile .workspace-tabs height <= 140px, got {tabs_bar_box}"
             )
             tab_boxes = [
                 page_mobile.locator(sel).bounding_box()
@@ -1204,10 +1223,11 @@ def run_e2e_suite() -> dict[str, Any]:
                     "#tab-others-wishlists",
                     "#tab-my-buying",
                     "#tab-people-families",
+                    "#tab-group-status",
                 )
             ]
             assert all(b is not None and b["height"] >= 48 for b in tab_boxes), (
-                f"Expected all 4 mobile 2x2 tabs >= 48px tall: {tab_boxes}"
+                f"Expected all 5 mobile tabs >= 48px tall: {tab_boxes}"
             )
 
             for tab_sel, panel_sel, shot_name, label in (
@@ -1215,14 +1235,16 @@ def run_e2e_suite() -> dict[str, Any]:
                 ("#tab-others-wishlists", "#panel-others-wishlists", "10_mobile_group_wishlists.png", "mobile-group-wishlists"),
                 ("#tab-my-buying", "#panel-my-buying", "11_mobile_my_buying.png", "mobile-shopping-budgets"),
                 ("#tab-people-families", "#panel-people-families", "15_mobile_people_families.png", "mobile-people-families"),
+                ("#tab-group-status", "#panel-group-status", None, "mobile-group-status"),
             ):
                 page_mobile.click(tab_sel)
                 page_mobile.wait_for_selector(panel_sel, state="visible", timeout=10000)
                 assert_no_horizontal_overflow(page_mobile, label)
                 assert_all_visible_images_loaded(page_mobile, label)
-                shot_path = shots_dir / shot_name
-                take_clean_screenshot(page_mobile, shot_path, full_page=True)
-                results["screenshots"].append(str(shot_path))
+                if shot_name:
+                    shot_path = shots_dir / shot_name
+                    take_clean_screenshot(page_mobile, shot_path, full_page=True)
+                    results["screenshots"].append(str(shot_path))
 
             # Verify zero console/page/asset errors across ALL 4 browser contexts
             for tracker in (err_alice, err_bob, err_carol, err_mobile):

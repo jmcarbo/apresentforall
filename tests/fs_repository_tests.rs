@@ -851,7 +851,16 @@ async fn delete_group_wipes_all_group_files_and_preserves_other_groups() {
         .unwrap();
     let sg1_id = g1.subgroups[0].id.clone();
     let g1 = group_svc
-        .add_managed_person(&alice.id, &g1.id, "Kid Leo", None, None, Some(&sg1_id))
+        .add_managed_person(
+            &alice.id,
+            &g1.id,
+            "Kid Leo",
+            None,
+            None,
+            Some(&sg1_id),
+            true,
+            true,
+        )
         .await
         .unwrap();
     let mp1_id = g1.managed_persons[0].id.clone();

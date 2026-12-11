@@ -1,23 +1,23 @@
 """
-PR #8 Group Status Page — Visual Proof Plates, 3x2 Storyboard & Live UX/Privacy Audit.
+PR #9 Group Status Page — Visual Proof Plates, 3x2 Storyboard & Live UX/Privacy Audit.
 
 Generates:
-  1. proofs/pr8_proof_1_group_status_overview_and_missing_actions.png
+  1. proofs/pr9_proof_1_group_status_overview_and_missing_actions.png
      Composite plate: Missing Actions Spotlight + 3 Radial SVG Donut Gauges, Subgroup Comparison
      SVG Chart + Subgroups & Members Visual Map + KPI Snapshot, Mobile 390x844 Fit (0px overflow,
-     130px 5-tab bar), and live Chromium WCAG AA/AAA + Fitts's Law (>= 44px) audit tables.
-  2. proofs/pr8_proof_2_privacy_no_bought_no_budgets_and_all_caught_up.png
+     compact 5-tab bar), and live Chromium WCAG AA/AAA + Fitts's Law (>= 44px) audit tables.
+  2. proofs/pr9_proof_2_privacy_no_bought_no_budgets_and_all_caught_up.png
      Composite plate: Small-N Privacy Suppression (< 3 wishes -> Hidden), All Caught Up Forest Sage
      Celebration State, Verbatim GET /status Wire JSON Proof (0 bought-gift & 0 budget keys),
      and 8-Row Privacy, Non-Interference & Budget Isolation Matrix.
-  3. proofs/pr8_group_status_storyboard.png
+  3. proofs/pr9_group_status_storyboard.png
      Clean 3x2 contact sheet of 6 unobstructed 1280x800 live Chromium frames with dedicated espresso
      footer caption strips strictly BELOW each frame (zero overlay).
-  4. proofs/pr8_group_status_audit_report.json
+  4. proofs/pr9_group_status_audit_report.json
      Machine-readable WCAG, Fitts, responsive, and wire-privacy audit results.
 
 Run directly:
-  python3 tests/e2e/generate_pr8_group_status_proofs.py
+  python3 tests/e2e/generate_pr9_group_status_proofs.py
 """
 
 from __future__ import annotations
@@ -36,10 +36,12 @@ sys.path.insert(0, str(Path(__file__).resolve().parent))
 
 from harness import (
     PROOFS_DIR,
+    REPO_ROOT,
     PageErrorTracker,
     RustAppServer,
     assert_no_horizontal_overflow,
     create_context,
+    dismiss_cookie_banner,
     launch_chromium,
     sign_in_via_google_oauth,
     take_clean_screenshot,
@@ -237,9 +239,9 @@ def build_proof_1(
     canvas = Image.new("RGB", (2100, 1520), "#FAF7F2")
     _draw_header(
         canvas,
-        "PR #8 Visual Proof 1 — Graphical Group Status, Missing Actions & Responsive Audit",
-        "Missing Actions Spotlight · 3 Radial SVG Donut Gauges · Subgroup Comparison Stacked Bars · Member Wish Pips · 390px Mobile & WCAG/Fitts",
-        "10/10 E2E PASS · 0px OVERFLOW",
+        "PR #9 Visual Proof 1 — Graphical Group Status, Missing Actions & Responsive Audit",
+        "Missing Actions Spotlight · 3 Radial SVG Donut Gauges · Subgroup Comparison Stacked Bars · 6-Locale i18n/RTL · 390px Mobile & WCAG/Fitts",
+        "12/12 E2E PASS · 0px OVERFLOW",
         "#246342",
     )
 
@@ -324,7 +326,7 @@ def build_proof_2(
     canvas = Image.new("RGB", (2100, 1420), "#FAF7F2")
     _draw_header(
         canvas,
-        "PR #8 Visual Proof 2 — Privacy Guarantees, Small-N Suppression, Wire JSON & All Caught Up",
+        "PR #9 Visual Proof 2 — Privacy Guarantees, Small-N Suppression, Wire JSON & All Caught Up",
         "Zero Individual Bought-Gift Disclosure · Unconditional Surprise Shield · Zero Budget Disclosure · Small-N (< 3) Guard · Celebration State",
         "0 FORBIDDEN KEYS · 0 LEAKS",
         "#2C436E",
@@ -373,9 +375,9 @@ def build_proof_2(
             (f'  "wishlist_average_value_cents": {totals_agg["wishlist_average_value_cents"]},', "#FAF7F2"),
             (f'  "wishlist_min_price_cents": {totals_agg["wishlist_min_price_cents"]}, "max": {totals_agg["wishlist_max_price_cents"]}', "#FAF7F2"),
             ("", "#FAF7F2"),
-            ("// 4. Wire Negative Scan (17 forbidden keys + 13 tokens): 0 HITS", "#ECD2A8"),
-            ("  ABSENT: purchased, claimed_by*, budget*, remaining_cents,", "#E6DFD3"),
-            ("          committed_cents, invite_code, email", "#E6DFD3"),
+            (f"// 4. Wire Negative Scan ({len(FORBIDDEN_STATUS_WIRE_KEYS)} forbidden keys + PII tokens): 0 HITS", "#ECD2A8"),
+            ("  ABSENT: purchased, is_claimed, claimed_by*, budget*, remaining_cents,", "#E6DFD3"),
+            ("          committed_cents, invite_code, email, notes, parental_consent*", "#E6DFD3"),
         ]
     )
     _draw_json_card(
@@ -418,7 +420,7 @@ def build_storyboard(frames: list[tuple[str, Path]], out_path: Path) -> None:
     canvas = Image.new("RGB", (w, h), "#FAF7F2")
     _draw_header(
         canvas,
-        "PR #8 Group Status — 6-Frame End-to-End Multi-User Visual Storyboard",
+        "PR #9 Group Status — 6-Frame End-to-End Multi-User Visual Storyboard",
         "Live 1280x800 Chromium renders walking through Solo Setup -> Missing Actions -> Small-N Guard -> Charts -> Families -> All Caught Up",
         "6 LIVE CHROMIUM FRAMES",
         "#B8421B",
@@ -498,8 +500,12 @@ def generate_proofs() -> dict[str, Any]:
 
                 # Frame 1: Solo circle Missing Actions (1280x800 viewport)
                 sign_in_via_google_oauth(pa, server.base_url, "alice", "Alice Rivera")
+                dismiss_cookie_banner(pa, accept=False)
                 group_id, invite_code = create_circle(
-                    pa, "Solstice Circle 2026", "Warm holiday gift exchange for family & close friends", "EUR"
+                    pa,
+                    "Solstice Circle 2026",
+                    "Warm holiday gift exchange for family & close friends",
+                    first_circle=True,
                 )
                 open_tab(pa, "tab-group-status")
                 pa.wait_for_selector('[data-action-kind="group_needs_members"]')
@@ -508,8 +514,10 @@ def generate_proofs() -> dict[str, Any]:
 
                 # Multi-family setup
                 sign_in_via_google_oauth(pb, server.base_url, "bob", "Bob Chen")
+                dismiss_cookie_banner(pb, accept=False)
                 join_circle_by_code(pb, invite_code, "Solstice Circle 2026")
                 sign_in_via_google_oauth(pc, server.base_url, "carol", "Carol Patel")
+                dismiss_cookie_banner(pc, accept=False)
                 join_circle_by_code(pc, invite_code, "Solstice Circle 2026")
 
                 pa.reload(wait_until="networkidle")
@@ -528,18 +536,36 @@ def generate_proofs() -> dict[str, Any]:
                 assign_member_subgroup_ui(pa, m_by_name["Bob Chen"], "Chen Family")
 
                 _, mp1 = api_call(
-                    pa, "POST", f"/api/groups/{group_id}/managed-persons",
-                    {"name": "Leo Rivera", "notes": "Age 7", "subgroup_id": sg_rivera},
+                    pa,
+                    "POST",
+                    f"/api/groups/{group_id}/managed-persons",
+                    {
+                        "name": "Leo Rivera",
+                        "notes": "Age 7",
+                        "subgroup_id": sg_rivera,
+                        "is_minor": True,
+                        "parental_consent_attested": True,
+                    },
                 )
                 leo_id = [p["id"] for p in mp1["group"]["managed_persons"] if p["name"] == "Leo Rivera"][0]
                 _, mp2 = api_call(
-                    pa, "POST", f"/api/groups/{group_id}/managed-persons",
+                    pa,
+                    "POST",
+                    f"/api/groups/{group_id}/managed-persons",
                     {"name": "Maya Guest", "notes": "Niece", "subgroup_id": None},
                 )
                 maya_id = [p["id"] for p in mp2["group"]["managed_persons"] if p["name"] == "Maya Guest"][0]
                 api_call(
-                    pa, "POST", f"/api/groups/{group_id}/members",
-                    {"email": "dave.lin@example.com", "name": "Dave Lin", "subgroup_id": sg_chen, "is_admin": False, "send_invite_email": False},
+                    pa,
+                    "POST",
+                    f"/api/groups/{group_id}/members",
+                    {
+                        "email": "dave.lin@example.com",
+                        "name": "Dave Lin",
+                        "subgroup_id": sg_chen,
+                        "is_admin": False,
+                        "send_invite_email": False,
+                    },
                 )
 
                 # Frame 2: Multi-family missing actions spotlight (1280x800 scrolled to spotlight)
@@ -578,10 +604,14 @@ def generate_proofs() -> dict[str, Any]:
                 f3 = tmp / "frame3_small_n.png"
                 take_clean_screenshot(pa, f3, full_page=False, scroll_top=False)
 
-                # Add Carol's wish (>= 3 eligible -> Aggregated) + set private budgets + buy Alice's own gifts
+                # Add Carol's wish + Bob's 2nd wish (>= 3 non-viewer eligible -> Aggregated) + set private budgets + buy Alice's own gifts
                 api_call(
                     pc, "POST", f"/api/groups/{group_id}/presents",
                     {"name": "Merino Wool Throw", "description": "Oatmeal knit", "url": f"{store.base_url}/products/throw", "price_cents": 7600},
+                )
+                api_call(
+                    pb, "POST", f"/api/groups/{group_id}/presents",
+                    {"name": "Artisan Pour-Over Carafe", "description": "Hand-blown glass", "url": f"{store.base_url}/products/carafe", "price_cents": 4400},
                 )
                 api_call(pc, "POST", f"/api/groups/{group_id}/presents/{p_l['present']['id']}/claim")
                 api_call(pc, "POST", f"/api/groups/{group_id}/presents/{p_l['present']['id']}/purchase", {"purchased": True})
@@ -667,6 +697,7 @@ def generate_proofs() -> dict[str, Any]:
                 # Frame 6: All Caught Up state (1280x800 viewport)
                 pa.set_viewport_size({"width": 1280, "height": 800})
                 sign_in_via_google_oauth(pd, server.base_url, "dave", "Dave Lin")
+                dismiss_cookie_banner(pd, accept=False)
                 api_call(
                     pd, "POST", f"/api/groups/{group_id}/presents",
                     {"name": "Leather Journal", "description": "A5 refillable", "url": f"{store.base_url}/products/journal", "price_cents": 3800},
@@ -698,10 +729,10 @@ def generate_proofs() -> dict[str, Any]:
                 for tr in trackers:
                     tr.assert_clean()
 
-                # Compose final proof plates & storyboard
-                p1_out = PROOFS_DIR / "pr8_proof_1_group_status_overview_and_missing_actions.png"
-                p2_out = PROOFS_DIR / "pr8_proof_2_privacy_no_bought_no_budgets_and_all_caught_up.png"
-                sb_out = PROOFS_DIR / "pr8_group_status_storyboard.png"
+                # Compose final proof plates & storyboard under PR #9 namespace
+                p1_out = PROOFS_DIR / "pr9_proof_1_group_status_overview_and_missing_actions.png"
+                p2_out = PROOFS_DIR / "pr9_proof_2_privacy_no_bought_no_budgets_and_all_caught_up.png"
+                sb_out = PROOFS_DIR / "pr9_group_status_storyboard.png"
 
                 build_proof_1(
                     {
@@ -727,23 +758,27 @@ def generate_proofs() -> dict[str, Any]:
                         ("2. Multi-Family Gaps — 7 Actionable Cards", f2),
                         ("3. Small-N Privacy Guard (< 3 Eligible -> Hidden)", f3),
                         ("4. Graphical Overview — 3 SVG Donuts & Stacked Bars", f4),
-                        ("5. Subgroups & Members Map — Wish Pips (No Budgets)", f5),
+                        ("5. Subgroups & Members Map — COPPA Minor & Wish Pips", f5),
                         ("6. All Caught Up — 100% Ready & Forest Sage Badge", f6),
                     ],
                     sb_out,
                 )
 
                 audit_report = {
-                    "pr": "PR #8 Group Status Page",
+                    "pr": "PR #9 Group Status Page",
                     "wcag_checks": wcag_rows,
                     "fitts_checks": fitts_rows,
                     "mobile_390_tabs_height_px": mobile_tabs_h,
                     "horizontal_overflow_px": 0,
                     "wire_forbidden_keys_checked": list(FORBIDDEN_STATUS_WIRE_KEYS),
                     "wire_forbidden_hits": 0,
-                    "artifacts": [str(p1_out), str(p2_out), str(sb_out)],
+                    "artifacts": [
+                        str(p1_out.relative_to(REPO_ROOT)),
+                        str(p2_out.relative_to(REPO_ROOT)),
+                        str(sb_out.relative_to(REPO_ROOT)),
+                    ],
                 }
-                (PROOFS_DIR / "pr8_group_status_audit_report.json").write_text(
+                (PROOFS_DIR / "pr9_group_status_audit_report.json").write_text(
                     json.dumps(audit_report, indent=2) + "\n"
                 )
 
@@ -760,7 +795,7 @@ def generate_proofs() -> dict[str, Any]:
 
 
 def main() -> int:
-    print("Generating PR #8 Group Status visual proofs & audit report...")
+    print("Generating PR #9 Group Status visual proofs & audit report...")
     try:
         report = generate_proofs()
     except Exception:

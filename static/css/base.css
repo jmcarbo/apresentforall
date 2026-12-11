@@ -1,5 +1,5 @@
 /* ==========================================================================
-   Base Styles — Reset, Typography, Accessibility Defaults
+   Base Styles — Reset, Typography, Accessibility Modes, Logical Properties
    ========================================================================== */
 
 *,
@@ -14,6 +14,17 @@ html {
   scroll-behavior: smooth;
 }
 
+/* Scalable Text Accessibility Modes (WCAG 1.4.4 / EAA) */
+html[data-text-scale="115"],
+html[data-font-scale="115"] {
+  font-size: 115%;
+}
+
+html[data-text-scale="130"],
+html[data-font-scale="130"] {
+  font-size: 130%;
+}
+
 body {
   margin: 0;
   min-height: 100vh;
@@ -25,6 +36,61 @@ body {
   -webkit-font-smoothing: antialiased;
   -moz-osx-font-smoothing: grayscale;
   overflow-x: hidden;
+}
+
+/* Dyslexia & Reading Spacing Mode (Normative WCAG 1.4.12) */
+html[data-reading-spacing="true"] body,
+html[data-reading="enhanced"] body {
+  letter-spacing: 0.12em;
+  word-spacing: 0.16em;
+  line-height: 1.75;
+}
+
+/* Preserve Arabic cursive letter joining in RTL */
+html[dir="rtl"][data-reading-spacing="true"] body,
+html[dir="rtl"][data-reading="enhanced"] body {
+  letter-spacing: 0;
+  word-spacing: 0.18em;
+  line-height: 1.85;
+}
+
+html[data-reading-spacing="true"] p,
+html[data-reading-spacing="true"] li,
+html[data-reading="enhanced"] p,
+html[data-reading="enhanced"] li {
+  line-height: 1.75;
+}
+
+html[data-reading-spacing="true"] p + p,
+html[data-reading-spacing="true"] .present-card__desc,
+html[data-reading-spacing="true"] .legal-block__text,
+html[data-reading-spacing="true"] .auth-hero__lead,
+html[data-reading-spacing="true"] .shield-banner__text,
+html[data-reading-spacing="true"] .empty-state__text,
+html[data-reading-spacing="true"] .status-action-card__desc,
+html[data-reading-spacing="true"] .status-gauge-card__sub,
+html[data-reading-spacing="true"] .status-chart-card__sub,
+html[data-reading-spacing="true"] .status-all-clear__desc,
+html[data-reading-spacing="true"] .status-kpi-card__meta,
+html[data-reading="enhanced"] p + p,
+html[data-reading="enhanced"] .present-card__desc,
+html[data-reading="enhanced"] .legal-block__text,
+html[data-reading="enhanced"] .auth-hero__lead,
+html[data-reading="enhanced"] .shield-banner__text,
+html[data-reading="enhanced"] .empty-state__text,
+html[data-reading="enhanced"] .status-action-card__desc,
+html[data-reading="enhanced"] .status-gauge-card__sub,
+html[data-reading="enhanced"] .status-chart-card__sub,
+html[data-reading="enhanced"] .status-all-clear__desc,
+html[data-reading="enhanced"] .status-kpi-card__meta {
+  margin-block-end: 2em;
+}
+
+/* Prevent inherited reading letter/word spacing from clipping fixed SVG viewBox geometry */
+.status-donut text,
+.status-chart-svg text {
+  letter-spacing: 0;
+  word-spacing: 0;
 }
 
 /* Headings */
@@ -82,6 +148,13 @@ button {
   cursor: pointer;
 }
 
+/* Keep technical URLs, emails, and code readable in RTL */
+input[type="url"],
+input[type="email"] {
+  direction: ltr;
+  text-align: start;
+}
+
 /* Accessible focus rings */
 :focus-visible {
   outline: 2px solid var(--color-accent);
@@ -89,11 +162,111 @@ button {
   box-shadow: var(--focus-ring);
 }
 
-/* Skip link for keyboard navigation */
+/* High-Contrast AAA crisp borders and 3px high-visibility focus rings */
+html[data-contrast="high"] :focus-visible {
+  outline: 3px solid #003366;
+  outline-offset: 2px;
+  box-shadow: 0 0 0 5px #FFFFFF, 0 0 0 8px #003366;
+}
+
+html[data-contrast="high"] .btn,
+html[data-contrast="high"] .input,
+html[data-contrast="high"] .select,
+html[data-contrast="high"] .textarea,
+html[data-contrast="high"] .present-card,
+html[data-contrast="high"] .modal,
+html[data-contrast="high"] .group-bar,
+html[data-contrast="high"] .composer-card,
+html[data-contrast="high"] .budget-card,
+html[data-contrast="high"] .cookie-banner,
+html[data-contrast="high"] .pref-card,
+html[data-contrast="high"] .danger-zone-card,
+html[data-contrast="high"] .admin-shield-card,
+html[data-contrast="high"] .mail-status-card,
+html[data-contrast="high"] .mail-toggle-row,
+html[data-contrast="high"] .mail-activity-item,
+html[data-contrast="high"] .privacy-section,
+html[data-contrast="high"] .external-media-gate,
+html[data-contrast="high"] .status-spotlight,
+html[data-contrast="high"] .status-action-card,
+html[data-contrast="high"] .status-gauge-card,
+html[data-contrast="high"] .status-chart-card,
+html[data-contrast="high"] .status-subgroup-card,
+html[data-contrast="high"] .status-kpi-card,
+html[data-contrast="high"] .status-member-row,
+html[data-contrast="high"] .status-bar-mobile-row,
+html[data-contrast="high"] .status-progress-track,
+html[data-contrast="high"] .status-mobile-track {
+  border-width: 2px;
+  border-color: #1A1A1A;
+}
+
+html[data-contrast="high"] .btn--primary {
+  border-color: var(--color-accent);
+}
+
+html[data-contrast="high"] .btn--sage {
+  border-color: var(--color-sage);
+}
+
+html[data-contrast="high"] .btn--danger {
+  border-color: var(--color-danger);
+}
+
+@media (prefers-contrast: more) {
+  html:not([data-contrast="standard"]) :focus-visible {
+    outline: 3px solid #003366;
+    outline-offset: 2px;
+    box-shadow: 0 0 0 5px #FFFFFF, 0 0 0 8px #003366;
+  }
+
+  html:not([data-contrast="standard"]) .btn,
+  html:not([data-contrast="standard"]) .input,
+  html:not([data-contrast="standard"]) .select,
+  html:not([data-contrast="standard"]) .textarea,
+  html:not([data-contrast="standard"]) .present-card,
+  html:not([data-contrast="standard"]) .modal,
+  html:not([data-contrast="standard"]) .group-bar,
+  html:not([data-contrast="standard"]) .composer-card,
+  html:not([data-contrast="standard"]) .budget-card,
+  html:not([data-contrast="standard"]) .cookie-banner,
+  html:not([data-contrast="standard"]) .pref-card,
+  html:not([data-contrast="standard"]) .danger-zone-card,
+  html:not([data-contrast="standard"]) .admin-shield-card,
+  html:not([data-contrast="standard"]) .mail-status-card,
+  html:not([data-contrast="standard"]) .mail-toggle-row,
+  html:not([data-contrast="standard"]) .mail-activity-item,
+  html:not([data-contrast="standard"]) .privacy-section,
+  html:not([data-contrast="standard"]) .external-media-gate,
+  html:not([data-contrast="standard"]) .status-spotlight,
+  html:not([data-contrast="standard"]) .status-action-card,
+  html:not([data-contrast="standard"]) .status-gauge-card,
+  html:not([data-contrast="standard"]) .status-chart-card,
+  html:not([data-contrast="standard"]) .status-subgroup-card,
+  html:not([data-contrast="standard"]) .status-kpi-card,
+  html:not([data-contrast="standard"]) .status-member-row,
+  html:not([data-contrast="standard"]) .status-bar-mobile-row,
+  html:not([data-contrast="standard"]) .status-progress-track,
+  html:not([data-contrast="standard"]) .status-mobile-track {
+    border-width: 2px;
+    border-color: #1A1A1A;
+  }
+}
+
+main:focus {
+  outline: none;
+}
+
+/* Directional icon mirroring in RTL */
+[dir="rtl"] .icon-directional {
+  transform: scaleX(-1);
+}
+
+/* Skip link for keyboard navigation (CSS Logical Properties) */
 .skip-link {
   position: absolute;
   top: -100px;
-  left: var(--space-4);
+  inset-inline-start: var(--space-4);
   z-index: 100;
   padding: var(--space-3) var(--space-4);
   background: var(--color-ink);
@@ -125,7 +298,7 @@ button {
   display: none !important;
 }
 
-/* Respect user motion preferences */
+/* Respect OS & User-Selected Reduce Motion preferences */
 @media (prefers-reduced-motion: reduce) {
   html {
     scroll-behavior: auto;
@@ -138,4 +311,20 @@ button {
     animation-iteration-count: 1 !important;
     transition-duration: 0.01ms !important;
   }
+}
+
+html[data-reduced-motion="true"],
+html[data-motion="reduced"] {
+  scroll-behavior: auto;
+}
+
+html[data-reduced-motion="true"] *,
+html[data-reduced-motion="true"] *::before,
+html[data-reduced-motion="true"] *::after,
+html[data-motion="reduced"] *,
+html[data-motion="reduced"] *::before,
+html[data-motion="reduced"] *::after {
+  animation-duration: 0.01ms !important;
+  animation-iteration-count: 1 !important;
+  transition-duration: 0.01ms !important;
 }

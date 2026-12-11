@@ -3,8 +3,8 @@ use chrono::{DateTime, Utc};
 use url::Url;
 
 use crate::domain::entities::{
-    BudgetPlan, ExtractedPresentMetadata, Group, MailActivityRecord, MailPreferences,
-    OAuthPendingState, OAuthUserProfile, Present, RecipientTarget, Session, User,
+    BudgetPlan, ConsentRecord, ExtractedPresentMetadata, Group, MailActivityRecord,
+    MailPreferences, OAuthPendingState, OAuthUserProfile, Present, RecipientTarget, Session, User,
 };
 use crate::domain::errors::DomainError;
 use crate::domain::ids::{
@@ -30,6 +30,7 @@ pub trait UserRepository: Send + Sync {
         new_user_id: UserId,
         now: DateTime<Utc>,
     ) -> Result<User, DomainError>;
+    async fn delete(&self, id: &UserId) -> Result<(), DomainError>;
 }
 
 #[async_trait]
@@ -69,6 +70,23 @@ pub trait PresentRepository: Send + Sync {
     ) -> Result<usize, DomainError>;
     /// Deletes all presents belonging to `group_id` and returns the count removed.
     async fn delete_by_group(&self, group_id: &GroupId) -> Result<usize, DomainError>;
+    /// Lists all presents across all groups currently claimed by `user_id`.
+    async fn list_by_claimer(&self, user_id: &UserId) -> Result<Vec<Present>, DomainError>;
+    /// Releases all active claims held by `user_id` within `group_id` (clearing `claimed_by`,
+    /// `claimed_at`, and `purchased` without modifying `updated_at`), returning the count released.
+    async fn release_claims_by_user(
+        &self,
+        group_id: &GroupId,
+        user_id: &UserId,
+    ) -> Result<usize, DomainError>;
+    /// Replaces dangling creator/placeholder references to `old_creator` on surviving presents
+    /// in `group_id` with `replacement` (without modifying `updated_at`), returning the count updated.
+    async fn scrub_creator_in_group(
+        &self,
+        group_id: &GroupId,
+        old_creator: &UserId,
+        replacement: &UserId,
+    ) -> Result<usize, DomainError>;
 }
 
 #[async_trait]
@@ -89,6 +107,11 @@ pub trait BudgetRepository: Send + Sync {
     /// Deletes all persisted budget plans for `group_id` and removes its empty directory,
     /// returning the count of deleted budget plans.
     async fn delete_by_group(&self, group_id: &GroupId) -> Result<usize, DomainError>;
+    /// Lists all persisted budget plans belonging to `user_id` across all groups.
+    async fn list_by_user(&self, user_id: &UserId) -> Result<Vec<BudgetPlan>, DomainError>;
+    /// Deletes all persisted budget plans belonging to `user_id` across all groups,
+    /// returning the count deleted.
+    async fn delete_by_user(&self, user_id: &UserId) -> Result<usize, DomainError>;
 }
 
 /// Opaque RAII guard returned by `GroupLock::lock`.
@@ -117,7 +140,23 @@ pub trait SessionRepository: Send + Sync {
     async fn find_by_id(&self, id: &SessionId) -> Result<Option<Session>, DomainError>;
     async fn save(&self, session: &Session) -> Result<(), DomainError>;
     async fn delete(&self, id: &SessionId) -> Result<(), DomainError>;
+    /// Lists all non-expired sessions (`expires_at > now`) belonging to `user_id`.
+    async fn list_active_for_user(
+        &self,
+        user_id: &UserId,
+        now: DateTime<Utc>,
+    ) -> Result<Vec<Session>, DomainError>;
     /// Deletes all persisted sessions whose `expires_at <= now` and returns the count removed.
+    async fn prune_expired(&self, now: DateTime<Utc>) -> Result<usize, DomainError>;
+    /// Deletes all persisted sessions belonging to `user_id` and returns the count removed.
+    async fn delete_all_for_user(&self, user_id: &UserId) -> Result<usize, DomainError>;
+}
+
+#[async_trait]
+pub trait ConsentRepository: Send + Sync {
+    async fn find(&self, subject_key: &str) -> Result<Option<ConsentRecord>, DomainError>;
+    async fn save(&self, record: &ConsentRecord) -> Result<(), DomainError>;
+    async fn delete(&self, subject_key: &str) -> Result<bool, DomainError>;
     async fn prune_expired(&self, now: DateTime<Utc>) -> Result<usize, DomainError>;
 }
 
@@ -173,6 +212,7 @@ pub trait EmailGateway: Send + Sync {
 pub trait MailPreferencesRepository: Send + Sync {
     async fn find(&self, user_id: &UserId) -> Result<Option<MailPreferences>, DomainError>;
     async fn save(&self, prefs: &MailPreferences) -> Result<(), DomainError>;
+    async fn delete(&self, user_id: &UserId) -> Result<(), DomainError>;
 }
 
 #[async_trait]
@@ -183,6 +223,7 @@ pub trait MailActivityRepository: Send + Sync {
         user_id: &UserId,
         limit: usize,
     ) -> Result<Vec<MailActivityRecord>, DomainError>;
+    async fn delete_by_user(&self, user_id: &UserId) -> Result<(), DomainError>;
 }
 
 pub trait IdGenerator: Send + Sync {

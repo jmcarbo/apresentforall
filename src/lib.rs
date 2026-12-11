@@ -13,9 +13,12 @@ use crate::adapters::inbound::http::csrf::OriginTuple;
 use crate::adapters::inbound::http::dto::FlyDeployInfoDto;
 use crate::adapters::inbound::http::{AppState, build_router};
 use crate::adapters::outbound::fs::budget_repo::FileBudgetRepository;
+use crate::adapters::outbound::fs::consent_repo::FileConsentRepository;
 use crate::adapters::outbound::fs::group_lock::InMemoryGroupLock;
 use crate::adapters::outbound::fs::group_repo::FileGroupRepository;
-use crate::adapters::outbound::fs::mail_activity_repo::FileMailActivityRepository;
+use crate::adapters::outbound::fs::mail_activity_repo::{
+    FileMailActivityRepository, MAX_MAIL_ACTIVITY_PER_USER,
+};
 use crate::adapters::outbound::fs::mail_prefs_repo::FileMailPreferencesRepository;
 use crate::adapters::outbound::fs::oauth_state_repo::InMemoryOAuthStateRepository;
 use crate::adapters::outbound::fs::present_repo::FilePresentRepository;
@@ -29,6 +32,7 @@ use crate::adapters::outbound::scraper::http_scraper::HttpUrlMetadataFetcher;
 use crate::adapters::outbound::system::{SystemClock, UuidIdGenerator};
 use crate::application::auth_service::AuthService;
 use crate::application::budget_service::BudgetService;
+use crate::application::compliance_service::ComplianceService;
 use crate::application::group_service::GroupService;
 use crate::application::group_status_service::GroupStatusService;
 use crate::application::mail_service::MailService;
@@ -48,11 +52,13 @@ pub const STORAGE_MAINTENANCE_INTERVAL: Duration = Duration::from_secs(6 * 60 * 
 pub struct StorageMaintenanceReport {
     pub stale_temp_files_removed: usize,
     pub expired_sessions_pruned: usize,
+    pub expired_consents_pruned: usize,
 }
 
 pub struct AppRuntime {
     pub router: Router,
     pub auth_service: Arc<AuthService>,
+    pub compliance_service: Arc<ComplianceService>,
 }
 
 /// Composition root returning both the Axum `Router` and service handles needed
@@ -66,6 +72,7 @@ pub fn build_app_runtime(config: &AppConfig) -> Result<AppRuntime, DomainError> 
     let present_repo = Arc::new(FilePresentRepository::new(&config.data_dir)?);
     let budget_repo = Arc::new(FileBudgetRepository::new(&config.data_dir)?);
     let session_repo = Arc::new(FileSessionRepository::new(&config.data_dir)?);
+    let consent_repo = Arc::new(FileConsentRepository::new(&config.data_dir)?);
     let mail_prefs_repo = Arc::new(FileMailPreferencesRepository::new(&config.data_dir)?);
     let mail_activity_repo = Arc::new(FileMailActivityRepository::new(&config.data_dir)?);
     let oauth_state_repo = Arc::new(InMemoryOAuthStateRepository::new(clock.clone()));
@@ -97,8 +104,8 @@ pub fn build_app_runtime(config: &AppConfig) -> Result<AppRuntime, DomainError> 
 
     let mail_service = Arc::new(MailService::new(
         email_gateway.clone(),
-        mail_prefs_repo,
-        mail_activity_repo,
+        mail_prefs_repo.clone(),
+        mail_activity_repo.clone(),
         group_repo.clone(),
         present_repo.clone(),
         budget_repo.clone(),
@@ -110,7 +117,7 @@ pub fn build_app_runtime(config: &AppConfig) -> Result<AppRuntime, DomainError> 
 
     let auth_service = Arc::new(AuthService::new(
         user_repo.clone(),
-        session_repo,
+        session_repo.clone(),
         oauth_state_repo,
         oauth_gateway,
         id_gen.clone(),
@@ -134,13 +141,14 @@ pub fn build_app_runtime(config: &AppConfig) -> Result<AppRuntime, DomainError> 
         group_repo.clone(),
         present_repo.clone(),
         user_repo.clone(),
+        group_lock.clone(),
     ));
 
     let present_service = Arc::new(
         PresentService::new(
             group_repo.clone(),
             present_repo.clone(),
-            user_repo,
+            user_repo.clone(),
             group_lock.clone(),
             id_gen,
             clock.clone(),
@@ -149,11 +157,36 @@ pub fn build_app_runtime(config: &AppConfig) -> Result<AppRuntime, DomainError> 
     );
 
     let budget_service = Arc::new(BudgetService::new(
+        group_repo.clone(),
+        present_repo.clone(),
+        budget_repo.clone(),
+        group_lock.clone(),
+        clock.clone(),
+    ));
+
+    let mail_subprocessor_enabled = email_gateway.is_configured();
+    let mail_subprocessor_name = if mail_subprocessor_enabled {
+        Some("Resend".to_owned())
+    } else {
+        None
+    };
+
+    let compliance_service = Arc::new(ComplianceService::new(
+        user_repo,
         group_repo,
         present_repo,
         budget_repo,
+        session_repo,
+        consent_repo,
+        mail_prefs_repo,
+        mail_activity_repo,
         group_lock,
         clock,
+        config.legal.clone(),
+        config.fly_region.clone(),
+        mail_subprocessor_enabled,
+        mail_subprocessor_name,
+        MAX_MAIL_ACTIVITY_PER_USER,
     ));
 
     let metadata_service = Arc::new(MetadataService::new(url_fetcher));
@@ -165,7 +198,7 @@ pub fn build_app_runtime(config: &AppConfig) -> Result<AppRuntime, DomainError> 
         config.fly_app_name.clone(),
         config.fly_region.clone(),
         oauth_configured,
-        email_gateway.is_configured(),
+        mail_subprocessor_enabled,
         email_gateway.provider_name().to_owned(),
     ));
 
@@ -177,7 +210,9 @@ pub fn build_app_runtime(config: &AppConfig) -> Result<AppRuntime, DomainError> 
         budget_service,
         metadata_service,
         mail_service,
+        compliance_service: compliance_service.clone(),
         cookie_secure: config.cookie_secure,
+        allow_private_scrape_urls: config.allow_private_scrape_urls,
         allowed_origin: OriginTuple::from_url_str(&config.google_oauth.redirect_uri),
         fly_deploy_info,
     };
@@ -186,6 +221,7 @@ pub fn build_app_runtime(config: &AppConfig) -> Result<AppRuntime, DomainError> 
     Ok(AppRuntime {
         router,
         auth_service,
+        compliance_service,
     })
 }
 
@@ -195,10 +231,11 @@ pub fn build_app(config: &AppConfig) -> Result<Router, DomainError> {
 }
 
 /// Executes one storage maintenance pass: sweeps orphaned `.tmp-*` crash files older than
-/// `STALE_TEMP_FILE_MAX_AGE` and prunes expired session files.
+/// `STALE_TEMP_FILE_MAX_AGE` and prunes expired session and consent files.
 pub async fn run_storage_maintenance(
     data_dir: &Path,
     auth_service: &AuthService,
+    compliance_service: &ComplianceService,
 ) -> Result<StorageMaintenanceReport, DomainError> {
     let dir = data_dir.to_path_buf();
     let stale_temp_files_removed = tokio::task::spawn_blocking(move || {
@@ -208,9 +245,11 @@ pub async fn run_storage_maintenance(
     .map_err(|e| DomainError::StorageError(format!("storage maintenance task join error: {e}")))??;
 
     let expired_sessions_pruned = auth_service.prune_expired_sessions().await?;
+    let expired_consents_pruned = compliance_service.prune_expired_consents().await?;
 
     Ok(StorageMaintenanceReport {
         stale_temp_files_removed,
         expired_sessions_pruned,
+        expired_consents_pruned,
     })
 }
