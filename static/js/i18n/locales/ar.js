@@ -317,6 +317,13 @@ export default {
   // Modal: Edit Present
   'modal.edit_present.title': 'تعديل الأمنية',
   'modal.edit_present.url_placeholder': 'https://example.com/product',
+  'modal.edit_present.target_hint':
+    'تغيير هذا الخيار ينقل الأمنية إلى قائمة أخرى ويلغي أي حجز نشط عليها.',
+  'modal.edit_present.target_moving_self_hint':
+    'عند الحفظ ستُنقَل هذه الأمنية إلى قائمتك وسيُلغى أي حجز نشط عليها.',
+  'modal.edit_present.target_moving_hint':
+    'عند الحفظ ستُنقَل هذه الأمنية إلى قائمة {target} وسيُلغى أي حجز نشط عليها.',
+  'modal.edit_present.target_current_group': 'المستلم الحالي',
 
   // Modal: Add Gift for Target
   'modal.target_present.default_title': 'إضافة هدية',
@@ -431,6 +438,9 @@ export default {
   'toast.present_added': 'تمت إضافة "{name}" إلى قائمتك.',
   'toast.present_add_error': 'تعذّرت إضافة الأمنية.',
   'toast.present_updated': 'تم تحديث "{name}".',
+  'toast.present_moved_self': 'تم نقل «{name}» إلى قائمتك.',
+  'toast.present_moved_person': 'تم نقل «{name}» إلى قائمة {target}.',
+  'toast.present_moved_family': 'تم نقل «{name}» إلى القائمة المشتركة لـ {target}.',
   'toast.present_save_error': 'تعذّر حفظ التغييرات.',
   'toast.target_added': 'تمت إضافة "{name}".',
   'toast.target_add_error': 'تعذّرت إضافة الهدية.',

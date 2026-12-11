@@ -684,6 +684,13 @@ impl UpsertPresentRequest {
     }
 
     pub fn resolve_target(&self) -> Result<Option<RecipientTarget>, DomainError> {
+        let has_flat = self.target_kind.is_some() || self.target_id.is_some();
+        if self.target.is_some() && has_flat {
+            return Err(DomainError::ValidationError(
+                "provide either target or target_kind/target_id, not both".to_owned(),
+            ));
+        }
+
         let pair = if let Some(ref t) = self.target {
             Some((t.kind.as_str(), t.id.as_str()))
         } else {
@@ -786,6 +793,7 @@ pub struct RecipientPresentDto {
     pub claimed_by_name: Option<String>,
     #[serde(skip_serializing_if = "Option::is_none")]
     pub purchased: Option<bool>,
+    pub created_by_me: bool,
     pub created_at: DateTime<Utc>,
     pub updated_at: DateTime<Utc>,
 }
@@ -807,6 +815,7 @@ impl From<RecipientPresentView> for RecipientPresentDto {
             claimed_by_id: v.claimed_by_id.map(IntoString::into_string),
             claimed_by_name: v.claimed_by_name,
             purchased: v.purchased,
+            created_by_me: v.created_by_me,
             created_at: v.created_at,
             updated_at: v.updated_at,
         }
@@ -834,6 +843,8 @@ pub struct GroupPresentDto {
     pub claimed_by_name: Option<String>,
     pub claimed_by_me: bool,
     pub purchased: bool,
+    pub can_manage: bool,
+    pub created_by_me: bool,
     pub created_at: DateTime<Utc>,
 }
 
@@ -859,6 +870,8 @@ impl From<GroupPresentView> for GroupPresentDto {
             claimed_by_name: v.claimed_by_name,
             claimed_by_me: v.claimed_by_me,
             purchased: v.purchased,
+            can_manage: v.can_manage,
+            created_by_me: v.created_by_me,
             created_at: v.created_at,
         }
     }

@@ -1,0 +1,90 @@
+{
+  "feature": "PR #18 \u2014 Editable 'Who is this wish for?' when editing a wish",
+  "wcag_contrast": {
+    "target_label": {
+      "found": true,
+      "ratio": 17.14,
+      "width": 490,
+      "height": 21.7
+    },
+    "target_select": {
+      "found": true,
+      "ratio": 17.14,
+      "width": 490,
+      "height": 44
+    },
+    "moving_hint": {
+      "found": true,
+      "ratio": 6.72,
+      "width": 490,
+      "height": 55.7
+    },
+    "save_button": {
+      "found": true,
+      "ratio": 5.48,
+      "width": 129.7,
+      "height": 44
+    },
+    "hc_aaa_moving_hint": {
+      "found": true,
+      "ratio": 9.26,
+      "width": 306.4,
+      "height": 227
+    }
+  },
+  "fitts_touch_targets": {
+    "desktop_select": {
+      "found": true,
+      "ratio": 17.14,
+      "width": 490,
+      "height": 44
+    },
+    "desktop_save": {
+      "found": true,
+      "ratio": 5.48,
+      "width": 129.7,
+      "height": 44
+    },
+    "mobile_ar_select": {
+      "found": true,
+      "ratio": 17.14,
+      "width": 318,
+      "height": 44
+    },
+    "mobile_de_hc_select": {
+      "found": true,
+      "ratio": 21,
+      "width": 306.4,
+      "height": 49.1
+    }
+  },
+  "responsive_overflow_px": {
+    "desktop_1280": 0,
+    "desktop_ar_1280": 0,
+    "mobile_ar_390": 0,
+    "mobile_de_hc_130_390": 0
+  },
+  "wire_privacy": {
+    "put_status": 200,
+    "put_forbidden_claim_keys_found": [],
+    "post_move_leo_claimed_by_id": null,
+    "post_move_leo_purchased": false,
+    "post_move_leo_can_manage": true
+  },
+  "mail_audit": {
+    "delivered_to": [
+      "carol.patel@example.com"
+    ],
+    "subject": "Heads-up: a gift you claimed in \"Rivera Holiday Circle\" was reassigned",
+    "contains_automatically_released": true,
+    "contains_purchased_note": true,
+    "contains_still_active": false,
+    "contains_avatar_url": false,
+    "alice_emails_sent": 0
+  },
+  "artifacts": [
+    "proofs/pr18_proof_1_edit_wish_target_ux_and_responsive_audit.png",
+    "proofs/pr18_proof_2_surprise_shield_noninterference_and_mail.png",
+    "proofs/pr18_edit_wish_target_storyboard.png"
+  ]
+}

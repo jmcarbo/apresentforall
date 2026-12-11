@@ -137,6 +137,108 @@ pub fn can_manage_present(present: &Present, actor: &UserId, group: &Group) -> b
     }
 }
 
+/// Determines whether `actor` originally authored `present`.
+/// Treats legacy `AccountUser` records with `created_by == None` as authored by their
+/// `recipient_id` so original owners retain authorship parity across migrations.
+pub fn is_present_authored_by(present: &Present, actor: &UserId) -> bool {
+    match present.created_by.as_ref() {
+        Some(creator) => creator == actor,
+        None => matches!(
+            present.effective_target(),
+            RecipientTarget::AccountUser(ref uid) if uid == actor
+        ),
+    }
+}
+
+/// Validates that `actor` is authorized to assign a newly created present to `target` within `group`.
+///
+/// SECURITY / CHECK-ORDERING INVARIANT:
+/// Checks non-admin authorization (`Forbidden`) BEFORE checking target membership (`NotFound`)
+/// so unauthorized members cannot probe whether arbitrary `UserId`s belong to the circle.
+pub fn validate_present_target_for_add(
+    target: &RecipientTarget,
+    actor: &UserId,
+    group: &Group,
+) -> Result<(), DomainError> {
+    if !group.is_member(actor) {
+        return Err(DomainError::NotGroupMember);
+    }
+    match target {
+        RecipientTarget::AccountUser(uid) => {
+            if uid != actor {
+                if !group.is_admin(actor) {
+                    return Err(DomainError::Forbidden);
+                }
+                if !group.is_member(uid) {
+                    return Err(DomainError::NotFound);
+                }
+            }
+            Ok(())
+        }
+        RecipientTarget::ManagedPerson(mp_id) => {
+            if group.find_managed_person(mp_id).is_none() {
+                return Err(DomainError::NotFound);
+            }
+            Ok(())
+        }
+        RecipientTarget::Subgroup(sg_id) => {
+            if group.find_subgroup(sg_id).is_none() {
+                return Err(DomainError::NotFound);
+            }
+            Ok(())
+        }
+    }
+}
+
+/// Validates that `actor` is authorized to retarget an existing `present` to `new_target`
+/// within `group` while preserving creator provenance (`created_by`) and guaranteeing
+/// post-edit manageability (`can_manage_present(&after, actor, group) == true`).
+///
+/// SECURITY / CHECK-ORDERING INVARIANT:
+/// Authorization (`Forbidden`) is always checked BEFORE target existence (`NotFound`),
+/// and NONE of these checks inspect `claimed_by`, `claimed_at`, or `purchased`.
+pub fn validate_present_target_for_edit(
+    present: &Present,
+    new_target: &RecipientTarget,
+    actor: &UserId,
+    group: &Group,
+) -> Result<(), DomainError> {
+    if !group.is_member(actor) {
+        return Err(DomainError::NotGroupMember);
+    }
+    match new_target {
+        RecipientTarget::AccountUser(uid) => {
+            if uid != actor {
+                if !group.is_admin(actor) {
+                    return Err(DomainError::Forbidden);
+                }
+                if !group.is_member(uid) {
+                    return Err(DomainError::NotFound);
+                }
+            }
+            Ok(())
+        }
+        RecipientTarget::ManagedPerson(mp_id) => {
+            if group.find_managed_person(mp_id).is_none() {
+                return Err(DomainError::NotFound);
+            }
+            Ok(())
+        }
+        RecipientTarget::Subgroup(sg_id) => {
+            let can_target_subgroup = group.is_admin(actor)
+                || group.user_subgroup_id(actor) == Some(sg_id)
+                || is_present_authored_by(present, actor);
+            if !can_target_subgroup {
+                return Err(DomainError::Forbidden);
+            }
+            if group.find_subgroup(sg_id).is_none() {
+                return Err(DomainError::NotFound);
+            }
+            Ok(())
+        }
+    }
+}
+
 /// Enforces Surprise Shield oracle resistance when assigning an `AccountUser` to a subgroup:
 /// a member of `target_subgroup` MUST NEVER pull another signed-in user into their own subgroup,
 /// because observing `409 Conflict` vs `200 OK` would reveal both that a shared gift is claimed
@@ -542,6 +644,7 @@ pub fn project_for_recipient(
         claimed_by_id: None,
         claimed_by_name: None,
         purchased: None,
+        created_by_me: is_present_authored_by(present, viewer),
         created_at: present.created_at,
         updated_at: present.updated_at,
     })
@@ -601,6 +704,7 @@ pub fn project_for_recipient_wishlist(
         claimed_by_id,
         claimed_by_name,
         purchased,
+        created_by_me: is_present_authored_by(present, viewer),
         created_at: present.created_at,
         updated_at: present.updated_at,
     })
@@ -657,6 +761,8 @@ pub fn project_for_group_member(
         },
         claimed_by_me,
         purchased: present.purchased,
+        can_manage: can_manage_present(present, viewer, group),
+        created_by_me: is_present_authored_by(present, viewer),
         created_at: present.created_at,
     })
 }
@@ -800,14 +906,33 @@ pub fn apply_mark_purchased(
     Ok(())
 }
 
-/// Pure domain transition: edit a present's wishlist details (authorized manager only).
-/// Preserves existing claim/purchase state untouched so buyers are not silently disrupted
-/// and recipients NEVER observe claim state through editing.
+/// Pure domain transition: edit a present's wishlist details (authorized manager only) and
+/// optionally reassign its recipient target (`new_target`).
+///
+/// SECURITY, SURPRISE SHIELD & ANTI-SELF-CLAIM INVARIANTS:
+/// 1. Check ordering: membership (`NotGroupMember`) -> same group (`NotFound`) ->
+///    `can_manage_present` (`Forbidden`) -> target authorization (`Forbidden`) ->
+///    target existence (`NotFound`). Zero branches depend on `claimed_by`/`purchased`.
+/// 2. When `new_target` is `None` or equals `present.effective_target()`: preserves existing
+///    `recipient_target`, `recipient_id`, `created_by`, `claimed_by`, `claimed_at`, and
+///    `purchased` untouched so buyers are not disrupted on normal edits.
+/// 3. When `new_target` changes (`nt != present.effective_target()`):
+///    - Backfills legacy `created_by` on `AccountUser` wishes with `created_by == None`
+///      before overwriting `recipient_id` so creator provenance is preserved.
+///    - Synchronizes `recipient_target = Some(nt)` and `recipient_id` (`uid` for
+///      `AccountUser`, `actor` for `ManagedPerson`/`Subgroup`).
+///    - **Unconditionally releases** `claimed_by = None`, `claimed_at = None`, `purchased = false`.
+///      This simultaneously enforces:
+///        * Anti-self-claim (`claimed_by == Some(u) => !is_present_recipient(p, u, group)`),
+///        * Surprise Shield non-interference (moving a wish from a recipient target to a
+///          non-recipient target can NEVER launder or expose who had claimed it), and
+///        * Zero claim/buyer-discovery oracle (NEVER returns `409 Conflict` based on claim state).
 pub fn apply_edit_present(
     present: &mut Present,
     actor: &UserId,
     group: &Group,
     input: ValidatedPresentInput,
+    new_target: Option<RecipientTarget>,
     now: DateTime<Utc>,
 ) -> Result<(), DomainError> {
     if !group.is_member(actor) {
@@ -818,6 +943,28 @@ pub fn apply_edit_present(
     }
     if !can_manage_present(present, actor, group) {
         return Err(DomainError::Forbidden);
+    }
+
+    let old_target = present.effective_target();
+    if let Some(requested_target) = new_target
+        && requested_target != old_target
+    {
+        validate_present_target_for_edit(present, &requested_target, actor, group)?;
+
+        if present.created_by.is_none()
+            && let RecipientTarget::AccountUser(ref orig_uid) = old_target
+        {
+            present.created_by = Some(orig_uid.clone());
+        }
+
+        present.recipient_id = match &requested_target {
+            RecipientTarget::AccountUser(uid) => uid.clone(),
+            RecipientTarget::ManagedPerson(_) | RecipientTarget::Subgroup(_) => actor.clone(),
+        };
+        present.recipient_target = Some(requested_target);
+        present.claimed_by = None;
+        present.claimed_at = None;
+        present.purchased = false;
     }
 
     present.name = input.name;
@@ -4844,5 +4991,192 @@ mod tests {
             build_group_detail_view(&group, &UserId::new("bob"), &users, "Alice".to_owned());
         assert_eq!(member_view.pending_members[0].last_invited_at, None);
         assert_eq!(member_view.pending_members[0].invite_sent_count, 0);
+    }
+
+    #[test]
+    fn validate_present_target_enforces_role_and_membership_rules() {
+        let mut group = sample_group(&["alice", "bob"]);
+        let sg_id = SubgroupId::new("sg_home");
+        let mp_id = ManagedPersonId::new("mp_leo");
+        group.subgroups.push(Subgroup {
+            id: sg_id.clone(),
+            name: "Home".to_owned(),
+            description: String::new(),
+            created_by: UserId::new("alice"),
+            created_at: Utc::now(),
+        });
+        group.managed_persons.push(ManagedPerson {
+            id: mp_id.clone(),
+            name: "Leo".to_owned(),
+            email: None,
+            notes: String::new(),
+            subgroup_id: Some(sg_id.clone()),
+            is_minor: true,
+            parental_consent_attested: true,
+            avatar_id: None,
+            created_by: UserId::new("alice"),
+            created_at: Utc::now(),
+        });
+
+        let alice = UserId::new("alice");
+        let bob = UserId::new("bob");
+        let outsider = UserId::new("outsider");
+
+        assert!(validate_present_target_for_add(
+            &RecipientTarget::AccountUser(bob.clone()),
+            &bob,
+            &group
+        )
+        .is_ok());
+        assert!(validate_present_target_for_add(
+            &RecipientTarget::AccountUser(bob.clone()),
+            &alice,
+            &group
+        )
+        .is_ok());
+        assert_eq!(
+            validate_present_target_for_add(
+                &RecipientTarget::AccountUser(alice.clone()),
+                &bob,
+                &group
+            ),
+            Err(DomainError::Forbidden)
+        );
+        assert_eq!(
+            validate_present_target_for_add(
+                &RecipientTarget::AccountUser(outsider.clone()),
+                &bob,
+                &group
+            ),
+            Err(DomainError::Forbidden)
+        );
+        assert_eq!(
+            validate_present_target_for_add(
+                &RecipientTarget::AccountUser(outsider),
+                &alice,
+                &group
+            ),
+            Err(DomainError::NotFound)
+        );
+        assert!(validate_present_target_for_add(
+            &RecipientTarget::ManagedPerson(mp_id),
+            &bob,
+            &group
+        )
+        .is_ok());
+        assert_eq!(
+            validate_present_target_for_add(
+                &RecipientTarget::ManagedPerson(ManagedPersonId::new("mp_missing")),
+                &bob,
+                &group
+            ),
+            Err(DomainError::NotFound)
+        );
+        assert!(validate_present_target_for_add(
+            &RecipientTarget::Subgroup(sg_id),
+            &bob,
+            &group
+        )
+        .is_ok());
+        assert_eq!(
+            validate_present_target_for_add(
+                &RecipientTarget::Subgroup(SubgroupId::new("sg_missing")),
+                &bob,
+                &group
+            ),
+            Err(DomainError::NotFound)
+        );
+    }
+
+    #[test]
+    fn apply_edit_present_conserves_claim_when_target_unchanged_and_resets_when_changed() {
+        let now = Utc::now();
+        let mut group = sample_group(&["alice", "bob", "carol"]);
+        let mp_leo = ManagedPersonId::new("mp_leo");
+        let sg_other = SubgroupId::new("sg_other");
+        group.managed_persons.push(ManagedPerson {
+            id: mp_leo.clone(),
+            name: "Leo".to_owned(),
+            email: None,
+            notes: String::new(),
+            subgroup_id: None,
+            is_minor: true,
+            parental_consent_attested: true,
+            avatar_id: None,
+            created_by: UserId::new("alice"),
+            created_at: now,
+        });
+        group.subgroups.push(Subgroup {
+            id: sg_other.clone(),
+            name: "Other Family".to_owned(),
+            description: String::new(),
+            created_by: UserId::new("carol"),
+            created_at: now,
+        });
+
+        // Legacy present (`recipient_target: None`, `created_by: None`) claimed & purchased by Bob
+        let mut present = sample_present("alice");
+        present.claimed_by = Some(UserId::new("bob"));
+        present.claimed_at = Some(now);
+        present.purchased = true;
+        present.created_by = None;
+
+        let input = validate_present_input(
+            "Updated Wish",
+            "Updated notes",
+            "https://example.com/updated",
+            None,
+            Some(4200),
+        )
+        .unwrap();
+
+        // Omitted target preserves claim & purchase
+        apply_edit_present(&mut present, &UserId::new("alice"), &group, input.clone(), None, now)
+            .unwrap();
+        assert_eq!(present.claimed_by, Some(UserId::new("bob")));
+        assert!(present.purchased);
+
+        // Identical explicit target preserves claim & purchase (even for legacy recipient_target: None)
+        apply_edit_present(
+            &mut present,
+            &UserId::new("alice"),
+            &group,
+            input.clone(),
+            Some(RecipientTarget::AccountUser(UserId::new("alice"))),
+            now,
+        )
+        .unwrap();
+        assert_eq!(present.claimed_by, Some(UserId::new("bob")));
+        assert!(present.purchased);
+
+        // Changing target to ManagedPerson unconditionally resets claim & backfills legacy created_by
+        apply_edit_present(
+            &mut present,
+            &UserId::new("alice"),
+            &group,
+            input.clone(),
+            Some(RecipientTarget::ManagedPerson(mp_leo.clone())),
+            now,
+        )
+        .unwrap();
+        assert_eq!(present.effective_target(), RecipientTarget::ManagedPerson(mp_leo));
+        assert_eq!(present.created_by, Some(UserId::new("alice")));
+        assert_eq!(present.claimed_by, None);
+        assert_eq!(present.claimed_at, None);
+        assert!(!present.purchased);
+
+        // Unauthorized manager (carol) on alice's wish gets Forbidden even with missing target
+        let mut alice_wish = sample_present("alice");
+        assert_eq!(
+            apply_edit_present(
+                &mut alice_wish,
+                &UserId::new("carol"),
+                &group,
+                input,
+                Some(RecipientTarget::Subgroup(SubgroupId::new("sg_nonexistent"))),
+                now,
+            ),
+            Err(DomainError::Forbidden)
+        );
     }
 }

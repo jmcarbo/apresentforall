@@ -72,6 +72,7 @@ pub async fn edit_present(
     Json(payload): Json<UpsertPresentRequest>,
 ) -> Result<Json<RecipientPresentResponse>, ApiError> {
     let price_cents = payload.resolve_price_cents()?;
+    let target = payload.resolve_target()?;
     let present = state
         .present_service
         .edit_present(
@@ -83,6 +84,7 @@ pub async fn edit_present(
             &payload.url,
             payload.image_url.as_deref(),
             price_cents,
+            target,
         )
         .await?;
     Ok(Json(RecipientPresentResponse {

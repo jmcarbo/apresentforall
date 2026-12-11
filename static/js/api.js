@@ -479,17 +479,31 @@ export function createPresent(groupId, payload) {
 }
 
 export function updatePresent(groupId, presentId, payload) {
+  const body = {
+    name: payload.name,
+    description: payload.description || '',
+    url: payload.url || '',
+    image_url: payload.image_url || '',
+    price_cents: payload.price_cents ?? null,
+  };
+  if (payload.target && payload.target.kind && payload.target.id) {
+    body.target = {
+      kind: payload.target.kind,
+      id: payload.target.id,
+    };
+  } else {
+    if (payload.target_kind) {
+      body.target_kind = payload.target_kind;
+    }
+    if (payload.target_id) {
+      body.target_id = payload.target_id;
+    }
+  }
   return request(
     `/api/groups/${encodeURIComponent(groupId)}/presents/${encodeURIComponent(presentId)}`,
     {
       method: 'PUT',
-      json: {
-        name: payload.name,
-        description: payload.description || '',
-        url: payload.url || '',
-        image_url: payload.image_url || '',
-        price_cents: payload.price_cents ?? null,
-      },
+      json: body,
     }
   );
 }

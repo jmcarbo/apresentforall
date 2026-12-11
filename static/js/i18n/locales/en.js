@@ -317,6 +317,13 @@ export default {
   // Modal: Edit Present
   'modal.edit_present.title': 'Edit wish',
   'modal.edit_present.url_placeholder': 'https://example.com/product',
+  'modal.edit_present.target_hint':
+    'Changing this moves the wish to another wishlist and releases any active claim.',
+  'modal.edit_present.target_moving_self_hint':
+    'Saving will move this wish to your wishlist and release any active claim.',
+  'modal.edit_present.target_moving_hint':
+    "Saving will move this wish to {target}'s wishlist and release any active claim.",
+  'modal.edit_present.target_current_group': 'Current recipient',
 
   // Modal: Add Gift for Target
   'modal.target_present.default_title': 'Add a gift',
@@ -431,6 +438,9 @@ export default {
   'toast.present_added': 'Added "{name}" to your wishlist.',
   'toast.present_add_error': 'Could not add wish.',
   'toast.present_updated': 'Updated "{name}".',
+  'toast.present_moved_self': 'Moved "{name}" to your wishlist.',
+  'toast.present_moved_person': 'Moved "{name}" to {target}\'s wishlist.',
+  'toast.present_moved_family': 'Moved "{name}" to {target}\'s shared wishlist.',
   'toast.present_save_error': 'Could not save changes.',
   'toast.target_added': 'Added "{name}".',
   'toast.target_add_error': 'Could not add gift.',

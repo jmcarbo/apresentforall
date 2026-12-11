@@ -13,6 +13,7 @@ use crate::domain::rules::{
     build_managed_person_view, build_subgroup_view, can_manage_present, ensure_group_present_limit,
     is_present_recipient, project_for_buyer, project_for_group_member, project_for_recipient,
     project_for_recipient_wishlist, resolve_target_avatar_url, validate_present_input,
+    validate_present_target_for_add,
 };
 use crate::domain::views::{
     GroupPresentView, ManagedPersonWishlistView, MemberSummaryView, MemberWishlistView,
@@ -70,32 +71,8 @@ impl PresentService {
         let _group_guard = self.group_lock.lock(group_id).await;
         let group = self.require_group_membership(actor, group_id).await?;
 
-        let resolved_target = match target {
-            None => RecipientTarget::AccountUser(actor.clone()),
-            Some(RecipientTarget::AccountUser(uid)) => {
-                if &uid != actor {
-                    if !group.is_admin(actor) {
-                        return Err(DomainError::Forbidden);
-                    }
-                    if !group.is_member(&uid) {
-                        return Err(DomainError::NotFound);
-                    }
-                }
-                RecipientTarget::AccountUser(uid)
-            }
-            Some(RecipientTarget::ManagedPerson(mp_id)) => {
-                if group.find_managed_person(&mp_id).is_none() {
-                    return Err(DomainError::NotFound);
-                }
-                RecipientTarget::ManagedPerson(mp_id)
-            }
-            Some(RecipientTarget::Subgroup(sg_id)) => {
-                if group.find_subgroup(&sg_id).is_none() {
-                    return Err(DomainError::NotFound);
-                }
-                RecipientTarget::Subgroup(sg_id)
-            }
-        };
+        let resolved_target = target.unwrap_or_else(|| RecipientTarget::AccountUser(actor.clone()));
+        validate_present_target_for_add(&resolved_target, actor, &group)?;
 
         let existing_presents = self.presents.list_by_group(group_id).await?;
         ensure_group_present_limit(existing_presents.len())?;
@@ -144,6 +121,7 @@ impl PresentService {
         url: &str,
         image_url: Option<&str>,
         price_cents: Option<u64>,
+        target: Option<RecipientTarget>,
     ) -> Result<RecipientPresentView, DomainError> {
         let input = validate_present_input(name, description, url, image_url, price_cents)?;
         let _group_guard = self.group_lock.lock(group_id).await;
@@ -161,7 +139,14 @@ impl PresentService {
                 present_id,
                 Box::new(move |present| {
                     let before = present.clone();
-                    apply_edit_present(present, &actor_owned, &group_for_mutation, input, now)?;
+                    apply_edit_present(
+                        present,
+                        &actor_owned,
+                        &group_for_mutation,
+                        input,
+                        target,
+                        now,
+                    )?;
                     if let Ok(mut guard) = previous_capture.lock() {
                         *guard = Some(before);
                     }
