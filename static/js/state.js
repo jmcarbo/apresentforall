@@ -21,6 +21,7 @@ const VALID_TABS = new Set([
   'others-wishlists',
   'my-buying',
   'people-families',
+  'group-status',
 ]);
 
 export const DEFAULT_A11Y = Object.freeze({
@@ -97,6 +98,8 @@ function createInitialState() {
     groups: [],
     activeGroupId: null,
     activeGroupDetail: null,
+    groupStatus: null,
+    groupStatusError: false,
     activeTab: 'my-wishlist',
     selectedMemberId: 'all',
     myWishlist: [],
@@ -290,8 +293,15 @@ export function setMailActivity(activity) {
   state.mailActivity = Array.isArray(activity) ? activity : [];
 }
 
+export function setGroupStatus(status, { error = false } = {}) {
+  state.groupStatus = status || null;
+  state.groupStatusError = Boolean(error) && !state.groupStatus;
+}
+
 export function clearActiveGroupWorkspace() {
   state.activeGroupDetail = null;
+  state.groupStatus = null;
+  state.groupStatusError = false;
   state.selectedMemberId = 'all';
   state.myWishlist = [];
   state.myWishlistRevealOwnClaims = false;
@@ -325,9 +335,8 @@ export function setGroups(groups) {
 
 export function setActiveGroupId(groupId) {
   const nextId = groupId != null ? String(groupId) : null;
-  if (nextId !== state.activeGroupId) {
-    state.activeGroupDetail = null;
-    state.myBudget = null;
+  if (state.activeGroupId !== nextId) {
+    clearActiveGroupWorkspace();
   }
   state.activeGroupId = nextId;
   state.selectedMemberId = 'all';
@@ -392,6 +401,8 @@ function syncGroupSummaryFromDetail(group) {
 
 export function setGroupWorkspaceData({
   group,
+  groupStatus,
+  groupStatusError,
   myWishlist,
   myWishlistRevealOwnClaims,
   mySubgroupWishlist,
@@ -408,6 +419,15 @@ export function setGroupWorkspaceData({
       state.myWishlistRevealOwnClaims = group.reveal_own_claims;
     }
     syncGroupSummaryFromDetail(group);
+  }
+  if (groupStatus !== undefined) {
+    state.groupStatus = groupStatus || null;
+    if (groupStatusError === undefined) {
+      state.groupStatusError = false;
+    }
+  }
+  if (groupStatusError !== undefined) {
+    state.groupStatusError = Boolean(groupStatusError) && !state.groupStatus;
   }
   if (myWishlist !== undefined) {
     state.myWishlist = Array.isArray(myWishlist) ? myWishlist : [];
@@ -453,6 +473,15 @@ export function setGroupWorkspaceData({
   if (myBudget !== undefined) {
     state.myBudget = myBudget || null;
   }
+}
+
+export function getMissingActionsCount() {
+  if (typeof state.groupStatus?.missing_action_count === 'number') {
+    return state.groupStatus.missing_action_count;
+  }
+  return Array.isArray(state.groupStatus?.missing_actions)
+    ? state.groupStatus.missing_actions.length
+    : 0;
 }
 
 /* ==========================================================================

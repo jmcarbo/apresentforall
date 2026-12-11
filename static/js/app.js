@@ -16,6 +16,7 @@ import {
   setActiveGroupId,
   setActiveTab,
   setSelectedMemberId,
+  setGroupStatus,
   setGroupWorkspaceData,
   getActiveCurrency,
   getMembers,
@@ -23,6 +24,7 @@ import {
   getPendingMembers,
   getSubgroups,
   getTotalPeopleCount,
+  getMissingActionsCount,
   getActiveGroupSummary,
   isActiveGroupCreator,
   isActiveGroupAdmin,
@@ -71,8 +73,13 @@ import {
   buildEmptyState,
   buildMailActivityList,
   buildInviteQuickPicks,
+  buildStatusMissingActions,
+  buildStatusGauges,
+  buildStatusSubgroupChart,
+  buildStatusSubgroupsGrid,
+  buildStatusKpiGrid,
 } from './components.js';
-import { t, isRtl, getLocaleMeta, onLocaleChange } from './i18n/index.js';
+import { t, tp, isRtl, formatNumber, getLocaleMeta, onLocaleChange } from './i18n/index.js';
 import {
   announce,
   notify,
@@ -130,11 +137,26 @@ const dom = {
   badgeOthersAvailable: document.getElementById('badge-others-available'),
   badgeMyBuying: document.getElementById('badge-my-buying'),
   badgePeopleFamilies: document.getElementById('badge-people-families'),
+  badgeGroupStatus: document.getElementById('badge-group-status'),
 
   panelMyWishlist: document.getElementById('panel-my-wishlist'),
   panelOthersWishlists: document.getElementById('panel-others-wishlists'),
   panelMyBuying: document.getElementById('panel-my-buying'),
   panelPeopleFamilies: document.getElementById('panel-people-families'),
+  panelGroupStatus: document.getElementById('panel-group-status'),
+
+  btnRefreshGroupStatus: document.getElementById('btn-refresh-group-status'),
+  statusMissingActionsSection: document.getElementById('status-missing-actions-section'),
+  statusMissingActionsBadge: document.getElementById('status-missing-actions-badge'),
+  statusMissingSeverityStrip: document.getElementById('status-missing-severity-strip'),
+  statusMissingActionsList: document.getElementById('status-missing-actions-list'),
+  statusChartsSubtitle: document.getElementById('status-charts-subtitle'),
+  statusGaugesGrid: document.getElementById('status-gauges-grid'),
+  statusSubgroupChartLegend: document.getElementById('status-subgroup-chart-legend'),
+  statusSubgroupChartBody: document.getElementById('status-subgroup-chart-body'),
+  statusSubgroupsCount: document.getElementById('status-subgroups-count'),
+  statusSubgroupsGrid: document.getElementById('status-subgroups-grid'),
+  statusKpiGrid: document.getElementById('status-kpi-grid'),
 
   surpriseShieldBanner: document.getElementById('surprise-shield-banner'),
   surpriseShieldIcon: document.getElementById('surprise-shield-icon'),
@@ -408,6 +430,7 @@ const wishFormState = {
   target: createWishFormState(),
 };
 let workspaceLoadSeq = 0;
+let groupStatusLoadSeq = 0;
 
 function setFetchButtonBusy(btn, busy) {
   if (!btn) return;
@@ -841,6 +864,8 @@ function getTabDisplayLabel(tabKey) {
       return t('tabs.buying.label');
     case 'people-families':
       return t('tabs.people.label');
+    case 'group-status':
+      return t('tabs.status.label');
     default:
       return t('tabs.my_wishlist.label');
   }
@@ -851,12 +876,56 @@ function renderTabNavigation() {
   const { total: myBuyingTotal } = getBuyingCounts();
   const myTotalWishes = state.myWishlist.length + state.mySubgroupWishlist.length;
   const totalPeople = getTotalPeopleCount();
+  const missingActionsCount = getMissingActionsCount();
 
-  dom.badgeMyWishlist.textContent = String(myTotalWishes);
-  dom.badgeOthersAvailable.textContent = t('tabs.others.open_badge', { count: availableOthers });
-  dom.badgeMyBuying.textContent = String(myBuyingTotal);
+  dom.badgeMyWishlist.textContent = formatNumber(myTotalWishes);
+  dom.badgeOthersAvailable.textContent = t('tabs.others.open_badge', {
+    count: formatNumber(availableOthers),
+  });
+  dom.badgeMyBuying.textContent = formatNumber(myBuyingTotal);
   if (dom.badgePeopleFamilies) {
-    dom.badgePeopleFamilies.textContent = String(totalPeople);
+    dom.badgePeopleFamilies.textContent = formatNumber(totalPeople);
+  }
+  if (dom.badgeGroupStatus) {
+    dom.badgeGroupStatus.classList.remove('tab-badge--attention', 'tab-badge--ready');
+    dom.badgeGroupStatus.replaceChildren();
+    if (!state.groupStatus) {
+      if (state.groupStatusError) {
+        dom.badgeGroupStatus.classList.add('tab-badge--attention');
+        dom.badgeGroupStatus.textContent = '!';
+        dom.badgeGroupStatus.setAttribute('aria-label', t('status.error_title'));
+      } else {
+        dom.badgeGroupStatus.textContent = '—';
+        dom.badgeGroupStatus.setAttribute('aria-label', t('tabs.status.label'));
+      }
+    } else if (missingActionsCount > 0) {
+      dom.badgeGroupStatus.classList.add('tab-badge--attention');
+      dom.badgeGroupStatus.appendChild(
+        el('span', { className: 'tab-badge__num', text: formatNumber(missingActionsCount) })
+      );
+      dom.badgeGroupStatus.appendChild(
+        el('span', {
+          className: 'tab-badge__suffix',
+          text: ` ${t('tabs.status.badge_todo_suffix')}`,
+        })
+      );
+      dom.badgeGroupStatus.setAttribute(
+        'aria-label',
+        tp('tabs.status.badge_todo_aria', missingActionsCount, {
+          count: formatNumber(missingActionsCount),
+        })
+      );
+    } else {
+      dom.badgeGroupStatus.classList.add('tab-badge--ready');
+      dom.badgeGroupStatus.appendChild(el('span', { className: 'tab-badge__num', text: '✓' }));
+      dom.badgeGroupStatus.appendChild(
+        el('span', {
+          className: 'tab-badge__suffix',
+          text: ` ${t('tabs.status.badge_ready')}`,
+        })
+      );
+      dom.badgeGroupStatus.setAttribute('aria-label', t('tabs.status.badge_ready_aria'));
+    }
   }
 
   for (const tabBtn of dom.tabs) {
@@ -870,6 +939,9 @@ function renderTabNavigation() {
   dom.panelMyBuying.hidden = state.activeTab !== 'my-buying';
   if (dom.panelPeopleFamilies) {
     dom.panelPeopleFamilies.hidden = state.activeTab !== 'people-families';
+  }
+  if (dom.panelGroupStatus) {
+    dom.panelGroupStatus.hidden = state.activeTab !== 'group-status';
   }
 }
 
@@ -1446,12 +1518,191 @@ function renderDangerZone() {
   }
 }
 
+function renderGroupStatus() {
+  if (!dom.panelGroupStatus) return;
+  if (dom.btnRefreshGroupStatus) dom.btnRefreshGroupStatus.disabled = false;
+
+  const status = state.groupStatus;
+  if (!status) {
+    if (dom.statusMissingActionsSection) {
+      dom.statusMissingActionsSection.classList.remove(
+        'status-spotlight--high',
+        'status-spotlight--medium',
+        'status-spotlight--clear'
+      );
+    }
+    if (dom.statusMissingActionsBadge) {
+      dom.statusMissingActionsBadge.className = state.groupStatusError
+        ? 'status-badge status-badge--priority-high'
+        : 'status-badge status-badge--neutral';
+      dom.statusMissingActionsBadge.textContent = state.groupStatusError
+        ? t('status.error_title')
+        : t('status.loading_badge');
+    }
+    if (dom.statusMissingSeverityStrip) dom.statusMissingSeverityStrip.replaceChildren();
+    if (dom.statusChartsSubtitle) dom.statusChartsSubtitle.textContent = '';
+    if (dom.statusSubgroupsCount) dom.statusSubgroupsCount.textContent = '';
+    if (dom.statusMissingActionsList) {
+      const emptyCard = buildEmptyState({
+        icon: state.groupStatusError ? 'alert-triangle' : 'bar-chart',
+        title: state.groupStatusError ? t('status.error_title') : t('status.loading_title'),
+        text: state.groupStatusError ? t('status.error_desc') : t('status.loading_desc'),
+      });
+      if (state.groupStatusError) {
+        emptyCard.appendChild(
+          el(
+            'button',
+            {
+              type: 'button',
+              className: 'btn btn--secondary',
+              dataset: { action: 'refresh-group-status' },
+            },
+            svgIcon('refresh-cw', 15),
+            el('span', { text: t('status.retry_btn') })
+          )
+        );
+      }
+      dom.statusMissingActionsList.replaceChildren(emptyCard);
+    }
+    if (dom.statusGaugesGrid) dom.statusGaugesGrid.replaceChildren();
+    if (dom.statusSubgroupChartLegend) dom.statusSubgroupChartLegend.replaceChildren();
+    if (dom.statusSubgroupChartBody) dom.statusSubgroupChartBody.replaceChildren();
+    if (dom.statusSubgroupsGrid) dom.statusSubgroupsGrid.replaceChildren();
+    if (dom.statusKpiGrid) dom.statusKpiGrid.replaceChildren();
+    return;
+  }
+
+  const actions = Array.isArray(status.missing_actions) ? status.missing_actions : [];
+  const highCount = actions.filter((a) => a.severity === 'high').length;
+  const mediumCount = actions.filter((a) => a.severity === 'medium').length;
+  const lowCount = actions.filter((a) => a.severity === 'low').length;
+
+  // Band 2: Missing Actions Priority Spotlight
+  if (dom.statusMissingActionsSection) {
+    dom.statusMissingActionsSection.classList.remove(
+      'status-spotlight--high',
+      'status-spotlight--medium',
+      'status-spotlight--clear'
+    );
+    if (actions.length === 0) {
+      dom.statusMissingActionsSection.classList.add('status-spotlight--clear');
+    } else if (highCount > 0) {
+      dom.statusMissingActionsSection.classList.add('status-spotlight--high');
+    } else {
+      dom.statusMissingActionsSection.classList.add('status-spotlight--medium');
+    }
+  }
+
+  if (dom.statusMissingActionsBadge) {
+    dom.statusMissingActionsBadge.className = 'status-badge';
+    if (actions.length === 0) {
+      dom.statusMissingActionsBadge.classList.add('status-badge--available');
+      dom.statusMissingActionsBadge.textContent = t('status.all_caught_up_pill');
+    } else if (highCount > 0) {
+      dom.statusMissingActionsBadge.classList.add('status-badge--priority-high');
+      dom.statusMissingActionsBadge.textContent = tp('status.actions_count', actions.length, {
+        count: formatNumber(actions.length),
+      });
+    } else {
+      dom.statusMissingActionsBadge.classList.add('status-badge--priority-medium');
+      dom.statusMissingActionsBadge.textContent = tp('status.actions_count', actions.length, {
+        count: formatNumber(actions.length),
+      });
+    }
+  }
+
+  if (dom.statusMissingSeverityStrip) {
+    dom.statusMissingSeverityStrip.replaceChildren();
+    if (highCount > 0) {
+      dom.statusMissingSeverityStrip.appendChild(
+        el('span', {
+          className: 'status-severity-pill status-severity-pill--high',
+          text: t('status.severity.high_count', { count: formatNumber(highCount) }),
+        })
+      );
+    }
+    if (mediumCount > 0) {
+      dom.statusMissingSeverityStrip.appendChild(
+        el('span', {
+          className: 'status-severity-pill status-severity-pill--medium',
+          text: t('status.severity.medium_count', { count: formatNumber(mediumCount) }),
+        })
+      );
+    }
+    if (lowCount > 0) {
+      dom.statusMissingSeverityStrip.appendChild(
+        el('span', {
+          className: 'status-severity-pill status-severity-pill--low',
+          text: t('status.severity.low_count', { count: formatNumber(lowCount) }),
+        })
+      );
+    }
+  }
+
+  if (dom.statusMissingActionsList) {
+    dom.statusMissingActionsList.replaceChildren(
+      buildStatusMissingActions(status, {
+        isAdmin: isActiveGroupAdmin(),
+        mailConfigured: isMailConfigured(),
+      })
+    );
+  }
+
+  // Band 3: Donut Gauges & Subgroup Comparison Chart
+  if (dom.statusChartsSubtitle) {
+    const totals = status.totals || {};
+    const totalWishes = totals.total_wish_count || 0;
+    dom.statusChartsSubtitle.textContent = t('status.gauges_meta_live', {
+      active: formatNumber(totals.active_people_count || 0),
+      wishes: tp('status.wish_count', totalWishes, { count: formatNumber(totalWishes) }),
+      currency: status.currency || 'EUR',
+    });
+  }
+  if (dom.statusGaugesGrid) {
+    dom.statusGaugesGrid.replaceChildren(buildStatusGauges(status));
+  }
+  if (dom.statusSubgroupChartLegend && dom.statusSubgroupChartBody) {
+    const { legend, body } = buildStatusSubgroupChart(status);
+    dom.statusSubgroupChartLegend.replaceChildren(legend);
+    dom.statusSubgroupChartBody.replaceChildren(body);
+  }
+
+  // Band 4: Families, Subgroups & Members Visual Map
+  if (dom.statusSubgroupsCount) {
+    const sgCount = status.totals?.subgroup_count || 0;
+    const unassignedActive = status.totals?.unassigned_active_people_count || 0;
+    if (sgCount === 0) {
+      dom.statusSubgroupsCount.textContent = t('status.families_none_meta', {
+        active: formatNumber(status.totals?.active_people_count || 0),
+      });
+    } else if (unassignedActive > 0) {
+      dom.statusSubgroupsCount.textContent = tp('status.families_with_unassigned', sgCount, {
+        count: formatNumber(sgCount),
+        unassigned: formatNumber(unassignedActive),
+      });
+    } else {
+      dom.statusSubgroupsCount.textContent = tp('status.families_count', sgCount, {
+        count: formatNumber(sgCount),
+      });
+    }
+  }
+  if (dom.statusSubgroupsGrid) {
+    dom.statusSubgroupsGrid.replaceChildren(buildStatusSubgroupsGrid(status));
+  }
+
+  // Band 5: Circle Snapshot KPI Strip
+  if (dom.statusKpiGrid) {
+    dom.statusKpiGrid.replaceChildren(buildStatusKpiGrid(status));
+  }
+}
+
 function renderWorkspace() {
   renderGroupSwitcher();
 
   if (state.groups.length === 0 || !state.activeGroupId) {
     dom.emptyGroupsView.hidden = false;
     dom.workspaceView.hidden = true;
+    renderGroupStatus();
     return;
   }
 
@@ -1464,6 +1715,7 @@ function renderWorkspace() {
   renderOthersWishlists();
   renderMyBuying();
   renderPeopleAndFamilies();
+  renderGroupStatus();
 }
 
 /* ==========================================================================
@@ -1523,6 +1775,8 @@ async function handlePossibleDeletedGroupError(err, failedGroupId) {
       }
 
       closeAllGroupScopedModals();
+      workspaceLoadSeq += 1;
+      groupStatusLoadSeq += 1;
       resetPresentComposer();
       clearActiveGroupWorkspace();
       setGroups(groups);
@@ -1558,20 +1812,30 @@ async function loadActiveGroupWorkspace() {
   }
 
   const seq = ++workspaceLoadSeq;
+  const statusSeq = ++groupStatusLoadSeq;
 
   try {
-    const [groupRes, myWishlistRes, othersRes, buyingRes, budgetRes] = await Promise.all([
+    let statusFailed = false;
+    const [groupRes, myWishlistRes, othersRes, buyingRes, budgetRes, statusRes] = await Promise.all([
       api.getGroup(groupId),
       api.getMyWishlist(groupId),
       api.getOthersWishlists(groupId),
       api.getMyBuying(groupId),
       api.getMyBudget(groupId).catch(() => null),
+      api.getGroupStatus(groupId).catch(() => {
+        statusFailed = true;
+        return null;
+      }),
     ]);
 
     if (seq !== workspaceLoadSeq) return;
 
     setGroupWorkspaceData({
       group: groupRes?.group || null,
+      groupStatus:
+        statusSeq === groupStatusLoadSeq ? statusRes?.status || null : state.groupStatus,
+      groupStatusError:
+        statusSeq === groupStatusLoadSeq ? statusFailed && !statusRes?.status : undefined,
       myWishlist: myWishlistRes?.presents || [],
       myWishlistRevealOwnClaims: Boolean(myWishlistRes?.reveal_own_claims),
       mySubgroupWishlist: myWishlistRes?.subgroup_presents || [],
@@ -1591,53 +1855,77 @@ async function loadActiveGroupWorkspace() {
   }
 }
 
-async function refreshCoordinationData() {
+async function refreshCoordinationData({ includeStatus = true } = {}) {
   const groupId = state.activeGroupId;
   if (!groupId) return;
 
+  const statusSeq = includeStatus ? ++groupStatusLoadSeq : null;
+
   try {
-    const [othersRes, buyingRes, budgetRes] = await Promise.all([
+    const [othersRes, buyingRes, budgetRes, statusRes] = await Promise.all([
       api.getOthersWishlists(groupId),
       api.getMyBuying(groupId),
       api.getMyBudget(groupId).catch(() => null),
+      includeStatus ? api.getGroupStatus(groupId).catch(() => null) : Promise.resolve(null),
     ]);
 
     if (String(state.activeGroupId) !== String(groupId)) return;
 
-    setGroupWorkspaceData({
+    const patch = {
       othersWishlists: othersRes?.members || [],
       othersManagedPersons: othersRes?.managed_persons || [],
       othersSubgroups: othersRes?.subgroups || [],
       myBuying: buyingRes?.presents || [],
       myBudget: budgetRes?.budget || budgetRes || null,
-    });
+    };
+    if (includeStatus && statusSeq === groupStatusLoadSeq && statusRes?.status) {
+      patch.groupStatus = statusRes.status;
+    }
+
+    setGroupWorkspaceData(patch);
 
     renderTabNavigation();
     renderOthersWishlists();
     renderMyBuying();
+    if (includeStatus && statusSeq === groupStatusLoadSeq) {
+      renderGroupStatus();
+    }
   } catch (err) {
     if (await handlePossibleDeletedGroupError(err, groupId)) return;
     throw err;
   }
 }
 
-async function refreshMyWishlistData() {
+async function refreshMyWishlistData({ includeStatus = true } = {}) {
   const groupId = state.activeGroupId;
   if (!groupId) return;
 
+  const statusSeq = includeStatus ? ++groupStatusLoadSeq : null;
+
   try {
-    const myRes = await api.getMyWishlist(groupId);
+    const [myRes, statusRes] = await Promise.all([
+      api.getMyWishlist(groupId),
+      includeStatus ? api.getGroupStatus(groupId).catch(() => null) : Promise.resolve(null),
+    ]);
     if (String(state.activeGroupId) !== String(groupId)) return;
 
-    setGroupWorkspaceData({
+    const patch = {
       myWishlist: myRes?.presents || [],
       myWishlistRevealOwnClaims: Boolean(myRes?.reveal_own_claims),
       mySubgroupWishlist: myRes?.subgroup_presents || [],
       mySubgroup: myRes?.my_subgroup || null,
-    });
+    };
+    if (includeStatus && statusSeq === groupStatusLoadSeq && statusRes?.status) {
+      patch.groupStatus = statusRes.status;
+    }
+
+    setGroupWorkspaceData(patch);
     renderTabNavigation();
     renderMyWishlist();
     renderAdminShieldControlCard();
+    if (includeStatus && statusSeq === groupStatusLoadSeq) {
+      renderGroupStatus();
+    }
   } catch (err) {
     if (await handlePossibleDeletedGroupError(err, groupId)) return;
     throw err;
@@ -2115,6 +2403,9 @@ function renderMailStatusIndicators() {
   }
   syncReminderSubmitButton();
   syncAdminAddMemberInviteToggle();
+  if (state.activeGroupId && state.groupStatus) {
+    renderGroupStatus();
+  }
 }
 
 function setMailTestResult(mode, message) {
@@ -2662,11 +2953,14 @@ async function handleCreateGroupSubmit(event) {
     dom.formCreateGroup.reset();
 
     const listRes = await api.listGroups();
+    workspaceLoadSeq += 1;
+    groupStatusLoadSeq += 1;
     setGroups(listRes?.groups || []);
     if (created?.id) {
       resetPresentComposer();
       setActiveGroupId(created.id);
     }
+    renderWorkspace();
     await loadActiveGroupWorkspace();
     notify(t('toast.group_created', { name: created?.name || name }), 'success');
   } catch (err) {
@@ -2697,11 +2991,14 @@ async function handleJoinGroupSubmit(event) {
     dom.formJoinGroup.reset();
 
     const listRes = await api.listGroups();
+    workspaceLoadSeq += 1;
+    groupStatusLoadSeq += 1;
     setGroups(listRes?.groups || []);
     if (joined?.id) {
       resetPresentComposer();
       setActiveGroupId(joined.id);
     }
+    renderWorkspace();
     await loadActiveGroupWorkspace();
     notify(t('toast.group_joined', { name: joined?.name || t('group_bar.default_name') }), 'success');
   } catch (err) {
@@ -2872,6 +3169,8 @@ async function handleDeleteGroupSubmit(event) {
   try {
     await api.deleteGroup(groupId, typedName);
     closeModal(dom.modalDeleteGroup);
+    workspaceLoadSeq += 1;
+    groupStatusLoadSeq += 1;
     clearActiveGroupWorkspace();
     notify(t('delete_group.deleted_toast', { name: expectedName }), 'success');
     await loadGroupsAndWorkspace();
@@ -3509,7 +3808,10 @@ async function handleEditPresentSubmit(event) {
   try {
     await api.updatePresent(groupId, presentId, validated);
     closeModal(dom.modalEditPresent);
-    await Promise.all([refreshMyWishlistData(), refreshCoordinationData()]);
+    await Promise.all([
+      refreshMyWishlistData(),
+      refreshCoordinationData({ includeStatus: false }),
+    ]);
     notify(t('toast.present_updated', { name: validated.name }), 'success');
   } catch (err) {
     if (await handlePossibleDeletedGroupError(err, groupId)) return;
@@ -3702,7 +4004,10 @@ async function handleConfirmDelete() {
       state.pendingDeletePresent = null;
       state.pendingConfirmAction = null;
       closeModal(dom.modalConfirmDelete);
-      await Promise.all([refreshMyWishlistData(), refreshCoordinationData()]);
+      await Promise.all([
+        refreshMyWishlistData(),
+        refreshCoordinationData({ includeStatus: false }),
+      ]);
       const toastMsg =
         pending.source === 'member' && pending.ownerName
           ? t('admin.removed_member_wish_toast', {
@@ -4494,7 +4799,8 @@ async function handleTogglePurchase(presentId, currentlyPurchased) {
 
   try {
     await api.setPurchaseStatus(groupId, presentId, nextState);
-    await refreshCoordinationData();
+    // Purchase state is strictly buyer-private and never affects /status (Zero-Bought-Gift-Disclosure)
+    await refreshCoordinationData({ includeStatus: false });
     if (String(state.activeGroupId) !== String(groupId)) return;
     notify(nextState ? t('toast.marked_purchased') : t('toast.marked_unpurchased'), 'success');
   } catch (err) {
@@ -4518,8 +4824,12 @@ function bindEvents() {
   dom.groupSelect.addEventListener('change', async () => {
     const nextId = dom.groupSelect.value;
     if (!nextId) return;
+    workspaceLoadSeq += 1;
+    groupStatusLoadSeq += 1;
+    closeAllGroupScopedModals();
     resetPresentComposer();
     setActiveGroupId(nextId);
+    renderWorkspace();
     await loadActiveGroupWorkspace();
   });
 
@@ -4554,10 +4864,14 @@ function bindEvents() {
       // Proceed to signed-out UI even if session was already cleared
     } finally {
       dom.btnLogout.disabled = false;
+      closeAllGroupScopedModals();
+      workspaceLoadSeq += 1;
+      groupStatusLoadSeq += 1;
       resetPresentComposer();
       abortWishFormExtraction('edit');
       abortWishFormExtraction('target');
       resetState();
+      renderWorkspace();
       showAuthView();
       notify(t('auth.signed_out'), 'info');
     }
@@ -4571,6 +4885,9 @@ function bindEvents() {
       if (targetTab) {
         setActiveTab(targetTab);
         renderTabNavigation();
+        if (targetTab === 'group-status') {
+          refreshGroupStatusSilent();
+        }
         announce(t('sr.tab_switched', { tab: getTabDisplayLabel(targetTab) }));
       }
     });
@@ -4600,6 +4917,9 @@ function bindEvents() {
         renderTabNavigation();
         announce(t('sr.tab_switched', { tab: getTabDisplayLabel(targetTab) }));
         nextBtn.focus();
+        if (nextBtn.dataset.tab === 'group-status') {
+          refreshGroupStatusSilent();
+        }
       }
     });
   }
@@ -4875,7 +5195,7 @@ function bindEvents() {
     dom.formEmailReminder.addEventListener('submit', handleEmailReminderSubmit);
   }
 
-  // Delegated click actions across all 4 workspace panels
+  // Delegated click actions across all 5 workspace panels
   dom.workspaceView.addEventListener('click', (event) => {
     const actionEl = event.target.closest('[data-action]');
     if (!actionEl) return;
@@ -4966,6 +5286,15 @@ function bindEvents() {
       case 'open-delete-group':
         openDeleteGroupModal();
         break;
+      case 'refresh-group-status':
+        handleRefreshGroupStatus();
+        break;
+      case 'status-resolve':
+        handleStatusResolveAction(actionEl);
+        break;
+      case 'status-view-subgroup':
+        handleStatusViewSubgroup(actionEl);
+        break;
       default:
         break;
     }
@@ -5032,9 +5361,242 @@ function bindEvents() {
       }
     },
     onAccountErased: () => {
+      closeAllGroupScopedModals();
+      workspaceLoadSeq += 1;
+      groupStatusLoadSeq += 1;
       resetPresentComposer();
+      renderWorkspace();
       showAuthView();
     },
+  });
+}
+
+function prefersReducedMotionNow() {
+  return Boolean(
+    state.a11y?.reducedMotion ||
+      (typeof window !== 'undefined' &&
+        typeof window.matchMedia === 'function' &&
+        window.matchMedia('(prefers-reduced-motion: reduce)').matches)
+  );
+}
+
+function scrollElementIntoView(targetEl) {
+  if (!targetEl || typeof targetEl.scrollIntoView !== 'function') return;
+  targetEl.scrollIntoView({
+    behavior: prefersReducedMotionNow() ? 'auto' : 'smooth',
+    block: 'start',
+  });
+}
+
+function focusElementSafely(targetEl) {
+  if (!targetEl || typeof targetEl.focus !== 'function') return false;
+  if (!targetEl.hasAttribute('tabindex') && targetEl.tabIndex < 0) {
+    targetEl.setAttribute('tabindex', '-1');
+  }
+  try {
+    targetEl.focus({ preventScroll: true });
+  } catch {
+    targetEl.focus();
+  }
+  return document.activeElement === targetEl;
+}
+
+function navigateToTabAndFocus(tabKey, { scrollTarget = null, focusTarget = null, afterSwitch = null } = {}) {
+  setActiveTab(tabKey);
+  renderTabNavigation();
+  if (typeof afterSwitch === 'function') {
+    afterSwitch();
+  }
+  announce(t('sr.tab_switched', { tab: getTabDisplayLabel(tabKey) }));
+  if (scrollTarget) {
+    scrollElementIntoView(scrollTarget);
+  }
+  const focused =
+    (focusTarget && focusElementSafely(focusTarget)) ||
+    (scrollTarget && focusElementSafely(scrollTarget));
+  if (!focused) {
+    const activeTabBtn = dom.tabs?.find((btn) => btn.dataset.tab === tabKey);
+    activeTabBtn?.focus?.();
+  }
+}
+
+async function refreshGroupStatusSilent() {
+  const groupId = state.activeGroupId;
+  if (!groupId) return;
+  const statusSeq = ++groupStatusLoadSeq;
+  try {
+    const res = await api.getGroupStatus(groupId);
+    if (statusSeq !== groupStatusLoadSeq || String(state.activeGroupId) !== String(groupId)) {
+      return;
+    }
+    setGroupStatus(res?.status || null);
+    renderTabNavigation();
+    renderGroupStatus();
+  } catch (err) {
+    if (statusSeq !== groupStatusLoadSeq) return;
+    if (await handlePossibleDeletedGroupError(err, groupId)) return;
+    if (!state.groupStatus) {
+      setGroupStatus(null, { error: true });
+      renderTabNavigation();
+      renderGroupStatus();
+    }
+  }
+}
+
+async function handleRefreshGroupStatus() {
+  const groupId = state.activeGroupId;
+  if (!groupId) return;
+
+  const statusSeq = ++groupStatusLoadSeq;
+  const btn = dom.btnRefreshGroupStatus;
+  if (btn) btn.disabled = true;
+
+  try {
+    const res = await api.getGroupStatus(groupId);
+    if (statusSeq !== groupStatusLoadSeq || String(state.activeGroupId) !== String(groupId)) {
+      return;
+    }
+    setGroupStatus(res?.status || null);
+    renderTabNavigation();
+    renderGroupStatus();
+    notify(t('status.refreshed_toast'), 'info');
+  } catch (err) {
+    if (statusSeq !== groupStatusLoadSeq) return;
+    if (await handlePossibleDeletedGroupError(err, groupId)) return;
+    if (!state.groupStatus) {
+      setGroupStatus(null, { error: true });
+      renderTabNavigation();
+      renderGroupStatus();
+    }
+    notify(err.message || t('status.refresh_error_toast'), 'error');
+  } finally {
+    if (btn && statusSeq === groupStatusLoadSeq) btn.disabled = false;
+  }
+}
+
+function handleStatusResolveAction(actionEl) {
+  const kind = actionEl.dataset.missingKind || '';
+  const targetId = actionEl.dataset.targetId || '';
+  const targetName = actionEl.dataset.targetName || '';
+
+  switch (kind) {
+    case 'group_needs_members':
+      if (isMailConfigured()) {
+        openEmailInviteModal();
+      } else {
+        handleCopyInviteCode();
+      }
+      break;
+    case 'viewer_missing_wishes':
+      navigateToTabAndFocus('my-wishlist', {
+        scrollTarget: dom.addPresentForm,
+        focusTarget: dom.inputPresentUrl,
+        afterSwitch: () => {
+          if (dom.selectPresentTarget) {
+            dom.selectPresentTarget.value = 'self';
+            syncComposerSubmitButtonLabel();
+          }
+        },
+      });
+      break;
+    case 'members_missing_wishes':
+      if (isActiveGroupAdmin() && isMailConfigured()) {
+        openEmailReminderModal();
+      } else if (isActiveGroupAdmin() && targetId) {
+        openAddTargetPresentModal({
+          targetKind: 'account_user',
+          targetId,
+          targetName: targetName || t('app.member_fallback'),
+        });
+      } else {
+        setSelectedMemberId(targetId || 'all');
+        navigateToTabAndFocus('others-wishlists', {
+          scrollTarget: dom.othersContainer,
+          afterSwitch: () => renderOthersWishlists(),
+        });
+      }
+      break;
+    case 'managed_persons_missing_wishes':
+      if (targetId) {
+        openAddTargetPresentModal({
+          targetKind: 'managed_person',
+          targetId,
+          targetName: targetName || t('people.person_fallback'),
+        });
+      } else {
+        navigateToTabAndFocus('others-wishlists', {
+          scrollTarget: dom.othersContainer,
+        });
+      }
+      break;
+    case 'pending_members_waiting':
+      navigateToTabAndFocus('people-families', {
+        scrollTarget:
+          dom.pendingMembersSection && !dom.pendingMembersSection.hidden
+            ? dom.pendingMembersSection
+            : document.getElementById('people-section'),
+      });
+      break;
+    case 'empty_subgroups':
+      navigateToTabAndFocus('people-families', {
+        scrollTarget: document.getElementById('subgroups-section'),
+      });
+      break;
+    case 'subgroups_missing_wishes':
+      if (targetId) {
+        openAddTargetPresentModal({
+          targetKind: 'subgroup',
+          targetId,
+          targetName: targetName || t('people.family_fallback'),
+        });
+      } else {
+        navigateToTabAndFocus('others-wishlists', {
+          scrollTarget: dom.othersContainer,
+        });
+      }
+      break;
+    case 'unclaimed_others_wishes':
+    case 'others_wishes_missing_price':
+      setSelectedMemberId('all');
+      navigateToTabAndFocus('others-wishlists', {
+        scrollTarget: dom.othersContainer,
+        afterSwitch: () => renderOthersWishlists(),
+      });
+      break;
+    case 'unassigned_people':
+      navigateToTabAndFocus('people-families', {
+        scrollTarget: document.getElementById('people-section'),
+      });
+      break;
+    case 'viewer_wishes_missing_price':
+      navigateToTabAndFocus('my-wishlist', {
+        scrollTarget: dom.myWishlistGrid,
+      });
+      break;
+    default:
+      navigateToTabAndFocus('others-wishlists', {
+        scrollTarget: dom.othersContainer,
+      });
+      break;
+  }
+}
+
+function handleStatusViewSubgroup(actionEl) {
+  const subgroupId = actionEl.dataset.subgroupId || '';
+  const isMine = actionEl.dataset.isMine === 'true';
+  if (isMine) {
+    navigateToTabAndFocus('my-wishlist', {
+      scrollTarget:
+        dom.mySubgroupWishlistSection && !dom.mySubgroupWishlistSection.hidden
+          ? dom.mySubgroupWishlistSection
+          : dom.myWishlistGrid,
+    });
+    return;
+  }
+  setSelectedMemberId(subgroupId ? `subgroup:${subgroupId}` : 'all');
+  navigateToTabAndFocus('others-wishlists', {
+    scrollTarget: dom.othersContainer,
+    afterSwitch: () => renderOthersWishlists(),
   });
 }
 
@@ -5053,10 +5615,14 @@ async function bootstrap() {
   await loadComplianceAndConsent();
 
   api.setUnauthorizedHandler(() => {
+    closeAllGroupScopedModals();
+    workspaceLoadSeq += 1;
+    groupStatusLoadSeq += 1;
     resetPresentComposer();
     abortWishFormExtraction('edit');
     abortWishFormExtraction('target');
     resetState();
+    renderWorkspace();
     showAuthView();
     notify(t('auth.error.session_expired'), 'info');
   });

@@ -7,8 +7,8 @@ use crate::adapters::inbound::http::dto::{
     AdminAddMemberRequest, AdminAddMemberResponse, AdminSurpriseShieldResponse,
     AssignSubgroupRequest, CreateGroupRequest, DeleteGroupRequest, GroupDeletePreviewDto,
     GroupDeletePreviewResponse, GroupDeleteResultDto, GroupDeleteResultResponse, GroupDetailDto,
-    GroupResponse, GroupSummaryDto, GroupsListResponse, JoinGroupRequest,
-    SetAdminSurpriseShieldRequest, SetMemberAdminRequest, UpdateGroupRequest,
+    GroupResponse, GroupStatusDto, GroupStatusResponse, GroupSummaryDto, GroupsListResponse,
+    JoinGroupRequest, SetAdminSurpriseShieldRequest, SetMemberAdminRequest, UpdateGroupRequest,
     UpdateMemberEmailRequest, UpsertManagedPersonRequest, UpsertSubgroupRequest,
 };
 use crate::adapters::inbound::http::error::ApiError;
@@ -72,6 +72,20 @@ pub async fn get_group(
         .await?;
     Ok(Json(GroupResponse {
         group: GroupDetailDto::from(group),
+    }))
+}
+
+pub async fn get_group_status(
+    State(state): State<AppState>,
+    AuthenticatedUser(user): AuthenticatedUser,
+    Path(group_id): Path<String>,
+) -> Result<Json<GroupStatusResponse>, ApiError> {
+    let status = state
+        .group_status_service
+        .get_group_status(&user.id, &GroupId::new(group_id))
+        .await?;
+    Ok(Json(GroupStatusResponse {
+        status: GroupStatusDto::from(status),
     }))
 }
 

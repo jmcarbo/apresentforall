@@ -67,13 +67,30 @@ html[data-reading-spacing="true"] .legal-block__text,
 html[data-reading-spacing="true"] .auth-hero__lead,
 html[data-reading-spacing="true"] .shield-banner__text,
 html[data-reading-spacing="true"] .empty-state__text,
+html[data-reading-spacing="true"] .status-action-card__desc,
+html[data-reading-spacing="true"] .status-gauge-card__sub,
+html[data-reading-spacing="true"] .status-chart-card__sub,
+html[data-reading-spacing="true"] .status-all-clear__desc,
+html[data-reading-spacing="true"] .status-kpi-card__meta,
 html[data-reading="enhanced"] p + p,
 html[data-reading="enhanced"] .present-card__desc,
 html[data-reading="enhanced"] .legal-block__text,
 html[data-reading="enhanced"] .auth-hero__lead,
 html[data-reading="enhanced"] .shield-banner__text,
-html[data-reading="enhanced"] .empty-state__text {
+html[data-reading="enhanced"] .empty-state__text,
+html[data-reading="enhanced"] .status-action-card__desc,
+html[data-reading="enhanced"] .status-gauge-card__sub,
+html[data-reading="enhanced"] .status-chart-card__sub,
+html[data-reading="enhanced"] .status-all-clear__desc,
+html[data-reading="enhanced"] .status-kpi-card__meta {
   margin-block-end: 2em;
+}
+
+/* Prevent inherited reading letter/word spacing from clipping fixed SVG viewBox geometry */
+.status-donut text,
+.status-chart-svg text {
+  letter-spacing: 0;
+  word-spacing: 0;
 }
 
 /* Headings */
@@ -169,7 +186,17 @@ html[data-contrast="high"] .mail-status-card,
 html[data-contrast="high"] .mail-toggle-row,
 html[data-contrast="high"] .mail-activity-item,
 html[data-contrast="high"] .privacy-section,
-html[data-contrast="high"] .external-media-gate {
+html[data-contrast="high"] .external-media-gate,
+html[data-contrast="high"] .status-spotlight,
+html[data-contrast="high"] .status-action-card,
+html[data-contrast="high"] .status-gauge-card,
+html[data-contrast="high"] .status-chart-card,
+html[data-contrast="high"] .status-subgroup-card,
+html[data-contrast="high"] .status-kpi-card,
+html[data-contrast="high"] .status-member-row,
+html[data-contrast="high"] .status-bar-mobile-row,
+html[data-contrast="high"] .status-progress-track,
+html[data-contrast="high"] .status-mobile-track {
   border-width: 2px;
   border-color: #1A1A1A;
 }
@@ -210,7 +237,17 @@ html[data-contrast="high"] .btn--danger {
   html:not([data-contrast="standard"]) .mail-toggle-row,
   html:not([data-contrast="standard"]) .mail-activity-item,
   html:not([data-contrast="standard"]) .privacy-section,
-  html:not([data-contrast="standard"]) .external-media-gate {
+  html:not([data-contrast="standard"]) .external-media-gate,
+  html:not([data-contrast="standard"]) .status-spotlight,
+  html:not([data-contrast="standard"]) .status-action-card,
+  html:not([data-contrast="standard"]) .status-gauge-card,
+  html:not([data-contrast="standard"]) .status-chart-card,
+  html:not([data-contrast="standard"]) .status-subgroup-card,
+  html:not([data-contrast="standard"]) .status-kpi-card,
+  html:not([data-contrast="standard"]) .status-member-row,
+  html:not([data-contrast="standard"]) .status-bar-mobile-row,
+  html:not([data-contrast="standard"]) .status-progress-track,
+  html:not([data-contrast="standard"]) .status-mobile-track {
     border-width: 2px;
     border-color: #1A1A1A;
   }

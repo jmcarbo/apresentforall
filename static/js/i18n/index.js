@@ -142,6 +142,82 @@ export function t(key, params = null) {
 }
 
 /**
+ * Translate a pluralized key pair (`${baseKey}_one` / `${baseKey}_other`, plus optional
+ * CLDR categories if defined in a dictionary) using `Intl.PluralRules` for the active locale
+ * (properly handling French `0` singular and localized numeral formatting).
+ * @param {string} baseKey
+ * @param {number} count
+ * @param {Record<string, string | number>} [params]
+ * @returns {string}
+ */
+export function tp(baseKey, count, params = null) {
+  const n = typeof count === 'number' && Number.isFinite(count) ? count : Number(count) || 0;
+  const meta = getLocaleMeta(currentLocale);
+  let category = Math.abs(n) === 1 ? 'one' : 'other';
+  try {
+    if (typeof Intl !== 'undefined' && typeof Intl.PluralRules === 'function') {
+      category = new Intl.PluralRules(meta.intlTag).select(n);
+    }
+  } catch {
+    // Keep simple fallback
+  }
+
+  const dict = DICTIONARIES[currentLocale] || DICTIONARIES.en;
+  const candidate = `${baseKey}_${category}`;
+  const key = Object.hasOwn(dict, candidate)
+    ? candidate
+    : Object.hasOwn(dict, `${baseKey}_other`)
+      ? `${baseKey}_other`
+      : Object.hasOwn(DICTIONARIES.en, candidate)
+        ? candidate
+        : `${baseKey}_other`;
+
+  const mergedParams = {
+    count: formatNumber(n),
+    ...(params && typeof params === 'object' ? params : {}),
+  };
+  return t(key, mergedParams);
+}
+
+/**
+ * Format an integer or decimal number using the active locale's numeral system & grouping.
+ * @param {number | null | undefined} value
+ * @returns {string}
+ */
+export function formatNumber(value) {
+  const n = typeof value === 'number' && Number.isFinite(value) ? value : Number(value);
+  if (!Number.isFinite(n)) return '0';
+  const meta = getLocaleMeta(currentLocale);
+  try {
+    return new Intl.NumberFormat(meta.intlTag).format(n);
+  } catch {
+    return String(n);
+  }
+}
+
+/**
+ * Format a whole-number percentage (0..100) using the active locale's percent style & numerals.
+ * @param {number | null | undefined} wholePercent
+ * @returns {string}
+ */
+export function formatPercent(wholePercent) {
+  const n =
+    typeof wholePercent === 'number' && Number.isFinite(wholePercent)
+      ? wholePercent
+      : Number(wholePercent);
+  if (!Number.isFinite(n)) return '';
+  const meta = getLocaleMeta(currentLocale);
+  try {
+    return new Intl.NumberFormat(meta.intlTag, {
+      style: 'percent',
+      maximumFractionDigits: 0,
+    }).format(n / 100);
+  } catch {
+    return `${Math.round(n)}%`;
+  }
+}
+
+/**
  * Format integer cents into a localized currency string.
  * In English ("en"), formats EUR as "€68.00", USD as "$68.00", GBP as "£68.00".
  * @param {number | null | undefined} cents
@@ -170,6 +246,61 @@ export function formatCurrency(cents, currency = 'EUR') {
     const absFormatted = Math.abs(amount).toFixed(2);
     return cents < 0 ? `-${sym}${absFormatted}` : `${sym}${absFormatted}`;
   }
+}
+
+/**
+ * Format a currency range (minCents..maxCents) cleanly across LTR and RTL locales.
+ * @param {number | null | undefined} minCents
+ * @param {number | null | undefined} maxCents
+ * @param {string} [currency]
+ * @returns {string | null}
+ */
+export function formatCurrencyRange(minCents, maxCents, currency = 'EUR') {
+  if (typeof minCents !== 'number' || typeof maxCents !== 'number') return null;
+  if (!Number.isFinite(minCents) || !Number.isFinite(maxCents)) return null;
+  if (minCents === maxCents) return formatCurrency(minCents, currency);
+
+  const code = typeof currency === 'string' && currency.trim()
+    ? currency.trim().toUpperCase()
+    : 'EUR';
+  const meta = getLocaleMeta(currentLocale);
+  try {
+    const nf = new Intl.NumberFormat(meta.intlTag, {
+      style: 'currency',
+      currency: code,
+      minimumFractionDigits: 2,
+      maximumFractionDigits: 2,
+    });
+    if (typeof nf.formatRange === 'function') {
+      return nf.formatRange(minCents / 100, maxCents / 100);
+    }
+  } catch {
+    // Fallback below
+  }
+  const lo = formatCurrency(minCents, code);
+  const hi = formatCurrency(maxCents, code);
+  return lo && hi ? `${lo}–${hi}` : lo || hi;
+}
+
+/**
+ * Join a list of short phrases using `Intl.ListFormat` for the active locale.
+ * @param {string[]} items
+ * @param {{ type?: 'conjunction' | 'disjunction' | 'unit', style?: 'long' | 'short' | 'narrow' }} [options]
+ * @returns {string}
+ */
+export function formatList(items, { type = 'unit', style = 'short' } = {}) {
+  const clean = (Array.isArray(items) ? items : []).filter((s) => typeof s === 'string' && s.trim());
+  if (clean.length === 0) return '';
+  if (clean.length === 1) return clean[0];
+  const meta = getLocaleMeta(currentLocale);
+  try {
+    if (typeof Intl !== 'undefined' && typeof Intl.ListFormat === 'function') {
+      return new Intl.ListFormat(meta.intlTag, { type, style }).format(clean);
+    }
+  } catch {
+    // Fallback below
+  }
+  return clean.join(meta.dir === 'rtl' ? '، ' : ', ');
 }
 
 /**

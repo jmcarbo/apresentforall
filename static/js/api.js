@@ -140,6 +140,10 @@ export function getGroup(groupId) {
   return request(`/api/groups/${encodeURIComponent(groupId)}`, { method: 'GET' });
 }
 
+export function getGroupStatus(groupId) {
+  return request(`/api/groups/${encodeURIComponent(groupId)}/status`, { method: 'GET' });
+}
+
 export function updateGroup(groupId, payload) {
   const body = {};
   if (payload.name !== undefined) body.name = payload.name;

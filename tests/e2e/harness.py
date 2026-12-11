@@ -343,3 +343,17 @@ def take_clean_screenshot(
         page.wait_for_timeout(settle_ms)
     page.screenshot(path=str(path), full_page=full_page)
 
+
+def dismiss_cookie_banner(page: Page, *, accept: bool = False, timeout_ms: int = 2500) -> bool:
+    """Dismiss the GDPR/ePrivacy cookie consent banner if visible."""
+    btn_sel = "#btn-cookie-accept" if accept else "#btn-cookie-reject"
+    banner = page.locator("#cookie-banner")
+    try:
+        banner.wait_for(state="visible", timeout=timeout_ms)
+    except Exception:
+        return False
+    page.click(btn_sel)
+    banner.wait_for(state="hidden", timeout=5000)
+    return True
+
+

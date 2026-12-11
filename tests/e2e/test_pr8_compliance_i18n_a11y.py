@@ -69,7 +69,7 @@ FORBIDDEN_BLIND_KEYS = {
 }
 
 RAW_I18N_KEY_RE = re.compile(
-    r"\b(?:mail|admin|delete_group|privacy_center|legal|a11y|cookie|people|tabs|modal|shield|media_gate)\.[a-z0-9_]+(?:\.[a-z0-9_]+)*\b"
+    r"\b(?:mail|admin|delete_group|privacy_center|legal|a11y|cookie|people|tabs|modal|shield|media_gate|status)\.[a-z0-9_]+(?:\.[a-z0-9_]+)*\b"
 )
 ARABIC_SCRIPT_RE = re.compile(r"[\u0600-\u06FF]")
 
@@ -1483,7 +1483,13 @@ def run_pr8_compliance_suite() -> dict[str, Any]:
             # Switch Bob to 390x844 mobile under High Contrast + 130% Text Scale + Reading Spacing!
             page_bob.set_viewport_size({"width": 390, "height": 844})
             page_bob.wait_for_timeout(150)
-            for tab_id in ("#tab-my-wishlist", "#tab-others-wishlists", "#tab-my-buying", "#tab-people-families"):
+            for tab_id in (
+                "#tab-my-wishlist",
+                "#tab-others-wishlists",
+                "#tab-my-buying",
+                "#tab-people-families",
+                "#tab-group-status",
+            ):
                 page_bob.click(tab_id)
                 assert_no_horizontal_overflow(page_bob, f"mobile-390-hc-130-{tab_id}")
 

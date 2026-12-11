@@ -34,6 +34,7 @@ use crate::application::auth_service::AuthService;
 use crate::application::budget_service::BudgetService;
 use crate::application::compliance_service::ComplianceService;
 use crate::application::group_service::GroupService;
+use crate::application::group_status_service::GroupStatusService;
 use crate::application::mail_service::MailService;
 use crate::application::metadata_service::MetadataService;
 use crate::application::ports::EmailGateway;
@@ -136,6 +137,13 @@ pub fn build_app_runtime(config: &AppConfig) -> Result<AppRuntime, DomainError> 
         .with_mail_service(mail_service.clone()),
     );
 
+    let group_status_service = Arc::new(GroupStatusService::new(
+        group_repo.clone(),
+        present_repo.clone(),
+        user_repo.clone(),
+        group_lock.clone(),
+    ));
+
     let present_service = Arc::new(
         PresentService::new(
             group_repo.clone(),
@@ -197,6 +205,7 @@ pub fn build_app_runtime(config: &AppConfig) -> Result<AppRuntime, DomainError> 
     let state = AppState {
         auth_service: auth_service.clone(),
         group_service,
+        group_status_service,
         present_service,
         budget_service,
         metadata_service,

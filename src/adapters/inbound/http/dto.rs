@@ -13,14 +13,18 @@ use crate::domain::errors::DomainError;
 use crate::domain::ids::{ManagedPersonId, SubgroupId, UserId};
 use crate::domain::views::{
     AccountErasureResultView, AdminAddMemberResultView, BudgetBucketView, BudgetSummaryView,
-    BuyingPresentView, ConsentStatusView, CookieDisclosureView, DsarExportView,
-    DsarGroupMembershipView, DsarManagedPersonView, DsarProfileView, DsarSubgroupView,
-    ExportedSessionView, GroupDeletePreviewView, GroupDeleteResultView, GroupDetailView,
-    GroupPresentView, GroupSummaryView, LegalNoticeView, MailBatchDeliveryResultView,
-    MailDeliveryResultView, MailStatusView, ManagedPersonView, ManagedPersonWishlistView,
-    MemberSummaryView, MemberWishlistView, MyBuyingView, MyWishlistView, OthersWishlistsView,
-    PendingMemberView, RecipientPresentView, SubgroupView, SubgroupWishlistView,
-    UnassignedSpendView,
+    BuyingPresentView, ConsentStatusView, CookieDisclosureView, CoordinationOverviewView,
+    CoordinationVisibility, DsarExportView, DsarGroupMembershipView, DsarManagedPersonView,
+    DsarProfileView, DsarSubgroupView, ExportedSessionView, GroupDeletePreviewView,
+    GroupDeleteResultView, GroupDetailView, GroupPresentView, GroupStatusTotalsView,
+    GroupStatusView, GroupSummaryView, LegalNoticeView, MailBatchDeliveryResultView,
+    MailDeliveryResultView, MailStatusView, ManagedPersonStatusView, ManagedPersonView,
+    ManagedPersonWishlistView, MemberStatusView, MemberSummaryView, MemberWishlistView,
+    MissingActionKind, MissingActionSeverity, MissingActionTargetKind, MissingActionTargetView,
+    MissingActionView, MyBuyingView, MyWishlistView, OthersWishlistsView,
+    PendingMemberStatusView, PendingMemberView, RecipientPresentView, StatusActionTab,
+    SubgroupStatusView, SubgroupView, SubgroupWishlistView, UnassignedSpendView,
+    UnassignedStatusView,
 };
 
 #[derive(Debug, Serialize)]
@@ -1670,6 +1674,399 @@ impl From<AccountErasureResultView> for AccountErasureResultDto {
 #[derive(Debug, Serialize)]
 pub struct EraseAccountResponse {
     pub erased: AccountErasureResultDto,
+}
+
+#[derive(Debug, Serialize)]
+pub struct MissingActionTargetDto {
+    pub kind: MissingActionTargetKind,
+    pub id: String,
+    pub name: String,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub subgroup_name: Option<String>,
+}
+
+impl From<MissingActionTargetView> for MissingActionTargetDto {
+    fn from(v: MissingActionTargetView) -> Self {
+        Self {
+            kind: v.kind,
+            id: v.id,
+            name: v.name,
+            subgroup_name: v.subgroup_name,
+        }
+    }
+}
+
+#[derive(Debug, Serialize)]
+pub struct MissingActionDto {
+    pub kind: MissingActionKind,
+    pub severity: MissingActionSeverity,
+    pub suggested_tab: StatusActionTab,
+    pub count: usize,
+    pub title: String,
+    pub description: String,
+    pub affected_targets: Vec<MissingActionTargetDto>,
+}
+
+impl From<MissingActionView> for MissingActionDto {
+    fn from(v: MissingActionView) -> Self {
+        Self {
+            kind: v.kind,
+            severity: v.severity,
+            suggested_tab: v.suggested_tab,
+            count: v.count,
+            title: v.title,
+            description: v.description,
+            affected_targets: v
+                .affected_targets
+                .into_iter()
+                .map(MissingActionTargetDto::from)
+                .collect(),
+        }
+    }
+}
+
+#[derive(Debug, Serialize)]
+pub struct MemberStatusDto {
+    pub id: String,
+    pub name: String,
+    pub avatar_url: Option<String>,
+    pub subgroup_id: Option<String>,
+    pub is_admin: bool,
+    pub is_creator: bool,
+    pub is_viewer: bool,
+    pub wish_count: usize,
+    pub priced_wish_count: usize,
+    pub unpriced_wish_count: usize,
+    pub has_wishes: bool,
+}
+
+impl From<MemberStatusView> for MemberStatusDto {
+    fn from(v: MemberStatusView) -> Self {
+        Self {
+            id: v.id.to_string(),
+            name: v.name,
+            avatar_url: v.avatar_url,
+            subgroup_id: v.subgroup_id.map(|id| id.to_string()),
+            is_admin: v.is_admin,
+            is_creator: v.is_creator,
+            is_viewer: v.is_viewer,
+            wish_count: v.wish_count,
+            priced_wish_count: v.priced_wish_count,
+            unpriced_wish_count: v.unpriced_wish_count,
+            has_wishes: v.has_wishes,
+        }
+    }
+}
+
+#[derive(Debug, Serialize)]
+pub struct ManagedPersonStatusDto {
+    pub id: String,
+    pub name: String,
+    pub is_minor: bool,
+    pub subgroup_id: Option<String>,
+    pub wish_count: usize,
+    pub priced_wish_count: usize,
+    pub unpriced_wish_count: usize,
+    pub has_wishes: bool,
+}
+
+impl From<ManagedPersonStatusView> for ManagedPersonStatusDto {
+    fn from(v: ManagedPersonStatusView) -> Self {
+        Self {
+            id: v.id.to_string(),
+            name: v.name,
+            is_minor: v.is_minor,
+            subgroup_id: v.subgroup_id.map(|id| id.to_string()),
+            wish_count: v.wish_count,
+            priced_wish_count: v.priced_wish_count,
+            unpriced_wish_count: v.unpriced_wish_count,
+            has_wishes: v.has_wishes,
+        }
+    }
+}
+
+#[derive(Debug, Serialize)]
+pub struct PendingMemberStatusDto {
+    pub id: String,
+    pub name: String,
+    pub subgroup_id: Option<String>,
+    pub make_admin: bool,
+}
+
+impl From<PendingMemberStatusView> for PendingMemberStatusDto {
+    fn from(v: PendingMemberStatusView) -> Self {
+        Self {
+            id: v.id.to_string(),
+            name: v.name,
+            subgroup_id: v.subgroup_id.map(|id| id.to_string()),
+            make_admin: v.make_admin,
+        }
+    }
+}
+
+#[derive(Debug, Serialize)]
+pub struct SubgroupStatusDto {
+    pub id: String,
+    pub name: String,
+    pub description: String,
+    pub is_viewer_subgroup: bool,
+    pub member_count: usize,
+    pub managed_person_count: usize,
+    pub active_people_count: usize,
+    pub pending_member_count: usize,
+    pub active_people_with_wishes_count: usize,
+    pub active_people_without_wishes_count: usize,
+    pub wishlist_readiness_percent: Option<u8>,
+    pub member_wish_count: usize,
+    pub managed_person_wish_count: usize,
+    pub shared_wish_count: usize,
+    pub total_wish_count: usize,
+    pub priced_wish_count: usize,
+    pub unpriced_wish_count: usize,
+    pub price_coverage_percent: Option<u8>,
+    pub wishlist_total_value_cents: u64,
+    pub wishlist_average_value_cents: Option<u64>,
+    pub is_empty: bool,
+    pub has_wishes: bool,
+    pub members: Vec<MemberStatusDto>,
+    pub managed_persons: Vec<ManagedPersonStatusDto>,
+    pub pending_members: Vec<PendingMemberStatusDto>,
+}
+
+impl From<SubgroupStatusView> for SubgroupStatusDto {
+    fn from(v: SubgroupStatusView) -> Self {
+        Self {
+            id: v.id.into_string(),
+            name: v.name,
+            description: v.description,
+            is_viewer_subgroup: v.is_viewer_subgroup,
+            member_count: v.member_count,
+            managed_person_count: v.managed_person_count,
+            active_people_count: v.active_people_count,
+            pending_member_count: v.pending_member_count,
+            active_people_with_wishes_count: v.active_people_with_wishes_count,
+            active_people_without_wishes_count: v.active_people_without_wishes_count,
+            wishlist_readiness_percent: v.wishlist_readiness_percent,
+            member_wish_count: v.member_wish_count,
+            managed_person_wish_count: v.managed_person_wish_count,
+            shared_wish_count: v.shared_wish_count,
+            total_wish_count: v.total_wish_count,
+            priced_wish_count: v.priced_wish_count,
+            unpriced_wish_count: v.unpriced_wish_count,
+            price_coverage_percent: v.price_coverage_percent,
+            wishlist_total_value_cents: v.wishlist_total_value_cents,
+            wishlist_average_value_cents: v.wishlist_average_value_cents,
+            is_empty: v.is_empty,
+            has_wishes: v.has_wishes,
+            members: v.members.into_iter().map(MemberStatusDto::from).collect(),
+            managed_persons: v
+                .managed_persons
+                .into_iter()
+                .map(ManagedPersonStatusDto::from)
+                .collect(),
+            pending_members: v
+                .pending_members
+                .into_iter()
+                .map(PendingMemberStatusDto::from)
+                .collect(),
+        }
+    }
+}
+
+#[derive(Debug, Serialize)]
+pub struct UnassignedStatusDto {
+    pub member_count: usize,
+    pub managed_person_count: usize,
+    pub active_people_count: usize,
+    pub pending_member_count: usize,
+    pub active_people_with_wishes_count: usize,
+    pub active_people_without_wishes_count: usize,
+    pub wishlist_readiness_percent: Option<u8>,
+    pub member_wish_count: usize,
+    pub managed_person_wish_count: usize,
+    pub shared_wish_count: usize,
+    pub total_wish_count: usize,
+    pub priced_wish_count: usize,
+    pub unpriced_wish_count: usize,
+    pub price_coverage_percent: Option<u8>,
+    pub wishlist_total_value_cents: u64,
+    pub wishlist_average_value_cents: Option<u64>,
+    pub members: Vec<MemberStatusDto>,
+    pub managed_persons: Vec<ManagedPersonStatusDto>,
+    pub pending_members: Vec<PendingMemberStatusDto>,
+}
+
+impl From<UnassignedStatusView> for UnassignedStatusDto {
+    fn from(v: UnassignedStatusView) -> Self {
+        Self {
+            member_count: v.member_count,
+            managed_person_count: v.managed_person_count,
+            active_people_count: v.active_people_count,
+            pending_member_count: v.pending_member_count,
+            active_people_with_wishes_count: v.active_people_with_wishes_count,
+            active_people_without_wishes_count: v.active_people_without_wishes_count,
+            wishlist_readiness_percent: v.wishlist_readiness_percent,
+            member_wish_count: v.member_wish_count,
+            managed_person_wish_count: v.managed_person_wish_count,
+            shared_wish_count: v.shared_wish_count,
+            total_wish_count: v.total_wish_count,
+            priced_wish_count: v.priced_wish_count,
+            unpriced_wish_count: v.unpriced_wish_count,
+            price_coverage_percent: v.price_coverage_percent,
+            wishlist_total_value_cents: v.wishlist_total_value_cents,
+            wishlist_average_value_cents: v.wishlist_average_value_cents,
+            members: v.members.into_iter().map(MemberStatusDto::from).collect(),
+            managed_persons: v
+                .managed_persons
+                .into_iter()
+                .map(ManagedPersonStatusDto::from)
+                .collect(),
+            pending_members: v
+                .pending_members
+                .into_iter()
+                .map(PendingMemberStatusDto::from)
+                .collect(),
+        }
+    }
+}
+
+#[derive(Debug, Serialize)]
+pub struct GroupStatusTotalsDto {
+    pub member_count: usize,
+    pub managed_person_count: usize,
+    pub active_people_count: usize,
+    pub pending_member_count: usize,
+    pub subgroup_count: usize,
+    pub empty_subgroup_count: usize,
+    pub subgroups_without_wishes_count: usize,
+    pub assigned_active_people_count: usize,
+    pub unassigned_active_people_count: usize,
+    pub active_people_with_wishes_count: usize,
+    pub active_people_without_wishes_count: usize,
+    pub wishlist_readiness_percent: Option<u8>,
+    pub invite_acceptance_percent: Option<u8>,
+    pub subgroup_assignment_percent: Option<u8>,
+    pub member_wish_count: usize,
+    pub managed_person_wish_count: usize,
+    pub shared_wish_count: usize,
+    pub total_wish_count: usize,
+    pub priced_wish_count: usize,
+    pub unpriced_wish_count: usize,
+    pub price_coverage_percent: Option<u8>,
+    pub wishlist_total_value_cents: u64,
+    pub wishlist_average_value_cents: Option<u64>,
+    pub wishlist_min_price_cents: Option<u64>,
+    pub wishlist_max_price_cents: Option<u64>,
+}
+
+impl From<GroupStatusTotalsView> for GroupStatusTotalsDto {
+    fn from(v: GroupStatusTotalsView) -> Self {
+        Self {
+            member_count: v.member_count,
+            managed_person_count: v.managed_person_count,
+            active_people_count: v.active_people_count,
+            pending_member_count: v.pending_member_count,
+            subgroup_count: v.subgroup_count,
+            empty_subgroup_count: v.empty_subgroup_count,
+            subgroups_without_wishes_count: v.subgroups_without_wishes_count,
+            assigned_active_people_count: v.assigned_active_people_count,
+            unassigned_active_people_count: v.unassigned_active_people_count,
+            active_people_with_wishes_count: v.active_people_with_wishes_count,
+            active_people_without_wishes_count: v.active_people_without_wishes_count,
+            wishlist_readiness_percent: v.wishlist_readiness_percent,
+            invite_acceptance_percent: v.invite_acceptance_percent,
+            subgroup_assignment_percent: v.subgroup_assignment_percent,
+            member_wish_count: v.member_wish_count,
+            managed_person_wish_count: v.managed_person_wish_count,
+            shared_wish_count: v.shared_wish_count,
+            total_wish_count: v.total_wish_count,
+            priced_wish_count: v.priced_wish_count,
+            unpriced_wish_count: v.unpriced_wish_count,
+            price_coverage_percent: v.price_coverage_percent,
+            wishlist_total_value_cents: v.wishlist_total_value_cents,
+            wishlist_average_value_cents: v.wishlist_average_value_cents,
+            wishlist_min_price_cents: v.wishlist_min_price_cents,
+            wishlist_max_price_cents: v.wishlist_max_price_cents,
+        }
+    }
+}
+
+#[derive(Debug, Serialize)]
+pub struct CoordinationOverviewDto {
+    pub visibility: CoordinationVisibility,
+    pub min_aggregate_threshold: usize,
+    pub eligible_wish_count: usize,
+    pub shielded_own_wish_count: usize,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub claimed_wish_count: Option<usize>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub unclaimed_wish_count: Option<usize>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub coverage_percent: Option<u8>,
+}
+
+impl From<CoordinationOverviewView> for CoordinationOverviewDto {
+    fn from(v: CoordinationOverviewView) -> Self {
+        Self {
+            visibility: v.visibility,
+            min_aggregate_threshold: v.min_aggregate_threshold,
+            eligible_wish_count: v.eligible_wish_count,
+            shielded_own_wish_count: v.shielded_own_wish_count,
+            claimed_wish_count: v.claimed_wish_count,
+            unclaimed_wish_count: v.unclaimed_wish_count,
+            coverage_percent: v.coverage_percent,
+        }
+    }
+}
+
+#[derive(Debug, Serialize)]
+pub struct GroupStatusDto {
+    pub group_id: String,
+    pub group_name: String,
+    pub group_description: String,
+    pub currency: String,
+    pub viewer_is_admin: bool,
+    pub viewer_is_creator: bool,
+    pub totals: GroupStatusTotalsDto,
+    pub coordination: CoordinationOverviewDto,
+    pub subgroups: Vec<SubgroupStatusDto>,
+    pub unassigned: UnassignedStatusDto,
+    pub missing_actions: Vec<MissingActionDto>,
+    pub missing_action_count: usize,
+    pub high_priority_action_count: usize,
+}
+
+impl From<GroupStatusView> for GroupStatusDto {
+    fn from(v: GroupStatusView) -> Self {
+        Self {
+            group_id: v.group_id.into_string(),
+            group_name: v.group_name,
+            group_description: v.group_description,
+            currency: v.currency,
+            viewer_is_admin: v.viewer_is_admin,
+            viewer_is_creator: v.viewer_is_creator,
+            totals: GroupStatusTotalsDto::from(v.totals),
+            coordination: CoordinationOverviewDto::from(v.coordination),
+            subgroups: v
+                .subgroups
+                .into_iter()
+                .map(SubgroupStatusDto::from)
+                .collect(),
+            unassigned: UnassignedStatusDto::from(v.unassigned),
+            missing_actions: v
+                .missing_actions
+                .into_iter()
+                .map(MissingActionDto::from)
+                .collect(),
+            missing_action_count: v.missing_action_count,
+            high_priority_action_count: v.high_priority_action_count,
+        }
+    }
+}
+
+#[derive(Debug, Serialize)]
+pub struct GroupStatusResponse {
+    pub status: GroupStatusDto,
 }
 
 trait IntoString {

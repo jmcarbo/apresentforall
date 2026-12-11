@@ -9,7 +9,17 @@
  *    behind consent.external_media === true (zero pre-consent third-party requests).
  */
 
-import { t, formatCurrency, formatDateTime } from './i18n/index.js';
+import {
+  t,
+  tp,
+  isRtl,
+  formatCurrency,
+  formatCurrencyRange,
+  formatNumber,
+  formatPercent,
+  formatList,
+  formatDateTime,
+} from './i18n/index.js';
 import { isExternalMediaAllowed } from './state.js';
 
 const SVG_NS = 'http://www.w3.org/2000/svg';
@@ -470,6 +480,36 @@ export function el(tag, attrs = {}, ...children) {
 }
 
 /**
+ * Safe SVG element helper built strictly on createElementNS (zero innerHTML).
+ * @param {string} tag
+ * @param {Record<string, unknown>} [attrs]
+ * @param {...(Node | string | null | undefined | false)} children
+ * @returns {SVGElement}
+ */
+export function svgEl(tag, attrs = {}, ...children) {
+  const node = document.createElementNS(SVG_NS, tag);
+  for (const [key, value] of Object.entries(attrs)) {
+    if (value === undefined || value === null || value === false) continue;
+    if (key === 'text') {
+      node.textContent = String(value);
+    } else if (key === 'className') {
+      node.setAttribute('class', String(value));
+    } else {
+      node.setAttribute(key, String(value));
+    }
+  }
+  for (const child of children) {
+    if (child === null || child === undefined || child === false) continue;
+    if (typeof child === 'string') {
+      node.appendChild(document.createTextNode(child));
+    } else {
+      node.appendChild(child);
+    }
+  }
+  return node;
+}
+
+/**
  * Create a crisp inline SVG icon safely using createElementNS.
  * @param {string} name
  * @param {number} [size]
@@ -596,6 +636,25 @@ export function svgIcon(name, size = 16) {
     case 'clock':
       add('circle', { cx: 12, cy: 12, r: 9 });
       add('polyline', { points: '12 7 12 12 15 14' });
+      break;
+    case 'bar-chart':
+      add('line', { x1: 18, y1: 20, x2: 18, y2: 10 });
+      add('line', { x1: 12, y1: 20, x2: 12, y2: 4 });
+      add('line', { x1: 6, y1: 20, x2: 6, y2: 14 });
+      break;
+    case 'refresh-cw':
+      add('polyline', { points: '23 4 23 10 17 10' });
+      add('polyline', { points: '1 20 1 14 7 14' });
+      add('path', { d: 'M3.51 9a9 9 0 0 1 14.85-3.36L23 10M1 14l4.64 4.36A9 9 0 0 0 20.49 15' });
+      break;
+    case 'arrow-right':
+      svg.setAttribute('class', 'icon-directional');
+      add('line', { x1: 5, y1: 12, x2: 19, y2: 12 });
+      add('polyline', { points: '12 5 19 12 12 19' });
+      break;
+    case 'sparkles':
+      add('path', { d: 'M12 3l1.8 5.2L19 10l-5.2 1.8L12 17l-1.8-5.2L5 10l5.2-1.8L12 3z' });
+      add('path', { d: 'M19 3v3M20.5 4.5h-3' });
       break;
     default:
       add('circle', { cx: 12, cy: 12, r: 8 });
@@ -3051,3 +3110,1636 @@ export function buildInviteQuickPicks(managedPersons = []) {
   }
   return frag;
 }
+
+/* ==========================================================================
+   Group Status Page Components (Aggregated, Surprise-Shielded, Zero Budgets)
+   ========================================================================== */
+
+const KNOWN_MISSING_ACTION_KINDS = new Set([
+  'group_needs_members',
+  'viewer_missing_wishes',
+  'members_missing_wishes',
+  'managed_persons_missing_wishes',
+  'pending_members_waiting',
+  'empty_subgroups',
+  'subgroups_missing_wishes',
+  'unclaimed_others_wishes',
+  'unassigned_people',
+  'viewer_wishes_missing_price',
+  'others_wishes_missing_price',
+]);
+
+function truncateSvgLabel(text, maxChars = 22) {
+  const chars = Array.from(String(text || '').trim());
+  if (chars.length <= maxChars) return chars.join('');
+  return `${chars.slice(0, Math.max(1, maxChars - 1)).join('')}…`;
+}
+
+function localizeStatusTargetName(target) {
+  if (!target) return '';
+  const raw = String(target.name || '').trim();
+  if (raw === 'You') return t('status.you');
+  return raw || t('app.member_fallback');
+}
+
+function resolveMissingActionCtaLabel(action, { isAdmin, mailConfigured }) {
+  const firstTarget = Array.isArray(action.affected_targets) ? action.affected_targets[0] : null;
+  const firstTargetName = firstTarget ? localizeStatusTargetName(firstTarget) : '';
+  switch (action.kind) {
+    case 'group_needs_members':
+      return mailConfigured ? t('status.cta.invite_family') : t('status.cta.copy_invite');
+    case 'viewer_missing_wishes':
+      return t('status.cta.add_first_wish');
+    case 'members_missing_wishes':
+      if (isAdmin && mailConfigured) return t('status.cta.send_reminder');
+      if (isAdmin && firstTarget) return t('status.cta.add_wish_for', { name: firstTargetName });
+      return t('status.cta.view_group_wishlists');
+    case 'managed_persons_missing_wishes':
+      return firstTarget
+        ? t('status.cta.add_wish_for', { name: firstTargetName })
+        : t('status.cta.add_wish');
+    case 'pending_members_waiting':
+      return t('status.cta.review_pending');
+    case 'empty_subgroups':
+      return t('status.cta.assign_members');
+    case 'subgroups_missing_wishes':
+      return firstTarget
+        ? t('status.cta.add_shared_wish_for', { name: firstTargetName })
+        : t('status.cta.view_group_wishlists');
+    case 'unclaimed_others_wishes':
+      return t('status.cta.browse_open_wishes');
+    case 'unassigned_people':
+      return t('status.cta.assign_to_family');
+    case 'viewer_wishes_missing_price':
+      return t('status.cta.add_prices');
+    case 'others_wishes_missing_price':
+      return t('status.cta.view_group_wishlists');
+    default:
+      return t('status.cta.take_action');
+  }
+}
+
+/**
+ * Build the Missing Actions Priority Spotlight cards (or calm All Caught Up celebration).
+ * @param {object} status
+ * @param {{ isAdmin: boolean, mailConfigured: boolean }} opts
+ * @returns {DocumentFragment}
+ */
+export function buildStatusMissingActions(status, { isAdmin = false, mailConfigured = false } = {}) {
+  const frag = document.createDocumentFragment();
+  const actions = Array.isArray(status?.missing_actions) ? status.missing_actions : [];
+
+  if (actions.length === 0) {
+    frag.appendChild(
+      el(
+        'div',
+        { className: 'status-all-clear', id: 'status-all-clear-card' },
+        el('span', { className: 'status-all-clear__icon', 'aria-hidden': 'true' }, svgIcon('check-circle', 24)),
+        el(
+          'div',
+          {},
+          el('h3', {
+            className: 'status-all-clear__title',
+            text: t('status.all_clear_title'),
+          }),
+          el('p', {
+            className: 'status-all-clear__desc',
+            text: t('status.all_clear_desc'),
+          })
+        )
+      )
+    );
+    return frag;
+  }
+
+  for (const action of actions) {
+    const severity = String(action.severity || 'medium');
+    const severityLabel =
+      severity === 'high'
+        ? t('status.severity.high')
+        : severity === 'low'
+          ? t('status.severity.low')
+          : t('status.severity.medium');
+    const severityIcon =
+      severity === 'high' ? 'alert-triangle' : severity === 'low' ? 'sparkles' : 'alert-circle';
+    const badgeClass = `status-badge status-badge--priority-${severity}`;
+
+    const count = Number(action.count) || 0;
+    const formattedCount = formatNumber(count);
+    const hasLocalizedKind = KNOWN_MISSING_ACTION_KINDS.has(action.kind);
+    const titleText = hasLocalizedKind
+      ? tp(`status.action.${action.kind}.title`, count, { count: formattedCount })
+      : action.title || '';
+    const descText = hasLocalizedKind
+      ? t(`status.action.${action.kind}.desc`, { count: formattedCount })
+      : action.description || '';
+
+    const targets = Array.isArray(action.affected_targets) ? action.affected_targets : [];
+    const visibleTargets = targets.slice(0, 4);
+    const overflowCount = Math.max(0, targets.length - visibleTargets.length);
+
+    let targetsNode = null;
+    if (visibleTargets.length > 0) {
+      const chips = visibleTargets.map((target) =>
+        el(
+          'span',
+          { className: 'status-target-chip' },
+          el('span', { text: localizeStatusTargetName(target) }),
+          target.subgroup_name
+            ? el('span', { className: 'status-target-chip__meta', text: `· ${target.subgroup_name}` })
+            : null
+        )
+      );
+      if (overflowCount > 0) {
+        chips.push(
+          el('span', {
+            className: 'status-target-chip',
+            text: t('status.more_targets', { count: formatNumber(overflowCount) }),
+          })
+        );
+      }
+      targetsNode = el('div', { className: 'status-action-card__targets' }, ...chips);
+    }
+
+    const firstTarget = targets[0] || null;
+    const ctaLabel = resolveMissingActionCtaLabel(action, { isAdmin, mailConfigured });
+    const ctaVariant = severity === 'high' ? 'btn btn--primary' : 'btn btn--secondary';
+
+    const card = el(
+      'article',
+      {
+        className: `status-action-card status-action-card--${severity}`,
+        dataset: { actionKind: action.kind },
+      },
+      el(
+        'div',
+        { className: 'status-action-card__head' },
+        el('span', { className: badgeClass }, svgIcon(severityIcon, 14), el('span', { text: severityLabel })),
+        el('span', {
+          className: 'status-action-card__count',
+          text: tp('status.item_count', count, { count: formattedCount }),
+        })
+      ),
+      el('h3', { className: 'status-action-card__title', text: titleText }),
+      el('p', { className: 'status-action-card__desc', text: descText }),
+      targetsNode,
+      el(
+        'div',
+        { className: 'status-action-card__footer' },
+        el(
+          'button',
+          {
+            type: 'button',
+            className: `${ctaVariant} status-action-card__cta`,
+            dataset: {
+              action: 'status-resolve',
+              missingKind: action.kind,
+              suggestedTab: action.suggested_tab || '',
+              targetKind: firstTarget?.kind || '',
+              targetId: firstTarget?.id || '',
+              targetName: firstTarget ? localizeStatusTargetName(firstTarget) : '',
+            },
+          },
+          el('span', { text: ctaLabel }),
+          svgIcon('arrow-right', 15)
+        )
+      )
+    );
+    frag.appendChild(card);
+  }
+
+  return frag;
+}
+
+/**
+ * Build a single editorial radial SVG donut gauge card using CSS semantic tokens
+ * so High Contrast AAA and Reduced Motion modes adapt automatically.
+ * @param {object} opts
+ * @returns {HTMLElement}
+ */
+function buildDonutGaugeCard({
+  id,
+  title,
+  percent,
+  centerValue,
+  centerSub,
+  tone = 'shield',
+  caption,
+  subText,
+  shieldNote = null,
+  actionButton = null,
+  ariaSummary,
+}) {
+  const radius = 52;
+  const circumference = 2 * Math.PI * radius;
+  const clampedPct =
+    typeof percent === 'number' && Number.isFinite(percent)
+      ? Math.max(0, Math.min(100, percent))
+      : 0;
+  const dashOffset = circumference * (1 - clampedPct / 100);
+  const centerChars = Array.from(String(centerValue || '')).length;
+  const valueFontSize = centerChars > 7 ? '14' : centerChars > 5 ? '17' : '22';
+  const subChars = Array.from(String(centerSub || '')).length;
+  const subFontSize = subChars > 11 ? '10.5' : '12';
+
+  const svg = svgEl(
+    'svg',
+    {
+      className: 'status-donut',
+      viewBox: '0 0 140 140',
+      width: '140',
+      height: '140',
+      role: 'img',
+      'aria-labelledby': `${id}-svg-title ${id}-svg-desc`,
+    },
+    svgEl('title', { id: `${id}-svg-title`, text: title }),
+    svgEl('desc', { id: `${id}-svg-desc`, text: ariaSummary }),
+    svgEl('circle', {
+      className: 'status-donut__guide',
+      cx: '70',
+      cy: '70',
+      r: '59',
+    }),
+    svgEl('circle', {
+      className: 'status-donut__guide',
+      cx: '70',
+      cy: '70',
+      r: '45',
+    }),
+    svgEl('circle', {
+      className: 'status-donut__track',
+      cx: '70',
+      cy: '70',
+      r: String(radius),
+    }),
+    clampedPct > 0
+      ? svgEl('circle', {
+          className: `status-donut__arc status-donut__arc--${tone}`,
+          cx: '70',
+          cy: '70',
+          r: String(radius),
+          'stroke-linecap': 'round',
+          'stroke-dasharray': circumference.toFixed(2),
+          'stroke-dashoffset': dashOffset.toFixed(2),
+          transform: 'rotate(-90 70 70)',
+        })
+      : null,
+    svgEl('text', {
+      className: 'status-donut__value',
+      x: '70',
+      y: '68',
+      'text-anchor': 'middle',
+      'font-size': valueFontSize,
+      text: centerValue,
+    }),
+    svgEl('text', {
+      className: 'status-donut__sub',
+      x: '70',
+      y: '88',
+      'text-anchor': 'middle',
+      'font-size': subFontSize,
+      text: centerSub,
+    })
+  );
+
+  return el(
+    'article',
+    { className: 'status-gauge-card', id },
+    el('h3', { className: 'status-gauge-card__title', text: title }),
+    el('div', { className: 'status-gauge-card__svg-wrap' }, svg),
+    el('p', { className: 'status-gauge-card__caption', text: caption }),
+    subText ? el('p', { className: 'status-gauge-card__sub', text: subText }) : null,
+    shieldNote
+      ? el(
+          'span',
+          { className: 'status-gauge-card__shield-note' },
+          svgIcon('shield', 13),
+          el('span', { text: shieldNote })
+        )
+      : null,
+    actionButton
+  );
+}
+
+/**
+ * Build the 3 radial SVG donut gauge cards for Band 3.
+ * @param {object} status
+ * @returns {DocumentFragment}
+ */
+export function buildStatusGauges(status) {
+  const frag = document.createDocumentFragment();
+  const totals = status?.totals || {};
+  const coord = status?.coordination || {};
+
+  // Gauge 1: Wishlist Participation
+  const activePeople = totals.active_people_count || 0;
+  const withWishes = totals.active_people_with_wishes_count || 0;
+  const withoutWishes = totals.active_people_without_wishes_count || 0;
+  const pendingCount = totals.pending_member_count || 0;
+  const partPct = totals.wishlist_readiness_percent;
+  const partTone =
+    partPct == null ? 'muted' : partPct >= 80 ? 'sage' : partPct >= 40 ? 'amber' : 'accent';
+  const partPctText = partPct != null ? formatPercent(partPct) : '—';
+
+  frag.appendChild(
+    buildDonutGaugeCard({
+      id: 'gauge-wishlist-participation',
+      title: t('status.gauge.participation.title'),
+      percent: partPct ?? 0,
+      centerValue: partPctText,
+      centerSub: t('status.ratio_of', {
+        part: formatNumber(withWishes),
+        total: formatNumber(activePeople),
+      }),
+      tone: partTone,
+      caption:
+        withoutWishes === 0 && activePeople > 0
+          ? t('status.gauge.participation.all_ready')
+          : t('status.gauge.participation.partial', {
+              ready: formatNumber(withWishes),
+              missing: formatNumber(withoutWishes),
+            }),
+      subText:
+        pendingCount > 0
+          ? tp('status.gauge.participation.pending', pendingCount, {
+              count: formatNumber(pendingCount),
+            })
+          : t('status.gauge.participation.foot_default'),
+      ariaSummary: t('status.gauge.participation.aria', {
+        percent: partPct != null ? formatPercent(partPct) : formatPercent(0),
+        withWishes: formatNumber(withWishes),
+        active: formatNumber(activePeople),
+      }),
+    })
+  );
+
+  // Gauge 2: Others' Wishes Coverage (Strictly Aggregated & Surprise-Shielded)
+  const visibility = coord.visibility || 'no_eligible_wishes';
+  const eligible = coord.eligible_wish_count || 0;
+  const shieldedOwn = coord.shielded_own_wish_count || 0;
+  const minThreshold = coord.min_aggregate_threshold || 3;
+
+  if (visibility === 'aggregated') {
+    const covPct = coord.coverage_percent ?? 0;
+    const claimed = coord.claimed_wish_count ?? 0;
+    const unclaimed = coord.unclaimed_wish_count ?? 0;
+    const covTone = covPct >= 75 ? 'sage' : covPct >= 35 ? 'amber' : 'accent';
+    const covPctText = formatPercent(covPct);
+    frag.appendChild(
+      buildDonutGaugeCard({
+        id: 'gauge-others-coverage',
+        title: t('status.gauge.coverage.title'),
+        percent: covPct,
+        centerValue: covPctText,
+        centerSub: t('status.ratio_of', {
+          part: formatNumber(claimed),
+          total: formatNumber(eligible),
+        }),
+        tone: covTone,
+        caption: t('status.gauge.coverage.detail', {
+          claimed: formatNumber(claimed),
+          unclaimed: formatNumber(unclaimed),
+        }),
+        subText: t('status.gauge.coverage.foot_note'),
+        shieldNote:
+          shieldedOwn > 0
+            ? tp('status.gauge.coverage.shielded', shieldedOwn, {
+                count: formatNumber(shieldedOwn),
+              })
+            : t('status.gauge.coverage.shielded_generic'),
+        ariaSummary: t('status.gauge.coverage.aria_aggregated', {
+          percent: covPctText,
+          claimed: formatNumber(claimed),
+          eligible: formatNumber(eligible),
+        }),
+      })
+    );
+  } else if (visibility === 'suppressed_small_sample') {
+    frag.appendChild(
+      buildDonutGaugeCard({
+        id: 'gauge-others-coverage',
+        title: t('status.gauge.coverage.title'),
+        percent: 0,
+        centerValue: t('status.gauge.coverage.hidden_value'),
+        centerSub: t('status.gauge.coverage.hidden_sub', {
+          min: formatNumber(minThreshold),
+        }),
+        tone: 'shield',
+        caption: t('status.gauge.coverage.hidden_detail', {
+          min: formatNumber(minThreshold),
+        }),
+        subText: t('status.gauge.coverage.hidden_foot'),
+        shieldNote:
+          shieldedOwn > 0
+            ? tp('status.gauge.coverage.hidden_pill', shieldedOwn, {
+                count: formatNumber(shieldedOwn),
+              })
+            : t('status.gauge.coverage.hidden_pill_default'),
+        ariaSummary: t('status.gauge.coverage.aria_suppressed', {
+          min: formatNumber(minThreshold),
+        }),
+      })
+    );
+  } else {
+    frag.appendChild(
+      buildDonutGaugeCard({
+        id: 'gauge-others-coverage',
+        title: t('status.gauge.coverage.title'),
+        percent: 0,
+        centerValue: '—',
+        centerSub: t('status.gauge.coverage.none_value'),
+        tone: 'shield',
+        caption: t('status.gauge.coverage.none_detail'),
+        subText: t('status.gauge.coverage.none_foot'),
+        shieldNote:
+          shieldedOwn > 0
+            ? tp('status.gauge.coverage.hidden_pill', shieldedOwn, {
+                count: formatNumber(shieldedOwn),
+              })
+            : t('status.gauge.coverage.shield_active'),
+        ariaSummary: t('status.gauge.coverage.aria_none'),
+      })
+    );
+  }
+
+  // Gauge 3: Family & Subgroup Organization
+  const subgroupCount = totals.subgroup_count || 0;
+  const assignedPeople = totals.assigned_active_people_count || 0;
+  const unassignedPeople = totals.unassigned_active_people_count || 0;
+  const emptySubgroups = totals.empty_subgroup_count || 0;
+  const sharedWishes = totals.shared_wish_count || 0;
+  const assignPct = totals.subgroup_assignment_percent;
+
+  if (subgroupCount === 0) {
+    frag.appendChild(
+      buildDonutGaugeCard({
+        id: 'gauge-family-organization',
+        title: t('status.gauge.families.title'),
+        percent: 0,
+        centerValue: formatNumber(0),
+        centerSub: t('status.gauge.families.center_sub'),
+        tone: 'shield',
+        caption: t('status.gauge.families.empty_detail'),
+        subText: t('status.gauge.families.empty_foot'),
+        actionButton: el(
+          'button',
+          {
+            type: 'button',
+            className: 'btn btn--secondary status-gauge-card__action',
+            dataset: { action: 'open-new-subgroup' },
+          },
+          svgIcon('plus', 15),
+          el('span', { text: t('status.gauge.families.create_btn') })
+        ),
+        ariaSummary: t('status.gauge.families.aria_empty'),
+      })
+    );
+  } else {
+    const assignPctText = formatPercent(assignPct ?? 0);
+    frag.appendChild(
+      buildDonutGaugeCard({
+        id: 'gauge-family-organization',
+        title: t('status.gauge.families.title'),
+        percent: assignPct ?? 0,
+        centerValue: assignPctText,
+        centerSub: t('status.ratio_of', {
+          part: formatNumber(assignedPeople),
+          total: formatNumber(activePeople),
+        }),
+        tone: 'shield',
+        caption:
+          unassignedPeople === 0
+            ? tp('status.gauge.families.all_grouped', subgroupCount, {
+                people: formatNumber(activePeople),
+                count: formatNumber(subgroupCount),
+              })
+            : t('status.gauge.families.partial_grouped', {
+                assigned: formatNumber(assignedPeople),
+                unassigned: formatNumber(unassignedPeople),
+              }),
+        subText:
+          emptySubgroups > 0
+            ? tp('status.gauge.families.empty_subgroups', emptySubgroups, {
+                count: formatNumber(emptySubgroups),
+              })
+            : tp('status.gauge.families.shared_wishes', sharedWishes, {
+                count: formatNumber(sharedWishes),
+              }),
+        ariaSummary: t('status.gauge.families.aria', {
+          percent: assignPctText,
+          assigned: formatNumber(assignedPeople),
+          active: formatNumber(activePeople),
+        }),
+      })
+    );
+  }
+
+  return frag;
+}
+
+/**
+ * Build the Subgroup & Unassigned Comparison dual-channel SVG chart + legend + mobile fallback + SR table.
+ * Fully localized, CSS-token themed for High Contrast AAA, and mirrored horizontally in RTL locales.
+ * @param {object} status
+ * @returns {{ legend: DocumentFragment, body: DocumentFragment }}
+ */
+export function buildStatusSubgroupChart(status) {
+  const rtl = isRtl();
+  const legend = document.createDocumentFragment();
+  const legendEntries = [
+    ['status-legend-swatch--active', t('status.chart.legend_signed_in')],
+    ['status-legend-swatch--nologin', t('status.chart.legend_nologin')],
+    ['status-legend-swatch--pending', t('status.chart.legend_pending')],
+    ['status-legend-swatch--wishes', t('status.chart.legend_personal')],
+    ['status-legend-swatch--shared', t('status.chart.legend_shared')],
+  ];
+  for (const [swatchClass, label] of legendEntries) {
+    legend.appendChild(
+      el(
+        'span',
+        { className: 'status-legend-item' },
+        el('span', { className: `status-legend-swatch ${swatchClass}`, 'aria-hidden': 'true' }),
+        el('span', { text: label })
+      )
+    );
+  }
+
+  const body = document.createDocumentFragment();
+  const subgroups = Array.isArray(status?.subgroups) ? status.subgroups : [];
+  const unassigned = status?.unassigned || null;
+
+  const rows = subgroups.map((sg) => ({
+    key: sg.id,
+    name: sg.name,
+    isViewerSubgroup: Boolean(sg.is_viewer_subgroup),
+    isUnassigned: false,
+    memberCount: sg.member_count || 0,
+    managedCount: sg.managed_person_count || 0,
+    pendingCount: sg.pending_member_count || 0,
+    activeCount: sg.active_people_count || 0,
+    readyCount: sg.active_people_with_wishes_count || 0,
+    personalWishes: (sg.member_wish_count || 0) + (sg.managed_person_wish_count || 0),
+    sharedWishes: sg.shared_wish_count || 0,
+    totalWishes: sg.total_wish_count || 0,
+  }));
+
+  if (
+    unassigned &&
+    ((unassigned.active_people_count || 0) > 0 ||
+      (unassigned.pending_member_count || 0) > 0 ||
+      (unassigned.total_wish_count || 0) > 0)
+  ) {
+    rows.push({
+      key: 'unassigned',
+      name:
+        subgroups.length > 0
+          ? t('status.chart.unassigned_label')
+          : t('status.chart.no_subgroups_label'),
+      isViewerSubgroup: false,
+      isUnassigned: true,
+      memberCount: unassigned.member_count || 0,
+      managedCount: unassigned.managed_person_count || 0,
+      pendingCount: unassigned.pending_member_count || 0,
+      activeCount: unassigned.active_people_count || 0,
+      readyCount: unassigned.active_people_with_wishes_count || 0,
+      personalWishes: (unassigned.member_wish_count || 0) + (unassigned.managed_person_wish_count || 0),
+      sharedWishes: unassigned.shared_wish_count || 0,
+      totalWishes: unassigned.total_wish_count || 0,
+    });
+  }
+
+  if (rows.length === 0) {
+    body.appendChild(
+      el('p', {
+        className: 'status-chart-card__sub',
+        text: t('status.chart_empty'),
+      })
+    );
+    return { legend, body };
+  }
+
+  const maxPeople = Math.max(
+    1,
+    ...rows.map((r) => r.memberCount + r.managedCount + r.pendingCount)
+  );
+  const maxWishes = Math.max(1, ...rows.map((r) => r.totalWishes));
+
+  // --- Desktop / Tablet Inline SVG Chart (880px viewBox, full RTL mirror support) ---
+  const rowH = 66;
+  const topPad = 18;
+  const bottomPad = 12;
+  const svgW = 880;
+  const svgH = topPad + rows.length * rowH + bottomPad;
+  const barW = 388;
+  const labelX = rtl ? svgW - 4 : 4;
+  const barX = rtl ? svgW - 232 - barW : 232;
+  const readoutX = rtl ? barX - 16 : 636;
+
+  const defs = svgEl(
+    'defs',
+    {},
+    svgEl(
+      'pattern',
+      {
+        id: 'status-pat-pending',
+        width: '8',
+        height: '8',
+        patternUnits: 'userSpaceOnUse',
+        patternTransform: 'rotate(45)',
+      },
+      svgEl('rect', { className: 'status-chart__pat-bg', width: '8', height: '8' }),
+      svgEl('line', {
+        className: 'status-chart__pat-stripe',
+        x1: '2',
+        y1: '0',
+        x2: '2',
+        y2: '8',
+        'stroke-width': '3.5',
+      })
+    ),
+    svgEl(
+      'pattern',
+      {
+        id: 'status-pat-shared',
+        width: '8',
+        height: '8',
+        patternUnits: 'userSpaceOnUse',
+      },
+      svgEl('rect', { className: 'status-chart__pat-bg', width: '8', height: '8' }),
+      svgEl('line', {
+        className: 'status-chart__pat-stripe',
+        x1: '2',
+        y1: '0',
+        x2: '2',
+        y2: '8',
+        'stroke-width': '3.5',
+      })
+    )
+  );
+
+  const svgChildren = [
+    svgEl('title', {
+      id: 'status-subgroup-chart-svg-title',
+      text: t('status.chart.svg_title'),
+    }),
+    svgEl('desc', {
+      id: 'status-subgroup-chart-svg-desc',
+      text: t('status.chart.svg_desc'),
+    }),
+    defs,
+  ];
+
+  // Subtle vertical grid guide lines inside bar area
+  for (let i = 0; i <= 4; i += 1) {
+    const gx = barX + (barW * i) / 4;
+    svgChildren.push(
+      svgEl('line', {
+        className: 'status-chart__row-sep',
+        x1: gx.toFixed(1),
+        y1: String(topPad - 4),
+        x2: gx.toFixed(1),
+        y2: String(svgH - bottomPad),
+      })
+    );
+  }
+
+  const pushStackedSegments = ({ yPos, height, rx, segments, maxVal, minSegW }) => {
+    if (rtl) {
+      let curRight = barX + barW;
+      for (const [val, segClass, patternUrl] of segments) {
+        if (val <= 0) continue;
+        const segW = Math.max(minSegW, (val / maxVal) * barW);
+        const clampedW = Math.min(segW, curRight - barX);
+        if (clampedW > 0) {
+          const segX = curRight - clampedW;
+          const attrs = {
+            className: segClass,
+            x: segX.toFixed(1),
+            y: String(yPos),
+            width: clampedW.toFixed(1),
+            height: String(height),
+            rx: String(rx),
+          };
+          if (patternUrl) attrs.fill = patternUrl;
+          svgChildren.push(svgEl('rect', attrs));
+          curRight -= clampedW;
+        }
+      }
+    } else {
+      let curX = barX;
+      for (const [val, segClass, patternUrl] of segments) {
+        if (val <= 0) continue;
+        const segW = Math.max(minSegW, (val / maxVal) * barW);
+        const clampedW = Math.min(segW, barX + barW - curX);
+        if (clampedW > 0) {
+          const attrs = {
+            className: segClass,
+            x: curX.toFixed(1),
+            y: String(yPos),
+            width: clampedW.toFixed(1),
+            height: String(height),
+            rx: String(rx),
+          };
+          if (patternUrl) attrs.fill = patternUrl;
+          svgChildren.push(svgEl('rect', attrs));
+          curX += clampedW;
+        }
+      }
+    }
+  };
+
+  rows.forEach((row, idx) => {
+    const y = topPad + idx * rowH;
+    const totalPeopleRow = row.memberCount + row.managedCount + row.pendingCount;
+    const isEmptyRow = row.activeCount === 0 && row.pendingCount === 0;
+
+    if (idx > 0) {
+      svgChildren.push(
+        svgEl('line', {
+          className: 'status-chart__row-sep',
+          x1: '0',
+          y1: String(y - 6),
+          x2: String(svgW),
+          y2: String(y - 6),
+        })
+      );
+    }
+
+    const rowReadyText = isEmptyRow
+      ? t('status.chart.row_empty')
+      : `${t('status.chart.row_ready', {
+          ready: formatNumber(row.readyCount),
+          active: formatNumber(row.activeCount),
+        })}${row.isViewerSubgroup ? ` · ${t('status.chart.row_your_family')}` : ''}`;
+
+    const labelGroup = svgEl(
+      'g',
+      {},
+      svgEl('title', { text: row.name }),
+      svgEl('text', {
+        className: 'status-chart__label',
+        x: String(labelX),
+        y: String(y + 18),
+        'text-anchor': 'start',
+        text: truncateSvgLabel(row.name, 26),
+      }),
+      svgEl('text', {
+        className: isEmptyRow
+          ? 'status-chart__sublabel status-chart__sublabel--empty'
+          : 'status-chart__sublabel',
+        x: String(labelX),
+        y: String(y + 38),
+        'text-anchor': 'start',
+        text: truncateSvgLabel(rowReadyText, 30),
+      })
+    );
+    svgChildren.push(labelGroup);
+
+    // Track 1 (People Composition)
+    svgChildren.push(
+      svgEl('rect', {
+        className: 'status-chart__track',
+        x: String(barX),
+        y: String(y + 8),
+        width: String(barW),
+        height: '12',
+        rx: '6',
+      })
+    );
+    if (totalPeopleRow === 0) {
+      const emptyW = 72;
+      svgChildren.push(
+        svgEl('rect', {
+          className: 'status-chart__empty-people',
+          x: String(rtl ? barX + barW - emptyW : barX),
+          y: String(y + 8),
+          width: String(emptyW),
+          height: '12',
+          rx: '6',
+        })
+      );
+    } else {
+      pushStackedSegments({
+        yPos: y + 8,
+        height: 12,
+        rx: 4,
+        maxVal: maxPeople,
+        minSegW: 8,
+        segments: [
+          [row.memberCount, 'status-chart__seg--active', null],
+          [row.managedCount, 'status-chart__seg--nologin', null],
+          [row.pendingCount, 'status-chart__seg--pending', 'url(#status-pat-pending)'],
+        ],
+      });
+    }
+
+    // Track 2 (Wish Volume)
+    svgChildren.push(
+      svgEl('rect', {
+        className: 'status-chart__track',
+        x: String(barX),
+        y: String(y + 27),
+        width: String(barW),
+        height: '14',
+        rx: '7',
+      })
+    );
+    if (row.totalWishes === 0) {
+      const emptyW = 78;
+      svgChildren.push(
+        svgEl('rect', {
+          className: 'status-chart__empty-wishes',
+          x: String(rtl ? barX + barW - emptyW : barX),
+          y: String(y + 27),
+          width: String(emptyW),
+          height: '14',
+          rx: '7',
+        })
+      );
+    } else {
+      pushStackedSegments({
+        yPos: y + 27,
+        height: 14,
+        rx: 5,
+        maxVal: maxWishes,
+        minSegW: 10,
+        segments: [
+          [row.personalWishes, 'status-chart__seg--wishes', null],
+          [row.sharedWishes, 'status-chart__seg--shared', 'url(#status-pat-shared)'],
+        ],
+      });
+    }
+
+    // Tabular readout
+    const peopleParts = [];
+    if (row.memberCount > 0) {
+      peopleParts.push(t('status.chart.signed_in_count', { count: formatNumber(row.memberCount) }));
+    }
+    if (row.managedCount > 0) {
+      peopleParts.push(t('status.chart.nologin_count', { count: formatNumber(row.managedCount) }));
+    }
+    if (row.pendingCount > 0) {
+      peopleParts.push(t('status.chart.pending_count', { count: formatNumber(row.pendingCount) }));
+    }
+    const peopleSummary = truncateSvgLabel(
+      peopleParts.length > 0 ? peopleParts.join(' · ') : t('status.chart.zero_people'),
+      36
+    );
+
+    const wishTotalText = tp('status.wish_count', row.totalWishes, {
+      count: formatNumber(row.totalWishes),
+    });
+    const wishesSummary = truncateSvgLabel(
+      row.totalWishes === 0
+        ? t('status.chart.zero_wishes_missing')
+        : row.sharedWishes > 0
+          ? `${wishTotalText} (${t('status.chart.shared_count', { count: formatNumber(row.sharedWishes) })})`
+          : wishTotalText,
+      36
+    );
+
+    svgChildren.push(
+      svgEl('text', {
+        className: 'status-chart__readout',
+        x: String(readoutX),
+        y: String(y + 18),
+        'text-anchor': 'start',
+        text: peopleSummary,
+      }),
+      svgEl('text', {
+        className:
+          row.totalWishes === 0
+            ? 'status-chart__readout status-chart__readout--missing'
+            : 'status-chart__readout',
+        x: String(readoutX),
+        y: String(y + 39),
+        'text-anchor': 'start',
+        text: wishesSummary,
+      })
+    );
+  });
+
+  const desktopSvg = svgEl(
+    'svg',
+    {
+      className: 'status-chart-svg status-chart-svg--desktop',
+      viewBox: `0 0 ${svgW} ${svgH}`,
+      direction: rtl ? 'rtl' : 'ltr',
+      role: 'img',
+      'aria-labelledby': 'status-subgroup-chart-svg-title',
+      'aria-describedby': 'status-subgroup-chart-svg-desc',
+    },
+    ...svgChildren
+  );
+  body.appendChild(desktopSvg);
+
+  // --- Mobile Responsive CSS-Patterned Bars Fallback (<= 640px, visual companion to SR table) ---
+  const buildMobileSegment = (variant, pct) => {
+    const seg = el('span', { className: `status-mobile-seg status-mobile-seg--${variant}` });
+    const safePct = Math.max(0, Math.min(100, Number(pct) || 0));
+    seg.style.width = `${safePct.toFixed(1)}%`;
+    return seg;
+  };
+
+  const mobileWrap = el('div', { className: 'status-chart-mobile', 'aria-hidden': 'true' });
+  for (const row of rows) {
+    const totalPeopleRow = row.memberCount + row.managedCount + row.pendingCount;
+    const peopleTrack = el('div', { className: 'status-mobile-track', 'aria-hidden': 'true' });
+    if (totalPeopleRow === 0) {
+      peopleTrack.appendChild(el('span', { className: 'status-mobile-seg status-mobile-seg--empty-people' }));
+    } else {
+      for (const [val, variant] of [
+        [row.memberCount, 'active'],
+        [row.managedCount, 'nologin'],
+        [row.pendingCount, 'pending'],
+      ]) {
+        if (val > 0) {
+          peopleTrack.appendChild(buildMobileSegment(variant, (val / maxPeople) * 100));
+        }
+      }
+    }
+
+    const wishesTrack = el('div', { className: 'status-mobile-track', 'aria-hidden': 'true' });
+    if (row.totalWishes === 0) {
+      wishesTrack.appendChild(el('span', { className: 'status-mobile-seg status-mobile-seg--empty-wishes' }));
+    } else {
+      for (const [val, variant] of [
+        [row.personalWishes, 'wishes'],
+        [row.sharedWishes, 'shared'],
+      ]) {
+        if (val > 0) {
+          wishesTrack.appendChild(buildMobileSegment(variant, (val / maxWishes) * 100));
+        }
+      }
+    }
+
+    const peopleDetail = formatList([
+      t('status.chart.signed_in_count', { count: formatNumber(row.memberCount) }),
+      t('status.chart.nologin_count', { count: formatNumber(row.managedCount) }),
+      t('status.chart.pending_count', { count: formatNumber(row.pendingCount) }),
+    ]);
+    const wishesDetail = formatList([
+      t('status.chart.personal_count', { count: formatNumber(row.personalWishes) }),
+      t('status.chart.shared_count', { count: formatNumber(row.sharedWishes) }),
+    ]);
+
+    mobileWrap.appendChild(
+      el(
+        'div',
+        { className: 'status-bar-mobile-row' },
+        el(
+          'div',
+          { className: 'status-bar-mobile-row__head' },
+          el('span', { className: 'status-bar-mobile-row__name', text: row.name }),
+          el('span', {
+            className: 'status-bar-mobile-row__sub',
+            text:
+              row.activeCount === 0 && row.pendingCount === 0
+                ? t('status.chart.mobile_empty')
+                : t('status.chart.mobile_ready', {
+                    ready: formatNumber(row.readyCount),
+                    active: formatNumber(row.activeCount),
+                  }),
+          })
+        ),
+        el(
+          'div',
+          { className: 'status-bar-mobile-row__track' },
+          el(
+            'div',
+            { className: 'status-bar-mobile-row__meta' },
+            el('span', { text: t('status.chart.mobile_people') }),
+            el('span', {
+              text:
+                totalPeopleRow === 0
+                  ? t('status.chart.zero_people_missing')
+                  : `${formatNumber(totalPeopleRow)} (${peopleDetail})`,
+            })
+          ),
+          peopleTrack
+        ),
+        el(
+          'div',
+          { className: 'status-bar-mobile-row__track' },
+          el(
+            'div',
+            { className: 'status-bar-mobile-row__meta' },
+            el('span', { text: t('status.chart.mobile_wishes') }),
+            el('span', {
+              className: row.totalWishes === 0 ? 'status-bar-mobile-row__missing' : '',
+              text:
+                row.totalWishes === 0
+                  ? t('status.chart.zero_wishes_missing')
+                  : `${formatNumber(row.totalWishes)} (${wishesDetail})`,
+            })
+          ),
+          wishesTrack
+        )
+      )
+    );
+  }
+  body.appendChild(mobileWrap);
+
+  // --- Screen-Reader Accessible Data Table (single non-duplicated AT source across desktop & mobile) ---
+  const srTable = el(
+    'div',
+    { className: 'sr-only' },
+    el(
+      'table',
+      {},
+      el('caption', { text: t('status.chart.table_caption') }),
+      el(
+        'thead',
+        {},
+        el(
+          'tr',
+          {},
+          el('th', { scope: 'col', text: t('status.chart.col_group') }),
+          el('th', { scope: 'col', text: t('status.chart.col_signed_in') }),
+          el('th', { scope: 'col', text: t('status.chart.col_nologin') }),
+          el('th', { scope: 'col', text: t('status.chart.col_pending') }),
+          el('th', { scope: 'col', text: t('status.chart.col_personal') }),
+          el('th', { scope: 'col', text: t('status.chart.col_shared') })
+        )
+      ),
+      el(
+        'tbody',
+        {},
+        ...rows.map((r) =>
+          el(
+            'tr',
+            {},
+            el('th', { scope: 'row', text: r.name }),
+            el('td', { text: formatNumber(r.memberCount) }),
+            el('td', { text: formatNumber(r.managedCount) }),
+            el('td', { text: formatNumber(r.pendingCount) }),
+            el('td', { text: formatNumber(r.personalWishes) }),
+            el('td', { text: formatNumber(r.sharedWishes) })
+          )
+        )
+      )
+    )
+  );
+  body.appendChild(srTable);
+
+  return { legend, body };
+}
+
+function buildWishPips(wishCount) {
+  const pips = [];
+  for (let i = 0; i < 5; i += 1) {
+    let cls = 'status-wish-pip';
+    if (wishCount === 0) {
+      cls += ' status-wish-pip--missing';
+    } else if (i < Math.min(wishCount, 5)) {
+      cls += ' status-wish-pip--filled';
+    }
+    pips.push(el('span', { className: cls }));
+  }
+  return el('span', { className: 'status-wish-pips', 'aria-hidden': 'true' }, ...pips);
+}
+
+function buildStatusMemberRow(member) {
+  const tags = [];
+  if (member.is_viewer) {
+    tags.push(el('span', { className: 'status-mini-tag status-mini-tag--you', text: t('status.you') }));
+  }
+  if (member.is_creator) {
+    tags.push(el('span', { className: 'status-mini-tag status-mini-tag--admin', text: t('role.creator') }));
+  } else if (member.is_admin) {
+    tags.push(el('span', { className: 'status-mini-tag status-mini-tag--admin', text: t('role.admin') }));
+  }
+
+  const wishCount = member.wish_count || 0;
+  const wishBadge = member.has_wishes
+    ? el(
+        'span',
+        { className: 'status-badge status-badge--available' },
+        svgIcon('check-circle', 13),
+        el('span', {
+          text: tp('status.wish_count', wishCount, { count: formatNumber(wishCount) }),
+        })
+      )
+    : el(
+        'span',
+        { className: 'status-badge status-badge--priority-high' },
+        svgIcon('alert-circle', 13),
+        el('span', { text: t('status.missing_wishes_badge') })
+      );
+
+  return el(
+    'div',
+    { className: `status-member-row${member.has_wishes ? '' : ' status-member-row--missing'}` },
+    el(
+      'div',
+      { className: 'status-member-row__person' },
+      buildAvatar(member, 'sm'),
+      el(
+        'div',
+        { className: 'status-member-row__info' },
+        el('span', { className: 'status-member-row__name', text: member.name }),
+        tags.length > 0 ? el('div', { className: 'status-member-row__tags' }, ...tags) : null
+      )
+    ),
+    el('div', { className: 'status-member-row__wishes' }, buildWishPips(wishCount), wishBadge)
+  );
+}
+
+function buildStatusManagedPersonRow(person) {
+  const wishCount = person.wish_count || 0;
+  const wishBadge = person.has_wishes
+    ? el(
+        'span',
+        { className: 'status-badge status-badge--available' },
+        svgIcon('check-circle', 13),
+        el('span', {
+          text: tp('status.wish_count', wishCount, { count: formatNumber(wishCount) }),
+        })
+      )
+    : el(
+        'span',
+        { className: 'status-badge status-badge--priority-high' },
+        svgIcon('alert-circle', 13),
+        el('span', { text: t('status.missing_wishes_badge') })
+      );
+
+  const tags = [el('span', { className: 'status-mini-tag', text: t('people.badge_nologin') })];
+  if (person.is_minor) {
+    tags.push(
+      el(
+        'span',
+        { className: 'status-mini-tag status-mini-tag--minor' },
+        svgIcon('shield', 12),
+        el('span', { text: t('people.minor_privacy_protected') })
+      )
+    );
+  }
+
+  return el(
+    'div',
+    { className: `status-member-row${person.has_wishes ? '' : ' status-member-row--missing'}` },
+    el(
+      'div',
+      { className: 'status-member-row__person' },
+      buildAvatar(person, 'sm', 'nologin'),
+      el(
+        'div',
+        { className: 'status-member-row__info' },
+        el('span', { className: 'status-member-row__name', text: person.name }),
+        el('div', { className: 'status-member-row__tags' }, ...tags)
+      )
+    ),
+    el('div', { className: 'status-member-row__wishes' }, buildWishPips(wishCount), wishBadge)
+  );
+}
+
+function buildStatusPendingRow(pending) {
+  return el(
+    'div',
+    { className: 'status-member-row status-member-row--pending' },
+    el(
+      'div',
+      { className: 'status-member-row__person' },
+      buildAvatar(pending, 'sm', 'nologin'),
+      el(
+        'div',
+        { className: 'status-member-row__info' },
+        el('span', { className: 'status-member-row__name', text: pending.name }),
+        el(
+          'div',
+          { className: 'status-member-row__tags' },
+          el('span', { className: 'status-mini-tag', text: t('status.invited') }),
+          pending.make_admin
+            ? el('span', {
+                className: 'status-mini-tag status-mini-tag--admin',
+                text: t('admin.pending_will_be_admin'),
+              })
+            : null
+        )
+      )
+    ),
+    el(
+      'div',
+      { className: 'status-member-row__wishes' },
+      el(
+        'span',
+        { className: 'status-badge status-badge--priority-medium' },
+        svgIcon('clock', 13),
+        el('span', { text: t('status.waiting_signin') })
+      )
+    )
+  );
+}
+
+function buildSubgroupBucketCard(bucket, { isSubgroup, currency, hasOtherSubgroups }) {
+  const missingCount =
+    (bucket.active_people_without_wishes_count || 0) + (bucket.pending_member_count || 0);
+  const isEmpty = Boolean(bucket.is_empty);
+
+  let healthBadge;
+  if (isEmpty) {
+    healthBadge = el(
+      'span',
+      { className: 'status-badge status-badge--priority-medium' },
+      svgIcon('alert-circle', 13),
+      el('span', { text: t('status.subgroup.empty_badge') })
+    );
+  } else if (missingCount === 0 && (bucket.active_people_count || 0) > 0) {
+    healthBadge = el(
+      'span',
+      { className: 'status-badge status-badge--available' },
+      svgIcon('check-circle', 13),
+      el('span', { text: t('status.subgroup.ready_badge') })
+    );
+  } else {
+    healthBadge = el(
+      'span',
+      { className: 'status-badge status-badge--priority-high' },
+      svgIcon('alert-triangle', 13),
+      el('span', {
+        text: t('status.subgroup.missing_badge', { count: formatNumber(missingCount) }),
+      })
+    );
+  }
+
+  const cardClasses = ['status-subgroup-card'];
+  if (isSubgroup && bucket.is_viewer_subgroup) cardClasses.push('status-subgroup-card--mine');
+  if (!isSubgroup) cardClasses.push('status-subgroup-card--unassigned');
+
+  const titleText = isSubgroup
+    ? bucket.name
+    : hasOtherSubgroups
+      ? t('status.subgroup.unassigned_title')
+      : t('status.subgroup.all_members_title');
+
+  const readinessPct = Math.max(
+    0,
+    Math.min(100, Number(bucket.wishlist_readiness_percent) || 0)
+  );
+  const readinessPctText = formatPercent(readinessPct);
+  const fillMod =
+    readinessPct >= 80
+      ? ''
+      : readinessPct > 0
+        ? ' status-progress-fill--partial'
+        : ' status-progress-fill--empty';
+  const progressFill = el('div', { className: `status-progress-fill${fillMod}` });
+  progressFill.style.width = `${readinessPct}%`;
+
+  const pricedStr =
+    bucket.total_wish_count > 0
+      ? t('status.subgroup.priced_ratio', {
+          priced: formatNumber(bucket.priced_wish_count || 0),
+          total: formatNumber(bucket.total_wish_count || 0),
+        })
+      : t('status.subgroup.no_wishes_yet');
+
+  const avgFormatted =
+    bucket.wishlist_average_value_cents != null
+      ? formatCurrency(bucket.wishlist_average_value_cents, currency)
+      : null;
+
+  const memberRows = [];
+  for (const m of bucket.members || []) memberRows.push(buildStatusMemberRow(m));
+  for (const mp of bucket.managed_persons || []) memberRows.push(buildStatusManagedPersonRow(mp));
+  for (const pm of bucket.pending_members || []) memberRows.push(buildStatusPendingRow(pm));
+
+  const footerBtns = [];
+  if (isSubgroup) {
+    if (isEmpty) {
+      footerBtns.push(
+        el(
+          'button',
+          {
+            type: 'button',
+            className: 'btn btn--secondary',
+            dataset: { action: 'status-resolve', missingKind: 'empty_subgroups' },
+          },
+          svgIcon('users', 15),
+          el('span', { text: t('status.subgroup.assign_people') })
+        )
+      );
+    } else {
+      footerBtns.push(
+        el(
+          'button',
+          {
+            type: 'button',
+            className: 'btn btn--secondary',
+            dataset: {
+              action: 'status-view-subgroup',
+              subgroupId: bucket.id,
+              isMine: bucket.is_viewer_subgroup ? 'true' : 'false',
+            },
+          },
+          svgIcon('gift', 15),
+          el('span', {
+            text: bucket.is_viewer_subgroup
+              ? t('status.subgroup.open_my_wishlist')
+              : t('status.subgroup.view_wishlists'),
+          })
+        )
+      );
+      footerBtns.push(
+        el(
+          'button',
+          {
+            type: 'button',
+            className: 'btn btn--ghost',
+            dataset: {
+              action: 'add-for-target',
+              targetKind: 'subgroup',
+              targetId: bucket.id,
+              targetName: bucket.name,
+            },
+          },
+          svgIcon('plus', 15),
+          el('span', { text: t('status.subgroup.add_shared_wish') })
+        )
+      );
+    }
+  } else if (hasOtherSubgroups) {
+    footerBtns.push(
+      el(
+        'button',
+        {
+          type: 'button',
+          className: 'btn btn--secondary',
+          dataset: { action: 'status-resolve', missingKind: 'unassigned_people' },
+        },
+        svgIcon('home', 15),
+        el('span', { text: t('status.subgroup.assign_to_family') })
+      )
+    );
+  }
+
+  return el(
+    'article',
+    {
+      className: cardClasses.join(' '),
+      dataset: { statusSubgroupId: isSubgroup ? bucket.id : 'unassigned' },
+    },
+    el(
+      'div',
+      { className: 'status-subgroup-card__head' },
+      el(
+        'div',
+        { className: 'status-subgroup-card__identity' },
+        isSubgroup
+          ? buildFamilyAvatar('sm')
+          : el('span', { className: 'avatar avatar--sm', 'aria-hidden': 'true' }, svgIcon('users', 15)),
+        el(
+          'div',
+          { className: 'status-subgroup-card__title-wrap' },
+          el(
+            'div',
+            { className: 'status-subgroup-card__title-row' },
+            el('h3', { className: 'status-subgroup-card__title', text: titleText }),
+            isSubgroup && bucket.is_viewer_subgroup
+              ? el(
+                  'span',
+                  { className: 'shield-pill' },
+                  svgIcon('shield', 12),
+                  el('span', { text: t('status.your_family') })
+                )
+              : null
+          ),
+          isSubgroup && bucket.description
+            ? el('p', { className: 'status-subgroup-card__desc', text: bucket.description })
+            : null
+        )
+      ),
+      healthBadge
+    ),
+    el(
+      'div',
+      { className: 'status-subgroup-card__metrics' },
+      el(
+        'div',
+        { className: 'status-subgroup-metric' },
+        el('span', { className: 'status-subgroup-metric__label', text: t('status.subgroup.metric_people') }),
+        el('span', {
+          className: 'status-subgroup-metric__value',
+          text:
+            bucket.pending_member_count > 0
+              ? `${formatNumber(bucket.active_people_count || 0)} + ${t('status.subgroup.metric_pending', {
+                  count: formatNumber(bucket.pending_member_count),
+                })}`
+              : formatNumber(bucket.active_people_count || 0),
+        })
+      ),
+      el(
+        'div',
+        { className: 'status-subgroup-metric' },
+        el('span', { className: 'status-subgroup-metric__label', text: t('status.subgroup.metric_wishes') }),
+        el('span', {
+          className: 'status-subgroup-metric__value',
+          text:
+            bucket.shared_wish_count > 0
+              ? `${formatNumber(bucket.total_wish_count || 0)} (${t('status.subgroup.metric_shared', {
+                  count: formatNumber(bucket.shared_wish_count),
+                })})`
+              : formatNumber(bucket.total_wish_count || 0),
+        })
+      ),
+      el(
+        'div',
+        { className: 'status-subgroup-metric' },
+        el('span', { className: 'status-subgroup-metric__label', text: t('status.subgroup.metric_prices') }),
+        el('span', {
+          className: 'status-subgroup-metric__value',
+          text: avgFormatted
+            ? `${pricedStr} · ${t('status.subgroup.metric_avg', { avg: avgFormatted })}`
+            : pricedStr,
+        })
+      )
+    ),
+    bucket.active_people_count > 0
+      ? el(
+          'div',
+          { className: 'status-progress-block' },
+          el(
+            'div',
+            { className: 'status-progress-block__head' },
+            el('span', {
+              text: t('status.subgroup.readiness_label', {
+                withWishes: formatNumber(bucket.active_people_with_wishes_count || 0),
+                active: formatNumber(bucket.active_people_count || 0),
+              }),
+            }),
+            el('span', { className: 'status-progress-block__pct', text: readinessPctText })
+          ),
+          el(
+            'div',
+            {
+              className: 'status-progress-track',
+              role: 'progressbar',
+              'aria-label': t('status.subgroup.progress_aria', { name: titleText }),
+              'aria-valuemin': '0',
+              'aria-valuemax': '100',
+              'aria-valuenow': String(readinessPct),
+              'aria-valuetext': t('status.subgroup.progress_valuetext', {
+                percent: readinessPctText,
+                withWishes: formatNumber(bucket.active_people_with_wishes_count || 0),
+                active: formatNumber(bucket.active_people_count || 0),
+              }),
+            },
+            progressFill
+          )
+        )
+      : null,
+    memberRows.length > 0
+      ? el('div', { className: 'status-member-list' }, ...memberRows)
+      : el(
+          'div',
+          { className: 'status-subgroup-card__empty-note' },
+          svgIcon('alert-circle', 16),
+          el('span', { text: t('status.subgroup.empty_body') })
+        ),
+    footerBtns.length > 0 ? el('div', { className: 'status-subgroup-card__footer' }, ...footerBtns) : null
+  );
+}
+
+/**
+ * Build the Families, Subgroups & Members Visual Map cards grid (Band 4).
+ * @param {object} status
+ * @returns {DocumentFragment}
+ */
+export function buildStatusSubgroupsGrid(status) {
+  const frag = document.createDocumentFragment();
+  const currency = status?.currency || 'EUR';
+  const subgroups = Array.isArray(status?.subgroups) ? status.subgroups : [];
+  const unassigned = status?.unassigned || null;
+
+  // Show viewer's own family first, preserving alphabetical order for the rest
+  const orderedSubgroups = [...subgroups].sort((a, b) => {
+    if (a.is_viewer_subgroup !== b.is_viewer_subgroup) {
+      return a.is_viewer_subgroup ? -1 : 1;
+    }
+    return 0;
+  });
+
+  for (const sg of orderedSubgroups) {
+    frag.appendChild(
+      buildSubgroupBucketCard(sg, {
+        isSubgroup: true,
+        currency,
+        hasOtherSubgroups: subgroups.length > 0,
+      })
+    );
+  }
+
+  const hasUnassigned =
+    unassigned &&
+    ((unassigned.active_people_count || 0) > 0 ||
+      (unassigned.pending_member_count || 0) > 0 ||
+      (unassigned.total_wish_count || 0) > 0);
+
+  if (hasUnassigned) {
+    frag.appendChild(
+      buildSubgroupBucketCard(unassigned, {
+        isSubgroup: false,
+        currency,
+        hasOtherSubgroups: subgroups.length > 0,
+      })
+    );
+  }
+
+  return frag;
+}
+
+/**
+ * Build the Circle Snapshot 4-tile aggregated KPI strip (Band 5).
+ * Explicitly shows catalog wish prices only — NEVER individual budgets.
+ * @param {object} status
+ * @returns {DocumentFragment}
+ */
+export function buildStatusKpiGrid(status) {
+  const frag = document.createDocumentFragment();
+  const totals = status?.totals || {};
+  const currency = status?.currency || 'EUR';
+
+  const avgPrice =
+    totals.wishlist_average_value_cents != null
+      ? formatCurrency(totals.wishlist_average_value_cents, currency)
+      : '—';
+  const formattedRange = formatCurrencyRange(
+    totals.wishlist_min_price_cents,
+    totals.wishlist_max_price_cents,
+    currency
+  );
+  const rangeText = formattedRange ? ` · ${formattedRange}` : '';
+
+  const subgroupCount = totals.subgroup_count || 0;
+  const emptySubgroups = totals.empty_subgroup_count || 0;
+
+  const tiles = [
+    {
+      id: 'kpi-people',
+      label: t('status.kpi.people_label'),
+      icon: 'users',
+      value: formatNumber(totals.active_people_count || 0),
+      meta: t('status.kpi.people_meta', {
+        signedIn: formatNumber(totals.member_count || 0),
+        nologin: formatNumber(totals.managed_person_count || 0),
+        pending: formatNumber(totals.pending_member_count || 0),
+      }),
+    },
+    {
+      id: 'kpi-subgroups',
+      label: t('status.kpi.families_label'),
+      icon: 'home',
+      value: formatNumber(subgroupCount),
+      meta:
+        subgroupCount === 0
+          ? t('status.kpi.families_none')
+          : t('status.kpi.families_meta', {
+              active: formatNumber(Math.max(0, subgroupCount - emptySubgroups)),
+              empty: formatNumber(emptySubgroups),
+              unassigned: formatNumber(totals.unassigned_active_people_count || 0),
+            }),
+    },
+    {
+      id: 'kpi-wishes',
+      label: t('status.kpi.wishes_label'),
+      icon: 'gift',
+      value: formatNumber(totals.total_wish_count || 0),
+      meta: t('status.kpi.wishes_meta', {
+        personal: formatNumber((totals.member_wish_count || 0) + (totals.managed_person_wish_count || 0)),
+        shared: formatNumber(totals.shared_wish_count || 0),
+      }),
+    },
+    {
+      id: 'kpi-catalog-prices',
+      label: t('status.kpi.avg_price_label'),
+      icon: 'sparkles',
+      value: avgPrice,
+      meta: t('status.kpi.avg_price_meta', {
+        priced: formatNumber(totals.priced_wish_count || 0),
+        total: formatNumber(totals.total_wish_count || 0),
+        range: rangeText,
+      }),
+    },
+  ];
+
+  for (const tile of tiles) {
+    frag.appendChild(
+      el(
+        'article',
+        { className: 'status-kpi-card', id: tile.id },
+        el(
+          'div',
+          { className: 'status-kpi-card__head' },
+          el('span', { className: 'status-kpi-card__label', text: tile.label }),
+          el('span', { className: 'status-kpi-card__icon', 'aria-hidden': 'true' }, svgIcon(tile.icon, 16))
+        ),
+        el('p', { className: 'status-kpi-card__value', text: tile.value }),
+        el('p', { className: 'status-kpi-card__meta', text: tile.meta })
+      )
+    );
+  }
+
+  return frag;
+}
+
+
