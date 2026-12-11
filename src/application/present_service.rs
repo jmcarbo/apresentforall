@@ -9,7 +9,7 @@ use crate::domain::entities::{Group, Present, RecipientTarget, User};
 use crate::domain::errors::DomainError;
 use crate::domain::ids::{GroupId, ManagedPersonId, PresentId, SubgroupId, UserId};
 use crate::domain::rules::{
-    apply_claim, apply_edit_present, apply_mark_purchased, apply_unclaim,
+    ClaimAction, apply_claim_action, apply_edit_present, apply_mark_purchased, apply_unclaim,
     build_managed_person_view, build_subgroup_view, can_manage_present, ensure_group_present_limit,
     is_present_recipient, project_for_buyer, project_for_group_member, project_for_recipient,
     project_for_recipient_wishlist, resolve_target_avatar_url, validate_present_input,
@@ -108,6 +108,7 @@ impl PresentService {
             image_url: input.image_url,
             price_cents: input.price_cents,
             claimed_by: None,
+            co_buyers: None,
             claimed_at: None,
             purchased: false,
             created_at: now,
@@ -236,9 +237,8 @@ impl PresentService {
         actor: &UserId,
         group_id: &GroupId,
     ) -> Result<MyWishlistView, DomainError> {
-        let group = self.require_group_membership(actor, group_id).await?;
+        let (group, all_presents) = self.wishlist_snapshot(actor, group_id).await?;
         let users_map = self.load_group_users_map(&group).await?;
-        let all_presents = self.presents.list_by_group(group_id).await?;
 
         let my_sg_id = group.user_subgroup_id(actor).cloned();
         let my_subgroup = my_sg_id
@@ -299,9 +299,8 @@ impl PresentService {
         actor: &UserId,
         group_id: &GroupId,
     ) -> Result<OthersWishlistsView, DomainError> {
-        let group = self.require_group_membership(actor, group_id).await?;
+        let (group, all_presents) = self.wishlist_snapshot(actor, group_id).await?;
         let users_map = self.load_group_users_map(&group).await?;
-        let all_presents = self.presents.list_by_group(group_id).await?;
         let actor_subgroup_id = group.user_subgroup_id(actor);
 
         let mut presents_by_user: HashMap<UserId, Vec<Present>> = HashMap::new();
@@ -410,15 +409,12 @@ impl PresentService {
         actor: &UserId,
         group_id: &GroupId,
     ) -> Result<MyBuyingView, DomainError> {
-        let group = self.require_group_membership(actor, group_id).await?;
+        let (group, all_presents) = self.wishlist_snapshot(actor, group_id).await?;
         let users_map = self.load_group_users_map(&group).await?;
-        let all_presents = self.presents.list_by_group(group_id).await?;
 
         let mut mine: Vec<Present> = all_presents
             .into_iter()
-            .filter(|p| {
-                p.claimed_by.as_ref() == Some(actor) && !is_present_recipient(p, actor, &group)
-            })
+            .filter(|p| !is_present_recipient(p, actor, &group) && p.is_buyer(actor))
             .collect();
         mine.sort_by_key(|p| std::cmp::Reverse(p.claimed_at));
 
@@ -433,6 +429,7 @@ impl PresentService {
                 &group,
                 target_name,
                 recipient_avatar,
+                Some(&users_map),
             )?);
         }
 
@@ -450,7 +447,7 @@ impl PresentService {
         group_id: &GroupId,
         present_id: &PresentId,
     ) -> Result<GroupPresentView, DomainError> {
-        self.claim_present_for_target(actor, group_id, present_id, None)
+        self.claim_present_for_target(actor, group_id, present_id, None, ClaimAction::Solo)
             .await
     }
 
@@ -460,6 +457,7 @@ impl PresentService {
         group_id: &GroupId,
         present_id: &PresentId,
         expected: Option<RecipientTarget>,
+        action: ClaimAction,
     ) -> Result<GroupPresentView, DomainError> {
         let _group_guard = self.group_lock.lock(group_id).await;
         let group = self.require_group_membership(actor, group_id).await?;
@@ -476,7 +474,7 @@ impl PresentService {
                         return Err(DomainError::NotFound);
                     }
                     check_expected_target(present, expected.as_ref())?;
-                    apply_claim(present, &actor_owned, &group_for_mutation, now)
+                    apply_claim_action(present, &actor_owned, &group_for_mutation, now, action)
                 }),
             )
             .await?;
@@ -505,7 +503,9 @@ impl PresentService {
             )
             .await?;
 
-        if let Some(ref mail) = self.mail {
+        if let Some(ref mail) = self.mail
+            && updated.claimed_by.is_none()
+        {
             mail.spawn_notify_claim_released(group.clone(), actor.clone(), updated.clone());
         }
 
@@ -538,6 +538,19 @@ impl PresentService {
 
         self.project_single_for_group_member(&updated, actor, &group)
             .await
+    }
+
+    /// Read family membership and buyer assignments together so a concurrent
+    /// reassignment cannot expose a group's new buyers to a recipient.
+    async fn wishlist_snapshot(
+        &self,
+        actor: &UserId,
+        group_id: &GroupId,
+    ) -> Result<(Group, Vec<Present>), DomainError> {
+        let _guard = self.group_lock.read_lock(group_id).await;
+        let group = self.require_group_membership(actor, group_id).await?;
+        let presents = self.presents.list_by_group(group_id).await?;
+        Ok((group, presents))
     }
 
     async fn require_group_membership(
@@ -575,11 +588,6 @@ impl PresentService {
         let users_map = self.load_group_users_map(group).await?;
         let target_name = resolve_target_name(present, group, &users_map);
         let recipient_avatar = resolve_target_avatar_url(present, group, &users_map);
-        let claimed_by_name = present
-            .claimed_by
-            .as_ref()
-            .and_then(|uid| users_map.get(uid))
-            .map(|u| u.name.clone());
 
         project_for_group_member(
             present,
@@ -587,7 +595,7 @@ impl PresentService {
             group,
             target_name,
             recipient_avatar,
-            claimed_by_name,
+            &users_map,
         )
     }
 }
@@ -623,11 +631,6 @@ fn project_group_present_list(
     let mut projected = Vec::with_capacity(presents.len());
     for present in presents {
         let recipient_avatar = resolve_target_avatar_url(present, group, users_map);
-        let claimed_by_name = present
-            .claimed_by
-            .as_ref()
-            .and_then(|uid| users_map.get(uid))
-            .map(|u| u.name.clone());
 
         projected.push(project_for_group_member(
             present,
@@ -635,7 +638,7 @@ fn project_group_present_list(
             group,
             target_name.to_owned(),
             recipient_avatar,
-            claimed_by_name,
+            users_map,
         )?);
     }
     Ok(projected)

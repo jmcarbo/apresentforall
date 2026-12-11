@@ -13473,6 +13473,7 @@ impl ExecSystemState {
         res
     }
 
+    #[verifier::spinoff_prover]
     fn filter_subgroups_not_in_group(
         sgs: &Vec<ExecSubgroup>,
         group_id: GroupId,
@@ -23774,6 +23775,259 @@ pub mod pqc_proofs {
         let overhead_ok = exec_check_envelope_overhead(PQC_ENVELOPE_HEADER_BYTES, PQC_ENVELOPE_TAG_BYTES);
 
         assert(strict_ok && !strict_no_key && !downgrade_blocked && legacy_ok && overhead_ok);
+    }
+}
+
+// ============================================================================
+// OPT-IN SHARED PURCHASES (Theorems 67–70)
+// ============================================================================
+pub mod shared_purchase_proofs {
+    use super::*;
+    use vstd::arithmetic::div_mod::{lemma_fundamental_div_mod, lemma_mod_bound};
+
+    // Local refinement of the single-claimer model for one wish. Use the existing
+    // group and target predicates; this record replaces the two legacy claim fields.
+    // buyers[0] is claimed_by, followed by the other buyers in order of joining.
+    pub ghost struct Claim {
+        pub buyers: Seq<UserId>,
+        pub shared: bool,
+        pub purchased: bool,
+    }
+
+    pub ghost enum Request { Start(bool), Join, Leave, Purchase(bool) }
+    #[derive(Debug, Copy, Clone, PartialEq, Eq)]
+    pub enum Denial { Outside, Recipient, Conflict, NotOwner }
+
+    pub open spec fn available() -> Claim {
+        Claim { buyers: Seq::empty(), shared: false, purchased: false }
+    }
+
+    pub open spec fn after_edit(p: Present, c: Claim, target: RecipientTarget) -> Claim {
+        if p.target == target { c } else { available() }
+    }
+
+    pub open spec fn eligible(s: SystemState, p: Present, u: UserId) -> bool {
+        s.groups.contains_key(p.group_id) && s.groups[p.group_id].members.contains(u)
+            && !is_recipient(s, p, u)
+    }
+
+    pub open spec fn valid(s: SystemState, p: Present, c: Claim) -> bool {
+        &&& (c.shared || c.purchased) ==> c.buyers.len() > 0
+        &&& !c.shared ==> c.buyers.len() <= 1
+        &&& unique_u64(c.buyers)
+        &&& forall|i: int| 0 <= i < c.buyers.len() ==> eligible(s, p, c.buyers[i])
+    }
+
+    pub open spec fn attempt(
+        s: SystemState, p: Present, c: Claim, actor: UserId, req: Request,
+    ) -> Result<Claim, Denial> {
+        if !s.groups.contains_key(p.group_id) || !s.groups[p.group_id].members.contains(actor) {
+            Err(Denial::Outside)
+        } else if is_recipient(s, p, actor) {
+            Err(Denial::Recipient)
+        } else {
+            match req {
+                Request::Start(shared) => if c.buyers.len() != 0 {
+                    Err(Denial::Conflict)
+                } else {
+                    Ok(Claim { buyers: seq![actor], shared, purchased: false })
+                },
+                Request::Join => if c.buyers.len() == 0 || !c.shared || c.purchased || c.buyers.contains(actor) {
+                    Err(Denial::Conflict)
+                } else {
+                    Ok(Claim { buyers: c.buyers.push(actor), ..c })
+                },
+                Request::Leave => if !c.buyers.contains(actor) {
+                    Err(Denial::NotOwner)
+                } else if c.shared && c.purchased {
+                    Err(Denial::Conflict)
+                } else if c.buyers.len() == 1 {
+                    Ok(available())
+                } else {
+                    Ok(Claim { buyers: c.buyers.remove(c.buyers.index_of(actor)), ..c })
+                },
+                Request::Purchase(purchased) => if c.buyers.len() == 0 || c.buyers[0] != actor {
+                    Err(Denial::NotOwner)
+                } else {
+                    Ok(Claim { purchased, ..c })
+                },
+            }
+        }
+    }
+
+    /// Theorem 67. The initial and retargeted state is safe. Every accepted
+    /// buyer action preserves eligibility, exclusivity and unique membership.
+    /// Leaving removes only the actor and preserves order, promoting the next
+    /// buyer exactly when the lead leaves a multi-person purchase.
+    pub proof fn theorem_67_roster_invariant(
+        s: SystemState, p: Present, c: Claim, actor: UserId, req: Request,
+    )
+        requires valid(s, p, c),
+        ensures
+            valid(s, p, available()),
+            after_edit(p, c, p.target) == c,
+            forall|t: RecipientTarget| t != p.target ==> #[trigger] after_edit(p, c, t) == available(),
+            attempt(s, p, c, actor, req).is_ok() ==> ({
+                let next = attempt(s, p, c, actor, req).unwrap();
+                &&& eligible(s, p, actor)
+                &&& valid(s, p, next)
+                &&& match req {
+                    Request::Start(shared) => c.buyers.len() == 0 && next.shared == shared
+                        && next.buyers == seq![actor] && !next.purchased,
+                    Request::Join => next.buyers == c.buyers.push(actor)
+                        && next.buyers[0] == c.buyers[0],
+                    Request::Leave => {
+                        &&& !next.buyers.contains(actor)
+                        &&& next.buyers.len() + 1 == c.buyers.len()
+                        &&& c.buyers.len() == 1 ==> next == available()
+                        &&& c.buyers.len() > 1 ==> next.buyers[0] ==
+                            (if c.buyers[0] == actor { c.buyers[1] } else { c.buyers[0] })
+                        &&& forall|i: int| 0 <= i < next.buyers.len() ==> next.buyers[i] ==
+                            c.buyers[if i < c.buyers.index_of(actor) { i } else { i + 1 }]
+                    },
+                    Request::Purchase(value) => next.buyers == c.buyers && next.purchased == value,
+                }
+            }),
+    {
+        if let Ok(next) = attempt(s, p, c, actor, req) {
+            let a = c.buyers;
+            let b = next.buyers;
+            if req == Request::Leave && a.len() > 1 {
+                let k = a.index_of(actor);
+                assert(0 <= k < a.len() && a[k] == actor);
+                assert forall|i: int| 0 <= i < b.len() implies
+                    b[i] == a[if i < k { i } else { i + 1 }] && b[i] != actor
+                        && eligible(s, p, b[i]) by {
+                    let old_i = if i < k { i } else { i + 1 };
+                    assert(old_i != k && b[i] == a[old_i]);
+                }
+                assert forall|i: int, j: int| 0 <= i < b.len() && 0 <= j < b.len() && i != j
+                    implies b[i] != b[j] by {
+                    let old_i = if i < k { i } else { i + 1 };
+                    let old_j = if j < k { j } else { j + 1 };
+                    assert(old_i != old_j && b[i] == a[old_i] && b[j] == a[old_j]);
+                }
+            } else if req == Request::Join {
+                assert forall|i: int| 0 <= i < a.len() implies a[i] != actor by {}
+                assert forall|i: int, j: int| 0 <= i < b.len() && 0 <= j < b.len() && i != j
+                    implies b[i] != b[j] by {
+                    if i < a.len() { assert(b[i] == a[i]); }
+                    if j < a.len() { assert(b[j] == a[j]); }
+                }
+            }
+        }
+    }
+
+    /// Theorem 68. A shared purchase has exactly one purchase authority.
+    /// Claiming cannot replace a team, solo claims stay exclusive and a
+    /// purchased team is closed to joins and voluntary departures.
+    pub proof fn theorem_68_shared_authority(
+        s: SystemState, p: Present, c: Claim, actor: UserId, flag: bool,
+    )
+        requires valid(s, p, c), eligible(s, p, actor),
+        ensures
+            attempt(s, p, c, actor, Request::Start(flag)).is_ok() == (c.buyers.len() == 0),
+            attempt(s, p, c, actor, Request::Join).is_ok()
+                == (c.shared && !c.purchased && !c.buyers.contains(actor)),
+            attempt(s, p, c, actor, Request::Leave).is_ok()
+                == (c.buyers.contains(actor) && !(c.shared && c.purchased)),
+            attempt(s, p, c, actor, Request::Purchase(flag)).is_ok()
+                == (c.buyers.len() > 0 && c.buyers[0] == actor),
+    {}
+
+    // Group coordination and shopping views, excluding the existing explicit
+    // opt-in admin reveal on the recipient's own wishlist.
+    pub open spec fn coordination(s: SystemState, p: Present, c: Claim, viewer: UserId)
+        -> Option<Claim>
+    {
+        if eligible(s, p, viewer) { Some(c) } else { None }
+    }
+
+    /// Theorem 69. Two arbitrary rosters and purchase states give an identical
+    /// redacted coordination view and identical rejection for every request by
+    /// a personal or subgroup recipient. Outsiders cannot act or read either.
+    pub proof fn theorem_69_shared_blindness(
+        s: SystemState, p: Present, a: Claim, b: Claim, viewer: UserId, req: Request,
+    )
+        requires !eligible(s, p, viewer),
+        ensures
+            coordination(s, p, a, viewer) == None,
+            coordination(s, p, a, viewer) == coordination(s, p, b, viewer),
+            attempt(s, p, a, viewer, req).is_err(),
+            attempt(s, p, a, viewer, req) == attempt(s, p, b, viewer, req),
+    {}
+
+    pub open spec fn share(price: nat, count: nat, index: nat) -> nat
+        recommends count > 0, index < count,
+    {
+        price / count + if index < price % count { 1nat } else { 0nat }
+    }
+
+    pub open spec fn subtotal(price: nat, count: nat, end: nat) -> nat
+        recommends count > 0, end <= count,
+        decreases end,
+    {
+        if end == 0 { 0 } else {
+            subtotal(price, count, (end - 1) as nat) + share(price, count, (end - 1) as nat)
+        }
+    }
+
+    proof fn prefix_sum(price: nat, count: nat, end: nat)
+        requires count > 0, end <= count,
+        ensures subtotal(price, count, end) == end * (price / count)
+            + if end < price % count { end } else { price % count },
+        decreases end,
+    {
+        let q = price / count;
+        let r = price % count;
+        if end > 0 {
+            let prev = (end - 1) as nat;
+            prefix_sum(price, count, prev);
+            assert(end * q == (end - 1) * q + q) by (nonlinear_arith);
+            assert(subtotal(price, count, end) == subtotal(price, count, prev) + share(price, count, prev));
+            if end <= r {
+                assert(subtotal(price, count, end) == end * q + end);
+            } else {
+                assert(subtotal(price, count, end) == end * q + r);
+            }
+        } else {
+            assert(end * q == 0) by (nonlinear_arith) requires end == 0;
+        }
+    }
+
+    /// Theorem 70. Every cent goes to exactly one share, including when there
+    /// are more buyers than cents. Earlier buyers pay at most one cent more.
+    pub proof fn theorem_70_equal_shares(price: nat, count: nat, i: nat, j: nat)
+        requires count > 0, i <= j < count,
+        ensures
+            subtotal(price, count, count) == price,
+            share(price, count, j) <= share(price, count, i) <= share(price, count, j) + 1,
+    {
+        prefix_sum(price, count, count);
+        lemma_mod_bound(price as int, count as int);
+        lemma_fundamental_div_mod(price as int, count as int);
+    }
+
+    /// Executable arithmetic in Present::share_at for an in-range buyer.
+    /// The extra cent cannot overflow, even for a full-width u64 price.
+    pub fn exec_share_at(price: Option<u64>, count: u64, index: u64) -> (out: Option<u64>)
+        requires index < count,
+        ensures match price {
+            None => out == None,
+            Some(p) => out.is_some()
+                && out.unwrap() as nat == share(p as nat, count as nat, index as nat)
+                && out.unwrap() <= p,
+        },
+    {
+        let Some(p) = price else { return None };
+        let q = p / count;
+        let r = p % count;
+        proof {
+            lemma_fundamental_div_mod(p as int, count as int);
+            assert(q <= count * q) by (nonlinear_arith) requires count > 0;
+            assert(q + r <= p);
+        }
+        Some(q + if index < r { 1 } else { 0 })
     }
 }
 

@@ -34,7 +34,7 @@ pub const MAX_GROUP_IMPORT_BODY_BYTES: usize = 4 * 1024 * 1024;
 // Portable Export Document Schema (v1)
 //
 // HARD SURPRISE SHIELD & PRIVACY INVARIANTS:
-// - Structurally OMITS `claimed_by`, `claimed_at`, `purchased`, `BudgetPlan`,
+// - Structurally OMITS `claimed_by`, `co_buyers`, `claimed_at`, `purchased`, `BudgetPlan`,
 //   `admin_reveal_own_claims`, `invite_code`, `google_sub`, `Session`, `MailActivityRecord`,
 //   `last_invited_at`, `invite_sent_count`, internal UUIDs, and all avatar IDs/URLs/blobs.
 // - All deserialized structs use `#[serde(deny_unknown_fields)]` so injected or misspelled
@@ -1389,6 +1389,7 @@ fn populate_fresh_group_contents(
             image_url: p.image_url.clone(),
             price_cents: p.price_cents,
             claimed_by: None,
+            co_buyers: None,
             claimed_at: None,
             purchased: false,
             created_at: now,
@@ -1930,6 +1931,7 @@ pub fn plan_merge_import(
             image_url: p.image_url.clone(),
             price_cents: p.price_cents,
             claimed_by: None,
+            co_buyers: None,
             claimed_at: None,
             purchased: false,
             created_at: now,
@@ -2216,32 +2218,34 @@ mod tests {
             image_url: None,
             price_cents: Some(4999),
             claimed_by: None,
+            co_buyers: None,
             claimed_at: None,
             purchased: false,
             created_at: now,
             updated_at: now,
         }];
 
+        let carol = test_user("u-carol", "carol@example.com", "Carol");
+        group.member_ids.push(carol.id.clone());
+        let members = [alice.clone(), bob.clone(), carol.clone()];
         let mut claimed = unclaimed.clone();
         claimed[0].claimed_by = Some(bob.id.clone());
         claimed[0].claimed_at = Some(now);
         claimed[0].purchased = true;
 
-        let doc_unclaimed =
-            build_group_export(&group, &alice.id, &[alice.clone(), bob.clone()], &unclaimed, now)
-                .expect("export unclaimed");
-        let doc_claimed =
-            build_group_export(&group, &alice.id, &[alice.clone(), bob.clone()], &claimed, now)
-                .expect("export claimed");
-
-        assert_eq!(
-            serde_json::to_string(&doc_unclaimed).unwrap(),
-            serde_json::to_string(&doc_claimed).unwrap()
-        );
-        let wire = serde_json::to_string(&doc_claimed).unwrap();
+        let export = |presents: &[Present]| {
+            let document = build_group_export(&group, &alice.id, &members, presents, now).unwrap();
+            serde_json::to_string(&document).unwrap()
+        };
+        let wire = export(&unclaimed);
+        assert_eq!(wire, export(&claimed));
+        claimed[0].co_buyers = Some(vec![carol.id]);
+        assert_eq!(wire, export(&claimed));
         for forbidden in [
             "claimed_by",
             "claimed_at",
+            "co_buyers",
+            "shared_purchase",
             "purchased",
             "SECRET99",
             "sub-u-alice",
@@ -2260,7 +2264,7 @@ mod tests {
 
         // Non-admin Bob must receive Forbidden
         let bob_id = bob.id.clone();
-        let err = build_group_export(&group, &bob_id, &[alice, bob], &claimed, now).unwrap_err();
+        let err = build_group_export(&group, &bob_id, &members, &claimed, now).unwrap_err();
         assert_eq!(err, DomainError::Forbidden);
 
         // Non-member receives NotGroupMember
@@ -2402,6 +2406,7 @@ mod tests {
             image_url: None,
             price_cents: Some(3500),
             claimed_by: None,
+            co_buyers: None,
             claimed_at: None,
             purchased: false,
             created_at: now,

@@ -43,6 +43,21 @@ pub struct RecipientPresentView {
     pub updated_at: DateTime<Utc>,
 }
 
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct SharedBuyerView {
+    pub id: UserId,
+    pub name: String,
+    pub share_cents: Option<u64>,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct SharedPurchaseView {
+    /// Lead first, then contributors in joining order.
+    pub buyers: Vec<SharedBuyerView>,
+    pub is_lead: bool,
+    pub my_share_cents: Option<u64>,
+}
+
 /// Projection of a present for OTHER members of the same group (never a recipient).
 /// Exposes who claimed the present and whether it has been purchased so members avoid double-buying.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
@@ -66,6 +81,8 @@ pub struct GroupPresentView {
     pub claimed_by_id: Option<UserId>,
     pub claimed_by_name: Option<String>,
     pub claimed_by_me: bool,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub shared_purchase: Option<SharedPurchaseView>,
     pub purchased: bool,
     #[serde(default)]
     pub can_manage: bool,
@@ -92,6 +109,8 @@ pub struct BuyingPresentView {
     pub url: String,
     pub image_url: Option<String>,
     pub price_cents: Option<u64>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub shared_purchase: Option<SharedPurchaseView>,
     pub purchased: bool,
     pub claimed_at: DateTime<Utc>,
 }

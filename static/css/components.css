@@ -1151,6 +1151,78 @@ html[data-contrast="high"] .select {
   color: var(--color-sage);
 }
 
+/* Group buys share the same ordered breakdown on wish cards and shopping rows. */
+.shared-purchase {
+  color: var(--color-ink);
+  font-size: var(--text-small);
+  overflow-wrap: anywhere;
+  font-variant-numeric: tabular-nums;
+}
+
+.shared-purchase__heading,
+.shared-purchase__buyer {
+  display: flex;
+  align-items: center;
+  gap: var(--space-2);
+}
+
+.shared-purchase__heading {
+  flex-wrap: wrap;
+  padding-block: var(--space-2);
+  border-block-end: 1px solid var(--color-border);
+}
+
+.shared-purchase__share,
+.shared-purchase__amount {
+  margin-inline-start: auto;
+  text-align: end;
+}
+
+.shared-purchase__share {
+  color: var(--color-sage);
+}
+
+.shared-purchase__buyers {
+  display: grid;
+  gap: var(--space-2);
+  list-style: none;
+  padding-block-start: var(--space-2);
+  padding-inline-start: 0;
+  margin: 0;
+}
+
+.shared-purchase__lead {
+  display: inline-block;
+  margin-inline-start: var(--space-2);
+  color: var(--color-sage);
+  font-size: var(--text-caption);
+}
+
+.shared-purchase__buyer .avatar {
+  inline-size: 1.6rem;
+  block-size: 1.6rem;
+  white-space: nowrap;
+}
+
+.shared-purchase__note {
+  margin-block-start: var(--space-2);
+  color: var(--color-ink-secondary);
+  font-size: var(--text-caption);
+}
+
+.shared-purchase__amount {
+  flex-shrink: 0;
+  max-inline-size: 45%;
+}
+
+.present-card__footer--stack .btn,
+.buying-item__actions .btn,
+.present-card__status-row .status-badge {
+  white-space: normal;
+  overflow-wrap: anywhere;
+  max-inline-size: 100%;
+}
+
 /* --- Status Badges (Color + Icon + Text for Accessibility) --- */
 .status-badge {
   display: inline-flex;

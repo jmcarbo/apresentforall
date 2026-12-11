@@ -1649,6 +1649,74 @@ export function buildMemberFilterPills(
   return frag;
 }
 
+// Only Group Wishlists and Shopping receive this projection. The first buyer
+// places the order. The server assigns any extra cents in joining order.
+function buildSharedPurchase(item, currency) {
+  const { buyers, my_share_cents: share, is_lead: isLead } = item.shared_purchase;
+  const list = el('ul', { className: 'shared-purchase__buyers', role: 'list' });
+  for (const [index, buyer] of buyers.entries()) {
+    list.appendChild(
+      el(
+        'li',
+        { className: 'shared-purchase__buyer' },
+        buildAvatar(buyer, 'xs'),
+        el(
+          'span',
+          {},
+          el('bdi', { text: buyer.name }),
+          index === 0 ? el('strong', { className: 'shared-purchase__lead', text: t('shared.lead') }) : null
+        ),
+        Number.isFinite(buyer.share_cents)
+          ? el('bdi', { className: 'shared-purchase__amount', text: formatCents(buyer.share_cents, currency) })
+          : null
+      )
+    );
+  }
+  let note = '';
+  if (!item.purchased && isLead && buyers.length > 1) {
+    note = t('shared.handoff', { name: buyers[1].name });
+  } else if (!item.purchased && !isLead && Number.isFinite(share)) {
+    note = t('shared.changes');
+  }
+  return el(
+    'div',
+    { className: 'shared-purchase' },
+    el(
+      'div',
+      { className: 'shared-purchase__heading' },
+      svgIcon('users', 16),
+      el('strong', { text: t('shared.title', { count: buyers.length }) }),
+      Number.isFinite(share)
+        ? el('strong', {
+            className: 'shared-purchase__share',
+            text: t('shared.my_share', { amount: formatCents(share, currency) }),
+          })
+        : null
+    ),
+    list,
+    note ? el('p', { className: 'shared-purchase__note', text: note }) : null
+  );
+}
+
+function buildGroupBuyButton(action, item, isBusy) {
+  const label = {
+    share: t('shared.start'),
+    join: t('shared.join'),
+    unclaim: t('shared.leave'),
+  }[action];
+  return el(
+    'button',
+    {
+      type: 'button',
+      className: `btn btn--full ${action === 'join' ? 'btn--primary' : 'btn--secondary'}`,
+      disabled: isBusy,
+      dataset: { action, presentId: item.id },
+    },
+    action === 'unclaim' ? null : svgIcon('users', 16),
+    el('span', { text: isBusy ? t('present.updating') : label })
+  );
+}
+
 /**
  * Build a single present card in Group Wishlists view with strict status badges & optional price badge.
  * @param {object} present
@@ -1667,6 +1735,7 @@ export function buildOtherPresentCard(
   const claimedByMe = Boolean(present.claimed_by_me);
   const claimedByOther = !claimedByMe && Boolean(present.claimed_by_id || present.claimed_by_name);
   const purchased = Boolean(present.purchased);
+  const shared = present.shared_purchase;
 
   let cardModifier = '';
   if (claimedByMe) cardModifier = ' present-card--claimed-me';
@@ -1683,7 +1752,22 @@ export function buildOtherPresentCard(
 
   // Accessible status badge (Color + Icon + Text) + Price badge
   const statusRow = el('div', { className: 'present-card__status-row' });
-  if (claimedByMe) {
+  if (shared) {
+    const status = purchased ? 'purchased' : claimedByMe ? 'mine' : 'available';
+    const label = purchased
+      ? t('buying.purchased')
+      : shared.is_lead
+        ? t('present.status_buying')
+        : claimedByMe ? t('shared.in') : t('shared.open');
+    statusRow.appendChild(
+      el(
+        'span',
+        { className: `status-badge status-badge--${status}` },
+        svgIcon(purchased ? 'check-circle' : 'users', 14),
+        el('span', { text: label })
+      )
+    );
+  } else if (claimedByMe) {
     if (purchased) {
       statusRow.appendChild(
         el(
@@ -1764,7 +1848,29 @@ export function buildOtherPresentCard(
   // Action footer
   const footer = el('div', { className: 'present-card__footer present-card__footer--stack' });
 
-  if (claimedByMe) {
+  if (shared) {
+    body.appendChild(buildSharedPurchase(present, currency));
+    if (!purchased) {
+      footer.appendChild(buildGroupBuyButton(claimedByMe ? 'unclaim' : 'join', present, isBusy));
+    }
+    if (claimedByMe) {
+      footer.appendChild(
+        el('span', {
+          className: 'present-card__claim-note present-card__claim-note--mine',
+          text: t('present.saved_in_shopping'),
+        })
+      );
+    } else if (!purchased && Number.isFinite(present.price_cents)) {
+      // The next buyer would join last, after all remainder cents have been allocated.
+      const estimate = Math.floor(present.price_cents / (shared.buyers.length + 1));
+      footer.appendChild(
+        el('span', {
+          className: 'present-card__claim-note',
+          text: t('shared.estimate', { amount: formatCents(estimate, currency) }),
+        })
+      );
+    }
+  } else if (claimedByMe) {
     footer.appendChild(
       el(
         'button',
@@ -1818,6 +1924,8 @@ export function buildOtherPresentCard(
         el('span', { text: isBusy ? t('present.claiming') : t('present.claim_cta') })
       )
     );
+    footer.appendChild(buildGroupBuyButton('share', present, isBusy));
+    footer.appendChild(el('span', { className: 'present-card__claim-note', text: t('shared.hint') }));
   }
 
   if (canManage) {
@@ -1851,7 +1959,7 @@ export function buildOtherPresentCard(
     );
   }
 
-  card.appendChild(footer);
+  if (footer.childElementCount) card.appendChild(footer);
   return card;
 }
 
@@ -2633,42 +2741,61 @@ export function buildBuyingItemRow(item, isBusy = false, currency = 'EUR', group
     content.appendChild(storeLink);
   }
 
+  const shared = item.shared_purchase;
+  if (shared) {
+    content.appendChild(buildSharedPurchase(item, currency));
+    if (purchased && !shared.is_lead) {
+      metaRow.appendChild(
+        el(
+          'span',
+          { className: 'status-badge status-badge--purchased' },
+          svgIcon('check-circle', 14),
+          el('span', { text: t('buying.purchased') })
+        )
+      );
+    }
+  }
+
   row.appendChild(content);
 
   // Actions
   const actions = el('div', { className: 'buying-item__actions' });
 
-  const purchaseBtn = el(
-    'button',
-    {
-      type: 'button',
-      className: purchased ? 'btn btn--sage' : 'btn btn--primary',
-      'aria-pressed': purchased ? 'true' : 'false',
-      disabled: isBusy,
-      dataset: {
-        action: 'toggle-purchase',
-        presentId: item.id,
-        purchased: purchased ? 'true' : 'false',
+  if (!shared || shared.is_lead) {
+    const purchaseBtn = el(
+      'button',
+      {
+        type: 'button',
+        className: purchased ? 'btn btn--sage' : 'btn btn--primary',
+        'aria-pressed': purchased ? 'true' : 'false',
+        disabled: isBusy,
+        dataset: {
+          action: 'toggle-purchase',
+          presentId: item.id,
+          purchased: purchased ? 'true' : 'false',
+        },
       },
-    },
-    svgIcon(purchased ? 'check' : 'bag', 16),
-    el('span', { text: purchased ? t('buying.purchased') : t('buying.mark_purchased') })
-  );
-
-  const releaseBtn = el(
-    'button',
-    {
-      type: 'button',
-      className: 'btn btn--secondary',
-      disabled: isBusy,
-      dataset: { action: 'unclaim', presentId: item.id },
-    },
-    el('span', { text: t('buying.release_claim') })
-  );
-
-  actions.appendChild(purchaseBtn);
-  actions.appendChild(releaseBtn);
-  row.appendChild(actions);
+      svgIcon(purchased ? 'check' : 'bag', 16),
+      el('span', { text: purchased ? t('buying.purchased') : t('buying.mark_purchased') })
+    );
+    actions.appendChild(purchaseBtn);
+  }
+  if (!shared) {
+    const releaseBtn = el(
+      'button',
+      {
+        type: 'button',
+        className: 'btn btn--secondary',
+        disabled: isBusy,
+        dataset: { action: 'unclaim', presentId: item.id },
+      },
+      el('span', { text: t('buying.release_claim') })
+    );
+    actions.appendChild(releaseBtn);
+  } else if (!purchased) {
+    actions.appendChild(buildGroupBuyButton('unclaim', item, isBusy));
+  }
+  if (actions.childElementCount) row.appendChild(actions);
 
   return row;
 }

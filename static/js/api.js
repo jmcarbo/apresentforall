@@ -634,9 +634,10 @@ export function updateMyBudget(groupId, { total_budget_cents, subgroup_budgets }
   });
 }
 
-export function claimPresent(groupId, presentId, expectedTarget) {
+export function claimPresent(groupId, presentId, expectedTarget, action = 'claim') {
+  if (!['claim', 'share', 'join'].includes(action)) throw new TypeError('Invalid claim action');
   return request(
-    `/api/groups/${encodeURIComponent(groupId)}/presents/${encodeURIComponent(presentId)}/claim${expectedTargetQuery(expectedTarget)}`,
+    `/api/groups/${encodeURIComponent(groupId)}/presents/${encodeURIComponent(presentId)}/${action}${expectedTargetQuery(expectedTarget)}`,
     {
       method: 'POST',
     }

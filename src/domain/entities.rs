@@ -339,7 +339,12 @@ pub struct Present {
     pub image_url: Option<String>,
     #[serde(default)]
     pub price_cents: Option<u64>,
+    /// Only the lead buyer can mark the wish purchased.
     pub claimed_by: Option<UserId>,
+    /// None for solo or unclaimed wishes, including legacy files. Some opens a
+    /// group purchase, with additional buyers in the order they joined.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub co_buyers: Option<Vec<UserId>>,
     pub claimed_at: Option<DateTime<Utc>>,
     pub purchased: bool,
     pub created_at: DateTime<Utc>,
@@ -347,6 +352,56 @@ pub struct Present {
 }
 
 impl Present {
+    pub fn buyers(&self) -> impl Iterator<Item = &UserId> {
+        self.claimed_by.iter().chain(self.co_buyers.iter().flatten())
+    }
+
+    pub fn is_buyer(&self, user: &UserId) -> bool {
+        self.buyers().any(|id| id == user)
+    }
+
+    /// Divide integer cents evenly, assigning spare cents in joining order.
+    /// A zero share is priced, unlike a missing price or a non-buyer.
+    pub fn share_cents(&self, user: &UserId) -> Option<u64> {
+        let index = self.buyers().position(|id| id == user)?;
+        self.share_at(index)
+    }
+
+    pub(super) fn share_at(&self, index: usize) -> Option<u64> {
+        let price = self.price_cents?;
+        let count = 1 + self.co_buyers.as_ref().map_or(0, Vec::len) as u64;
+        Some(price / count + u64::from((index as u64) < price % count))
+    }
+
+    pub fn clear_claim(&mut self) {
+        self.claimed_by = None;
+        self.co_buyers = None;
+        self.claimed_at = None;
+        self.purchased = false;
+    }
+
+    /// Used for voluntary departures and account erasure. Preserve the
+    /// purchase and reservation timestamp while at least one buyer remains.
+    pub fn remove_buyer(&mut self, user: &UserId) -> bool {
+        if self.claimed_by.as_ref() == Some(user) {
+            if let Some(others) = &mut self.co_buyers
+                && !others.is_empty()
+            {
+                self.claimed_by = Some(others.remove(0));
+            } else {
+                self.clear_claim();
+            }
+            return true;
+        }
+        if let Some(others) = &mut self.co_buyers
+            && let Some(index) = others.iter().position(|id| id == user)
+        {
+            others.remove(index);
+            return true;
+        }
+        false
+    }
+
     /// Resolves the canonical recipient target, defaulting legacy records (where
     /// `recipient_target` is `None`) to `RecipientTarget::AccountUser(self.recipient_id)`.
     pub fn effective_target(&self) -> RecipientTarget {

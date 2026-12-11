@@ -572,7 +572,7 @@ impl PresentRepository for FilePresentRepository {
             let all = scan_presents_filtered(&data_dir, &dir, cipher.as_ref(), |_| true)?;
             Ok(all
                 .into_iter()
-                .filter(|p| p.claimed_by.as_ref() == Some(&target_user))
+                .filter(|p| p.is_buyer(&target_user))
                 .collect())
         })
         .await
@@ -600,12 +600,7 @@ impl PresentRepository for FilePresentRepository {
             let mut released = 0usize;
             let scope = KeyScope::Group(target_group.clone());
             for mut present in all {
-                if present.group_id == target_group
-                    && present.claimed_by.as_ref() == Some(&target_user)
-                {
-                    present.claimed_by = None;
-                    present.claimed_at = None;
-                    present.purchased = false;
+                if present.group_id == target_group && present.remove_buyer(&target_user) {
                     // Preserve `present.updated_at` so recipients see zero side-channel changes.
                     let path = entity_file_path(&dir, present.id.as_str())?;
                     atomic_write_json_with_cipher(

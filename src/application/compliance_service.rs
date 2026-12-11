@@ -568,7 +568,8 @@ impl ComplianceService {
                     // STRICT GDPR Art. 15(4) Surprise Shield: ALWAYS use blind `project_for_recipient`
                     // (never `project_for_recipient_wishlist`), even if actor is an unhidden admin!
                     my_wishes.push(project_for_recipient(present, actor, group, target_name)?);
-                } else if present.claimed_by.as_ref() == Some(actor) {
+                } else if present.is_buyer(actor) {
+                    // Include the actor's share without exporting the other buyers' identities.
                     let target_name = resolve_target_name(present, group, &users_map);
                     let recipient_avatar = resolve_target_avatar_url(present, group, &users_map);
                     my_claims.push(project_for_buyer(
@@ -577,6 +578,7 @@ impl ComplianceService {
                         group,
                         target_name,
                         recipient_avatar,
+                        None,
                     )?);
                 }
             }

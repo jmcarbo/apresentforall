@@ -565,17 +565,14 @@ impl MailService {
         let all_presents = self.presents.list_by_group(group_id).await?;
         let budget_plan = self.budgets.find(group_id, actor).await?;
 
-        let mut mine: Vec<Present> = all_presents
+        let mut mine: Vec<&Present> = all_presents
             .iter()
-            .filter(|p| {
-                p.claimed_by.as_ref() == Some(actor) && !is_present_recipient(p, actor, &group)
-            })
-            .cloned()
+            .filter(|p| !is_present_recipient(p, actor, &group) && p.is_buyer(actor))
             .collect();
         mine.sort_by_key(|p| std::cmp::Reverse(p.claimed_at));
 
         let mut buying_views = Vec::with_capacity(mine.len());
-        for present in &mine {
+        for present in mine {
             let target_name = resolve_target_name(present, &group, &users_map);
             // Privacy/COPPA: never include user or minor avatar URLs in outbound third-party emails.
             buying_views.push(project_for_buyer(
@@ -584,6 +581,7 @@ impl MailService {
                 &group,
                 target_name,
                 None,
+                Some(&users_map),
             )?);
         }
 

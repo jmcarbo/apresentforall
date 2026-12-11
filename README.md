@@ -11,6 +11,23 @@ A warm, privacy-preserving gift coordination web app built in **Rust** with **He
 - **Group Coordination (No Double-Buying)**: Everyone else in the group sees exactly which presents are available and who has claimed each present, preventing duplicate purchases.
 - **Presents I'm Buying**: Each member gets a private shopping checklist of all gifts they have committed to buy for others, with one-click purchase tracking and claim release.
 
+## Buying a wish together
+
+In **Group Wishlists**, choose **Start group buy** on an available wish. Other members can use **Join group buy** to share the cost. **I'll buy this** still reserves a gift for one buyer.
+
+- The first buyer places the order. Everyone who joins sees the gift in **Shopping**, but only the lead buyer can mark it purchased or undo the purchase. Use **Refresh** in either tab to see changes made by others.
+- The app splits the listed price evenly. Any extra cents go to the earliest buyers in turn. For example, two people sharing €94.99 budget €47.50 and €47.49. Unpriced wishes can be shared too. Buyers arrange payment outside the app.
+- Before purchase, any participant can leave the group buy. The next buyer takes over if the lead leaves. When the last buyer leaves, the wish becomes available. A purchased group buy stays closed until the lead undoes the purchase.
+- Moving a wish to another recipient clears the reservation for everyone. Editing its price recalculates shares. Recipients never receive the buyer list. The existing admin reveal setting still shows only the lead and purchase status.
+
+[Start or join on desktop](proofs/shared_purchase_desktop.png) · [A contributor’s share on mobile](proofs/shared_purchase_mobile.png) · [The completed purchase](proofs/shared_purchase_purchased.png)
+
+### API
+
+Under `/api/groups/{group_id}/presents/{present_id}`, use `POST /share` to start or `POST /join` to join. Both accept the same expected recipient parameters as `POST /claim`. Use `DELETE /claim` to leave and `POST /purchase` to update purchase status. Each action applies to the signed-in user.
+
+On group wishlists and shopping lists, `shared_purchase` contains `buyers` in joining order (each with `id`, `name`, and `share_cents`), `is_lead`, and `my_share_cents`. The top-level price remains the full gift price. On group wishlists, `claimed_by_id` identifies the lead and `claimed_by_me` includes contributors. Solo and unclaimed wishes omit `shared_purchase`. Existing files without `co_buyers` require no migration.
+
 ## ASICS apparel links
 
 Paste the [ASICS Core Jacket in size M](https://www.asics.com/es/en-es/asics-core-jacket/p/2012D180-001.html?size=M) into a wish. The selected size appears first in the description and stays in the saved link. This [autofill example](proofs/asics_autofill.png) uses a replay of the product page. The preview and [saved wish](proofs/asics_saved_wish.png) display the store photo once you allow external images.
@@ -176,7 +193,7 @@ CI uses Rust 1.100.1 and [Verus 0.2026.12.06.d8ac11a](https://github.com/verus-l
 Formally proves in [`formal/gift_protocol_proofs.rs`](formal/gift_protocol_proofs.rs) with zero `admit`/`assume`/`external_body`/`unsafe`:
 - Recipient blindness & observational non-interference (including zero error-oracle side channels)
 - Group visibility preventing duplicate purchases
-- No self-claiming & strict exclusivity (no double-buying)
+- No self-claiming and exclusive solo reservations
 - Authorization of unclaim, purchase, edit, and delete operations
 - Inductive invariant preservation across arbitrary finite action traces
 - Checked executable refinement (`ExecSystemState`)
@@ -184,6 +201,7 @@ Formally proves in [`formal/gift_protocol_proofs.rs`](formal/gift_protocol_proof
 - Family photo permissions, isolation and revocation, with an executable model of the photo, complete member stack and empty family states (Theorems 58–60)
 
 - The encryption model covers key validation, path binding, startup, group isolation, epoch transitions and export admission (Theorems 61–66). See [verification scope](docs/POST_QUANTUM_ENCRYPTION.md#verification-scope).
+- Shared purchase model (Theorems 67–70) covering eligible and distinct buyers, lead succession, purchase authority, recipient blindness and exact division of cents. [HTTP tests](tests/shared_purchase_tests.rs) check the corresponding behavior on disk and through the real router.
 
 ### 2. Rust Unit, Concurrency, SSRF, CSRF & API Integration Tests
 
@@ -202,7 +220,8 @@ cargo build --locked
 python3 tests/e2e/test_ci_workflow.py
 python3 tests/e2e/test_fly_deploy_script.py
 python3 tests/e2e/test_origins_extractor.py --proof  # Replay the Origins mobile redirect and simulate an outage
-python3 tests/e2e/test_e2e_full.py       # 11 E2E scenarios incl. OAuth2+PKCE, URL scraping, blindness, CSRF, restart persistence
+python3 tests/e2e/test_e2e_full.py       # 12 E2E scenarios incl. OAuth2+PKCE, URL scraping, blindness, CSRF, restart persistence
+python3 tests/e2e/test_shared_purchase.py --proofs  # Regenerate the group buy screenshots
 python3 tests/e2e/test_family_photos.py --proofs  # Regenerate the desktop, editor and mobile screenshots
 python3 tests/e2e/record_demo_videos.py  # Records proofs/demo_full_workflow.mp4, proofs/demo_mobile_responsive.mp4 & storyboard
 python3 tests/e2e/generate_ux_proofs.py  # Runs live WCAG/8pt/Fitts's Law/typography audit & builds proofs/ux_proof_1..4.png
