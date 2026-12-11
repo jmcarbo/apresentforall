@@ -3562,7 +3562,7 @@ html[data-contrast="high"] .select {
     font-size: var(--text-caption);
   }
 
-  .app-header__right .btn:not(.btn--a11y):not(.btn-mail-trigger):not(#btn-logout) {
+  .app-header__right .btn:not(.btn--a11y):not(.btn-mail-trigger):not(.btn-search-trigger):not(#btn-logout) {
     padding-inline: var(--space-2);
     font-size: var(--text-caption);
   }

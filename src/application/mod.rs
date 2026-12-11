@@ -9,3 +9,4 @@ pub mod mail_service;
 pub mod metadata_service;
 pub mod ports;
 pub mod present_service;
+pub mod search_service;

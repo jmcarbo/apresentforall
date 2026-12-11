@@ -56,8 +56,10 @@ import {
   populateAvatar,
   populateAvatarPreview,
   buildFamilyAvatar,
+  familyPeople,
   prepareAvatarBlob,
   buildMyWishlistCard,
+  buildOtherPresentCard,
   buildMemberFilterPills,
   buildSubgroupWishlistSection,
   buildManagedPersonWishlistSection,
@@ -74,12 +76,15 @@ import {
   buildDeleteGroupClaimsWarning,
   buildEmptyState,
   buildMailActivityList,
+  formatMailEventLabel,
   buildInviteQuickPicks,
+  getLocalizedMissingActionCopy,
   buildStatusMissingActions,
   buildStatusGauges,
   buildStatusSubgroupChart,
   buildStatusSubgroupsGrid,
   buildStatusKpiGrid,
+  normalizeBudgetStatus,
 } from './components.js';
 import {
   t,
@@ -105,6 +110,29 @@ import {
   renderLegalModalDynamicContent,
   renderPrivacyDataStatus,
 } from './compliance.js';
+import {
+  LIST_TOOLBAR_MIN_ITEMS,
+  buildListEmptyMatch,
+  buildListGroupSection,
+  compareLocalizedText,
+  destroyListToolbar,
+  getPriceTierMeta,
+  isListToolbarDefault,
+  matchesSearchTokens,
+  partitionItemsByGroup,
+  prepareListToolbarState,
+  resetListToolbarState,
+  syncListToolbar,
+  tokenizeSearchQuery,
+} from './list_tools.js';
+import {
+  closeGlobalSearch,
+  initGlobalSearch,
+  openGlobalSearch,
+  refreshGlobalSearchLocale,
+  resetGlobalSearchState,
+  updateGlobalSearchTriggerVisibility,
+} from './search.js';
 
 /* ==========================================================================
    DOM References
@@ -162,6 +190,17 @@ const dom = {
   panelMyBuying: document.getElementById('panel-my-buying'),
   panelPeopleFamilies: document.getElementById('panel-people-families'),
   panelGroupStatus: document.getElementById('panel-group-status'),
+
+  toolbarMyWishlist: document.getElementById('toolbar-my-wishlist'),
+  toolbarMySubgroupWishlist: document.getElementById('toolbar-my-subgroup-wishlist'),
+  toolbarOthersWishlists: document.getElementById('toolbar-others-wishlists'),
+  toolbarBudgetSubgroups: document.getElementById('toolbar-budget-subgroups'),
+  toolbarMyBuying: document.getElementById('toolbar-my-buying'),
+  toolbarSubgroups: document.getElementById('toolbar-subgroups'),
+  toolbarPeople: document.getElementById('toolbar-people'),
+  toolbarStatusMissing: document.getElementById('toolbar-status-missing'),
+  toolbarStatusSubgroups: document.getElementById('toolbar-status-subgroups'),
+  toolbarMailActivity: document.getElementById('toolbar-mail-activity'),
 
   btnRefreshGroupStatus: document.getElementById('btn-refresh-group-status'),
   statusMissingActionsSection: document.getElementById('status-missing-actions-section'),
@@ -411,6 +450,7 @@ const dom = {
   formAvatar: document.getElementById('form-avatar'),
   modalAvatarTitle: document.getElementById('modal-avatar-title'),
   modalAvatarSubtitle: document.getElementById('modal-avatar-subtitle'),
+  avatarPrivacyNote: document.querySelector('#modal-avatar .avatar-privacy-note__text'),
   avatarModalPreview: document.getElementById('avatar-modal-preview'),
   avatarModalPersonName: document.getElementById('avatar-modal-person-name'),
   avatarModalSourcePill: document.getElementById('avatar-modal-source-pill'),
@@ -1465,6 +1505,197 @@ function renderSurpriseShieldBanner() {
   }
 }
 
+function sortPresentsByMode(list, sortBy, { statusRankFn = null } = {}) {
+  const copy = [...list];
+  const nameOf = (item) => String(item.present?.name ?? item.name ?? '');
+  const priceOf = (item) => {
+    const p = item.present ?? item;
+    return typeof p.price_cents === 'number' && Number.isFinite(p.price_cents) ? p.price_cents : null;
+  };
+  const timeOf = (item) => {
+    const p = item.present ?? item;
+    return Date.parse(p.updated_at || p.created_at || '') || 0;
+  };
+
+  if (sortBy === 'name_asc') {
+    copy.sort((a, b) => compareLocalizedText(nameOf(a), nameOf(b)));
+  } else if (sortBy === 'price_asc') {
+    copy.sort((a, b) => {
+      const pa = priceOf(a);
+      const pb = priceOf(b);
+      if (pa === null && pb === null) return compareLocalizedText(nameOf(a), nameOf(b));
+      if (pa === null) return 1;
+      if (pb === null) return -1;
+      return pa - pb || compareLocalizedText(nameOf(a), nameOf(b));
+    });
+  } else if (sortBy === 'price_desc') {
+    copy.sort((a, b) => {
+      const pa = priceOf(a);
+      const pb = priceOf(b);
+      if (pa === null && pb === null) return compareLocalizedText(nameOf(a), nameOf(b));
+      if (pa === null) return 1;
+      if (pb === null) return -1;
+      return pb - pa || compareLocalizedText(nameOf(a), nameOf(b));
+    });
+  } else if (sortBy === 'newest') {
+    copy.sort((a, b) => timeOf(b) - timeOf(a) || compareLocalizedText(nameOf(a), nameOf(b)));
+  } else if (sortBy === 'available_first' && typeof statusRankFn === 'function') {
+    copy.sort((a, b) => statusRankFn(a) - statusRankFn(b) || compareLocalizedText(nameOf(a), nameOf(b)));
+  }
+  return copy;
+}
+
+function renderBlindWishlistCollection({
+  surface,
+  presents,
+  toolbarEl,
+  gridEl,
+  currency,
+  revealOwnClaims,
+  emptyNode,
+  searchLabel = t('list_tools.search_wishes_label'),
+  searchPlaceholder = t('list_tools.search_wishes_placeholder'),
+  onChange,
+}) {
+  const tbState = state.listToolbars[surface];
+  const total = presents.length;
+
+  const groupOptions = [
+    { value: 'none', label: t('list_tools.group_none') },
+    { value: 'price_tier', label: t('list_tools.group_price_tier') },
+    { value: 'link_status', label: t('list_tools.group_link_status') },
+  ];
+  const facetDefs = [
+    {
+      key: 'price',
+      label: t('list_tools.facet_price'),
+      options: [
+        { value: 'all', label: t('list_tools.opt_all') },
+        { value: 'priced', label: t('list_tools.opt_priced') },
+        { value: 'unpriced', label: t('list_tools.opt_unpriced') },
+      ],
+    },
+    {
+      key: 'link',
+      label: t('list_tools.facet_link'),
+      options: [
+        { value: 'all', label: t('list_tools.opt_all') },
+        { value: 'with_link', label: t('list_tools.opt_with_link') },
+        { value: 'no_link', label: t('list_tools.opt_no_link') },
+      ],
+    },
+  ];
+  const sortOptions = [
+    { value: 'newest', label: t('list_tools.sort_newest') },
+    { value: 'name_asc', label: t('list_tools.sort_name_asc') },
+    { value: 'price_asc', label: t('list_tools.sort_price_asc') },
+    { value: 'price_desc', label: t('list_tools.sort_price_desc') },
+  ];
+
+  // Auto-reset filters before filtering when total < 3 so hidden filters never trap the user
+  prepareListToolbarState(tbState, surface, total, facetDefs, groupOptions);
+
+  if (total === 0) {
+    syncListToolbar(
+      toolbarEl,
+      {
+        surface,
+        totalItems: 0,
+        matchedItems: 0,
+        searchPlaceholder,
+        searchLabel,
+        groupOptions: [],
+        facetDefs: [],
+        sortOptions: [],
+        onChange,
+      },
+      tbState
+    );
+    gridEl.className = '';
+    gridEl.replaceChildren(emptyNode);
+    return;
+  }
+
+  // Strictly Surprise-Shield-safe filtering: ZERO claim/buyer facets or text fields!
+  const tokens = tokenizeSearchQuery(tbState.query);
+  const priceFacet = tbState.facets.price || 'all';
+  const linkFacet = tbState.facets.link || 'all';
+
+  let filtered = presents.filter((p) => {
+    if (!matchesSearchTokens([p.name, p.description, p.url], tokens)) return false;
+    const hasPrice = typeof p.price_cents === 'number' && Number.isFinite(p.price_cents);
+    if (priceFacet === 'priced' && !hasPrice) return false;
+    if (priceFacet === 'unpriced' && hasPrice) return false;
+    const hasLink = Boolean(sanitizeHttpUrl(p.url));
+    if (linkFacet === 'with_link' && !hasLink) return false;
+    if (linkFacet === 'no_link' && hasLink) return false;
+    return true;
+  });
+
+  filtered = sortPresentsByMode(filtered, tbState.sortBy);
+
+  syncListToolbar(
+    toolbarEl,
+    {
+      surface,
+      totalItems: total,
+      matchedItems: filtered.length,
+      searchPlaceholder,
+      searchLabel,
+      groupOptions,
+      facetDefs,
+      sortOptions,
+      onChange,
+    },
+    tbState
+  );
+
+  gridEl.replaceChildren();
+  if (filtered.length === 0) {
+    gridEl.className = '';
+    gridEl.appendChild(
+      buildListEmptyMatch({
+        onReset: () => {
+          resetListToolbarState(tbState, surface);
+          onChange();
+          toolbarEl?.querySelector('[data-toolbar-role="search"]')?.focus();
+        },
+      })
+    );
+    return;
+  }
+
+  if (tbState.groupBy !== 'none') {
+    gridEl.className = 'presents-grid is-grouped';
+    const groups = partitionItemsByGroup(filtered, (p) => {
+      if (tbState.groupBy === 'price_tier') {
+        return getPriceTierMeta(p.price_cents, currency);
+      }
+      const hasLink = Boolean(sanitizeHttpUrl(p.url));
+      return hasLink
+        ? { key: 'with_link', label: t('list_tools.opt_with_link'), order: 0 }
+        : { key: 'no_link', label: t('list_tools.opt_no_link'), order: 1 };
+    });
+    for (const grp of groups) {
+      gridEl.appendChild(
+        buildListGroupSection({
+          label: grp.label,
+          count: grp.items.length,
+          bodyClassName: 'presents-grid',
+          children: grp.items.map((present) =>
+            buildMyWishlistCard(present, currency, { revealOwnClaims })
+          ),
+        })
+      );
+    }
+  } else {
+    gridEl.className = 'presents-grid';
+    for (const present of filtered) {
+      gridEl.appendChild(buildMyWishlistCard(present, currency, { revealOwnClaims }));
+    }
+  }
+}
+
 function renderMyWishlist() {
   const currency = getActiveCurrency();
   const revealOwnClaims = canRevealOwnClaims();
@@ -1473,25 +1704,22 @@ function renderMyWishlist() {
 
   const count = state.myWishlist.length;
   dom.myWishlistCount.textContent = tp('my_wishlist.count', count);
-  dom.myWishlistGrid.replaceChildren();
 
-  if (count === 0) {
-    dom.myWishlistGrid.className = '';
-    dom.myWishlistGrid.appendChild(
-      buildEmptyState({
-        icon: 'gift',
-        title: t('my_wishlist.empty_title'),
-        text: t('my_wishlist.empty_text'),
-      })
-    );
-  } else {
-    dom.myWishlistGrid.className = 'presents-grid';
-    for (const present of state.myWishlist) {
-      dom.myWishlistGrid.appendChild(
-        buildMyWishlistCard(present, currency, { revealOwnClaims })
-      );
-    }
-  }
+  renderBlindWishlistCollection({
+    surface: 'my-wishlist',
+    presents: state.myWishlist,
+    toolbarEl: dom.toolbarMyWishlist,
+    gridEl: dom.myWishlistGrid,
+    currency,
+    revealOwnClaims,
+    searchLabel: t('list_tools.search_my_wishes_label'),
+    emptyNode: buildEmptyState({
+      icon: 'gift',
+      title: t('my_wishlist.empty_title'),
+      text: t('my_wishlist.empty_text'),
+    }),
+    onChange: renderMyWishlist,
+  });
 
   // Shared Subgroup Wishes (Surprise-Shielded by default, or Admin-revealed)
   const mySg = getMySubgroup();
@@ -1504,29 +1732,65 @@ function renderMyWishlist() {
     if (dom.mySubgroupWishlistCount) {
       dom.mySubgroupWishlistCount.textContent = tp('my_wishlist.count', sgPresents.length);
     }
-    dom.mySubgroupWishlistGrid.replaceChildren();
-    for (const present of sgPresents) {
-      dom.mySubgroupWishlistGrid.appendChild(
-        buildMyWishlistCard(present, currency, { revealOwnClaims })
-      );
-    }
+    renderBlindWishlistCollection({
+      surface: 'my-subgroup-wishlist',
+      presents: sgPresents,
+      toolbarEl: dom.toolbarMySubgroupWishlist,
+      gridEl: dom.mySubgroupWishlistGrid,
+      currency,
+      revealOwnClaims,
+      searchLabel: t('list_tools.search_shared_wishes_label'),
+      emptyNode: document.createTextNode(''),
+      onChange: renderMyWishlist,
+    });
   } else if (dom.mySubgroupWishlistSection) {
     dom.mySubgroupWishlistSection.hidden = true;
+    prepareListToolbarState(state.listToolbars['my-subgroup-wishlist'], 'my-subgroup-wishlist', 0);
+    if (dom.toolbarMySubgroupWishlist) {
+      syncListToolbar(
+        dom.toolbarMySubgroupWishlist,
+        {
+          surface: 'my-subgroup-wishlist',
+          totalItems: 0,
+          matchedItems: 0,
+          searchPlaceholder: '',
+          searchLabel: '',
+          groupOptions: [],
+          facetDefs: [],
+          sortOptions: [],
+          onChange: renderMyWishlist,
+        },
+        state.listToolbars['my-subgroup-wishlist']
+      );
+    }
     if (dom.mySubgroupWishlistGrid) {
       dom.mySubgroupWishlistGrid.replaceChildren();
     }
   }
 }
 
+function classifyOtherPresentStatus(p) {
+  if (p.claimed_by_me && p.purchased) return 'purchased';
+  if (p.claimed_by_me) return 'claimed_by_me';
+  if (p.claimed_by_id || p.claimed_by_name) {
+    return p.purchased ? 'purchased' : 'claimed_by_other';
+  }
+  return 'available';
+}
+
 function renderOthersWishlists() {
   const currency = getActiveCurrency();
   const isAdmin = isActiveGroupAdmin();
-  const group = state.activeGroupDetail;
+  const viewerId = state.user?.id ? String(state.user.id) : '';
+  const viewerSubgroupId = getMySubgroup()?.id ? String(getMySubgroup().id) : '';
   const subgroups = getVisibleOtherSubgroups();
   const managedPersons = state.othersManagedPersons;
   const members = state.othersWishlists;
   const available = getAvailableOthersCount();
   const total = getTotalOthersPresentsCount();
+  const totalRecipients = subgroups.length + managedPersons.length + members.length;
+  const surface = 'others-wishlists';
+  const tbState = state.listToolbars[surface];
 
   dom.othersSummary.textContent =
     total === 0 ? '' : tp('others.summary', total, { available, total });
@@ -1534,7 +1798,25 @@ function renderOthersWishlists() {
   dom.memberFilterBar.replaceChildren();
   dom.othersContainer.replaceChildren();
 
-  if (subgroups.length === 0 && managedPersons.length === 0 && members.length === 0) {
+  if (totalRecipients === 0) {
+    dom.memberFilterBar.hidden = true;
+    setSelectedMemberId('all');
+    prepareListToolbarState(tbState, surface, 0);
+    syncListToolbar(
+      dom.toolbarOthersWishlists,
+      {
+        surface,
+        totalItems: 0,
+        matchedItems: 0,
+        searchPlaceholder: t('list_tools.search_others_placeholder'),
+        searchLabel: t('list_tools.search_others_label'),
+        groupOptions: [],
+        facetDefs: [],
+        sortOptions: [],
+        onChange: renderOthersWishlists,
+      },
+      tbState
+    );
     dom.othersContainer.appendChild(
       buildEmptyState({
         icon: 'users',
@@ -1547,11 +1829,132 @@ function renderOthersWishlists() {
     return;
   }
 
-  dom.memberFilterBar.appendChild(
-    buildMemberFilterPills({ subgroups, managedPersons, members, group }, state.selectedMemberId)
+  const subgroupMap = new Map(getSubgroups().map((s) => [String(s.id), s.name]));
+  const hasFamilies = getSubgroups().length > 0;
+
+  // Build unified recipient options for the toolbar facet (replaces duplicate #member-filter-bar when toolbar is visible)
+  const recipientOptions = [{ value: 'all', label: t('list_tools.opt_all_recipients') }];
+  for (const entry of subgroups) {
+    const sg = entry.subgroup || entry;
+    if (sg?.id) {
+      recipientOptions.push({
+        value: `subgroup:${sg.id}`,
+        label: sg.name || t('people.family_fallback'),
+      });
+    }
+  }
+  for (const entry of managedPersons) {
+    const person = entry.person || entry;
+    if (person?.id) {
+      recipientOptions.push({
+        value: `person:${person.id}`,
+        label: person.name || t('people.person_fallback'),
+      });
+    }
+  }
+  for (const entry of members) {
+    if (entry.user?.id) {
+      recipientOptions.push({
+        value: String(entry.user.id),
+        label: entry.user.name || t('app.member_fallback'),
+      });
+    }
+  }
+
+  const groupOptions = [
+    { value: 'recipient', label: t('list_tools.group_recipient') },
+    ...(hasFamilies ? [{ value: 'family', label: t('list_tools.group_family') }] : []),
+    { value: 'status', label: t('list_tools.group_status') },
+    { value: 'none', label: t('list_tools.group_none') },
+  ];
+
+  const facetDefs = [
+    ...(totalRecipients >= 2
+      ? [
+          {
+            key: 'recipient',
+            label: t('list_tools.facet_recipient'),
+            options: recipientOptions,
+          },
+        ]
+      : []),
+    {
+      key: 'status',
+      label: t('search.status_label'),
+      options: [
+        { value: 'all', label: t('list_tools.opt_all') },
+        { value: 'available', label: t('search.status_available') },
+        { value: 'claimed_by_me', label: t('search.status_claimed_me') },
+        { value: 'claimed_by_other', label: t('search.status_claimed_other') },
+        { value: 'purchased', label: t('search.status_purchased') },
+      ],
+    },
+    {
+      key: 'recipientType',
+      label: t('list_tools.facet_recipient_type'),
+      options: [
+        { value: 'all', label: t('list_tools.opt_all') },
+        { value: 'member', label: t('list_tools.opt_people_signed_in') },
+        { value: 'managed_person', label: t('list_tools.opt_people_nologin') },
+        { value: 'subgroup', label: t('search.entity_subgroup') },
+      ],
+    },
+    {
+      key: 'price',
+      label: t('list_tools.facet_price'),
+      options: [
+        { value: 'all', label: t('list_tools.opt_all') },
+        { value: 'priced', label: t('list_tools.opt_priced') },
+        { value: 'unpriced', label: t('list_tools.opt_unpriced') },
+      ],
+    },
+  ];
+
+  const toolbarVisible = total >= LIST_TOOLBAR_MIN_ITEMS;
+  const wasToolbarVisible = Boolean(
+    dom.toolbarOthersWishlists && !dom.toolbarOthersWishlists.hidden
+  );
+  const wasNonDefaultBeforePrepare = !isListToolbarDefault(tbState, surface);
+  prepareListToolbarState(tbState, surface, total, facetDefs, groupOptions);
+
+  const validRecipientValues = new Set(
+    (facetDefs.find((f) => f.key === 'recipient')?.options || []).map((o) => o.value)
   );
 
-  const filter = state.selectedMemberId || 'all';
+  let filter = 'all';
+  if (toolbarVisible) {
+    // Toolbar owns recipient faceting — hide #member-filter-bar to eliminate double-toolbar clutter.
+    // Preserve an active pill selection when transitioning from 2 -> 3 wishes.
+    dom.memberFilterBar.hidden = true;
+    if (
+      (tbState.facets.recipient || 'all') === 'all' &&
+      state.selectedMemberId &&
+      state.selectedMemberId !== 'all' &&
+      validRecipientValues.has(state.selectedMemberId)
+    ) {
+      tbState.facets.recipient = state.selectedMemberId;
+    }
+    filter = tbState.facets.recipient || 'all';
+    state.selectedMemberId = filter;
+  } else if (totalRecipients >= 2) {
+    // If wishes just dropped below 3 (toolbar was visible) and auto-reset ran, clear stale selectedMemberId too.
+    if (wasToolbarVisible && wasNonDefaultBeforePrepare) {
+      state.selectedMemberId = 'all';
+    }
+    if (state.selectedMemberId !== 'all' && !validRecipientValues.has(state.selectedMemberId)) {
+      state.selectedMemberId = 'all';
+    }
+    dom.memberFilterBar.hidden = false;
+    filter = state.selectedMemberId || 'all';
+    dom.memberFilterBar.appendChild(
+      buildMemberFilterPills({ subgroups, managedPersons, members, group: state.activeGroupDetail }, filter)
+    );
+  } else {
+    dom.memberFilterBar.hidden = true;
+    setSelectedMemberId('all');
+    filter = 'all';
+  }
+
   let visibleSubgroups = subgroups;
   let visibleManaged = managedPersons;
   let visibleMembers = members;
@@ -1574,24 +1977,272 @@ function renderOthersWishlists() {
     visibleMembers = members.filter((e) => String(e.user?.id) === String(filter));
   }
 
+  // Build annotated flat list of wishes across visible recipients for unified search/facets/grouping
+  const allEntries = [];
   for (const entry of visibleSubgroups) {
-    dom.othersContainer.appendChild(
-      buildSubgroupWishlistSection(entry, state.busyPresentIds, currency, { isAdmin, group })
-    );
+    const sg = entry.subgroup || entry;
+    const sgId = sg?.id ? String(sg.id) : '';
+    const presents = Array.isArray(entry.presents) ? entry.presents : [];
+    for (const p of presents) {
+      allEntries.push({
+        present: p,
+        recipientKind: 'subgroup',
+        recipientName: sg?.name || t('people.family_fallback'),
+        subgroupId: sgId,
+        subgroupName: sg?.name || t('people.family_fallback'),
+        canManage: Boolean(
+          p.can_manage ??
+            (isAdmin ||
+              (Boolean(viewerId) && String(p.created_by ?? '') === viewerId) ||
+              (Boolean(viewerSubgroupId) && sgId === viewerSubgroupId))
+        ),
+        entryRef: entry,
+      });
+    }
   }
-
   for (const entry of visibleManaged) {
-    dom.othersContainer.appendChild(
-      buildManagedPersonWishlistSection(entry, state.busyPresentIds, currency)
-    );
+    const person = entry.person || entry;
+    const sgId = person?.subgroup_id ? String(person.subgroup_id) : '';
+    const sgName = person?.subgroup_name || (sgId ? subgroupMap.get(sgId) || '' : '');
+    const presents = Array.isArray(entry.presents) ? entry.presents : [];
+    for (const p of presents) {
+      allEntries.push({
+        present: p,
+        recipientKind: 'managed_person',
+        recipientName: person?.name || t('people.person_fallback'),
+        subgroupId: sgId,
+        subgroupName: sgName,
+        canManage: Boolean(
+          p.can_manage ?? (isAdmin || (Boolean(viewerId) && String(p.created_by ?? '') === viewerId))
+        ),
+        entryRef: entry,
+      });
+    }
+  }
+  for (const entry of visibleMembers) {
+    const sgId = entry.user?.subgroup_id ? String(entry.user.subgroup_id) : '';
+    const sgName = entry.user?.subgroup_name || (sgId ? subgroupMap.get(sgId) || '' : '');
+    const presents = Array.isArray(entry.presents) ? entry.presents : [];
+    for (const p of presents) {
+      allEntries.push({
+        present: p,
+        recipientKind: 'member',
+        recipientName: entry.user?.name || t('app.member_fallback'),
+        subgroupId: sgId,
+        subgroupName: sgName,
+        canManage: Boolean(p.can_manage ?? isAdmin),
+        entryRef: entry,
+      });
+    }
   }
 
-  const subgroupMap = new Map(getSubgroups().map((s) => [String(s.id), s.name]));
-  for (const entry of visibleMembers) {
-    const sgId = entry.user?.subgroup_id ? String(entry.user.subgroup_id) : null;
-    const sgName = entry.user?.subgroup_name || (sgId ? subgroupMap.get(sgId) || null : null);
+  const tokens = tokenizeSearchQuery(tbState.query);
+  const statusFacet = tbState.facets.status || 'all';
+  const recTypeFacet = tbState.facets.recipientType || 'all';
+  const priceFacet = tbState.facets.price || 'all';
+  const hasWishFilter =
+    tokens.length > 0 ||
+    statusFacet !== 'all' ||
+    recTypeFacet !== 'all' ||
+    priceFacet !== 'all';
+
+  const matchesWishEntry = (item) => {
+    const p = item.present;
+    if (
+      !matchesSearchTokens(
+        [p.name, p.description, p.url, item.recipientName, item.subgroupName, p.claimed_by_name],
+        tokens
+      )
+    ) {
+      return false;
+    }
+    if (statusFacet !== 'all' && classifyOtherPresentStatus(p) !== statusFacet) return false;
+    if (recTypeFacet !== 'all' && item.recipientKind !== recTypeFacet) return false;
+    const hasPrice = typeof p.price_cents === 'number' && Number.isFinite(p.price_cents);
+    if (priceFacet === 'priced' && !hasPrice) return false;
+    if (priceFacet === 'unpriced' && hasPrice) return false;
+    return true;
+  };
+
+  const matchedEntries = sortPresentsByMode(allEntries.filter(matchesWishEntry), tbState.sortBy, {
+    statusRankFn: (item) => {
+      const st = classifyOtherPresentStatus(item.present);
+      if (st === 'available') return 0;
+      if (st === 'claimed_by_me') return 1;
+      if (st === 'claimed_by_other') return 2;
+      return 3;
+    },
+  });
+
+  const resetAllOthers = () => {
+    setSelectedMemberId('all');
+    resetListToolbarState(tbState, surface);
+    renderOthersWishlists();
+    dom.toolbarOthersWishlists?.querySelector('[data-toolbar-role="search"]')?.focus();
+  };
+
+  syncListToolbar(
+    dom.toolbarOthersWishlists,
+    {
+      surface,
+      totalItems: total,
+      matchedItems: matchedEntries.length,
+      searchPlaceholder: t('list_tools.search_others_placeholder'),
+      searchLabel: t('list_tools.search_others_label'),
+      groupOptions,
+      facetDefs,
+      sortOptions: [
+        { value: 'default', label: t('list_tools.sort_default') },
+        { value: 'available_first', label: t('list_tools.sort_available_first') },
+        { value: 'name_asc', label: t('list_tools.sort_name_asc') },
+        { value: 'price_asc', label: t('list_tools.sort_price_asc') },
+        { value: 'price_desc', label: t('list_tools.sort_price_desc') },
+      ],
+      onChange: () => {
+        state.selectedMemberId = tbState.facets.recipient || 'all';
+        renderOthersWishlists();
+      },
+      onReset: resetAllOthers,
+    },
+    tbState
+  );
+
+  // Non-recipient grouping empty-match recovery (recipient grouping handles zero-wish name matches below)
+  if (tbState.groupBy !== 'recipient' && matchedEntries.length === 0) {
+    dom.othersContainer.appendChild(buildListEmptyMatch({ onReset: resetAllOthers }));
+    return;
+  }
+
+  // Default grouping = 'recipient': preserve native rich recipient section headers & avatars
+  if (tbState.groupBy === 'recipient') {
+    const matchedIds = new Set(matchedEntries.map((m) => String(m.present.id)));
+    let renderedSections = 0;
+
+    const filterAndSortEntryPresents = (presents) => {
+      if (!hasWishFilter && tbState.sortBy === 'default') return presents;
+      const kept = presents.filter((p) => matchedIds.has(String(p.id)));
+      return sortPresentsByMode(kept, tbState.sortBy, {
+        statusRankFn: (p) => {
+          const st = classifyOtherPresentStatus(p);
+          if (st === 'available') return 0;
+          if (st === 'claimed_by_me') return 1;
+          if (st === 'claimed_by_other') return 2;
+          return 3;
+        },
+      });
+    };
+
+    for (const entry of visibleSubgroups) {
+      const sg = entry.subgroup || entry;
+      const raw = Array.isArray(entry.presents) ? entry.presents : [];
+      const presents = filterAndSortEntryPresents(raw);
+      const nameMatch =
+        tokens.length > 0 &&
+        statusFacet === 'all' &&
+        priceFacet === 'all' &&
+        (recTypeFacet === 'all' || recTypeFacet === 'subgroup') &&
+        matchesSearchTokens([sg?.name, sg?.description], tokens);
+      if (hasWishFilter && presents.length === 0 && !nameMatch) continue;
+      renderedSections += 1;
+      dom.othersContainer.appendChild(
+        buildSubgroupWishlistSection({ ...entry, presents }, state.busyPresentIds, currency, {
+          isAdmin,
+          group: state.activeGroupDetail,
+        })
+      );
+    }
+
+    for (const entry of visibleManaged) {
+      const person = entry.person || entry;
+      const raw = Array.isArray(entry.presents) ? entry.presents : [];
+      const presents = filterAndSortEntryPresents(raw);
+      const nameMatch =
+        tokens.length > 0 &&
+        statusFacet === 'all' &&
+        priceFacet === 'all' &&
+        (recTypeFacet === 'all' || recTypeFacet === 'managed_person') &&
+        matchesSearchTokens([person?.name, person?.subgroup_name], tokens);
+      if (hasWishFilter && presents.length === 0 && !nameMatch) continue;
+      renderedSections += 1;
+      dom.othersContainer.appendChild(
+        buildManagedPersonWishlistSection({ ...entry, presents }, state.busyPresentIds, currency, {
+          isAdmin,
+        })
+      );
+    }
+
+    for (const entry of visibleMembers) {
+      const sgId = entry.user?.subgroup_id ? String(entry.user.subgroup_id) : null;
+      const sgName = entry.user?.subgroup_name || (sgId ? subgroupMap.get(sgId) || null : null);
+      const raw = Array.isArray(entry.presents) ? entry.presents : [];
+      const presents = filterAndSortEntryPresents(raw);
+      const nameMatch =
+        tokens.length > 0 &&
+        statusFacet === 'all' &&
+        priceFacet === 'all' &&
+        (recTypeFacet === 'all' || recTypeFacet === 'member') &&
+        matchesSearchTokens([entry.user?.name, sgName], tokens);
+      if (hasWishFilter && presents.length === 0 && !nameMatch) continue;
+      renderedSections += 1;
+      dom.othersContainer.appendChild(
+        buildRecipientSection(
+          { ...entry, presents },
+          state.busyPresentIds,
+          currency,
+          sgName,
+          { isAdmin }
+        )
+      );
+    }
+
+    if (renderedSections === 0) {
+      dom.othersContainer.appendChild(buildListEmptyMatch({ onReset: resetAllOthers }));
+    }
+    return;
+  }
+
+  // Non-recipient grouping ('family', 'status', 'none')
+  const buildCardWithRecipient = (item) =>
+    buildOtherPresentCard(
+      item.present,
+      state.busyPresentIds.has(String(item.present.id)),
+      currency,
+      { canManage: item.canManage, recipientLabel: item.recipientName, group: state.activeGroupDetail }
+    );
+
+  if (tbState.groupBy === 'none') {
+    const grid = el('div', { className: 'presents-grid' });
+    for (const item of matchedEntries) {
+      grid.appendChild(buildCardWithRecipient(item));
+    }
+    dom.othersContainer.appendChild(grid);
+    return;
+  }
+
+  const groups = partitionItemsByGroup(matchedEntries, (item) => {
+    if (tbState.groupBy === 'family') {
+      return item.subgroupName
+        ? { key: `fam:${item.subgroupId || item.subgroupName}`, label: item.subgroupName, order: 1 }
+        : { key: 'fam:unassigned', label: t('list_tools.group_unassigned_family'), order: 2 };
+    }
+    const st = classifyOtherPresentStatus(item.present);
+    const map = {
+      available: { key: 'available', label: t('search.status_available'), order: 0 },
+      claimed_by_me: { key: 'claimed_by_me', label: t('search.status_claimed_me'), order: 1 },
+      claimed_by_other: { key: 'claimed_by_other', label: t('search.status_claimed_other'), order: 2 },
+      purchased: { key: 'purchased', label: t('search.status_purchased'), order: 3 },
+    };
+    return map[st] || map.available;
+  });
+
+  for (const grp of groups) {
     dom.othersContainer.appendChild(
-      buildRecipientSection(entry, state.busyPresentIds, currency, sgName, { isAdmin })
+      buildListGroupSection({
+        label: grp.label,
+        count: grp.items.length,
+        bodyClassName: 'presents-grid',
+        children: grp.items.map(buildCardWithRecipient),
+      })
     );
   }
 }
@@ -1614,12 +2265,197 @@ function renderMyBuying() {
   if (dom.budgetTotalSummary) {
     dom.budgetTotalSummary.replaceChildren(buildBudgetTotalSummary(budget, currency));
   }
+
+  // Surface 5: Private Gift Budgets per-family grid (toolbar when >= 3 families)
   if (dom.budgetSubgroupsGrid) {
-    const gridFrag = buildBudgetSubgroupsGrid(budget, getSubgroups(), currency);
-    dom.budgetSubgroupsGrid.replaceChildren(gridFrag);
-    dom.budgetSubgroupsGrid.hidden = dom.budgetSubgroupsGrid.childNodes.length === 0;
+    const budgetSurface = 'budget-subgroups';
+    const bState = state.listToolbars[budgetSurface];
+    const baseSubgroups =
+      subgroupEntries.length > 0
+        ? subgroupEntries
+        : getSubgroups().map((sg) => ({
+            subgroup_id: sg.id,
+            subgroup_name: sg.name,
+            budget_cents: null,
+            committed_cents: 0,
+            purchased_cents: 0,
+            remaining_cents: null,
+            status: 'unset',
+            unpriced_claimed_count: 0,
+          }));
+
+    const bGroupOptions = [
+      { value: 'none', label: t('list_tools.group_none') },
+      { value: 'status', label: t('list_tools.group_budget_status') },
+    ];
+    const bFacetDefs = [
+      {
+        key: 'status',
+        label: t('list_tools.facet_budget_status'),
+        options: [
+          { value: 'all', label: t('list_tools.opt_all') },
+          { value: 'over_budget', label: t('budget.status_over') },
+          { value: 'near_limit', label: t('budget.status_near') },
+          { value: 'on_track', label: t('budget.status_on_track') },
+          { value: 'unset', label: t('list_tools.opt_unbudgeted') },
+        ],
+      },
+    ];
+
+    const hasActiveUnassignedBudget = Boolean(
+      budget?.unassigned &&
+        ((Number(budget.unassigned.committed_cents) || 0) > 0 ||
+          (Number(budget.unassigned.purchased_cents) || 0) > 0 ||
+          (Number(
+            budget.unassigned.unpriced_item_count ??
+              budget.unassigned.unpriced_claimed_count ??
+              budget.unassigned.unpriced_count
+          ) || 0) > 0)
+    );
+    const totalBudgetEntries = baseSubgroups.length + (hasActiveUnassignedBudget ? 1 : 0);
+
+    prepareListToolbarState(bState, budgetSurface, totalBudgetEntries, bFacetDefs, bGroupOptions);
+
+    const bTokens = tokenizeSearchQuery(bState.query);
+    const bStatusFacet = bState.facets.status || 'all';
+    const normStatus = (sg) =>
+      normalizeBudgetStatus(sg.status, sg.budget_cents, sg.committed_cents);
+
+    let filteredBudgetSgs = baseSubgroups.filter((sg) => {
+      if (!matchesSearchTokens([sg.subgroup_name], bTokens)) return false;
+      if (bStatusFacet !== 'all' && normStatus(sg) !== bStatusFacet) return false;
+      return true;
+    });
+
+    if (bState.sortBy === 'spend_desc') {
+      filteredBudgetSgs = [...filteredBudgetSgs].sort(
+        (a, b) =>
+          (Number(b.committed_cents) || 0) - (Number(a.committed_cents) || 0) ||
+          compareLocalizedText(a.subgroup_name, b.subgroup_name)
+      );
+    } else {
+      filteredBudgetSgs = [...filteredBudgetSgs].sort((a, b) =>
+        compareLocalizedText(a.subgroup_name, b.subgroup_name)
+      );
+    }
+
+    const includeUnassignedInBudget =
+      hasActiveUnassignedBudget &&
+      (bStatusFacet === 'all' || bStatusFacet === 'unset') &&
+      matchesSearchTokens(
+        [t('budget.individual_title'), t('list_tools.group_unassigned_family')],
+        bTokens
+      );
+
+    syncListToolbar(
+      dom.toolbarBudgetSubgroups,
+      {
+        surface: budgetSurface,
+        totalItems: totalBudgetEntries,
+        matchedItems: filteredBudgetSgs.length + (includeUnassignedInBudget ? 1 : 0),
+        searchPlaceholder: t('list_tools.search_budgets_placeholder'),
+        searchLabel: t('list_tools.search_budgets_label'),
+        groupOptions: bGroupOptions,
+        facetDefs: bFacetDefs,
+        sortOptions: [
+          { value: 'name', label: t('list_tools.sort_name_asc') },
+          { value: 'spend_desc', label: t('list_tools.sort_spend_desc') },
+        ],
+        onChange: renderMyBuying,
+      },
+      bState
+    );
+
+    const budgetHasActiveFilter =
+      bTokens.length > 0 || bStatusFacet !== 'all' || bState.groupBy !== 'none';
+
+    dom.budgetSubgroupsGrid.replaceChildren();
+    if (
+      totalBudgetEntries > 0 &&
+      filteredBudgetSgs.length === 0 &&
+      !includeUnassignedInBudget &&
+      budgetHasActiveFilter
+    ) {
+      dom.budgetSubgroupsGrid.className = '';
+      dom.budgetSubgroupsGrid.hidden = false;
+      dom.budgetSubgroupsGrid.appendChild(
+        buildListEmptyMatch({
+          onReset: () => {
+            resetListToolbarState(bState, budgetSurface);
+            renderMyBuying();
+            dom.toolbarBudgetSubgroups?.querySelector('[data-toolbar-role="search"]')?.focus();
+          },
+        })
+      );
+    } else if (
+      bState.groupBy === 'status' &&
+      (filteredBudgetSgs.length > 0 || includeUnassignedInBudget)
+    ) {
+      dom.budgetSubgroupsGrid.className = 'budget-subgroups-grid is-grouped';
+      dom.budgetSubgroupsGrid.hidden = false;
+      const bGroups = partitionItemsByGroup(filteredBudgetSgs, (sg) => {
+        const st = normStatus(sg);
+        const map = {
+          over_budget: { key: 'over_budget', label: t('budget.status_over'), order: 0 },
+          near_limit: { key: 'near_limit', label: t('budget.status_near'), order: 1 },
+          on_track: { key: 'on_track', label: t('budget.status_on_track'), order: 2 },
+          unset: { key: 'unset', label: t('list_tools.opt_unbudgeted'), order: 3 },
+        };
+        return map[st] || map.unset;
+      });
+
+      let unassignedAttached = false;
+      for (const grp of bGroups) {
+        const attachUnassignedHere = includeUnassignedInBudget && grp.key === 'unset';
+        if (attachUnassignedHere) unassignedAttached = true;
+        const subBudget = {
+          ...(budget || {}),
+          subgroups: grp.items,
+          unassigned: attachUnassignedHere ? budget.unassigned : null,
+        };
+        const frag = buildBudgetSubgroupsGrid(subBudget, [], currency);
+        dom.budgetSubgroupsGrid.appendChild(
+          buildListGroupSection({
+            label: grp.label,
+            count: grp.items.length + (attachUnassignedHere ? 1 : 0),
+            bodyClassName: 'budget-subgroups-grid',
+            children: Array.from(frag.childNodes),
+          })
+        );
+      }
+
+      if (includeUnassignedInBudget && !unassignedAttached) {
+        const subBudget = {
+          ...(budget || {}),
+          subgroups: [],
+          unassigned: budget.unassigned,
+        };
+        const frag = buildBudgetSubgroupsGrid(subBudget, [], currency);
+        dom.budgetSubgroupsGrid.appendChild(
+          buildListGroupSection({
+            label: t('list_tools.opt_unbudgeted'),
+            count: 1,
+            bodyClassName: 'budget-subgroups-grid',
+            children: Array.from(frag.childNodes),
+          })
+        );
+      }
+    } else {
+      dom.budgetSubgroupsGrid.className = 'budget-subgroups-grid';
+      const subBudget = budget
+        ? {
+            ...budget,
+            subgroups: filteredBudgetSgs,
+            unassigned: includeUnassignedInBudget ? budget.unassigned : null,
+          }
+        : { subgroups: filteredBudgetSgs, unassigned: null };
+      const gridFrag = buildBudgetSubgroupsGrid(subBudget, [], currency);
+      dom.budgetSubgroupsGrid.replaceChildren(gridFrag);
+      dom.budgetSubgroupsGrid.hidden = dom.budgetSubgroupsGrid.childNodes.length === 0;
+    }
   }
 
+  // Surface 4: Shopping List (#my-buying-list)
   const { total, purchased, committedCents, pricedCount } = getBuyingCounts();
   const baseStats = tp('buying.stats', total, {
     total,
@@ -1630,9 +2466,27 @@ function renderMyBuying() {
       ? t('buying.stats_priced', { base: baseStats, amount: formatCents(committedCents, currency) })
       : baseStats;
 
-  dom.myBuyingList.replaceChildren();
+  const buyingSurface = 'my-buying';
+  const buyState = state.listToolbars[buyingSurface];
 
+  dom.myBuyingList.replaceChildren();
   if (total === 0) {
+    prepareListToolbarState(buyState, buyingSurface, 0);
+    syncListToolbar(
+      dom.toolbarMyBuying,
+      {
+        surface: buyingSurface,
+        totalItems: 0,
+        matchedItems: 0,
+        searchPlaceholder: t('list_tools.search_buying_placeholder'),
+        searchLabel: t('list_tools.search_buying_label'),
+        groupOptions: [],
+        facetDefs: [],
+        sortOptions: [],
+        onChange: renderMyBuying,
+      },
+      buyState
+    );
     dom.myBuyingList.appendChild(
       buildEmptyState({
         icon: 'bag',
@@ -1645,13 +2499,162 @@ function renderMyBuying() {
     return;
   }
 
-  const sorted = [...state.myBuying].sort(
-    (a, b) => Number(Boolean(a.purchased)) - Number(Boolean(b.purchased))
-  );
-  for (const item of sorted) {
-    dom.myBuyingList.appendChild(
-      buildBuyingItemRow(item, state.busyPresentIds.has(String(item.id)), currency, state.activeGroupDetail)
+  const allSubgroups = getSubgroups();
+  const hasFamilies = allSubgroups.length > 0;
+  const subgroupMap = new Map(allSubgroups.map((s) => [String(s.id), s.name]));
+  const familyNameOf = (item) => {
+    const sgId = item.subgroup_id ? String(item.subgroup_id) : '';
+    return item.subgroup_name || (sgId ? subgroupMap.get(sgId) || '' : '');
+  };
+  const familyOptions = [{ value: 'all', label: t('list_tools.opt_all') }];
+  const seenFamIds = new Set();
+  for (const sg of allSubgroups) {
+    const id = String(sg.id);
+    if (!seenFamIds.has(id)) {
+      seenFamIds.add(id);
+      familyOptions.push({ value: id, label: sg.name });
+    }
+  }
+  familyOptions.push({ value: 'unassigned', label: t('list_tools.group_unassigned_family') });
+
+  const buyGroupOptions = [
+    { value: 'none', label: t('list_tools.group_none') },
+    { value: 'status', label: t('list_tools.group_status') },
+    { value: 'recipient', label: t('list_tools.group_recipient') },
+    ...(hasFamilies ? [{ value: 'family', label: t('list_tools.group_family') }] : []),
+  ];
+  const buyFacetDefs = [
+    {
+      key: 'status',
+      label: t('search.status_label'),
+      options: [
+        { value: 'all', label: t('list_tools.opt_all') },
+        { value: 'to_buy', label: t('list_tools.opt_to_buy') },
+        { value: 'purchased', label: t('search.status_purchased') },
+      ],
+    },
+    ...(hasFamilies
+      ? [
+          {
+            key: 'family',
+            label: t('list_tools.facet_family'),
+            options: familyOptions,
+          },
+        ]
+      : []),
+  ];
+
+  prepareListToolbarState(buyState, buyingSurface, total, buyFacetDefs, buyGroupOptions);
+
+  const buyTokens = tokenizeSearchQuery(buyState.query);
+  const buyStatusFacet = buyState.facets.status || 'all';
+  const buyFamilyFacet = buyState.facets.family || 'all';
+
+  let filteredBuying = state.myBuying.filter((item) => {
+    const famName = familyNameOf(item);
+    if (
+      !matchesSearchTokens(
+        [item.name, item.description, item.target_name, item.recipient_name, famName, item.url],
+        buyTokens
+      )
+    ) {
+      return false;
+    }
+    if (buyStatusFacet === 'to_buy' && item.purchased) return false;
+    if (buyStatusFacet === 'purchased' && !item.purchased) return false;
+    if (buyFamilyFacet === 'unassigned' && item.subgroup_id) return false;
+    if (
+      buyFamilyFacet !== 'all' &&
+      buyFamilyFacet !== 'unassigned' &&
+      String(item.subgroup_id ?? '') !== buyFamilyFacet
+    ) {
+      return false;
+    }
+    return true;
+  });
+
+  if (buyState.sortBy === 'status') {
+    filteredBuying = [...filteredBuying].sort(
+      (a, b) =>
+        Number(Boolean(a.purchased)) - Number(Boolean(b.purchased)) ||
+        compareLocalizedText(a.name, b.name)
     );
+  } else {
+    filteredBuying = sortPresentsByMode(filteredBuying, buyState.sortBy);
+  }
+
+  syncListToolbar(
+    dom.toolbarMyBuying,
+    {
+      surface: buyingSurface,
+      totalItems: total,
+      matchedItems: filteredBuying.length,
+      searchPlaceholder: t('list_tools.search_buying_placeholder'),
+      searchLabel: t('list_tools.search_buying_label'),
+      groupOptions: buyGroupOptions,
+      facetDefs: buyFacetDefs,
+      sortOptions: [
+        { value: 'status', label: t('list_tools.sort_to_buy_first') },
+        { value: 'name_asc', label: t('list_tools.sort_name_asc') },
+        { value: 'price_asc', label: t('list_tools.sort_price_asc') },
+        { value: 'price_desc', label: t('list_tools.sort_price_desc') },
+      ],
+      onChange: renderMyBuying,
+    },
+    buyState
+  );
+
+  if (filteredBuying.length === 0) {
+    dom.myBuyingList.appendChild(
+      buildListEmptyMatch({
+        onReset: () => {
+          resetListToolbarState(buyState, buyingSurface);
+          renderMyBuying();
+          dom.toolbarMyBuying?.querySelector('[data-toolbar-role="search"]')?.focus();
+        },
+      })
+    );
+    return;
+  }
+
+  const buildRow = (item) =>
+    buildBuyingItemRow(item, state.busyPresentIds.has(String(item.id)), currency, state.activeGroupDetail);
+
+  if (buyState.groupBy !== 'none') {
+    const groups = partitionItemsByGroup(filteredBuying, (item) => {
+      if (buyState.groupBy === 'status') {
+        return item.purchased
+          ? { key: 'purchased', label: t('search.status_purchased'), order: 1 }
+          : { key: 'to_buy', label: t('list_tools.opt_to_buy'), order: 0 };
+      }
+      if (buyState.groupBy === 'recipient') {
+        const recName = item.target_name || item.recipient_name || t('app.member_fallback');
+        const recKey = item.target_id
+          ? `rec:${item.target_kind || 'user'}:${item.target_id}`
+          : `rec:${recName}`;
+        return { key: recKey, label: recName, order: 1 };
+      }
+      const fam = familyNameOf(item);
+      const famId = item.subgroup_id ? String(item.subgroup_id) : '';
+      return fam
+        ? { key: `fam:${famId || fam}`, label: fam, order: 1 }
+        : { key: 'fam:unassigned', label: t('list_tools.group_unassigned_family'), order: 2 };
+    });
+
+    for (const grp of groups) {
+      dom.myBuyingList.appendChild(
+        buildListGroupSection({
+          label: grp.label,
+          count: grp.items.length,
+          bodyClassName: 'buying-list',
+          children: grp.items.map(buildRow),
+        })
+      );
+    }
+  } else {
+    for (const item of filteredBuying) {
+      dom.myBuyingList.appendChild(buildRow(item));
+    }
   }
 }
 
@@ -1711,17 +2714,58 @@ function renderPeopleAndFamilies() {
   const subgroups = getSubgroups();
   const members = getMembers();
   const managedPersons = getManagedPersons();
+  const pendingMembers = getPendingMembers();
+  const subgroupMap = new Map(subgroups.map((s) => [String(s.id), s.name]));
 
   if (dom.subgroupsCount) {
     dom.subgroupsCount.textContent = tp('people.families_count', subgroups.length);
   }
   if (dom.peopleCount) {
     const totalPeople = members.length + managedPersons.length;
-    dom.peopleCount.textContent = tp('people.people_count', totalPeople);
+    const basePeopleLabel = tp('people.people_count', totalPeople);
+    dom.peopleCount.textContent =
+      pendingMembers.length > 0
+        ? `${basePeopleLabel} · ${t('admin.pending_count', { count: pendingMembers.length })}`
+        : basePeopleLabel;
   }
+
+  // Surface 6: Families & Subgroups (#subgroups-grid)
+  const sgSurface = 'subgroups';
+  const sgState = state.listToolbars[sgSurface];
+  const sgGroupOptions = [
+    { value: 'none', label: t('list_tools.group_none') },
+    { value: 'size_tier', label: t('list_tools.group_size_tier') },
+  ];
+  const sgFacetDefs = [
+    {
+      key: 'members',
+      label: t('list_tools.facet_members'),
+      options: [
+        { value: 'all', label: t('list_tools.opt_all') },
+        { value: 'has_members', label: t('list_tools.opt_has_members') },
+        { value: 'empty', label: t('list_tools.opt_empty') },
+      ],
+    },
+  ];
+  prepareListToolbarState(sgState, sgSurface, subgroups.length, sgFacetDefs, sgGroupOptions);
 
   dom.subgroupsGrid.replaceChildren();
   if (subgroups.length === 0) {
+    syncListToolbar(
+      dom.toolbarSubgroups,
+      {
+        surface: sgSurface,
+        totalItems: 0,
+        matchedItems: 0,
+        searchPlaceholder: t('list_tools.search_families_placeholder'),
+        searchLabel: t('list_tools.search_families_label'),
+        groupOptions: [],
+        facetDefs: [],
+        sortOptions: [],
+        onChange: renderPeopleAndFamilies,
+      },
+      sgState
+    );
     dom.subgroupsGrid.className = '';
     dom.subgroupsGrid.appendChild(
       buildEmptyState({
@@ -1733,22 +2777,362 @@ function renderPeopleAndFamilies() {
       })
     );
   } else {
-    dom.subgroupsGrid.className = 'subgroups-grid';
-    for (const sg of subgroups) {
-      dom.subgroupsGrid.appendChild(buildSubgroupCard(sg, state.activeGroupDetail));
+    const sgAnnotated = subgroups.map((sg) => {
+      const people = familyPeople(sg, state.activeGroupDetail);
+      return { sg, people, count: people.length };
+    });
+
+    const sgTokens = tokenizeSearchQuery(sgState.query);
+    const membersFacet = sgState.facets.members || 'all';
+    let filteredSgs = sgAnnotated.filter((entry) => {
+      const memberNames = entry.people.map(({ person }) => person.name).join(' ');
+      if (!matchesSearchTokens([entry.sg.name, entry.sg.description, memberNames], sgTokens)) {
+        return false;
+      }
+      if (membersFacet === 'has_members' && entry.count === 0) return false;
+      if (membersFacet === 'empty' && entry.count > 0) return false;
+      return true;
+    });
+
+    if (sgState.sortBy === 'most_members') {
+      filteredSgs = [...filteredSgs].sort(
+        (a, b) => b.count - a.count || compareLocalizedText(a.sg.name, b.sg.name)
+      );
+    } else {
+      filteredSgs = [...filteredSgs].sort((a, b) => compareLocalizedText(a.sg.name, b.sg.name));
+    }
+
+    syncListToolbar(
+      dom.toolbarSubgroups,
+      {
+        surface: sgSurface,
+        totalItems: subgroups.length,
+        matchedItems: filteredSgs.length,
+        searchPlaceholder: t('list_tools.search_families_placeholder'),
+        searchLabel: t('list_tools.search_families_label'),
+        groupOptions: sgGroupOptions,
+        facetDefs: sgFacetDefs,
+        sortOptions: [
+          { value: 'name', label: t('list_tools.sort_name_asc') },
+          { value: 'most_members', label: t('list_tools.sort_most_members') },
+        ],
+        onChange: renderPeopleAndFamilies,
+      },
+      sgState
+    );
+
+    if (filteredSgs.length === 0) {
+      dom.subgroupsGrid.className = '';
+      dom.subgroupsGrid.appendChild(
+        buildListEmptyMatch({
+          onReset: () => {
+            resetListToolbarState(sgState, sgSurface);
+            renderPeopleAndFamilies();
+            dom.toolbarSubgroups?.querySelector('[data-toolbar-role="search"]')?.focus();
+          },
+        })
+      );
+    } else if (sgState.groupBy === 'size_tier') {
+      dom.subgroupsGrid.className = 'subgroups-grid is-grouped';
+      const groups = partitionItemsByGroup(filteredSgs, (entry) => {
+        if (entry.count === 0) {
+          return { key: 'empty', label: t('list_tools.size_empty'), order: 2 };
+        }
+        if (entry.count <= 3) {
+          return { key: 'small', label: t('list_tools.size_1_3'), order: 0 };
+        }
+        return { key: 'large', label: t('list_tools.size_4_plus'), order: 1 };
+      });
+      for (const grp of groups) {
+        dom.subgroupsGrid.appendChild(
+          buildListGroupSection({
+            label: grp.label,
+            count: grp.items.length,
+            bodyClassName: 'subgroups-grid',
+            children: grp.items.map((e) => buildSubgroupCard(e.sg, state.activeGroupDetail)),
+          })
+        );
+      }
+    } else {
+      dom.subgroupsGrid.className = 'subgroups-grid';
+      for (const entry of filteredSgs) {
+        dom.subgroupsGrid.appendChild(
+          buildSubgroupCard(entry.sg, state.activeGroupDetail)
+        );
+      }
     }
   }
 
+  // Surface 7: People in This Circle (unified across signed-in, non-login, and pending)
+  const peopleSurface = 'people';
+  const pState = state.listToolbars[peopleSurface];
   const mySg = getMySubgroup();
-  dom.peopleList.replaceChildren(
-    buildPeopleList(members, managedPersons, subgroups, state.user?.id, {
-      mySubgroupId: mySg?.id || null,
-      createdByUserId: state.activeGroupDetail?.created_by || null,
-      isAdmin,
-    })
+  const createdByUserId = state.activeGroupDetail?.created_by || null;
+  const totalPeopleAll = members.length + managedPersons.length + pendingMembers.length;
+  const hasFamilies = subgroups.length > 0;
+
+  const familyOpts = [{ value: 'all', label: t('list_tools.opt_all') }];
+  for (const sg of subgroups) {
+    familyOpts.push({ value: String(sg.id), label: sg.name });
+  }
+  familyOpts.push({ value: 'unassigned', label: t('list_tools.group_unassigned_family') });
+
+  const pGroupOptions = [
+    { value: 'type', label: t('list_tools.group_account_type') },
+    ...(hasFamilies ? [{ value: 'family', label: t('list_tools.group_family') }] : []),
+    { value: 'role', label: t('list_tools.group_role') },
+    { value: 'none', label: t('list_tools.group_none') },
+  ];
+  const pFacetDefs = [
+    {
+      key: 'type',
+      label: t('list_tools.facet_account_type'),
+      options: [
+        { value: 'all', label: t('list_tools.opt_all') },
+        { value: 'member', label: t('list_tools.opt_people_signed_in') },
+        { value: 'managed', label: t('list_tools.opt_people_nologin') },
+        { value: 'pending', label: t('admin.pending_heading') },
+        { value: 'admin', label: t('list_tools.opt_admins') },
+      ],
+    },
+    ...(hasFamilies
+      ? [
+          {
+            key: 'family',
+            label: t('list_tools.facet_family'),
+            options: familyOpts,
+          },
+        ]
+      : []),
+  ];
+  const pSortOptions = [
+    { value: 'name', label: t('list_tools.sort_name_asc') },
+    ...(hasFamilies ? [{ value: 'family', label: t('list_tools.sort_family_asc') }] : []),
+  ];
+
+  prepareListToolbarState(pState, peopleSurface, totalPeopleAll, pFacetDefs, pGroupOptions);
+  if (!hasFamilies && pState.sortBy === 'family') {
+    pState.sortBy = 'name';
+  }
+
+  const pTokens = tokenizeSearchQuery(pState.query);
+  const pTypeFacet = pState.facets.type || 'all';
+  const pFamFacet = pState.facets.family || 'all';
+
+  const famMatches = (sgId) => {
+    if (pFamFacet === 'all') return true;
+    if (pFamFacet === 'unassigned') return !sgId;
+    return String(sgId ?? '') === pFamFacet;
+  };
+
+  const memberIsAdmin = (m) =>
+    Boolean(
+      m.is_admin ||
+        m.is_creator ||
+        (createdByUserId && String(createdByUserId) === String(m.id))
+    );
+
+  const filteredMembers = members.filter((m) => {
+    const sgName = m.subgroup_name || (m.subgroup_id ? subgroupMap.get(String(m.subgroup_id)) || '' : '');
+    if (!matchesSearchTokens([m.name, m.email, m.contact_email, sgName], pTokens)) return false;
+    if (!famMatches(m.subgroup_id)) return false;
+    if (pTypeFacet === 'managed' || pTypeFacet === 'pending') return false;
+    if (pTypeFacet === 'admin' && !memberIsAdmin(m)) return false;
+    return true;
+  });
+
+  const filteredManaged = managedPersons.filter((p) => {
+    const sgName = p.subgroup_name || (p.subgroup_id ? subgroupMap.get(String(p.subgroup_id)) || '' : '');
+    // COPPA: never index or match minor email
+    const emailField = p.is_minor ? '' : p.email || '';
+    if (!matchesSearchTokens([p.name, emailField, p.notes, sgName], pTokens)) return false;
+    if (!famMatches(p.subgroup_id)) return false;
+    if (pTypeFacet === 'member' || pTypeFacet === 'pending' || pTypeFacet === 'admin') return false;
+    return true;
+  });
+
+  const filteredPending = pendingMembers.filter((pm) => {
+    const sgName = pm.subgroup_name || (pm.subgroup_id ? subgroupMap.get(String(pm.subgroup_id)) || '' : '');
+    if (!matchesSearchTokens([pm.name, pm.email, sgName], pTokens)) return false;
+    if (!famMatches(pm.subgroup_id)) return false;
+    if (pTypeFacet === 'member' || pTypeFacet === 'managed') return false;
+    if (pTypeFacet === 'admin' && !pm.make_admin) return false;
+    return true;
+  });
+
+  const sortPeopleArr = (arr, nameFn, sgFn) => {
+    const copy = [...arr];
+    if (pState.sortBy === 'family') {
+      copy.sort((a, b) => {
+        const fa = sgFn(a) || '\uffff';
+        const fb = sgFn(b) || '\uffff';
+        return compareLocalizedText(fa, fb) || compareLocalizedText(nameFn(a), nameFn(b));
+      });
+    } else {
+      copy.sort((a, b) => compareLocalizedText(nameFn(a), nameFn(b)));
+    }
+    return copy;
+  };
+
+  const sortedMembers = sortPeopleArr(
+    filteredMembers,
+    (m) => String(m.name || ''),
+    (m) => m.subgroup_name || (m.subgroup_id ? subgroupMap.get(String(m.subgroup_id)) || '' : '')
+  );
+  const sortedManaged = sortPeopleArr(
+    filteredManaged,
+    (p) => String(p.name || ''),
+    (p) => p.subgroup_name || (p.subgroup_id ? subgroupMap.get(String(p.subgroup_id)) || '' : '')
+  );
+  const sortedPending = sortPeopleArr(
+    filteredPending,
+    (pm) => String(pm.name || pm.email || ''),
+    (pm) => pm.subgroup_name || (pm.subgroup_id ? subgroupMap.get(String(pm.subgroup_id)) || '' : '')
   );
 
-  renderPendingMembersOnly();
+  const matchedPeopleTotal = sortedMembers.length + sortedManaged.length + sortedPending.length;
+
+  syncListToolbar(
+    dom.toolbarPeople,
+    {
+      surface: peopleSurface,
+      totalItems: totalPeopleAll,
+      matchedItems: matchedPeopleTotal,
+      searchPlaceholder: t('list_tools.search_people_placeholder'),
+      searchLabel: t('list_tools.search_people_label'),
+      groupOptions: pGroupOptions,
+      facetDefs: pFacetDefs,
+      sortOptions: pSortOptions,
+      onChange: renderPeopleAndFamilies,
+    },
+    pState
+  );
+
+  const peopleOpts = {
+    mySubgroupId: mySg?.id || null,
+    createdByUserId,
+    isAdmin,
+    hideEmptyGroups: !isListToolbarDefault(pState, peopleSurface),
+  };
+  const pendingRenderOpts = {
+    isAdmin,
+    mailConfigured: isMailConfigured(),
+    busyPendingIds: state.busyPendingResendIds,
+  };
+
+  if (totalPeopleAll > 0 && matchedPeopleTotal === 0) {
+    dom.peopleList.replaceChildren(
+      buildListEmptyMatch({
+        onReset: () => {
+          resetListToolbarState(pState, peopleSurface);
+          renderPeopleAndFamilies();
+          dom.toolbarPeople?.querySelector('[data-toolbar-role="search"]')?.focus();
+        },
+      })
+    );
+    if (dom.pendingMembersSection) dom.pendingMembersSection.hidden = true;
+    if (dom.pendingMembersList) dom.pendingMembersList.replaceChildren();
+  } else if (pState.groupBy === 'type') {
+    dom.peopleList.replaceChildren(
+      buildPeopleList(sortedMembers, sortedManaged, subgroups, state.user?.id, peopleOpts)
+    );
+    if (dom.pendingMembersSection && dom.pendingMembersList) {
+      if (sortedPending.length > 0) {
+        dom.pendingMembersSection.hidden = false;
+        if (dom.pendingMembersCount) {
+          dom.pendingMembersCount.textContent = t('admin.pending_count', {
+            count: sortedPending.length,
+          });
+        }
+        dom.pendingMembersList.replaceChildren(
+          buildPendingMembersList(sortedPending, pendingRenderOpts)
+        );
+      } else {
+        dom.pendingMembersSection.hidden = true;
+        dom.pendingMembersList.replaceChildren();
+      }
+    }
+  } else {
+    // Unified grouping across signed-in, non-login, and pending rows ('family', 'role', 'none')
+    if (dom.pendingMembersSection) dom.pendingMembersSection.hidden = true;
+    if (dom.pendingMembersList) dom.pendingMembersList.replaceChildren();
+    const unified = [];
+    for (const m of sortedMembers) {
+      const frag = buildPeopleList([m], [], subgroups, state.user?.id, peopleOpts);
+      const row = frag.querySelector('.person-row');
+      if (row) {
+        unified.push({
+          row,
+          name: String(m.name || ''),
+          familyId: m.subgroup_id ? String(m.subgroup_id) : '',
+          family: m.subgroup_name || (m.subgroup_id ? subgroupMap.get(String(m.subgroup_id)) || '' : ''),
+          roleKey: memberIsAdmin(m) ? 'admin' : 'member',
+        });
+      }
+    }
+    for (const p of sortedManaged) {
+      const frag = buildPeopleList([], [p], subgroups, state.user?.id, peopleOpts);
+      const row = frag.querySelector('.person-row');
+      if (row) {
+        unified.push({
+          row,
+          name: String(p.name || ''),
+          familyId: p.subgroup_id ? String(p.subgroup_id) : '',
+          family: p.subgroup_name || (p.subgroup_id ? subgroupMap.get(String(p.subgroup_id)) || '' : ''),
+          roleKey: 'nologin',
+        });
+      }
+    }
+    for (const pm of sortedPending) {
+      const frag = buildPendingMembersList([pm], pendingRenderOpts);
+      const row = frag.firstElementChild;
+      if (row) {
+        unified.push({
+          row,
+          name: String(pm.name || pm.email || ''),
+          familyId: pm.subgroup_id ? String(pm.subgroup_id) : '',
+          family: pm.subgroup_name || (pm.subgroup_id ? subgroupMap.get(String(pm.subgroup_id)) || '' : ''),
+          roleKey: pm.make_admin ? 'admin' : 'pending',
+        });
+      }
+    }
+
+    const sortedUnified = sortPeopleArr(unified, (u) => u.name, (u) => u.family);
+    dom.peopleList.replaceChildren();
+
+    if (pState.groupBy === 'none') {
+      dom.peopleList.appendChild(
+        el('div', { className: 'people-group__list' }, ...sortedUnified.map((u) => u.row))
+      );
+    } else {
+      const groups = partitionItemsByGroup(sortedUnified, (u) => {
+        if (pState.groupBy === 'family') {
+          return u.family
+            ? { key: `fam:${u.familyId || u.family}`, label: u.family, order: 1 }
+            : { key: 'fam:unassigned', label: t('list_tools.group_unassigned_family'), order: 2 };
+        }
+        const roleMap = {
+          admin: { key: 'admin', label: t('list_tools.opt_admins'), order: 0 },
+          member: { key: 'member', label: t('list_tools.opt_people_signed_in'), order: 1 },
+          nologin: { key: 'nologin', label: t('list_tools.opt_people_nologin'), order: 2 },
+          pending: { key: 'pending', label: t('admin.pending_heading'), order: 3 },
+        };
+        return roleMap[u.roleKey] || roleMap.member;
+      });
+
+      for (const grp of groups) {
+        dom.peopleList.appendChild(
+          buildListGroupSection({
+            label: grp.label,
+            count: grp.items.length,
+            bodyClassName: 'people-group__list',
+            children: grp.items.map((u) => u.row),
+          })
+        );
+      }
+    }
+  }
+  syncPendingResendButtons();
 
   if (dom.btnAdminAddMember) {
     dom.btnAdminAddMember.hidden = !isAdmin;
@@ -1774,6 +3158,11 @@ function renderGroupTransferSection() {
 }
 
 function renderPendingMembersOnly() {
+  const pState = state.listToolbars?.people;
+  if (pState && !isListToolbarDefault(pState, 'people')) {
+    renderPeopleAndFamilies();
+    return;
+  }
   if (!dom.pendingMembersSection || !dom.pendingMembersList) return;
   const isAdmin = isActiveGroupAdmin();
   const pendingMembers = getPendingMembers();
@@ -1830,32 +3219,40 @@ function setPendingResendButtonState(btn, { busy, configured }) {
 }
 
 function syncPendingRemoveButtons(pendingId, busy) {
-  if (!pendingId || !dom.pendingMembersList) return;
-  const removeBtns = dom.pendingMembersList.querySelectorAll(
-    `[data-action="remove-pending-member"][data-pending-id="${CSS.escape(pendingId)}"]`
-  );
-  for (const btn of removeBtns) {
-    btn.disabled = Boolean(busy);
+  if (!pendingId) return;
+  const selector = `[data-action="remove-pending-member"][data-pending-id="${CSS.escape(pendingId)}"]`;
+  for (const container of [dom.pendingMembersList, dom.peopleList]) {
+    if (!container) continue;
+    for (const btn of container.querySelectorAll(selector)) {
+      btn.disabled = Boolean(busy);
+    }
   }
 }
 
 function syncPendingResendButtons() {
   const configured = isMailConfigured();
   const isAdmin = isActiveGroupAdmin();
-  const hasPending = getPendingMembers().length > 0;
-  if (dom.pendingMembersMailHint) {
-    dom.pendingMembersMailHint.hidden = !(isAdmin && !configured && hasPending);
+  let hasVisiblePending = false;
+  for (const container of [dom.pendingMembersList, dom.peopleList]) {
+    if (!container) continue;
+    const buttons = container.querySelectorAll('[data-action="resend-pending-invite"]');
+    const isHiddenSubtree =
+      container === dom.pendingMembersList && Boolean(dom.pendingMembersSection?.hidden);
+    if (buttons.length > 0 && !isHiddenSubtree) {
+      hasVisiblePending = true;
+    }
+    for (const btn of buttons) {
+      const pid = btn.dataset.pendingId || '';
+      if (state.busyPendingResendIds.has(pid)) continue;
+      btn.disabled = !configured;
+      btn.title = configured
+        ? t('admin.pending_resend_title_ready')
+        : t('admin.pending_resend_title_disabled');
+      syncAriaDescribedBy(btn, 'pending-members-mail-hint', !configured);
+    }
   }
-  if (!dom.pendingMembersList) return;
-  const buttons = dom.pendingMembersList.querySelectorAll('[data-action="resend-pending-invite"]');
-  for (const btn of buttons) {
-    const pid = btn.dataset.pendingId || '';
-    if (state.busyPendingResendIds.has(pid)) continue;
-    btn.disabled = !configured;
-    btn.title = configured
-      ? t('admin.pending_resend_title_ready')
-      : t('admin.pending_resend_title_disabled');
-    syncAriaDescribedBy(btn, 'pending-members-mail-hint', !configured);
+  if (dom.pendingMembersMailHint) {
+    dom.pendingMembersMailHint.hidden = !(isAdmin && !configured && hasVisiblePending);
   }
 }
 
@@ -1913,6 +3310,38 @@ function renderGroupStatus() {
 
   const status = state.groupStatus;
   if (!status) {
+    prepareListToolbarState(state.listToolbars['status-missing-actions'], 'status-missing-actions', 0);
+    prepareListToolbarState(state.listToolbars['status-subgroups'], 'status-subgroups', 0);
+    syncListToolbar(
+      dom.toolbarStatusMissing,
+      {
+        surface: 'status-missing-actions',
+        totalItems: 0,
+        matchedItems: 0,
+        searchPlaceholder: '',
+        searchLabel: '',
+        groupOptions: [],
+        facetDefs: [],
+        sortOptions: [],
+        onChange: renderGroupStatus,
+      },
+      state.listToolbars['status-missing-actions']
+    );
+    syncListToolbar(
+      dom.toolbarStatusSubgroups,
+      {
+        surface: 'status-subgroups',
+        totalItems: 0,
+        matchedItems: 0,
+        searchPlaceholder: '',
+        searchLabel: '',
+        groupOptions: [],
+        facetDefs: [],
+        sortOptions: [],
+        onChange: renderGroupStatus,
+      },
+      state.listToolbars['status-subgroups']
+    );
     if (dom.statusMissingActionsSection) {
       dom.statusMissingActionsSection.classList.remove(
         'status-spotlight--high',
@@ -1966,7 +3395,7 @@ function renderGroupStatus() {
   const mediumCount = actions.filter((a) => a.severity === 'medium').length;
   const lowCount = actions.filter((a) => a.severity === 'low').length;
 
-  // Band 2: Missing Actions Priority Spotlight
+  // Band 2: Missing Actions Priority Spotlight (Surface 8)
   if (dom.statusMissingActionsSection) {
     dom.statusMissingActionsSection.classList.remove(
       'status-spotlight--high',
@@ -2029,12 +3458,145 @@ function renderGroupStatus() {
   }
 
   if (dom.statusMissingActionsList) {
-    dom.statusMissingActionsList.replaceChildren(
-      buildStatusMissingActions(status, {
-        isAdmin: isActiveGroupAdmin(),
-        mailConfigured: isMailConfigured(),
-      })
+    const actSurface = 'status-missing-actions';
+    const actState = state.listToolbars[actSurface];
+    const actGroupOptions = [
+      { value: 'none', label: t('list_tools.group_none') },
+      { value: 'severity', label: t('list_tools.group_severity') },
+      { value: 'target_tab', label: t('list_tools.group_target_tab') },
+    ];
+    const actFacetDefs = [
+      {
+        key: 'severity',
+        label: t('list_tools.facet_severity'),
+        options: [
+          { value: 'all', label: t('list_tools.opt_all') },
+          { value: 'high', label: t('list_tools.sev_high') },
+          { value: 'medium', label: t('list_tools.sev_medium') },
+          { value: 'low', label: t('list_tools.sev_low') },
+        ],
+      },
+    ];
+
+    prepareListToolbarState(actState, actSurface, actions.length, actFacetDefs, actGroupOptions);
+
+    const actTokens = tokenizeSearchQuery(actState.query);
+    const sevFacet = actState.facets.severity || 'all';
+    const sevRank = (sev) => (sev === 'high' ? 0 : sev === 'medium' ? 1 : 2);
+
+    let filteredActions = actions.filter((a) => {
+      const localized = getLocalizedMissingActionCopy(a);
+      const targetsText = (Array.isArray(a.affected_targets) ? a.affected_targets : [])
+        .map((tgt) => [
+          tgt.name || '',
+          tgt.name === 'You' ? t('status.you') : '',
+          tgt.subgroup_name || '',
+        ].join(' '))
+        .join(' ');
+      if (
+        !matchesSearchTokens(
+          [localized.titleText, localized.descText, a.title, a.description, a.kind, targetsText],
+          actTokens
+        )
+      ) {
+        return false;
+      }
+      if (sevFacet !== 'all' && a.severity !== sevFacet) return false;
+      return true;
+    });
+
+    if (actState.sortBy === 'affected_desc') {
+      filteredActions = [...filteredActions].sort(
+        (a, b) =>
+          (Number(b.count) || 0) - (Number(a.count) || 0) ||
+          compareLocalizedText(
+            getLocalizedMissingActionCopy(a).titleText,
+            getLocalizedMissingActionCopy(b).titleText
+          )
+      );
+    } else if (actState.sortBy === 'title_asc') {
+      filteredActions = [...filteredActions].sort((a, b) =>
+        compareLocalizedText(
+          getLocalizedMissingActionCopy(a).titleText,
+          getLocalizedMissingActionCopy(b).titleText
+        )
+      );
+    } else {
+      filteredActions = [...filteredActions].sort(
+        (a, b) =>
+          sevRank(a.severity) - sevRank(b.severity) ||
+          (Number(b.count) || 0) - (Number(a.count) || 0)
+      );
+    }
+
+    syncListToolbar(
+      dom.toolbarStatusMissing,
+      {
+        surface: actSurface,
+        totalItems: actions.length,
+        matchedItems: filteredActions.length,
+        searchPlaceholder: t('list_tools.search_actions_placeholder'),
+        searchLabel: t('list_tools.search_actions_label'),
+        groupOptions: actGroupOptions,
+        facetDefs: actFacetDefs,
+        sortOptions: [
+          { value: 'severity', label: t('list_tools.sort_severity') },
+          { value: 'affected_desc', label: t('list_tools.sort_most_affected') },
+          { value: 'title_asc', label: t('list_tools.sort_name_asc') },
+        ],
+        onChange: renderGroupStatus,
+      },
+      actState
     );
+
+    const buildOpts = {
+      isAdmin: isActiveGroupAdmin(),
+      mailConfigured: isMailConfigured(),
+    };
+
+    dom.statusMissingActionsList.replaceChildren();
+    if (actions.length > 0 && filteredActions.length === 0) {
+      dom.statusMissingActionsList.className = '';
+      dom.statusMissingActionsList.appendChild(
+        buildListEmptyMatch({
+          onReset: () => {
+            resetListToolbarState(actState, actSurface);
+            renderGroupStatus();
+            dom.toolbarStatusMissing?.querySelector('[data-toolbar-role="search"]')?.focus();
+          },
+        })
+      );
+    } else if (actState.groupBy !== 'none' && filteredActions.length > 0) {
+      dom.statusMissingActionsList.className = 'status-actions-grid is-grouped';
+      const groups = partitionItemsByGroup(filteredActions, (a) => {
+        if (actState.groupBy === 'severity') {
+          const map = {
+            high: { key: 'high', label: t('list_tools.sev_high'), order: 0 },
+            medium: { key: 'medium', label: t('list_tools.sev_medium'), order: 1 },
+            low: { key: 'low', label: t('list_tools.sev_low'), order: 2 },
+          };
+          return map[a.severity] || map.low;
+        }
+        const tabKey = String(a.suggested_tab || 'group_status').replaceAll('_', '-');
+        return { key: tabKey, label: getTabDisplayLabel(tabKey) || tabKey, order: 1 };
+      });
+      for (const grp of groups) {
+        const frag = buildStatusMissingActions({ ...status, missing_actions: grp.items }, buildOpts);
+        dom.statusMissingActionsList.appendChild(
+          buildListGroupSection({
+            label: grp.label,
+            count: grp.items.length,
+            bodyClassName: 'status-actions-grid',
+            children: Array.from(frag.childNodes),
+          })
+        );
+      }
+    } else {
+      dom.statusMissingActionsList.className = 'status-actions-grid';
+      dom.statusMissingActionsList.replaceChildren(
+        buildStatusMissingActions({ ...status, missing_actions: filteredActions }, buildOpts)
+      );
+    }
   }
 
   // Band 3: Donut Gauges & Subgroup Comparison Chart
@@ -2056,7 +3618,7 @@ function renderGroupStatus() {
     dom.statusSubgroupChartBody.replaceChildren(body);
   }
 
-  // Band 4: Families, Subgroups & Members Visual Map
+  // Band 4: Families, Subgroups & Members Visual Map (Surface 9)
   if (dom.statusSubgroupsCount) {
     const sgCount = status.totals?.subgroup_count || 0;
     const unassignedActive = status.totals?.unassigned_active_people_count || 0;
@@ -2076,13 +3638,168 @@ function renderGroupStatus() {
     }
   }
   if (dom.statusSubgroupsGrid) {
-    dom.statusSubgroupsGrid.replaceChildren(
-      buildStatusSubgroupsGrid(status, {
-        isAdmin: isActiveGroupAdmin(),
-        mailConfigured: isMailConfigured(),
-        busyPendingIds: state.busyPendingResendIds,
-      })
+    const ssSurface = 'status-subgroups';
+    const ssState = state.listToolbars[ssSurface];
+    const rawSgs = Array.isArray(status.subgroups) ? status.subgroups : [];
+    const hasUnassigned = Boolean(
+      status.unassigned &&
+        ((status.unassigned.members?.length || 0) > 0 ||
+          (status.unassigned.managed_persons?.length || 0) > 0 ||
+          (status.unassigned.pending_members?.length || 0) > 0)
     );
+    const totalBuckets = rawSgs.length + (hasUnassigned ? 1 : 0);
+
+    const ssGroupOptions = [
+      { value: 'none', label: t('list_tools.group_none') },
+      { value: 'readiness', label: t('list_tools.group_readiness') },
+    ];
+    const ssFacetDefs = [
+      {
+        key: 'readiness',
+        label: t('list_tools.facet_readiness'),
+        options: [
+          { value: 'all', label: t('list_tools.opt_all') },
+          { value: 'has_wishes', label: t('list_tools.opt_has_wishes') },
+          { value: 'missing_wishes', label: t('list_tools.opt_missing_wishes') },
+        ],
+      },
+    ];
+
+    prepareListToolbarState(ssState, ssSurface, totalBuckets, ssFacetDefs, ssGroupOptions);
+
+    const bucketNamesText = (b) => {
+      const parts = [
+        b.name || t('status.subgroup.unassigned_title'),
+        b.name ? '' : t('list_tools.group_unassigned_family'),
+        b.description || '',
+      ];
+      for (const m of b.members || []) parts.push(m.name || '');
+      for (const mp of b.managed_persons || []) parts.push(mp.name || '');
+      for (const pm of b.pending_members || []) parts.push(pm.name || '');
+      return parts;
+    };
+    const bucketWishTotal = (b) => Number(b.total_wish_count ?? 0);
+    const bucketActiveCount = (b) =>
+      Number(
+        b.active_people_count ??
+          (b.members?.length || 0) + (b.managed_persons?.length || 0)
+      );
+    const bucketIsEmpty = (b) =>
+      Boolean(b.is_empty) ||
+      (bucketActiveCount(b) === 0 && (Number(b.pending_member_count) || 0) === 0);
+    const bucketHasMissingWishes = (b) =>
+      (Number(b.active_people_without_wishes_count) || 0) > 0 ||
+      (Number(b.pending_member_count) || 0) > 0 ||
+      (b.members || []).some((m) => (Number(m.wish_count) || 0) === 0) ||
+      (b.managed_persons || []).some((mp) => (Number(mp.wish_count) || 0) === 0);
+
+    const ssTokens = tokenizeSearchQuery(ssState.query);
+    const readinessFacet = ssState.facets.readiness || 'all';
+
+    const matchesBucket = (b) => {
+      if (!matchesSearchTokens(bucketNamesText(b), ssTokens)) return false;
+      if (readinessFacet === 'has_wishes' && bucketWishTotal(b) === 0) return false;
+      if (readinessFacet === 'missing_wishes' && !bucketHasMissingWishes(b)) return false;
+      return true;
+    };
+
+    let filteredSgs = rawSgs.filter(matchesBucket);
+    const includeUnassigned = hasUnassigned && matchesBucket(status.unassigned);
+
+    if (ssState.sortBy === 'wishes_desc') {
+      filteredSgs = [...filteredSgs].sort(
+        (a, b) =>
+          bucketWishTotal(b) - bucketWishTotal(a) ||
+          compareLocalizedText(a.name, b.name)
+      );
+    } else if (ssState.sortBy === 'name_asc') {
+      filteredSgs = [...filteredSgs].sort((a, b) => compareLocalizedText(a.name, b.name));
+    }
+
+    const matchedBuckets = filteredSgs.length + (includeUnassigned ? 1 : 0);
+
+    syncListToolbar(
+      dom.toolbarStatusSubgroups,
+      {
+        surface: ssSurface,
+        totalItems: totalBuckets,
+        matchedItems: matchedBuckets,
+        searchPlaceholder: t('list_tools.search_status_families_placeholder'),
+        searchLabel: t('list_tools.search_status_families_label'),
+        groupOptions: ssGroupOptions,
+        facetDefs: ssFacetDefs,
+        sortOptions: [
+          { value: 'default', label: t('list_tools.sort_default') },
+          { value: 'wishes_desc', label: t('list_tools.sort_most_wishes') },
+          { value: 'name_asc', label: t('list_tools.sort_name_asc') },
+        ],
+        onChange: renderGroupStatus,
+      },
+      ssState
+    );
+
+    const preserveOrder = ssState.sortBy !== 'default';
+    const statusGridOpts = {
+      preserveOrder,
+      hasOtherSubgroups: rawSgs.length > 0,
+      isAdmin: isActiveGroupAdmin(),
+      mailConfigured: isMailConfigured(),
+      busyPendingIds: state.busyPendingResendIds,
+    };
+    dom.statusSubgroupsGrid.replaceChildren();
+    if (totalBuckets > 0 && matchedBuckets === 0) {
+      dom.statusSubgroupsGrid.className = '';
+      dom.statusSubgroupsGrid.appendChild(
+        buildListEmptyMatch({
+          onReset: () => {
+            resetListToolbarState(ssState, ssSurface);
+            renderGroupStatus();
+            dom.toolbarStatusSubgroups?.querySelector('[data-toolbar-role="search"]')?.focus();
+          },
+        })
+      );
+    } else if (ssState.groupBy === 'readiness' && matchedBuckets > 0) {
+      dom.statusSubgroupsGrid.className = 'status-subgroups-grid is-grouped';
+      const items = [
+        ...filteredSgs.map((sg) => ({ isUnassigned: false, data: sg })),
+        ...(includeUnassigned ? [{ isUnassigned: true, data: status.unassigned }] : []),
+      ];
+      const groups = partitionItemsByGroup(items, (entry) => {
+        if (bucketIsEmpty(entry.data)) {
+          return { key: 'empty', label: t('list_tools.size_empty'), order: 2 };
+        }
+        if (bucketHasMissingWishes(entry.data)) {
+          return { key: 'missing', label: t('list_tools.opt_missing_wishes'), order: 0 };
+        }
+        return { key: 'ready', label: t('list_tools.opt_ready'), order: 1 };
+      });
+      for (const grp of groups) {
+        const subStatus = {
+          ...status,
+          subgroups: grp.items.filter((i) => !i.isUnassigned).map((i) => i.data),
+          unassigned: grp.items.find((i) => i.isUnassigned)?.data || null,
+        };
+        const frag = buildStatusSubgroupsGrid(subStatus, statusGridOpts);
+        dom.statusSubgroupsGrid.appendChild(
+          buildListGroupSection({
+            label: grp.label,
+            count: grp.items.length,
+            bodyClassName: 'status-subgroups-grid',
+            children: Array.from(frag.childNodes),
+          })
+        );
+      }
+    } else {
+      dom.statusSubgroupsGrid.className = 'status-subgroups-grid';
+      const subStatus = {
+        ...status,
+        subgroups: filteredSgs,
+        unassigned: includeUnassigned ? status.unassigned : null,
+      };
+      dom.statusSubgroupsGrid.replaceChildren(
+        buildStatusSubgroupsGrid(subStatus, statusGridOpts)
+      );
+    }
   }
 
   // Band 5: Circle Snapshot KPI Strip
@@ -2091,12 +3808,78 @@ function renderGroupStatus() {
   }
 }
 
+function clearWorkspaceDom({ includeMailActivity = false, includeProfile = false } = {}) {
+  const workspaceToolbars = [
+    dom.toolbarMyWishlist,
+    dom.toolbarMySubgroupWishlist,
+    dom.toolbarOthersWishlists,
+    dom.toolbarBudgetSubgroups,
+    dom.toolbarMyBuying,
+    dom.toolbarSubgroups,
+    dom.toolbarPeople,
+    dom.toolbarStatusMissing,
+    dom.toolbarStatusSubgroups,
+  ];
+  for (const tb of workspaceToolbars) {
+    destroyListToolbar(tb);
+  }
+  if (includeMailActivity) {
+    destroyListToolbar(dom.toolbarMailActivity);
+    if (dom.mailActivityList) dom.mailActivityList.replaceChildren();
+    setMailTestResult('', '');
+  }
+
+  const clearContainers = [
+    dom.groupMembersList,
+    dom.myWishlistGrid,
+    dom.mySubgroupWishlistGrid,
+    dom.memberFilterBar,
+    dom.othersContainer,
+    dom.budgetTotalSummary,
+    dom.budgetSubgroupsGrid,
+    dom.myBuyingList,
+    dom.subgroupsGrid,
+    dom.peopleList,
+    dom.pendingMembersList,
+    dom.adminShieldControlActions,
+    dom.dangerZoneDescription,
+    dom.dangerZoneAction,
+    dom.statusMissingSeverityStrip,
+    dom.statusMissingActionsList,
+    dom.statusGaugesGrid,
+    dom.statusSubgroupChartLegend,
+    dom.statusSubgroupChartBody,
+    dom.statusSubgroupsGrid,
+    dom.statusKpiGrid,
+  ];
+  for (const container of clearContainers) {
+    if (container) container.replaceChildren();
+  }
+
+  if (dom.activeGroupName) dom.activeGroupName.textContent = '';
+  if (dom.activeGroupDesc) dom.activeGroupDesc.textContent = '';
+  if (dom.groupInviteCode) dom.groupInviteCode.textContent = '';
+  if (dom.othersSummary) dom.othersSummary.textContent = '';
+  if (dom.myBuyingStats) dom.myBuyingStats.textContent = '';
+  if (dom.mySubgroupWishlistSection) dom.mySubgroupWishlistSection.hidden = true;
+  if (dom.pendingMembersSection) dom.pendingMembersSection.hidden = true;
+  if (dom.pendingMembersMailHint) dom.pendingMembersMailHint.hidden = true;
+  if (dom.memberFilterBar) dom.memberFilterBar.hidden = true;
+
+  if (includeProfile) {
+    if (dom.userName) dom.userName.textContent = '';
+    if (dom.userAvatar) dom.userAvatar.replaceChildren();
+  }
+}
+
 function renderWorkspace() {
   renderGroupSwitcher();
+  updateGlobalSearchTriggerVisibility();
 
   if (state.groups.length === 0 || !state.activeGroupId) {
     dom.emptyGroupsView.hidden = false;
     dom.workspaceView.hidden = true;
+    clearWorkspaceDom();
     renderGroupStatus();
     return;
   }
@@ -2118,8 +3901,10 @@ function renderWorkspace() {
    ========================================================================== */
 
 let activeDeletedGroupRecovery = null;
+let searchNavSeq = 0;
 
-function closeAllGroupScopedModals() {
+function closeAllGroupScopedModals({ skipReturnFocus = false } = {}) {
+  closeGlobalSearch({ skipReturnFocus });
   const groupModals = [
     dom.modalDeleteGroup,
     dom.modalImportGroup,
@@ -2137,11 +3922,64 @@ function closeAllGroupScopedModals() {
     dom.modalEmailReminder,
   ];
   for (const modal of groupModals) {
-    closeModal(modal);
+    closeModal(modal, { skipReturnFocus });
   }
   if (dom.modalAvatar?.open && avatarModalState.targetKind !== 'self') {
-    closeModal(dom.modalAvatar);
+    closeModal(dom.modalAvatar, { skipReturnFocus });
   }
+}
+
+function teardownAuthenticatedSession({ clearInvite = false, resetAppState = true } = {}) {
+  closeAllGroupScopedModals({ skipReturnFocus: true });
+  const authModals = [
+    dom.modalAvatar,
+    dom.modalMailSettings,
+    dom.modalCreateGroup,
+    dom.modalJoinGroup,
+    document.getElementById('modal-privacy-data'),
+  ];
+  for (const modal of authModals) {
+    closeModal(modal, { skipReturnFocus: true });
+  }
+  const resettableModals = [
+    dom.modalDeleteGroup,
+    dom.modalImportGroup,
+    dom.modalEditGroup,
+    dom.modalAdminAddMember,
+    dom.modalEditPresent,
+    dom.modalAddTargetPresent,
+    dom.modalEditBudgets,
+    dom.modalSubgroup,
+    dom.modalManagedPerson,
+    dom.modalMemberEmail,
+    dom.modalEmailInvite,
+    dom.modalEmailReminder,
+    ...authModals,
+  ];
+  for (const modal of resettableModals) {
+    if (!modal) continue;
+    for (const form of modal.querySelectorAll('form')) {
+      form.reset();
+    }
+  }
+  workspaceLoadSeq += 1;
+  groupStatusLoadSeq += 1;
+  mailSettingsLoadSeq += 1;
+  searchNavSeq += 1;
+  lastRenderedMailStatusConfigured = null;
+  resetPresentComposer();
+  abortWishFormExtraction('edit');
+  abortWishFormExtraction('target');
+  if (clearInvite) {
+    clearPendingInviteCode();
+  }
+  if (resetAppState) {
+    resetState();
+  }
+  resetGlobalSearchState();
+  clearWorkspaceDom({ includeMailActivity: true, includeProfile: true });
+  renderWorkspace();
+  showAuthView();
 }
 
 async function handlePossibleDeletedGroupError(err, failedGroupId) {
@@ -2560,7 +4398,164 @@ function applyMailPreferencesToForm(prefs) {
 
 function renderMailActivity() {
   if (!dom.mailActivityList) return;
-  dom.mailActivityList.replaceChildren(buildMailActivityList(state.mailActivity));
+  const surface = 'mail-activity';
+  const tbState = state.listToolbars[surface];
+  const items = Array.isArray(state.mailActivity) ? state.mailActivity : [];
+
+  const groupOptions = [
+    { value: 'none', label: t('list_tools.group_none') },
+    { value: 'event_kind', label: t('list_tools.group_event_type') },
+    { value: 'status', label: t('list_tools.group_status') },
+  ];
+  const facetDefs = [
+    {
+      key: 'direction',
+      label: t('list_tools.facet_direction'),
+      options: [
+        { value: 'all', label: t('list_tools.opt_all') },
+        { value: 'sent_by_me', label: t('mail.dir_sent') },
+        { value: 'delivered_to_me', label: t('mail.dir_received') },
+      ],
+    },
+    {
+      key: 'status',
+      label: t('list_tools.facet_delivery_status'),
+      options: [
+        { value: 'all', label: t('list_tools.opt_all') },
+        { value: 'sent', label: t('list_tools.opt_delivered') },
+        { value: 'failed', label: t('list_tools.opt_failed') },
+        { value: 'dry_run', label: t('list_tools.opt_dry_run') },
+      ],
+    },
+  ];
+
+  prepareListToolbarState(tbState, surface, items.length, facetDefs, groupOptions);
+
+  if (items.length === 0) {
+    syncListToolbar(
+      dom.toolbarMailActivity,
+      {
+        surface,
+        totalItems: 0,
+        matchedItems: 0,
+        searchPlaceholder: t('list_tools.search_mail_placeholder'),
+        searchLabel: t('list_tools.search_mail_label'),
+        groupOptions: [],
+        facetDefs: [],
+        sortOptions: [],
+        onChange: renderMailActivity,
+      },
+      tbState
+    );
+    dom.mailActivityList.replaceChildren(buildMailActivityList([]));
+    return;
+  }
+
+  const tokens = tokenizeSearchQuery(tbState.query);
+  const dirFacet = tbState.facets.direction || 'all';
+  const statusFacet = tbState.facets.status || 'all';
+  const isSkippedOrDryRun = (st) =>
+    st === 'dry_run' || st === 'skipped' || st.startsWith('skipped_');
+
+  let filtered = items.filter((entry) => {
+    if (!entry || typeof entry !== 'object') return false;
+    const rawStatus = String(entry.status || '').toLowerCase();
+    if (
+      !matchesSearchTokens(
+        [
+          formatMailEventLabel(entry.event_kind),
+          entry.event_kind,
+          entry.group_name,
+          entry.recipient_email,
+          entry.recipient_name,
+          entry.to_email,
+          entry.subject,
+          rawStatus,
+          entry.error_summary,
+          entry.error,
+        ],
+        tokens
+      )
+    ) {
+      return false;
+    }
+    if (dirFacet !== 'all' && entry.direction !== dirFacet) return false;
+    if (statusFacet === 'sent' && rawStatus !== 'sent' && rawStatus !== 'delivered') return false;
+    if (statusFacet === 'failed' && rawStatus !== 'failed') return false;
+    if (statusFacet === 'dry_run' && !isSkippedOrDryRun(rawStatus)) return false;
+    return true;
+  });
+
+  if (tbState.sortBy === 'oldest') {
+    filtered = [...filtered].sort(
+      (a, b) => (Date.parse(a.created_at || '') || 0) - (Date.parse(b.created_at || '') || 0)
+    );
+  } else {
+    filtered = [...filtered].sort(
+      (a, b) => (Date.parse(b.created_at || '') || 0) - (Date.parse(a.created_at || '') || 0)
+    );
+  }
+
+  syncListToolbar(
+    dom.toolbarMailActivity,
+    {
+      surface,
+      totalItems: items.length,
+      matchedItems: filtered.length,
+      searchPlaceholder: t('list_tools.search_mail_placeholder'),
+      searchLabel: t('list_tools.search_mail_label'),
+      groupOptions,
+      facetDefs,
+      sortOptions: [
+        { value: 'newest', label: t('list_tools.sort_newest') },
+        { value: 'oldest', label: t('list_tools.sort_oldest') },
+      ],
+      onChange: renderMailActivity,
+    },
+    tbState
+  );
+
+  dom.mailActivityList.replaceChildren();
+  if (filtered.length === 0) {
+    dom.mailActivityList.appendChild(
+      buildListEmptyMatch({
+        onReset: () => {
+          resetListToolbarState(tbState, surface);
+          renderMailActivity();
+          dom.toolbarMailActivity?.querySelector('[data-toolbar-role="search"]')?.focus();
+        },
+      })
+    );
+    return;
+  }
+
+  if (tbState.groupBy !== 'none') {
+    const groups = partitionItemsByGroup(filtered, (entry) => {
+      if (tbState.groupBy === 'status') {
+        const st = String(entry.status || '').toLowerCase();
+        if (st === 'failed') return { key: 'failed', label: t('list_tools.opt_failed'), order: 0 };
+        if (isSkippedOrDryRun(st)) {
+          return { key: 'dry_run', label: t('list_tools.opt_dry_run'), order: 2 };
+        }
+        return { key: 'sent', label: t('list_tools.opt_delivered'), order: 1 };
+      }
+      const kind = String(entry.event_kind || 'other');
+      return { key: kind, label: formatMailEventLabel(kind), order: 1 };
+    });
+    for (const grp of groups) {
+      const frag = buildMailActivityList(grp.items);
+      dom.mailActivityList.appendChild(
+        buildListGroupSection({
+          label: grp.label,
+          count: grp.items.length,
+          bodyClassName: 'mail-activity-list',
+          children: Array.from(frag.childNodes),
+        })
+      );
+    }
+  } else {
+    dom.mailActivityList.replaceChildren(buildMailActivityList(filtered));
+  }
 }
 
 async function loadMailStatus() {
@@ -4628,7 +6623,9 @@ async function handleResendPendingInvite(buttonEl) {
 
   const wasFocused = document.activeElement === buttonEl;
   const startedInStatus = Boolean(buttonEl.closest('#panel-group-status'));
-  const panelRoot = startedInStatus ? dom.panelGroupStatus : dom.pendingMembersList;
+  const panelRoot = startedInStatus
+    ? dom.panelGroupStatus
+    : document.getElementById('people-section');
 
   state.busyPendingResendIds.set(pendingId, reqToken);
   for (const btn of getAllPendingResendButtons(pendingId)) {
@@ -5308,6 +7305,11 @@ function renderAvatarModal() {
     } else {
       dom.modalAvatarTitle.textContent = t('avatar.modal_title_person', { name: displayName });
     }
+  }
+  if (dom.avatarPrivacyNote) {
+    const key = isFamily ? 'avatar.privacy_note_family' : 'avatar.privacy_note';
+    dom.avatarPrivacyNote.dataset.i18n = key;
+    dom.avatarPrivacyNote.textContent = t(key);
   }
   if (dom.modalAvatarSubtitle) {
     if (isSelf) {
@@ -7159,16 +9161,7 @@ function bindEvents() {
       // Proceed to signed-out UI even if session was already cleared
     } finally {
       dom.btnLogout.disabled = false;
-      closeAllGroupScopedModals();
-      closeModal(dom.modalAvatar);
-      workspaceLoadSeq += 1;
-      groupStatusLoadSeq += 1;
-      resetPresentComposer();
-      abortWishFormExtraction('edit');
-      abortWishFormExtraction('target');
-      resetState();
-      renderWorkspace();
-      showAuthView();
+      teardownAuthenticatedSession();
       notify(t('auth.signed_out'), 'info');
     }
   });
@@ -7559,6 +9552,9 @@ function bindEvents() {
     const presentId = actionEl.dataset.presentId;
 
     switch (action) {
+      case 'open-global-search':
+        openGlobalSearch({ returnFocusTo: actionEl });
+        break;
       case 'open-avatar-modal': {
         const rawTarget = actionEl.dataset.avatarTarget || 'self';
         const allowedTargets = new Set(['self', 'member', 'managed_person', 'pending_member', 'subgroup']);
@@ -7706,6 +9702,7 @@ function bindEvents() {
     renderPrivacyDataStatus();
     renderMailStatusIndicators();
     renderMailActivity();
+    refreshGlobalSearchLocale();
     setFetchStatus(dom.fetchStatus, '', '');
     setFetchStatus(dom.editFetchStatus, '', '');
     setFetchStatus(dom.targetFetchStatus, '', '');
@@ -7769,13 +9766,7 @@ function bindEvents() {
       }
     },
     onAccountErased: () => {
-      closeModal(dom.modalAvatar);
-      closeAllGroupScopedModals();
-      workspaceLoadSeq += 1;
-      groupStatusLoadSeq += 1;
-      resetPresentComposer();
-      renderWorkspace();
-      showAuthView();
+      teardownAuthenticatedSession({ clearInvite: true, resetAppState: false });
     },
   });
 }
@@ -7918,6 +9909,7 @@ function handleStatusResolveAction(actionEl) {
           targetName: targetName || t('app.member_fallback'),
         });
       } else {
+        resetListToolbarState(state.listToolbars['others-wishlists'], 'others-wishlists');
         setSelectedMemberId(targetId || 'all');
         navigateToTabAndFocus('others-wishlists', {
           scrollTarget: dom.othersContainer,
@@ -7933,12 +9925,17 @@ function handleStatusResolveAction(actionEl) {
           targetName: targetName || t('people.person_fallback'),
         });
       } else {
+        resetListToolbarState(state.listToolbars['others-wishlists'], 'others-wishlists');
+        setSelectedMemberId('all');
         navigateToTabAndFocus('others-wishlists', {
           scrollTarget: dom.othersContainer,
+          afterSwitch: () => renderOthersWishlists(),
         });
       }
       break;
     case 'pending_members_waiting':
+      resetListToolbarState(state.listToolbars.people, 'people');
+      renderPeopleAndFamilies();
       navigateToTabAndFocus('people-families', {
         scrollTarget:
           dom.pendingMembersSection && !dom.pendingMembersSection.hidden
@@ -7947,6 +9944,8 @@ function handleStatusResolveAction(actionEl) {
       });
       break;
     case 'empty_subgroups':
+      resetListToolbarState(state.listToolbars.subgroups, 'subgroups');
+      renderPeopleAndFamilies();
       navigateToTabAndFocus('people-families', {
         scrollTarget: document.getElementById('subgroups-section'),
       });
@@ -7959,13 +9958,17 @@ function handleStatusResolveAction(actionEl) {
           targetName: targetName || t('people.family_fallback'),
         });
       } else {
+        resetListToolbarState(state.listToolbars['others-wishlists'], 'others-wishlists');
+        setSelectedMemberId('all');
         navigateToTabAndFocus('others-wishlists', {
           scrollTarget: dom.othersContainer,
+          afterSwitch: () => renderOthersWishlists(),
         });
       }
       break;
     case 'unclaimed_others_wishes':
     case 'others_wishes_missing_price':
+      resetListToolbarState(state.listToolbars['others-wishlists'], 'others-wishlists');
       setSelectedMemberId('all');
       navigateToTabAndFocus('others-wishlists', {
         scrollTarget: dom.othersContainer,
@@ -7973,18 +9976,25 @@ function handleStatusResolveAction(actionEl) {
       });
       break;
     case 'unassigned_people':
+      resetListToolbarState(state.listToolbars.people, 'people');
+      renderPeopleAndFamilies();
       navigateToTabAndFocus('people-families', {
         scrollTarget: document.getElementById('people-section'),
       });
       break;
     case 'viewer_wishes_missing_price':
+      resetListToolbarState(state.listToolbars['my-wishlist'], 'my-wishlist');
+      renderMyWishlist();
       navigateToTabAndFocus('my-wishlist', {
         scrollTarget: dom.myWishlistGrid,
       });
       break;
     default:
+      resetListToolbarState(state.listToolbars['others-wishlists'], 'others-wishlists');
+      setSelectedMemberId('all');
       navigateToTabAndFocus('others-wishlists', {
         scrollTarget: dom.othersContainer,
+        afterSwitch: () => renderOthersWishlists(),
       });
       break;
   }
@@ -7994,6 +10004,9 @@ function handleStatusViewSubgroup(actionEl) {
   const subgroupId = actionEl.dataset.subgroupId || '';
   const isMine = actionEl.dataset.isMine === 'true';
   if (isMine) {
+    resetListToolbarState(state.listToolbars['my-wishlist'], 'my-wishlist');
+    resetListToolbarState(state.listToolbars['my-subgroup-wishlist'], 'my-subgroup-wishlist');
+    renderMyWishlist();
     navigateToTabAndFocus('my-wishlist', {
       scrollTarget:
         dom.mySubgroupWishlistSection && !dom.mySubgroupWishlistSection.hidden
@@ -8002,11 +10015,159 @@ function handleStatusViewSubgroup(actionEl) {
     });
     return;
   }
+  resetListToolbarState(state.listToolbars['others-wishlists'], 'others-wishlists');
   setSelectedMemberId(subgroupId ? `subgroup:${subgroupId}` : 'all');
   navigateToTabAndFocus('others-wishlists', {
     scrollTarget: dom.othersContainer,
     afterSwitch: () => renderOthersWishlists(),
   });
+}
+
+async function navigateToSearchResult(item) {
+  if (!item || !item.navigation) return;
+  const nav = item.navigation;
+  const navSeq = ++searchNavSeq;
+  const targetGroupId = String(nav.group_id || item.group_id || '');
+  let reloadedWorkspace = false;
+
+  // Switch gift circle first if the search hit belongs to a different circle
+  if (targetGroupId && String(state.activeGroupId || '') !== targetGroupId) {
+    workspaceLoadSeq += 1;
+    groupStatusLoadSeq += 1;
+    closeAllGroupScopedModals({ skipReturnFocus: true });
+    resetPresentComposer();
+    setActiveGroupId(targetGroupId);
+    renderWorkspace();
+    await loadActiveGroupWorkspace();
+    reloadedWorkspace = true;
+    if (
+      navSeq !== searchNavSeq ||
+      !state.user ||
+      String(state.activeGroupId || '') !== targetGroupId
+    ) {
+      return;
+    }
+  }
+
+  const tabMap = {
+    my_wishlist: 'my-wishlist',
+    others_wishlists: 'others-wishlists',
+    my_buying: 'my-buying',
+    people_families: 'people-families',
+    group_status: 'group-status',
+  };
+  const targetTab = tabMap[nav.tab] || 'others-wishlists';
+
+  const resetDestinationTab = () => {
+    if (targetTab === 'my-wishlist') {
+      resetListToolbarState(state.listToolbars['my-wishlist'], 'my-wishlist');
+      resetListToolbarState(state.listToolbars['my-subgroup-wishlist'], 'my-subgroup-wishlist');
+      renderMyWishlist();
+    } else if (targetTab === 'others-wishlists') {
+      setSelectedMemberId('all');
+      resetListToolbarState(state.listToolbars['others-wishlists'], 'others-wishlists');
+      renderOthersWishlists();
+    } else if (targetTab === 'my-buying') {
+      resetListToolbarState(state.listToolbars['my-buying'], 'my-buying');
+      renderMyBuying();
+    } else if (targetTab === 'people-families') {
+      resetListToolbarState(state.listToolbars.subgroups, 'subgroups');
+      resetListToolbarState(state.listToolbars.people, 'people');
+      renderPeopleAndFamilies();
+    } else if (targetTab === 'group-status') {
+      resetListToolbarState(state.listToolbars['status-missing-actions'], 'status-missing-actions');
+      resetListToolbarState(state.listToolbars['status-subgroups'], 'status-subgroups');
+      renderGroupStatus();
+    }
+  };
+
+  resetDestinationTab();
+  setActiveTab(targetTab);
+  renderTabNavigation();
+
+  const esc = (v) =>
+    typeof CSS !== 'undefined' && typeof CSS.escape === 'function'
+      ? CSS.escape(String(v))
+      : String(v).replace(/["\\]/g, '\\$&');
+
+  const resolveTargetEl = () => {
+    const panelEl = document.getElementById(`panel-${targetTab}`);
+    if (item.entity_kind === 'group') {
+      return document.getElementById('active-group-bar');
+    }
+    if (!panelEl) return null;
+    if (nav.present_id) {
+      return panelEl.querySelector(`[data-present-id="${esc(nav.present_id)}"]`);
+    }
+    if (nav.target_kind === 'subgroup' && nav.target_id) {
+      if (targetTab === 'my-wishlist') {
+        return dom.mySubgroupWishlistSection && !dom.mySubgroupWishlistSection.hidden
+          ? dom.mySubgroupWishlistSection
+          : dom.myWishlistGrid;
+      }
+      return (
+        panelEl.querySelector(
+          `[data-recipient-kind="subgroup"][data-recipient-id="${esc(nav.target_id)}"]`
+        ) || panelEl.querySelector(`[data-subgroup-id="${esc(nav.target_id)}"]`)
+      );
+    }
+    if (nav.target_kind === 'managed_person' && nav.target_id) {
+      return (
+        panelEl.querySelector(
+          `[data-recipient-kind="managed_person"][data-recipient-id="${esc(nav.target_id)}"]`
+        ) || panelEl.querySelector(`[data-person-id="${esc(nav.target_id)}"]`)
+      );
+    }
+    if (nav.target_kind === 'pending_member' && nav.target_id) {
+      return panelEl.querySelector(`[data-pending-id="${esc(nav.target_id)}"]`);
+    }
+    if (nav.target_kind === 'account_user' && nav.target_id) {
+      if (targetTab === 'my-wishlist') {
+        return dom.myWishlistGrid;
+      }
+      return (
+        panelEl.querySelector(
+          `[data-recipient-kind="account_user"][data-recipient-id="${esc(nav.target_id)}"]`
+        ) || panelEl.querySelector(`[data-user-id="${esc(nav.target_id)}"]`)
+      );
+    }
+    return null;
+  };
+
+  let targetEl = resolveTargetEl();
+  // Same-group stale workspace fallback: refresh once if a peer added the item since initial load.
+  if (!targetEl && !reloadedWorkspace && item.entity_kind !== 'group' && targetGroupId) {
+    await loadActiveGroupWorkspace();
+    if (
+      navSeq !== searchNavSeq ||
+      !state.user ||
+      String(state.activeGroupId || '') !== targetGroupId
+    ) {
+      return;
+    }
+    resetDestinationTab();
+    setActiveTab(targetTab);
+    renderTabNavigation();
+    targetEl = resolveTargetEl();
+  }
+
+  if (targetEl) {
+    const card =
+      targetEl.closest(
+        'article, section:not(.tab-panel), .person-row, .buying-item, #my-subgroup-wishlist-section, #my-wishlist-grid'
+      ) || targetEl;
+    scrollElementIntoView(card);
+    focusElementSafely(card);
+    card.classList.remove('search-target-highlight');
+    void card.offsetWidth;
+    card.classList.add('search-target-highlight');
+    setTimeout(() => card.classList.remove('search-target-highlight'), 2200);
+  } else {
+    const activeTabBtn = dom.tabs?.find((btn) => btn.dataset.tab === targetTab);
+    activeTabBtn?.focus?.();
+  }
+
+  announce(t('search.navigated_sr', { title: item.title }));
 }
 
 /* ==========================================================================
@@ -8018,21 +10179,13 @@ async function bootstrap() {
   setupModals();
   setupAppModalHooks();
   bindEvents();
+  initGlobalSearch({ onNavigate: navigateToSearchResult });
 
   // Load compliance, consent, GPC, locale & accessibility BEFORE rendering views, modals, or images
   await loadComplianceAndConsent();
 
   api.setUnauthorizedHandler(() => {
-    closeAllGroupScopedModals();
-    closeModal(dom.modalAvatar);
-    workspaceLoadSeq += 1;
-    groupStatusLoadSeq += 1;
-    resetPresentComposer();
-    abortWishFormExtraction('edit');
-    abortWishFormExtraction('target');
-    resetState();
-    renderWorkspace();
-    showAuthView();
+    teardownAuthenticatedSession();
     notify(t('auth.error.session_expired'), 'info');
   });
 

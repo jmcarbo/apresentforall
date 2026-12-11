@@ -162,7 +162,7 @@ Formally proves in [`formal/gift_protocol_proofs.rs`](formal/gift_protocol_proof
 - Authorization of unclaim, purchase, edit, and delete operations
 - Inductive invariant preservation across arbitrary finite action traces
 - Checked executable refinement (`ExecSystemState`)
-- Family photo permissions, isolation and revocation, with an executable model of the photo, complete member stack and empty family states (Theorems 52–54)
+- Family photo permissions, isolation and revocation, with an executable model of the photo, complete member stack and empty family states (Theorems 57–59)
 
 ### 2. Rust Unit, Concurrency, SSRF, CSRF & API Integration Tests
 

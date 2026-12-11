@@ -95,6 +95,27 @@ def check_stack(container: Locator, member_photo: str) -> None:
         expect(avatar).to_be_visible()
 
 
+def check_stack_bounds(container: Locator) -> None:
+    assert container.evaluate("""container => {
+        const box = container.getBoundingClientRect();
+        const avatars = Array.from(container.querySelectorAll('.family-avatar-stack > .avatar'));
+        return avatars.every(avatar => {
+            const r = avatar.getBoundingClientRect();
+            return r.width > 0 && r.height > 0 && r.left >= box.left && r.right <= box.right
+                && r.top >= box.top && r.bottom <= box.bottom;
+        });
+    }"""), f"Stack escaped the {container}"
+
+
+def check_family_visual(container: Locator, member_photo: str, photo: str | None) -> None:
+    expect(container).to_be_visible()
+    if photo:
+        expect(container.locator(".avatar--family > img")).to_have_attribute("src", photo)
+        expect(container.locator(".family-avatar-stack")).to_have_count(0)
+    else:
+        check_stack(container, member_photo)
+
+
 def check_surfaces(page: Page, family: str, member_photo: str, photo: str | None = None) -> None:
     for tab, selector in (
         ("others-wishlists", f'.filter-pill[data-member-id="subgroup:{family}"]'),
@@ -103,16 +124,38 @@ def check_surfaces(page: Page, family: str, member_photo: str, photo: str | None
         ("group-status", f'[data-status-subgroup-id="{family}"] .status-subgroup-card__identity'),
     ):
         page.click(f"#tab-{tab}")
-        container = page.locator(selector)
-        expect(container).to_be_visible()
-        if photo:
-            expect(container.locator(".avatar--family > img")).to_have_attribute("src", photo)
-            expect(container.locator(".family-avatar-stack")).to_have_count(0)
-        else:
-            check_stack(container, member_photo)
+        check_family_visual(page.locator(selector), member_photo, photo)
         assert_no_horizontal_overflow(page, tab)
         assert_all_visible_images_loaded(page, tab)
     page.click("#tab-people-families")
+
+    # Highlighted text confirms that the results came from the filtered query.
+    page.keyboard.press("Control+k")
+    page.click('#global-search-entity-facets [data-search-entity="subgroup"]')
+    page.fill("#global-search-input", "Chen family")
+    result = page.locator('#global-search-results [data-entity-kind="subgroup"]')
+    expect(result.locator(".search-result-item__title mark").first).to_be_visible()
+    expect(page.locator("#global-search-results .search-result-item")).to_have_count(1)
+    expect(result.locator(".search-result-item__title")).to_have_text("Chen family")
+    check_family_visual(result, member_photo, photo)
+    if not photo:
+        check_stack_bounds(result)
+    assert_no_horizontal_overflow(page, "family search result")
+    assert_all_visible_images_loaded(page, "family search result")
+
+    # Reopen before the old close event is handled. Deliver the stale event while
+    # the new fetch is still pending, even on a fast local server.
+    page.evaluate("""() => {
+        const dialog = document.getElementById('modal-global-search');
+        dialog.close();
+        document.getElementById('btn-global-search').click();
+        dialog.dispatchEvent(new Event('close'));
+    }""")
+    expect(result.locator(".search-result-item__title")).to_have_text("Chen family")
+    check_family_visual(result, member_photo, photo)
+    expect(page.locator("#global-search-input")).to_be_focused()
+    page.keyboard.press("Escape")
+    expect(page.locator("#modal-global-search")).to_be_hidden()
 
 
 def capture(page: Page, selector: str, name: str) -> None:
@@ -147,12 +190,27 @@ def exercise(alice: Page, bob: Page, server: RustAppServer, work: Path) -> None:
     expect(empty_trigger.locator(".avatar--family > svg")).to_be_visible()
     expect(empty_trigger.locator(".family-avatar-stack")).to_have_count(0)
 
+    # Matching one person must keep every family member in the resulting stack.
+    search = alice.locator('#toolbar-subgroups [data-toolbar-role="search"]')
+    grouping = alice.locator('#toolbar-subgroups [data-toolbar-role="group-select"]')
+    expect(search).to_be_visible()
+    search.fill("May Chen")
+    expect(alice.locator("#subgroups-grid .subgroup-card")).to_have_count(1)
+    check_stack(trigger, member_photo)
+    grouping.select_option("size_tier")
+    check_stack(trigger, member_photo)
+    grouping.select_option("none")
+    search.clear()
+    expect(alice.locator("#subgroups-grid .subgroup-card")).to_have_count(3)
+
     # A staged image is local to this editor session.
     trigger.press("Enter")
     check_stack(alice.locator("#avatar-modal-preview"), member_photo)
     expect(alice.locator("#btn-avatar-remove")).to_be_hidden()
     alice.set_input_files("#input-avatar-file", landscape)
-    expect(alice.locator("#btn-avatar-save")).to_be_focused()
+    expect(alice.locator("#btn-avatar-save")).to_be_enabled()
+    # Decoding can retain picker focus or move it to the newly enabled save button.
+    expect(alice.locator("#btn-avatar-save:focus, #btn-avatar-choose-file:focus")).to_be_visible()
     staged_image = alice.locator("#avatar-modal-preview img").element_handle()
     alice.click("#btn-avatar-cancel")
     expect(trigger).to_be_focused()
@@ -192,6 +250,7 @@ def exercise(alice: Page, bob: Page, server: RustAppServer, work: Path) -> None:
     trigger.click()
     expect(alice.locator("#avatar-modal-preview img")).to_have_attribute("src", photo)
     expect(alice.locator("#btn-avatar-remove")).to_be_visible()
+    expect(alice.locator("#modal-avatar .avatar-privacy-note__text")).to_contain_text("this circle only")
     assert_no_horizontal_overflow(alice, "family photo editor")
     if "--proofs" in sys.argv:
         alice.set_viewport_size({"width": 390, "height": 1050})
@@ -227,15 +286,7 @@ def check_large_family(alice: Page, bob: Page, group: str, chen: str, bob_trigge
         expect(bob_trigger).to_have_accessible_name(re.compile("Chen family"))
         avatars = bob_trigger.locator(".family-avatar-stack > .avatar")
         expect(avatars).to_have_count(11)
-        assert bob_trigger.evaluate("""trigger => {
-            const box = trigger.getBoundingClientRect();
-            const avatars = Array.from(trigger.querySelectorAll('.family-avatar-stack > .avatar'));
-            return avatars.every(avatar => {
-                const r = avatar.getBoundingClientRect();
-                return r.width > 0 && r.height > 0 && r.left >= box.left && r.right <= box.right
-                    && r.top >= box.top && r.bottom <= box.bottom;
-            });
-        }"""), f"Stack escaped the photo button in {locale}"
+        check_stack_bounds(bob_trigger)
         assert_no_horizontal_overflow(bob, f"large family in {locale}")
         if locale == "ar":
             capture(bob, f'.subgroup-card[data-subgroup-id="{chen}"]', "rtl")

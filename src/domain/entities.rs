@@ -122,6 +122,14 @@ impl Subgroup {
     pub fn has_custom_avatar(&self) -> bool {
         self.avatar_id.is_some()
     }
+
+    pub fn avatar_source(&self) -> AvatarSource {
+        if self.has_custom_avatar() {
+            AvatarSource::Custom
+        } else {
+            AvatarSource::None
+        }
+    }
 }
 
 /// Indicates which layer supplies a member's effective displayed avatar in a group.

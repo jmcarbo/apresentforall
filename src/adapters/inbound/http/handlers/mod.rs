@@ -10,6 +10,7 @@ pub mod groups;
 pub mod health;
 pub mod mail;
 pub mod presents;
+pub mod search;
 
 pub(crate) fn is_json_content_type(headers: &HeaderMap) -> bool {
     let Some(raw) = headers

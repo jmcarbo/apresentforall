@@ -42,6 +42,7 @@ use crate::application::mail_service::MailService;
 use crate::application::metadata_service::MetadataService;
 use crate::application::ports::EmailGateway;
 use crate::application::present_service::PresentService;
+use crate::application::search_service::SearchService;
 use crate::config::{AppConfig, MailProviderKind};
 use crate::domain::errors::DomainError;
 
@@ -160,6 +161,13 @@ pub fn build_app_runtime(config: &AppConfig) -> Result<AppRuntime, DomainError> 
         group_lock.clone(),
     ));
 
+    let search_service = Arc::new(SearchService::new(
+        group_repo.clone(),
+        present_repo.clone(),
+        user_repo.clone(),
+        group_lock.clone(),
+    ));
+
     let group_transfer_service = Arc::new(
         GroupTransferService::new(
             group_repo.clone(),
@@ -245,6 +253,7 @@ pub fn build_app_runtime(config: &AppConfig) -> Result<AppRuntime, DomainError> 
         metadata_service,
         mail_service,
         compliance_service: compliance_service.clone(),
+        search_service,
         cookie_secure: config.cookie_secure,
         allow_private_scrape_urls: config.allow_private_scrape_urls,
         allowed_origin: OriginTuple::from_url_str(&config.google_oauth.redirect_uri),
