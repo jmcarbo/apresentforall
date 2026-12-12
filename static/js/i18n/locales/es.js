@@ -114,7 +114,7 @@ export default {
     'Otras personas del grupo pueden reservar tus regalos para evitar duplicados, pero el estado de compra se oculta estrictamente en el servidor para mantener la sorpresa.',
   'composer.title': 'Añadir un deseo a tu lista',
   'composer.subtitle':
-    'Pega el enlace de un producto para rellenar nombre, descripción, foto y precio, y revísalo antes de guardar.',
+    'Pega el enlace del producto o arrastra una foto con enlace. Revisa los datos antes de guardar.',
   'composer.url_label': 'Enlace del producto',
   'composer.url_placeholder': 'https://ejemplo.com/producto/tetera-ceramica',
   'composer.fetch_btn': 'Obtener Datos',
@@ -128,7 +128,7 @@ export default {
   'composer.target_self': 'Para mí',
   'composer.target_family': 'Mi familia: {name}',
   'composer.image_label': 'URL de imagen (opcional)',
-  'composer.image_placeholder': 'Se rellena desde el enlace o pega una URL de imagen',
+  'composer.image_placeholder': 'Pega una foto de internet o su URL',
   'composer.preview_label': 'Vista previa',
   'composer.preview_placeholder': 'La vista previa aparece aquí',
   'composer.preview_alt': 'Vista previa del regalo seleccionado',
@@ -958,7 +958,10 @@ export default {
   'composer.url_filled_ready_with_site':
     'Se rellenó {fields} desde {site}. Revísalo o edítalo antes de guardar.',
   'composer.url_filled_link_only':
-    'La tienda no estaba disponible. Las sugerencias se basan únicamente en el enlace. Revisa tu deseo antes de guardar.',
+    'La tienda no está disponible. Revisa los datos sugeridos a partir del enlace. Puedes pegar una foto del producto en el campo de la URL de imagen.',
+  'composer.photo_needs_link': 'Foto añadida. Pega el enlace del producto para buscar los datos.',
+  'composer.url_shared_photo':
+    'Se ha añadido la foto que has compartido. La tienda no ha podido confirmar todos los datos. Revísalos antes de guardar.',
   'composer.url_filled_ready_generic':
     'Se rellenó {fields}. Revísalo o edítalo antes de guardar.',
   'composer.url_filled_check_currency_with_site':

@@ -114,7 +114,7 @@ export default {
     'Altres persones del grup poden reservar els teus regals per evitar duplicats, però l’estat de compra resta ocult al servidor perquè cada regal sigui una sorpresa.',
   'composer.title': 'Afegeix un desig a la teva llista',
   'composer.subtitle':
-    'Enganxa l’enllaç d’un producte per emplenar nom, descripció, foto i preu, i revisa’l abans de desar.',
+    'Enganxa l’enllaç del producte o arrossega-hi una foto amb enllaç. Revisa les dades abans de desar el desig.',
   'composer.url_label': 'Enllaç del producte',
   'composer.url_placeholder': 'https://exemple.cat/producte/tetera-ceramica',
   'composer.fetch_btn': 'Obtén Dades',
@@ -128,7 +128,7 @@ export default {
   'composer.target_self': 'Per a mi',
   'composer.target_family': 'La meva família: {name}',
   'composer.image_label': 'URL de la imatge (opcional)',
-  'composer.image_placeholder': 'S’emplena des de l’enllaç o enganxa una URL d’imatge',
+  'composer.image_placeholder': 'Enganxa una foto del web o la seva URL',
   'composer.preview_label': 'Previsualització',
   'composer.preview_placeholder': 'La previsualització apareixerà aquí',
   'composer.preview_alt': 'Previsualització del regal seleccionat',
@@ -957,7 +957,10 @@ export default {
   'composer.url_filled_ready_with_site':
     'S’ha emplenat {fields} des de {site}. Revisa-ho o edita-ho abans de desar.',
   'composer.url_filled_link_only':
-    'La botiga no estava disponible. Els suggeriments es basen només en l’enllaç. Revisa el teu desig abans de desar-lo.',
+    'La botiga no està disponible. Revisa les dades suggerides a partir de l’enllaç. Pots enganxar una foto del producte al camp URL de la imatge.',
+  'composer.photo_needs_link': 'Foto afegida. Enganxa l’enllaç del producte per consultar-ne les dades.',
+  'composer.url_shared_photo':
+    'S’ha afegit la foto que has compartit. La botiga no ha pogut confirmar totes les dades. Revisa-les abans de desar el desig.',
   'composer.url_filled_ready_generic':
     'S’ha emplenat {fields}. Revisa-ho o edita-ho abans de desar.',
   'composer.url_filled_check_currency_with_site':

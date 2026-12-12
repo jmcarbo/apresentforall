@@ -4,6 +4,7 @@
  */
 
 import * as api from './api.js';
+import { readWishTransfer } from './wish_transfer.js';
 import {
   state,
   resetState,
@@ -569,7 +570,7 @@ function createWishFormState() {
     dirty: new Set(),
     autoFilled: new Set(),
     controller: null,
-    pasteTimer: null,
+    hasSharedPhoto: false,
   };
 }
 
@@ -598,10 +599,6 @@ function abortWishFormExtraction(kind) {
   const st = wishFormState[kind];
   if (!st) return;
   st.seq += 1;
-  if (st.pasteTimer) {
-    window.clearTimeout(st.pasteTimer);
-    st.pasteTimer = null;
-  }
   if (st.controller) {
     try {
       st.controller.abort();
@@ -746,9 +743,9 @@ function updateImagePreview(
 
   const img = el('img', {
     className: 'composer-preview__img',
-    src: safeUrl,
     alt: altTitle ? `${t('composer.preview_alt')}: ${altTitle}` : t('composer.preview_alt'),
     referrerpolicy: 'no-referrer',
+    src: safeUrl,
   });
 
   const showLoadError = () => {
@@ -5505,13 +5502,26 @@ function clearStaleWishFields(ctx, fieldsToClear) {
       ctx.priceInput.value = '';
     } else if (field === 'image' && ctx.imageInput) {
       ctx.imageInput.value = '';
+      ctx.state.hasSharedPhoto = false;
       updateImagePreview(ctx.previewWrapper, ctx.previewBox, '', ctx.emptyPreviewLabelKey);
     }
     ctx.state.autoFilled.delete(field);
   }
 }
 
-async function extractIntoWishForm(kind, rawUrl, { isAuto = false } = {}) {
+function fillWishPhoto(ctx, url) {
+  if (!ctx.imageInput || ctx.state.dirty.has('image')) return false;
+  if (ctx.imageInput.value === url) return true;
+  ctx.imageInput.value = url;
+  setWishFieldError(ctx.imageInput, ctx.errors.image, '');
+  ctx.state.autoFilled.add('image');
+  updateImagePreview(
+    ctx.previewWrapper, ctx.previewBox, url, ctx.emptyPreviewLabelKey, ctx.nameInput?.value.trim()
+  );
+  return true;
+}
+
+async function extractIntoWishForm(kind, rawUrl, { isAuto = false, sharedPhoto = null } = {}) {
   const ctx = getWishFormContext(kind);
   const safeUrl = normalizePastedStoreUrl(rawUrl);
   if (!safeUrl) {
@@ -5528,15 +5538,28 @@ async function extractIntoWishForm(kind, rawUrl, { isAuto = false } = {}) {
     ctx.urlInput.value = safeUrl;
   }
 
-  if (isAuto && ctx.state.lastAutoUrls.has(safeUrl)) {
-    return;
+  const alreadyRequested = ctx.state.lastAutoUrls.has(safeUrl);
+  if (isAuto && alreadyRequested && !sharedPhoto) return;
+
+  abortWishFormExtraction(kind);
+  const sameProduct = alreadyRequested || ctx.state.sourceUrl === safeUrl;
+  if (!sameProduct) clearStaleWishFields(ctx, ctx.state.autoFilled);
+  // Fill initially empty fields, but respect edits (even clears) made
+  // while the request is pending.
+  for (const [field, input] of [
+    ['name', ctx.nameInput], ['description', ctx.descInput],
+    ['price', ctx.priceInput], ['image', ctx.imageInput],
+  ]) {
+    if (!input?.value.trim()) ctx.state.dirty.delete(field);
+  }
+  // Keep a supplied photo even when the user saves before a slow store
+  // responds. Never downgrade a selected store photo on a failed retry.
+  if (sharedPhoto && (!ctx.imageInput?.value || ctx.state.hasSharedPhoto)) {
+    ctx.state.hasSharedPhoto = fillWishPhoto(ctx, sharedPhoto);
   }
 
-  // Abort any previous in-flight lookup for this form before starting a new one.
-  abortWishFormExtraction(kind);
-
-  const prevSourceUrl = ctx.state.sourceUrl;
-  const isUrlChanged = Boolean(prevSourceUrl && prevSourceUrl !== safeUrl);
+  const retry = ctx.state.sourceUrl === safeUrl;
+  ctx.state.sourceUrl = safeUrl;
   // Only deduplicate the current lookup and its canonical URL. A previous
   // size must be fetched again when switching back to it.
   ctx.state.lastAutoUrls.clear();
@@ -5551,8 +5574,7 @@ async function extractIntoWishForm(kind, rawUrl, { isAuto = false } = {}) {
   setPriceCurrencyNote(ctx.priceNoteBox, '', ctx.priceInput);
   setFetchStatus(ctx.statusBox, 'loading', t('toast.url_fetching'));
 
-  const shouldClearMissing = (fieldName) =>
-    !ctx.state.dirty.has(fieldName) && (ctx.state.autoFilled.has(fieldName) || isUrlChanged);
+  const shouldClearMissing = (fieldName) => ctx.state.autoFilled.has(fieldName);
 
   try {
     const meta = await api.extractUrlMetadata(safeUrl, {
@@ -5571,10 +5593,7 @@ async function extractIntoWishForm(kind, rawUrl, { isAuto = false } = {}) {
     }
     ctx.state.sourceUrl = effectiveUrl;
 
-    const canOverwrite = (fieldName, inputEl) => {
-      if (!inputEl) return false;
-      return !ctx.state.dirty.has(fieldName) || !inputEl.value.trim();
-    };
+    const canOverwrite = (fieldName, inputEl) => inputEl && !ctx.state.dirty.has(fieldName);
 
     const filledFieldKeys = [];
     let skippedDirtyCount = 0;
@@ -5657,26 +5676,16 @@ async function extractIntoWishForm(kind, rawUrl, { isAuto = false } = {}) {
       clearStaleWishFields(ctx, ['price']);
     }
 
-    const safeImg = sanitizeHttpUrl(meta?.image_url);
+    const storePhoto = sanitizeHttpUrl(meta?.image_url);
     if (ctx.imageInput) {
-      if (safeImg) {
-        if (canOverwrite('image', ctx.imageInput)) {
-          ctx.imageInput.value = safeImg;
-          setWishFieldError(ctx.imageInput, ctx.errors.image, '');
-          ctx.state.dirty.delete('image');
-          ctx.state.autoFilled.add('image');
-          updateImagePreview(
-            ctx.previewWrapper,
-            ctx.previewBox,
-            safeImg,
-            ctx.emptyPreviewLabelKey,
-            ctx.nameInput?.value.trim() || ''
-          );
+      if (storePhoto) {
+        if (fillWishPhoto(ctx, storePhoto)) {
+          ctx.state.hasSharedPhoto = false;
           filledFieldKeys.push('composer.field_photo');
         } else {
           skippedDirtyCount += 1;
         }
-      } else if (shouldClearMissing('image')) {
+      } else if (!retry && !ctx.state.hasSharedPhoto && shouldClearMissing('image')) {
         clearStaleWishFields(ctx, ['image']);
       }
     }
@@ -5686,7 +5695,9 @@ async function extractIntoWishForm(kind, rawUrl, { isAuto = false } = {}) {
     const hasDescNow = Boolean(ctx.descInput?.value.trim());
     const fieldsFormatted = formatLocalizedFieldList(filledFieldKeys);
 
-    if (meta?.link_only === true) {
+    if (ctx.state.hasSharedPhoto) {
+      setFetchStatus(ctx.statusBox, 'warning', t('composer.url_shared_photo'));
+    } else if (meta?.link_only === true) {
       setFetchStatus(ctx.statusBox, 'warning', t('composer.url_filled_link_only'));
     } else if (filledFieldKeys.length === 0) {
       if (currencyMismatch) {
@@ -5751,10 +5762,6 @@ async function extractIntoWishForm(kind, rawUrl, { isAuto = false } = {}) {
       return;
     }
     ctx.state.lastAutoUrls.delete(safeUrl);
-    if (isUrlChanged) {
-      clearStaleWishFields(ctx, ['name', 'description', 'price', 'image']);
-      ctx.state.sourceUrl = safeUrl;
-    }
     setFetchStatus(ctx.statusBox, 'error', mapScrapeErrorToLocalizedMessage(err));
   } finally {
     if (seq === ctx.state.seq) {
@@ -5769,6 +5776,7 @@ function resetPresentComposer() {
   abortWishFormExtraction('composer');
   dom.addPresentForm.reset();
   wishFormState.composer.lastAutoUrls.clear();
+  wishFormState.composer.hasSharedPhoto = false;
   wishFormState.composer.sourceUrl = '';
   wishFormState.composer.dirty.clear();
   wishFormState.composer.autoFilled.clear();
@@ -5845,9 +5853,9 @@ async function handleAddPresentSubmit(event) {
   event.preventDefault();
   if (!state.activeGroupId) return;
 
-  abortWishFormExtraction('composer');
   const validated = validateWishFormFields(getWishFormContext('composer'));
   if (!validated) return;
+  abortWishFormExtraction('composer');
 
   const payload = { ...validated };
 
@@ -6028,6 +6036,7 @@ function openEditPresentModal(presentId) {
 
   abortWishFormExtraction('edit');
   wishFormState.edit.lastAutoUrls.clear();
+  wishFormState.edit.hasSharedPhoto = false;
   if (present.url) wishFormState.edit.lastAutoUrls.add(present.url);
   wishFormState.edit.sourceUrl = present.url || '';
   wishFormState.edit.dirty.clear();
@@ -6085,11 +6094,11 @@ async function handleEditPresentSubmit(event) {
   event.preventDefault();
   if (!state.activeGroupId || !editModalTargetState || dom.btnSavePresent.disabled) return;
 
-  abortWishFormExtraction('edit');
   const ctx = getWishFormContext('edit');
   const presentId = dom.editPresentId.value;
   const validated = validateWishFormFields(ctx);
   if (!validated) return;
+  abortWishFormExtraction('edit');
 
   const nextTargetVal = dom.editPresentTarget?.value || editModalTargetState.initialValue;
   const targetChanged = nextTargetVal !== editModalTargetState.initialValue;
@@ -6196,6 +6205,7 @@ function openAddTargetPresentModal({ targetKind, targetId, targetName }) {
   abortWishFormExtraction('target');
   dom.formAddTargetPresent.reset();
   wishFormState.target.lastAutoUrls.clear();
+  wishFormState.target.hasSharedPhoto = false;
   wishFormState.target.sourceUrl = '';
   wishFormState.target.dirty.clear();
   wishFormState.target.autoFilled.clear();
@@ -6236,11 +6246,11 @@ async function handleAddTargetPresentSubmit(event) {
   event.preventDefault();
   if (!state.activeGroupId) return;
 
-  abortWishFormExtraction('target');
   const target_kind = dom.targetPresentKind.value;
   const target_id = dom.targetPresentId.value;
   const validated = validateWishFormFields(getWishFormContext('target'));
   if (!validated) return;
+  abortWishFormExtraction('target');
 
   const groupId = state.activeGroupId;
   dom.btnSubmitTargetPresent.disabled = true;
@@ -9305,6 +9315,10 @@ function bindEvents() {
 
   const bindWishFormUX = (kind) => {
     const ctx = getWishFormContext(kind);
+    const setPastedPhoto = (image) => {
+      ctx.imageInput.value = image;
+      ctx.imageInput.dispatchEvent(new Event('input', { bubbles: true }));
+    };
     if (ctx.fetchBtn) {
       ctx.fetchBtn.addEventListener('click', () => {
         if (ctx.fetchBtn.getAttribute('aria-disabled') === 'true') return;
@@ -9314,51 +9328,39 @@ function bindEvents() {
     if (ctx.urlInput) {
       ctx.urlInput.addEventListener('input', () => {
         setWishFieldError(ctx.urlInput, ctx.errors.url, '');
-        if (!ctx.urlInput.value.trim()) {
+        // Even a partial edit must invalidate a pending lookup before its
+        // result can replace the new URL, title or photo.
+        const current = ctx.urlInput.value.trim();
+        if (!ctx.state.lastAutoUrls.has(current) && current !== ctx.state.sourceUrl) {
           abortWishFormExtraction(kind);
+          clearStaleWishFields(ctx, ctx.state.autoFilled);
           ctx.state.lastAutoUrls.clear();
+          ctx.state.hasSharedPhoto = false;
+          ctx.state.sourceUrl = '';
           setFetchStatus(ctx.statusBox, '', '');
           setPriceCurrencyNote(ctx.priceNoteBox, '', ctx.priceInput);
         }
       });
-      ctx.urlInput.addEventListener('paste', (event) => {
-        const pasted = event.clipboardData?.getData('text') || '';
-        const normalized = normalizePastedStoreUrl(pasted);
-        if (!normalized) return;
-
-        if (ctx.state.pasteTimer) {
-          window.clearTimeout(ctx.state.pasteTimer);
-          ctx.state.pasteTimer = null;
-        }
-
-        // If pasting a complete URL while an existing non-empty URL is in the input without
-        // selecting all text, replace cleanly rather than concatenating two URLs together.
-        const existing = ctx.urlInput.value.trim();
-        const selStart = ctx.urlInput.selectionStart ?? 0;
-        const selEnd = ctx.urlInput.selectionEnd ?? 0;
-        const replacesWhole = !existing || (selStart === 0 && selEnd >= ctx.urlInput.value.length);
-
-        if (!replacesWhole || pasted.trim() !== normalized) {
+      const receiveProduct = (event) => {
+        const { url, image } = readWishTransfer(event.clipboardData || event.dataTransfer);
+        if (image && !url) {
+          // A bare photo must not replace the current product URL.
           event.preventDefault();
-          ctx.urlInput.value = normalized;
-          setWishFieldError(ctx.urlInput, ctx.errors.url, '');
-          extractIntoWishForm(kind, normalized, { isAuto: true });
+          if (ctx.imageInput && !ctx.imageInput.value) {
+            setPastedPhoto(image);
+            if (!ctx.urlInput.value.trim()) {
+              setFetchStatus(ctx.statusBox, 'warning', t('composer.photo_needs_link'));
+            }
+          }
           return;
         }
-
-        const pasteSeq = ctx.state.seq;
-        ctx.state.pasteTimer = window.setTimeout(() => {
-          ctx.state.pasteTimer = null;
-          if (pasteSeq !== ctx.state.seq) return;
-          const liveRaw = ctx.urlInput.value.trim();
-          if (!liveRaw) return;
-          const current = normalizePastedStoreUrl(liveRaw);
-          if (!current) return;
-          ctx.urlInput.value = current;
-          setWishFieldError(ctx.urlInput, ctx.errors.url, '');
-          extractIntoWishForm(kind, current, { isAuto: true });
-        }, 30);
-      });
+        if (!url) return;
+        // A shared link replaces the current link, regardless of the cursor.
+        event.preventDefault();
+        extractIntoWishForm(kind, url, { isAuto: true, sharedPhoto: image });
+      };
+      ctx.urlInput.addEventListener('paste', receiveProduct);
+      ctx.urlInput.addEventListener('drop', receiveProduct);
     }
     if (ctx.nameInput) {
       ctx.nameInput.addEventListener('input', () => {
@@ -9383,7 +9385,16 @@ function bindEvents() {
       });
     }
     if (ctx.imageInput) {
+      const receivePhoto = (event) => {
+        const { image } = readWishTransfer(event.clipboardData || event.dataTransfer);
+        if (!image) return;
+        event.preventDefault();
+        setPastedPhoto(image);
+      };
+      ctx.imageInput.addEventListener('paste', receivePhoto);
+      ctx.imageInput.addEventListener('drop', receivePhoto);
       ctx.imageInput.addEventListener('input', () => {
+        ctx.state.hasSharedPhoto = false;
         ctx.state.dirty.add('image');
         ctx.state.autoFilled.delete('image');
         setWishFieldError(ctx.imageInput, ctx.errors.image, '');

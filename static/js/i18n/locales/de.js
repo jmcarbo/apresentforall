@@ -114,7 +114,7 @@ export default {
     'Andere Mitglieder können deine Wünsche reservieren, um Doppelkäufe zu vermeiden. Der Kaufstatus bleibt auf dem Server strikt vor dir verborgen.',
   'composer.title': 'Wunsch zur Liste hinzufügen',
   'composer.subtitle':
-    'Füge einen Produktlink ein, um Name, Beschreibung, Bild und Preis automatisch auszufüllen — und prüfe alles vor dem Speichern.',
+    'Füge einen Produktlink ein oder ziehe ein verlinktes Foto hierher. Prüfe die Angaben vor dem Speichern.',
   'composer.url_label': 'Produktlink',
   'composer.url_placeholder': 'https://beispiel.de/produkt/keramik-kanne',
   'composer.fetch_btn': 'Details laden',
@@ -128,7 +128,7 @@ export default {
   'composer.target_self': 'Für mich',
   'composer.target_family': 'Meine Familie: {name}',
   'composer.image_label': 'Bild-URL (optional)',
-  'composer.image_placeholder': 'Wird automatisch geladen oder Bild-URL einfügen',
+  'composer.image_placeholder': 'Webbild oder Bild-URL einfügen',
   'composer.preview_label': 'Vorschau',
   'composer.preview_placeholder': 'Bildvorschau erscheint hier',
   'composer.preview_alt': 'Vorschau des gewählten Geschenks',
@@ -957,7 +957,10 @@ export default {
   'composer.url_filled_ready_with_site':
     '{fields} von {site} ausgefüllt. Vor dem Speichern prüfen oder anpassen.',
   'composer.url_filled_link_only':
-    'Der Shop war nicht erreichbar. Die Vorschläge beruhen allein auf dem Link. Bitte prüfe deinen Wunsch vor dem Speichern.',
+    'Der Shop war nicht erreichbar. Prüfe die Angaben aus dem Link. Du kannst ein Produktfoto in das Feld für die Bild-URL einfügen.',
+  'composer.photo_needs_link': 'Foto eingefügt. Füge den Produktlink ein, um die Details abzurufen.',
+  'composer.url_shared_photo':
+    'Dein Foto wurde eingefügt. Der Shop konnte nicht alle Angaben bestätigen. Prüfe sie vor dem Speichern.',
   'composer.url_filled_ready_generic':
     '{fields} ausgefüllt. Vor dem Speichern prüfen oder anpassen.',
   'composer.url_filled_check_currency_with_site':

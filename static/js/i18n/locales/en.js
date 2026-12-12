@@ -114,7 +114,7 @@ export default {
     'Others in this group can claim your gifts to avoid duplicates, but buyer status is strictly hidden from you on the server so every gift stays a surprise.',
   'composer.title': 'Add a wish to your list',
   'composer.subtitle':
-    'Paste a product link to auto-fill the name, description, photo, and price — then review before saving.',
+    'Paste a product link or drag a linked photo here. Check the details before saving.',
   'composer.url_label': 'Product link',
   'composer.url_placeholder': 'https://example.com/product/ceramic-pour-over-kettle',
   'composer.fetch_btn': 'Fetch Details',
@@ -128,7 +128,7 @@ export default {
   'composer.target_self': 'Myself',
   'composer.target_family': 'My family: {name}',
   'composer.image_label': 'Image URL (optional)',
-  'composer.image_placeholder': 'Auto-filled from store link or paste an image URL',
+  'composer.image_placeholder': 'Paste a photo from the web or its URL',
   'composer.preview_label': 'Preview',
   'composer.preview_placeholder': 'Image preview appears here',
   'composer.preview_alt': 'Selected gift preview',
@@ -956,7 +956,10 @@ export default {
   'composer.url_filled_ready_with_site':
     'Filled {fields} from {site}. Review or edit before saving.',
   'composer.url_filled_link_only':
-    'The store was unavailable. Any suggested details were inferred from the link. Review your wish before saving.',
+    'The store was unavailable. Check the details suggested from the link. You can paste a product photo into the Image URL field.',
+  'composer.photo_needs_link': 'Photo added. Paste the product link to look up the details.',
+  'composer.url_shared_photo':
+    'Added the photo you shared. Check the details before saving. The store could not verify them all.',
   'composer.url_filled_ready_generic':
     'Filled {fields}. Review or edit before saving.',
   'composer.url_filled_check_currency_with_site':
