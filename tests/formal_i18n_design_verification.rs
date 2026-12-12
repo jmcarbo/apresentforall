@@ -3,7 +3,7 @@
 //!   - `static/js/i18n/locales/{en,es,ca,fr,de,ar}.js`
 //!   - `static/js/i18n/index.js`
 //!   - `static/index.html`
-//!   - `static/js/{api,app,components,compliance,list_tools,search,state}.js`
+//!   - `static/js/{api,app,components,compliance,list_tools,search,state,wish_transfer}.js`
 //!   - `static/css/{tokens,base,layout,components,search}.css`
 //!   - `src/adapters/inbound/http/mod.rs` (`Cache-Control: no-cache` on static assets)
 
@@ -381,6 +381,7 @@ fn formal_witness_theorems_40_to_43_six_locale_i18n_completeness_parity_and_xss_
         "list_tools.js",
         "search.js",
         "state.js",
+        "wish_transfer.js",
         "i18n/index.js",
     ] {
         let js_path = repo_root().join("static/js").join(file);

@@ -114,7 +114,7 @@ export default {
     'يمكن لأعضاء المجموعة حجز هداياك لتجنب التكرار، لكن حالة الشراء مخفية عنك تمامًا على الخادم لتبقى كل هدية مفاجأة.',
   'composer.title': 'أضف أمنية إلى قائمتك',
   'composer.subtitle':
-    'الصق رابط منتج لملء الاسم والوصف والصورة والسعر تلقائيًا — ثم راجعها قبل الحفظ.',
+    'الصق رابط المنتج أو اسحب صورة مرتبطة به إلى هنا. راجع التفاصيل قبل الحفظ.',
   'composer.url_label': 'رابط المنتج',
   'composer.url_placeholder': 'https://example.com/product/ceramic-kettle',
   'composer.fetch_btn': 'جلب التفاصيل',
@@ -128,7 +128,7 @@ export default {
   'composer.target_self': 'لنفسي',
   'composer.target_family': 'عائلتي: {name}',
   'composer.image_label': 'رابط الصورة (اختياري)',
-  'composer.image_placeholder': 'يُملأ تلقائيًا من رابط المتجر أو الصق رابط صورة',
+  'composer.image_placeholder': 'الصق صورة من الويب أو رابطها',
   'composer.preview_label': 'معاينة',
   'composer.preview_placeholder': 'تظهر معاينة الصورة هنا',
   'composer.preview_alt': 'معاينة الهدية المختارة',
@@ -957,7 +957,10 @@ export default {
   'composer.url_filled_ready_with_site':
     'تمت تعبئة {fields} من {site}. راجع التفاصيل أو عدّلها قبل الحفظ.',
   'composer.url_filled_link_only':
-    'تعذّر الوصول إلى المتجر. تستند أي اقتراحات إلى الرابط وحده. راجع أمنيتك قبل الحفظ.',
+    'تعذّر الوصول إلى المتجر. راجع التفاصيل المقترحة من الرابط. يمكنك لصق صورة المنتج في حقل رابط الصورة.',
+  'composer.photo_needs_link': 'تمت إضافة الصورة. الصق رابط المنتج للبحث عن التفاصيل.',
+  'composer.url_shared_photo':
+    'تمت إضافة الصورة التي شاركتها. تعذر تأكيد جميع التفاصيل من المتجر. راجعها قبل الحفظ.',
   'composer.url_filled_ready_generic':
     'تمت تعبئة {fields}. راجع التفاصيل أو عدّلها قبل الحفظ.',
   'composer.url_filled_check_currency_with_site':

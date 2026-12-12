@@ -105,7 +105,7 @@ def check_size_reselection(page: Page, origin: str) -> None:
         page.route("**/api/presents/extract-url", lambda route: route.fulfill(json=draft), times=1)
         page.evaluate("url => navigator.clipboard.writeText(url)", url)
         with page.expect_response("**/api/presents/extract-url", timeout=5000) as response:
-            field.press("Control+v")
+            field.press("ControlOrMeta+v")
         assert response.value.request.post_data_json["url"] == url
         expect(field).to_have_value(url)
         expect(page.locator("#input-present-description")).to_have_value(draft["description"])

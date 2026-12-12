@@ -2,10 +2,12 @@ use std::collections::HashMap;
 use std::sync::LazyLock;
 
 use scraper::{ElementRef, Html, Node, Selector};
-use serde_json::Value;
 use url::Url;
 
 use super::asics::ProductLink;
+use super::images;
+use super::ssrf::validate_url_precheck;
+use super::structured::{self, Identity, Price};
 use crate::domain::entities::ExtractedPresentMetadata;
 use crate::domain::rules::{MAX_PRICE_CENTS, MAX_URL_LEN};
 
@@ -14,22 +16,24 @@ pub const MAX_EXTRACTED_DESC_LEN: usize = 1000;
 pub const MAX_EXTRACTED_SITE_LEN: usize = 120;
 pub const MAX_IMAGE_URL_LEN: usize = MAX_URL_LEN;
 
-const MAX_JSON_LD_SCRIPTS: usize = 8;
-const MAX_JSON_LD_BYTES: usize = 64 * 1024;
 const MAX_SCAN_ELEMENTS: usize = 150;
 const MAX_NODE_TEXT_BYTES: usize = 4 * 1024;
-const MAX_JSON_LD_DEPTH: usize = 12;
 
-static SEL_JSON_LD: LazyLock<Option<Selector>> =
-    LazyLock::new(|| Selector::parse(r#"script[type="application/ld+json"]"#).ok());
+static SEL_BASE: LazyLock<Option<Selector>> = LazyLock::new(|| Selector::parse("base[href]").ok());
 static SEL_META: LazyLock<Option<Selector>> = LazyLock::new(|| Selector::parse("meta").ok());
 static SEL_TITLE: LazyLock<Option<Selector>> = LazyLock::new(|| Selector::parse("title").ok());
 static SEL_H1: LazyLock<Option<Selector>> = LazyLock::new(|| Selector::parse("h1").ok());
 static SEL_P: LazyLock<Option<Selector>> = LazyLock::new(|| Selector::parse("p").ok());
+static SEL_ITEM_SCOPE: LazyLock<Option<Selector>> =
+    LazyLock::new(|| Selector::parse("[itemscope][itemtype]").ok());
+static SEL_ITEMPROP_NAME: LazyLock<Option<Selector>> =
+    LazyLock::new(|| Selector::parse("[itemprop~=name i]").ok());
+static SEL_ITEMPROP_DESCRIPTION: LazyLock<Option<Selector>> =
+    LazyLock::new(|| Selector::parse("[itemprop~=description i]").ok());
 static SEL_ITEMPROP_PRICE: LazyLock<Option<Selector>> =
-    LazyLock::new(|| Selector::parse(r#"[itemprop="price"]"#).ok());
+    LazyLock::new(|| Selector::parse("[itemprop~=price i]").ok());
 static SEL_ITEMPROP_CURRENCY: LazyLock<Option<Selector>> =
-    LazyLock::new(|| Selector::parse(r#"[itemprop="priceCurrency"]"#).ok());
+    LazyLock::new(|| Selector::parse("[itemprop~=priceCurrency i]").ok());
 
 #[derive(Default)]
 struct MetaTags {
@@ -65,7 +69,9 @@ fn collect_meta_tags(document: &Html) -> MetaTags {
         if let Some(prop) = el.value().attr("property") {
             let key = prop.trim().to_ascii_lowercase();
             if !key.is_empty() {
-                tags.by_property.entry(key).or_insert_with(|| content.clone());
+                tags.by_property
+                    .entry(key)
+                    .or_insert_with(|| content.clone());
             }
         }
         if let Some(name) = el.value().attr("name") {
@@ -78,59 +84,91 @@ fn collect_meta_tags(document: &Html) -> MetaTags {
     tags
 }
 
-/// Pure generic HTML metadata extractor supporting JSON-LD Product/ProductGroup/Book,
+/// Only change the resolution of relative images. A <base> never changes
+/// the page identity, the saved link, or the origin of the next request.
+fn image_base(document: &Html, page: &Url) -> Option<Url> {
+    let href = document.select(SEL_BASE.as_ref()?).next()?.attr("href")?;
+    if href.len() > MAX_URL_LEN {
+        return None;
+    }
+    let base = page.join(href).ok()?;
+    if base.scheme() == "http" && base.origin() != page.origin() {
+        return None;
+    }
+    validate_url_precheck(&base, base.origin() == page.origin(), false).ok()?;
+    Some(base)
+}
+
+/// Pure generic HTML metadata extractor supporting JSON-LD products,
 /// OpenGraph, Twitter Cards, Schema.org microdata, standard HTML tags, and URL slug fallback.
 pub fn extract_generic_metadata(document: &Html, base_url: &Url) -> ExtractedPresentMetadata {
+    let submitted = super::links::clean_share_link(base_url);
+    extract_for_submission(document, &submitted, &submitted)
+}
+
+pub(super) fn extract_for_submission(
+    document: &Html,
+    base_url: &Url,
+    submitted: &Url,
+) -> ExtractedPresentMetadata {
     let asics = ProductLink::parse(base_url);
-    let json_ld = extract_json_ld_product(document, asics.as_ref());
+    let base = image_base(document, base_url);
+    let image_base = base.as_ref().unwrap_or(base_url);
     let meta = collect_meta_tags(document);
-
+    let social = ["product:price", "og:price"].iter().find_map(|prefix| {
+        let amount = meta.get_prop_or_name(&format!("{prefix}:amount"))?;
+        let currency = meta.get_prop_or_name(&format!("{prefix}:currency"));
+        declared_price(&amount, currency.as_deref())
+    });
+    let product = structured::extract(
+        document,
+        base_url,
+        image_base,
+        asics.as_ref(),
+        social.as_ref(),
+    );
     let og_title = meta.get_prop_or_name("og:title");
-    let og_desc = meta.get_prop_or_name("og:description");
-    let og_image_secure = meta.get_prop_or_name("og:image:secure_url");
-    let og_image_url = meta.get_prop_or_name("og:image:url");
-    let og_image = meta.get_prop_or_name("og:image");
     let og_site_name = meta.get_prop_or_name("og:site_name");
-
     let tw_title = meta.get_name_or_prop("twitter:title");
-    let tw_desc = meta.get_name_or_prop("twitter:description");
-    let tw_image = meta.get_name_or_prop("twitter:image");
-
-    let html_title = first_text_by_selector(document, SEL_TITLE.as_ref());
-    let meta_desc = meta.by_name.get("description").cloned();
-    let h1_text = first_text_by_selector(document, SEL_H1.as_ref());
-    let first_p = first_substantial_paragraph(document);
-
-    let og_price_raw = meta
-        .get_prop_or_name("product:price:amount")
-        .or_else(|| meta.get_prop_or_name("og:price:amount"));
-    let og_currency_raw = meta
-        .get_prop_or_name("product:price:currency")
-        .or_else(|| meta.get_prop_or_name("og:price:currency"));
-    let og_currency = og_currency_raw.as_deref().and_then(normalize_currency);
-    let og_eu_hint = og_currency.as_deref() == Some("EUR")
-        || og_price_raw
-            .as_deref()
-            .is_some_and(|raw| raw.contains('€') || has_word_token_ci(raw, "EUR"));
-    let og_price = og_price_raw
-        .as_deref()
-        .and_then(|raw| parse_price_to_cents_with_locale(raw, og_eu_hint))
-        .filter(|&c| c > 0);
-
-    // Some stores serve an empty shell or a challenge with HTTP 200. Its
-    // title and first paragraph are not a product name and description.
-    if json_ld.is_empty()
-        && og_title.is_none()
-        && tw_title.is_none()
-        && let Some(draft) = super::product_from_link(base_url)
+    let (mut micro_product, selected) = microdata_product(document, base_url);
+    let mut micro_name = product_field(micro_product, SEL_ITEMPROP_NAME.as_ref());
+    let h1_text = product_text(document, SEL_H1.as_ref(), micro_product, 1);
+    // An unlabelled recommendation may be the only microdata on a page.
+    // Require agreement with an independent product name when one exists.
+    let page_name = product
+        .name
+        .as_ref()
+        .or(h1_text.as_ref())
+        .or(og_title.as_ref());
+    if let Some(item) = micro_product
+        && item.attr("itemid").is_none()
+        && let (Some(name), Some(other)) = (page_name, &micro_name)
+        && !name.to_lowercase().contains(&other.to_lowercase())
+        && !other.to_lowercase().contains(&name.to_lowercase())
     {
-        return draft;
+        micro_product = None;
+        micro_name = None;
     }
+
+    let unstructured = product.is_empty() && micro_name.is_none();
 
     // A structured name may only identify the product line. Accept a longer
     // heading when the store's social title independently confirms it.
+    let title = first_text_by_selector(document, SEL_TITLE.as_ref()).filter(|title| {
+        h1_text.is_none()
+            || !title
+                .trim_end_matches(['.', '…'])
+                .eq_ignore_ascii_case("loading")
+    });
+    let store_shell = og_title.is_none()
+        && tw_title.is_none()
+        && h1_text.is_none()
+        && (asics.is_some() || super::origins::is_store(submitted));
+    let gate = [&title, &h1_text, &og_title, &tw_title]
+        .iter()
+        .any(|value| value.as_deref().is_some_and(super::links::interstitial));
     let full_heading = h1_text.as_ref().filter(|heading| {
-        json_ld.name.as_deref().is_some_and(|name| {
+        product.name.as_deref().is_some_and(|name| {
             heading
                 .strip_prefix(name)
                 .is_some_and(|rest| rest.starts_with(' '))
@@ -141,50 +179,82 @@ pub fn extract_generic_metadata(document: &Html, base_url: &Url) -> ExtractedPre
                 })
         })
     });
-    let raw_name = full_heading
-        .cloned()
-        .or(json_ld.name)
-        .or(og_title)
-        .or(tw_title)
-        .or(html_title)
-        .or(h1_text)
-        .or_else(|| fallback_name_from_url(base_url));
-
-    let raw_description = json_ld
-        .description
-        .or(og_desc)
-        .or(tw_desc)
-        .or(meta_desc)
-        .or(first_p);
-    let raw_description = match asics {
-        Some(link) => Some(link.description(json_ld.color.as_deref(), raw_description.as_deref())),
-        None => raw_description,
-    };
-
-    // Resolve image candidates in priority order so an invalid data:/javascript: JSON-LD image
-    // falls through to valid og:image / twitter:image candidates.
-    let resolved_image = [
-        json_ld.image,
-        og_image_secure,
-        og_image_url,
-        og_image,
-        tw_image,
-    ]
-    .into_iter()
-    .flatten()
-    .find_map(|img| resolve_http_image_url(&img, base_url));
-
-    // Pair price and currency from the same winning tier so we never pair a JSON-LD currency
-    // with an unrelated price or emit currency without a price.
-    let (price_cents, currency) = if let Some(cents) = json_ld.price_cents.filter(|&c| c > 0) {
-        (Some(cents), json_ld.currency.or(og_currency))
-    } else if let Some(cents) = og_price {
-        let inferred = og_currency
-            .or_else(|| og_price_raw.as_deref().and_then(normalize_currency))
-            .or(json_ld.currency);
-        (Some(cents), inferred)
+    let raw_name = if selected {
+        micro_name.or(product.name)
     } else {
-        extract_microdata_price_and_currency(document)
+        full_heading.cloned().or(product.name).or(micro_name)
+    }
+    .or(og_title)
+    .or(tw_title)
+    .or(title)
+    .or(h1_text);
+
+    let micro_description = product_field(micro_product, SEL_ITEMPROP_DESCRIPTION.as_ref());
+    let raw_description = if selected {
+        micro_description.or(product.description)
+    } else {
+        product.description.or(micro_description)
+    }
+    .or_else(|| meta.get_prop_or_name("og:description"))
+    .or_else(|| meta.get_name_or_prop("twitter:description"))
+    .or_else(|| meta.by_name.get("description").cloned())
+    .or_else(|| product_text(document, SEL_P.as_ref(), micro_product, 30));
+    let resolved_image = micro_product
+        .filter(|_| selected)
+        .and_then(|item| images::from_selected_product(item, image_base))
+        .or(product.image)
+        .or_else(|| {
+            images::from_document(document, image_base, raw_name.as_deref(), micro_product)
+        });
+    let micro_price = microdata_price(document, micro_product);
+    let (price, fallback) = if selected {
+        (micro_price.or(product.price), None)
+    } else {
+        (product.price, micro_price)
+    };
+    // A second source can verify a missing currency only for the same amount.
+    let (price_cents, currency) = match (price, social) {
+        (Some((amount, None)), Some((other, code))) if amount == other => Some((amount, code)),
+        (price, social) => price.or(social),
+    }
+    .or(fallback)
+    .unzip();
+
+    // A verification page can have a title, prose and even a social image.
+    // Keep the submitted product link, never a redirected challenge URL.
+    let empty_shell = resolved_image.is_none()
+        && price_cents.is_none()
+        && (store_shell
+            || (raw_description.is_none()
+                && raw_name.as_deref().is_none_or(|name| {
+                    let first = name.split(" | ").next().unwrap_or(name);
+                    Some(name) == og_site_name.as_deref()
+                        || first.eq_ignore_ascii_case("home")
+                        || base_url.host_str().is_some_and(|host| {
+                            host.split('.').any(|part| first.eq_ignore_ascii_case(part))
+                        })
+                })));
+    if unstructured && (gate || empty_shell) {
+        return super::product_from_link(submitted).unwrap_or_else(|| ExtractedPresentMetadata {
+            url: submitted.to_string(),
+            link_only: false,
+            site_name: None,
+            name: None,
+            description: None,
+            image_url: None,
+            price_cents: None,
+            currency: None,
+        });
+    }
+
+    let raw_description = match (asics, product.variant) {
+        (Some(link), color) => Some(link.description(color.as_deref(), raw_description.as_deref())),
+        (None, Some(label)) => Some(match raw_description {
+            Some(text) if !text.starts_with(&label) => format!("{label} — {text}"),
+            Some(text) => text,
+            None => label,
+        }),
+        (None, None) => raw_description,
     };
 
     let site_name = og_site_name
@@ -198,288 +268,118 @@ pub fn extract_generic_metadata(document: &Html, base_url: &Url) -> ExtractedPre
     ExtractedPresentMetadata {
         link_only: false,
         url: base_url.to_string(),
-        name: raw_name.map(|s| truncate_clean(&s, MAX_EXTRACTED_NAME_LEN)),
+        name: raw_name
+            .or_else(|| super::links::draft(base_url)?.name)
+            .or_else(|| fallback_name_from_url(base_url))
+            .map(|s| truncate_clean(&s, MAX_EXTRACTED_NAME_LEN)),
         description: raw_description.map(|s| truncate_clean(&s, MAX_EXTRACTED_DESC_LEN)),
         image_url: resolved_image,
         site_name,
         price_cents,
-        currency,
+        currency: currency.flatten(),
     }
 }
 
-fn extract_microdata_price_and_currency(document: &Html) -> (Option<u64>, Option<String>) {
-    let currency = SEL_ITEMPROP_CURRENCY
-        .as_ref()
-        .and_then(|sel| {
-            document.select(sel).take(10).find_map(|el| {
-                el.value()
-                    .attr("content")
-                    .and_then(normalize_currency)
-                    .or_else(|| {
-                        let txt = extract_visible_text_bounded(el, 64);
-                        normalize_currency(&txt)
-                    })
-            })
-        });
-    let eu_hint = currency.as_deref() == Some("EUR");
-    let price = SEL_ITEMPROP_PRICE.as_ref().and_then(|sel| {
-        document.select(sel).take(10).find_map(|el| {
-            let raw = el
-                .value()
-                .attr("content")
-                .map(ToOwned::to_owned)
-                .unwrap_or_else(|| extract_visible_text_bounded(el, 64));
-            let local_eu = eu_hint || raw.contains('€') || has_word_token_ci(&raw, "EUR");
-            let cents = parse_price_to_cents_with_locale(&raw, local_eu).filter(|&c| c > 0)?;
-            let curr = currency.clone().or_else(|| normalize_currency(&raw));
-            Some((cents, curr))
+pub(super) fn declared_price(raw: &str, currency: Option<&str>) -> Option<Price> {
+    let currency = currency
+        .and_then(normalize_currency)
+        .or_else(|| normalize_currency(raw));
+    let cents = parse_price_to_cents_with_locale(raw, currency.as_deref() == Some("EUR"))?;
+    (cents > 0).then_some((cents, currency))
+}
+
+fn scope(el: ElementRef<'_>) -> Option<ElementRef<'_>> {
+    el.ancestors()
+        .take(16)
+        .filter_map(ElementRef::wrap)
+        .find(|ancestor| ancestor.attr("itemscope").is_some())
+}
+
+fn product_scope(el: ElementRef<'_>) -> bool {
+    el.attr("itemscope").is_some()
+        && el.attr("itemtype").is_some_and(|kinds| {
+            kinds
+                .split_ascii_whitespace()
+                .take(8)
+                .any(structured::product_kind)
         })
-    });
-    match price {
-        Some((c, curr)) => (Some(c), curr),
-        None => (None, None),
-    }
 }
 
-#[derive(Default)]
-struct JsonLdProduct {
-    color: Option<String>,
-    name: Option<String>,
-    description: Option<String>,
-    image: Option<String>,
-    price_cents: Option<u64>,
-    currency: Option<String>,
+pub(super) fn product_owner(el: ElementRef<'_>) -> Option<ElementRef<'_>> {
+    el.ancestors()
+        .take(24)
+        .filter_map(ElementRef::wrap)
+        .find(|ancestor| product_scope(*ancestor))
 }
 
-impl JsonLdProduct {
-    fn is_empty(&self) -> bool {
-        self.name.is_none()
-            && self.description.is_none()
-            && self.image.is_none()
-            && self.price_cents.is_none()
-    }
-
-    fn is_complete(&self) -> bool {
-        self.name.is_some()
-            && self.description.is_some()
-            && self.image.is_some()
-            && self.price_cents.is_some()
-    }
-
-    fn merge_missing(&mut self, other: Self) {
-        if self.name.is_none() {
-            self.name = other.name;
-        }
-        if self.description.is_none() {
-            self.description = other.description;
-        }
-        if self.image.is_none() {
-            self.image = other.image;
-        }
-        if self.price_cents.is_none() && other.price_cents.is_some() {
-            self.price_cents = other.price_cents;
-            if other.currency.is_some() {
-                self.currency = other.currency;
-            }
-        } else if self.currency.is_none() {
-            self.currency = other.currency;
-        }
-    }
-}
-
-fn extract_json_ld_product(document: &Html, asics: Option<&ProductLink<'_>>) -> JsonLdProduct {
-    let Some(selector) = SEL_JSON_LD.as_ref() else {
-        return JsonLdProduct::default();
+/// Anchor all fields to one product. An explicit item ID wins over page
+/// layout, then prefer the main content over a sidebar or a carousel.
+fn microdata_product<'a>(document: &'a Html, page: &Url) -> (Option<ElementRef<'a>>, bool) {
+    let mut best = None;
+    let mut rank = (Identity::Other, false);
+    let Some(selector) = SEL_ITEM_SCOPE.as_ref() else {
+        return (None, false);
     };
-
-    let mut merged = JsonLdProduct::default();
-    for el in document.select(selector).take(MAX_JSON_LD_SCRIPTS) {
-        let total_bytes: usize = el.text().map(str::len).sum();
-        if total_bytes == 0 || total_bytes > MAX_JSON_LD_BYTES {
+    for item in document.select(selector).take(64) {
+        if !product_scope(item) || auxiliary(item) {
             continue;
         }
-        let raw_json: String = el.text().collect();
-        let trimmed = raw_json.trim();
-        if trimmed.is_empty() {
+        let identity = item
+            .attr("itemid")
+            .map_or(Identity::Unknown, |id| structured::url_identity(id, page));
+        if identity == Identity::Other {
             continue;
         }
-        let Ok(mut value) = serde_json::from_str::<Value>(trimmed) else {
-            continue;
-        };
-        // ASICS publishes the selected size in a separate ProductGroup
-        // after an otherwise complete Product. Prefer the matching offer.
-        if let Some(link) = asics
-            && let Some(variant) = link.take_variant(&mut value)
-            && let Some(mut product) = find_product_in_json_ld(&variant, 0)
-        {
-            product.color = variant
-                .get("color")
-                .and_then(Value::as_str)
-                .and_then(clean_non_empty);
-            product.merge_missing(merged);
-            merged = product;
-        }
-        if !merged.is_complete()
-            && let Some(product) = find_product_in_json_ld(&value, 0)
-        {
-            merged.merge_missing(product);
-            if merged.is_complete() && asics.is_none() {
-                break;
-            }
+        let mut in_main = item.value().name() == "main";
+        let unrelated = item
+            .ancestors()
+            .take(16)
+            .filter_map(ElementRef::wrap)
+            .any(|ancestor| {
+                in_main |= ancestor.value().name() == "main";
+                auxiliary(ancestor) || (identity == Identity::Unknown && product_scope(ancestor))
+            });
+        if !unrelated && (identity, in_main) > rank {
+            rank = (identity, in_main);
+            best = Some(item);
         }
     }
-
-    merged
+    (best, rank.0 == Identity::Selected)
 }
 
-fn find_product_in_json_ld(value: &Value, depth: usize) -> Option<JsonLdProduct> {
-    if depth > MAX_JSON_LD_DEPTH {
-        return None;
-    }
-    match value {
-        Value::Array(items) => {
-            let mut merged = JsonLdProduct::default();
-            for item in items.iter().take(32) {
-                if let Some(p) = find_product_in_json_ld(item, depth + 1) {
-                    merged.merge_missing(p);
-                    if merged.is_complete() {
-                        break;
-                    }
-                }
-            }
-            (!merged.is_empty()).then_some(merged)
-        }
-        Value::Object(map) => {
-            let mut merged = JsonLdProduct::default();
-
-            if is_product_type(map.get("@type")) {
-                let name = map
-                    .get("name")
-                    .and_then(Value::as_str)
-                    .map(decode_basic_html_entities)
-                    .and_then(|s| clean_non_empty(&s));
-                let description = map
-                    .get("description")
-                    .and_then(Value::as_str)
-                    .and_then(json_ld_description);
-                let image = map.get("image").and_then(extract_json_ld_image);
-                let (price_cents, currency) = map
-                    .get("offers")
-                    .map(|v| extract_json_ld_offers(v, None, 0))
-                    .unwrap_or((None, None));
-
-                merged.merge_missing(JsonLdProduct {
-                    color: None,
-                    name,
-                    description,
-                    image,
-                    price_cents: price_cents.filter(|&c| c > 0),
-                    currency,
-                });
-
-                if !merged.is_complete()
-                    && let Some(variants) = map.get("hasVariant")
-                    && let Some(variant) = find_product_in_json_ld(variants, depth + 1)
-                {
-                    merged.merge_missing(variant);
-                }
-            }
-
-            if !merged.is_complete()
-                && let Some(main_entity) = map.get("mainEntity")
-                && let Some(entity) = find_product_in_json_ld(main_entity, depth + 1)
-            {
-                merged.merge_missing(entity);
-            }
-
-            if !merged.is_complete()
-                && let Some(graph) = map.get("@graph")
-                && let Some(g) = find_product_in_json_ld(graph, depth + 1)
-            {
-                merged.merge_missing(g);
-            }
-
-            (!merged.is_empty()).then_some(merged)
-        }
-        _ => None,
-    }
+fn field_value(el: ElementRef<'_>, limit: usize) -> Option<String> {
+    el.attr("content")
+        .and_then(clean_non_empty)
+        .or_else(|| clean_non_empty(&extract_visible_text_bounded(el, limit)))
 }
 
-fn extract_json_ld_offers(
-    val: &Value,
-    inherited_currency: Option<&str>,
-    depth: usize,
-) -> (Option<u64>, Option<String>) {
-    if depth > MAX_JSON_LD_DEPTH {
-        return (None, None);
-    }
-    match val {
-        Value::Object(obj) => {
-            let currency = obj
-                .get("priceCurrency")
-                .and_then(Value::as_str)
-                .and_then(normalize_currency)
-                .or_else(|| inherited_currency.map(ToOwned::to_owned));
-
-            let eu_hint = currency.as_deref() == Some("EUR");
-            let price = obj
-                .get("price")
-                .or_else(|| obj.get("lowPrice"))
-                .and_then(|v| parse_json_price_value(v, eu_hint))
-                .filter(|&c| c > 0);
-
-            if price.is_some() {
-                return (price, currency);
-            }
-
-            // Schema.org PriceSpecification (used by Shopify, Zara, IKEA, MediaMarkt)
-            if let Some(spec) = obj.get("priceSpecification") {
-                let (p, c) = extract_json_ld_offers(spec, currency.as_deref(), depth + 1);
-                if p.is_some() {
-                    return (p, c.or(currency));
-                }
-            }
-
-            // Nested offers inside AggregateOffer — MUST run even when currency was already found!
-            if let Some(nested) = obj.get("offers") {
-                let (p, c) = extract_json_ld_offers(nested, currency.as_deref(), depth + 1);
-                if p.is_some() {
-                    return (p, c.or(currency));
-                }
-                return (None, c.or(currency));
-            }
-
-            (None, currency)
-        }
-        Value::Array(arr) => {
-            let mut best_currency = inherited_currency.map(ToOwned::to_owned);
-            for item in arr.iter().take(32) {
-                let (p, c) = extract_json_ld_offers(item, best_currency.as_deref(), depth + 1);
-                if p.is_some() {
-                    return (p, c.or(best_currency));
-                }
-                if best_currency.is_none() {
-                    best_currency = c;
-                }
-            }
-            (None, best_currency)
-        }
-        _ => (None, inherited_currency.map(ToOwned::to_owned)),
-    }
+fn product_field(product: Option<ElementRef<'_>>, selector: Option<&Selector>) -> Option<String> {
+    product?
+        .select(selector?)
+        .take(16)
+        .filter(|el| scope(*el) == product)
+        .find_map(|el| field_value(el, MAX_NODE_TEXT_BYTES))
 }
 
-fn parse_json_price_value(val: &Value, prefer_european_thousands: bool) -> Option<u64> {
-    match val {
-        // JSON numbers always use `.` as decimal separator (RFC 8259), never European thousands.
-        Value::Number(n) => parse_price_to_cents_with_locale(&n.to_string(), false),
-        Value::String(s) => {
-            let eu_hint = prefer_european_thousands
-                || s.contains('€')
-                || has_word_token_ci(s, "EUR");
-            parse_price_to_cents_with_locale(s, eu_hint)
-        }
-        _ => None,
-    }
+fn microdata_price(document: &Html, product: Option<ElementRef<'_>>) -> Option<Price> {
+    let root = product.unwrap_or_else(|| document.root_element());
+    let currencies: Vec<_> = root
+        .select(SEL_ITEMPROP_CURRENCY.as_ref()?)
+        .take(16)
+        .filter_map(|el| Some((scope(el), field_value(el, 64)?)))
+        .collect();
+    root.select(SEL_ITEMPROP_PRICE.as_ref()?)
+        .take(16)
+        .find_map(|el| {
+            // Neither the price of another product nor the currency of a
+            // different offer on the same product can complete this price.
+            if product_owner(el) != product {
+                return None;
+            }
+            let offer = scope(el);
+            let currency = currencies.iter().find(|(owner, _)| *owner == offer);
+            declared_price(&field_value(el, 64)?, currency.map(|(_, raw)| raw.as_str()))
+        })
 }
 
 /// Parses a human-formatted or numeric price string into integer minor units (cents),
@@ -495,10 +395,7 @@ pub fn parse_price_to_cents(raw: &str) -> Option<u64> {
 /// (such as `"1.299"` in Spanish/European Amazon prices) is interpreted as a thousands
 /// separator (`129_900` cents) rather than a 3-decimal fractional number, provided the
 /// integer prefix is 1–3 digits and does not start with `'0'`.
-pub fn parse_price_to_cents_with_locale(
-    raw: &str,
-    prefer_european_thousands: bool,
-) -> Option<u64> {
+pub fn parse_price_to_cents_with_locale(raw: &str, prefer_european_thousands: bool) -> Option<u64> {
     let trimmed = raw.trim();
     if trimmed.is_empty() || trimmed.contains('%') {
         return None;
@@ -644,11 +541,7 @@ pub fn parse_price_to_cents_with_locale(
         _ => {
             let first_two: u64 = frac_str[..2].parse().ok()?;
             let third = frac_str.as_bytes()[2] - b'0';
-            if third >= 5 {
-                first_two + 1
-            } else {
-                first_two
-            }
+            if third >= 5 { first_two + 1 } else { first_two }
         }
     };
 
@@ -722,10 +615,7 @@ pub fn has_word_token_ci(text: &str, token: &str) -> bool {
         let before_ok = start == 0 || !bytes[start - 1].is_ascii_alphabetic();
         let after_idx = start + tok.len();
         let after_ok = after_idx == bytes.len() || !bytes[after_idx].is_ascii_alphabetic();
-        if before_ok
-            && after_ok
-            && bytes[start..after_idx].eq_ignore_ascii_case(tok)
-        {
+        if before_ok && after_ok && bytes[start..after_idx].eq_ignore_ascii_case(tok) {
             return true;
         }
     }
@@ -805,34 +695,7 @@ pub fn normalize_currency(raw: &str) -> Option<String> {
     None
 }
 
-fn is_product_type(val: Option<&Value>) -> bool {
-    let matches_str = |s: &str| {
-        let tail = s.rsplit('/').next().unwrap_or(s);
-        tail.eq_ignore_ascii_case("Product")
-            || tail.eq_ignore_ascii_case("ProductGroup")
-            || tail.eq_ignore_ascii_case("Book")
-    };
-    match val {
-        Some(Value::String(s)) => matches_str(s),
-        Some(Value::Array(arr)) => arr.iter().any(|v| v.as_str().is_some_and(matches_str)),
-        _ => false,
-    }
-}
-
-fn extract_json_ld_image(val: &Value) -> Option<String> {
-    match val {
-        Value::String(s) => clean_non_empty(s),
-        Value::Array(arr) => arr.iter().find_map(extract_json_ld_image),
-        Value::Object(obj) => obj
-            .get("url")
-            .or_else(|| obj.get("contentUrl"))
-            .and_then(Value::as_str)
-            .and_then(clean_non_empty),
-        _ => None,
-    }
-}
-
-fn json_ld_description(raw: &str) -> Option<String> {
+pub(super) fn json_ld_description(raw: &str) -> Option<String> {
     // Product descriptions can be HTML fragments. Parse before decoding
     // entities so escaped text stays literal and is decoded only once.
     if raw.contains('<') && raw.contains('>') {
@@ -846,7 +709,7 @@ fn json_ld_description(raw: &str) -> Option<String> {
     }
 }
 
-fn decode_basic_html_entities(raw: &str) -> String {
+pub(super) fn decode_basic_html_entities(raw: &str) -> String {
     // JSON-LD script text is not entity-decoded by the HTML parser. Decode
     // once, keeping unknown and malformed references literal.
     fn decode(entity: &str) -> Option<char> {
@@ -953,9 +816,7 @@ pub fn meta_content(document: &Html, attr_name: &str, attr_value: &str) -> Optio
             .value()
             .attr(attr_name)
             .is_some_and(|v| v.eq_ignore_ascii_case(attr_value));
-        if matches
-            && let Some(content) = el.value().attr("content").and_then(clean_non_empty)
-        {
+        if matches && let Some(content) = el.value().attr("content").and_then(clean_non_empty) {
             return Some(content);
         }
     }
@@ -973,9 +834,38 @@ pub fn first_text_by_selector(document: &Html, selector: Option<&Selector>) -> O
     None
 }
 
-fn first_substantial_paragraph(document: &Html) -> Option<String> {
-    let selector = SEL_P.as_ref()?;
-    for el in document.select(selector).take(MAX_SCAN_ELEMENTS) {
+/// Exclude auxiliary page content consistently from text, microdata and photos.
+pub(super) fn auxiliary(el: ElementRef<'_>) -> bool {
+    matches!(
+        el.value().name(),
+        "header" | "footer" | "nav" | "aside" | "template"
+    ) || el.attr("hidden").is_some()
+        || ["id", "class", "data-testid"]
+            .iter()
+            .filter_map(|attr| el.attr(attr))
+            .filter(|marker| marker.len() <= 512)
+            .any(|marker| {
+                let marker = marker.to_ascii_lowercase().replace(['-', '_'], "");
+                ["recommend", "related", "upsell", "crosssell", "productcard"]
+                    .iter()
+                    .any(|token| marker.contains(token))
+            })
+}
+
+fn product_text(
+    document: &Html,
+    selector: Option<&Selector>,
+    product: Option<ElementRef<'_>>,
+    min_chars: usize,
+) -> Option<String> {
+    for el in document.select(selector?).take(MAX_SCAN_ELEMENTS) {
+        if product_owner(el).is_some_and(|owner| Some(owner) != product)
+            || std::iter::once(el)
+                .chain(el.ancestors().take(16).filter_map(ElementRef::wrap))
+                .any(auxiliary)
+        {
+            continue;
+        }
         // Avoid O(N^2) traversal on pathological nested <p> inside <td>/<object>/<marquee>.
         if el.ancestors().skip(1).take(16).any(|a| {
             a.value()
@@ -986,7 +876,7 @@ fn first_substantial_paragraph(document: &Html) -> Option<String> {
         }
         let joined = extract_visible_text_bounded(el, MAX_NODE_TEXT_BYTES);
         if let Some(clean) = clean_non_empty(&joined)
-            && clean.chars().count() >= 30
+            && clean.chars().count() >= min_chars
         {
             return Some(clean);
         }
@@ -1014,10 +904,7 @@ pub fn resolve_http_image_url(candidate: &str, base_url: &Url) -> Option<String>
 }
 
 pub fn fallback_name_from_url(url: &Url) -> Option<String> {
-    let segment = url
-        .path_segments()?
-        .rev()
-        .find(|s| !s.trim().is_empty())?;
+    let segment = url.path_segments()?.rev().find(|s| !s.trim().is_empty())?;
     humanize_url_slug(segment).or_else(|| url.host_str().map(ToOwned::to_owned))
 }
 
@@ -1136,8 +1023,183 @@ mod tests {
     }
 
     #[test]
+    fn microdata_keeps_one_product_and_picks_currency_from_the_matching_offer() {
+        let page = Url::parse("https://store.example/p/linen").unwrap();
+        let html = r#"
+          <meta property="og:title" content="Shop model 415">
+          <section itemscope itemtype="https://schema.org/Product" itemid="/p/other">
+            <h2 itemprop="name">Different product</h2>
+            <meta itemprop="price" content="9">
+          </section>
+          <main itemscope itemtype="https://schema.org/Product">
+            <span itemprop="brand" itemscope itemtype="https://schema.org/Brand">
+              <span itemprop="name">The maker</span>
+            </span>
+            <h1 itemprop="name">Linen scarf</h1>
+            <p itemprop="description">Natural <b>fibres.</b></p>
+            <div itemprop="offers" itemscope itemtype="https://schema.org/Offer">
+              <meta itemprop="priceCurrency" content="GBP">
+            </div>
+            <div itemprop="offers" itemscope itemtype="https://schema.org/Offer">
+              <meta itemprop="price" content="24,50">
+              <meta itemprop="priceCurrency" content="EUR">
+            </div>
+          </main>"#;
+        let item = extract_generic_metadata(&Html::parse_document(html), &page);
+        assert_eq!(item.name.as_deref(), Some("Linen scarf"));
+        assert_eq!(item.description.as_deref(), Some("Natural fibres."));
+        assert_eq!(item.price_cents, Some(2450));
+        assert_eq!(item.currency.as_deref(), Some("EUR"));
+        let missing = Html::parse_document(&html.replace("EUR", ""));
+        assert_eq!(extract_generic_metadata(&missing, &page).currency, None);
+    }
+
+    #[test]
+    fn microdata_selects_the_same_variant_for_name_price_and_image() {
+        let url = Url::parse("https://store.example/products/kettle?variant=red").unwrap();
+        let doc = Html::parse_document(
+            r#"<meta property="og:image" content="/default.jpg">
+            <meta property="product:price:amount" content="9">
+            <meta property="product:price:currency" content="USD">
+            <section itemscope itemtype="https://schema.org/Product" itemid="/products/kettle?variant=blue">
+                <meta itemprop="name" content="Blue kettle"><img itemprop="image" src="/blue.jpg">
+                <meta itemprop="price" content="15">
+            </section>
+            <section itemscope itemtype="https://schema.org/Product" itemid="/products/kettle">
+                <link itemprop="image" href="/default.jpg">
+            </section>
+            <main itemscope itemtype="https://schema.org/Product" itemid="/products/kettle?variant=red">
+                <h1 itemprop="name">Red kettle</h1><img itemprop="image" src="/red.jpg">
+                <meta itemprop="price" content="24">
+            </main>"#,
+        );
+        let item = extract_generic_metadata(&doc, &url);
+        assert_eq!(item.name.as_deref(), Some("Red kettle"));
+        assert_eq!(item.price_cents, Some(2400));
+        assert_eq!(item.currency, None);
+        assert_eq!(
+            item.image_url.as_deref(),
+            Some("https://store.example/red.jpg")
+        );
+
+        let other = Url::parse("https://store.example/products/another").unwrap();
+        let item = extract_generic_metadata(&doc, &other);
+        assert_eq!(
+            item.image_url.as_deref(),
+            Some("https://store.example/default.jpg")
+        );
+        assert_eq!(item.price_cents, Some(900));
+    }
+
+    #[test]
+    fn recommendations_and_brand_logos_cannot_fill_in_the_main_product() {
+        let url = Url::parse("https://store.example/products/red-kettle").unwrap();
+        let doc = Html::parse_document(
+            r#"<title>Red kettle | Store</title>
+            <section class="recommendations">
+                <div itemscope itemtype="https://schema.org/Product">
+                    <h1 itemprop="name">Different product</h1>
+                    <meta itemprop="price" content="9">
+                    <p itemprop="description">This paragraph describes a different recommendation.</p>
+                </div>
+            </section>
+            <div itemscope itemtype="https://schema.org/Product" itemid="/other">
+                <p>A second recommendation must not leak its description.</p>
+            </div>
+            <section itemscope itemtype="https://schema.org/Brand">
+                <meta itemprop="image" content="/brand.jpg">
+            </section>
+            <h1>Red kettle</h1><img alt="Red kettle" src="/correct.jpg">"#,
+        );
+        let item = extract_generic_metadata(&doc, &url);
+        assert_eq!(item.name.as_deref(), Some("Red kettle | Store"));
+        assert_eq!(item.description, None);
+        assert_eq!(item.price_cents, None);
+        assert_eq!(
+            item.image_url.as_deref(),
+            Some("https://store.example/correct.jpg")
+        );
+        let unlabelled = Html::parse_document(
+            r#"<h1>Red kettle</h1>
+              <div itemscope itemtype="https://schema.org/Product">
+                <h2 itemprop="name">Different product</h2>
+                <img itemprop="image" src="/other.jpg">
+                <meta itemprop="price" content="9">
+              </div>"#,
+        );
+        let item = extract_generic_metadata(&unlabelled, &url);
+        assert_eq!(item.name.as_deref(), Some("Red kettle"));
+        assert_eq!(item.image_url, None);
+        assert_eq!(item.price_cents, None);
+    }
+
+    #[test]
+    fn a_store_shell_preserves_the_original_sku_even_with_cookie_prose() {
+        let url = Url::parse("https://m.origins.eu/es/en/product/15360/10484/bath-body/sensory/ginger-essence/sensuous-skin-scent#/sku/22426").unwrap();
+        for html in [
+            "<title>Origins</title><div id=app></div>",
+            "<title>Origins</title><p>This website uses cookies to provide a better experience.</p>",
+            "<title>Security Check</title><meta property='og:image' content='/challenge.jpg'>",
+        ] {
+            let item = extract_generic_metadata(&Html::parse_document(html), &url);
+            assert!(item.link_only);
+            assert_eq!(item.description.as_deref(), Some("Origins · SKU 22426"));
+            assert_eq!(item.image_url, None);
+        }
+    }
+
+    #[test]
+    fn social_data_can_confirm_a_price_and_replace_a_mixed_content_image() {
+        let url = Url::parse("https://store.example/products/kettle").unwrap();
+        let html = r#"<meta property="og:price:currency" content="USD">
+          <meta property="og:price:amount" content="42.70">
+          <meta property="og:image:secure_url" content="https://cdn.example/kettle.jpg">
+          <script type="application/ld+json">{"@type":"Product","name":"Kettle",
+            "image":"http://cdn.example/kettle.jpg","offers":{"price":42.7}}</script>"#;
+        let item = extract_generic_metadata(&Html::parse_document(html), &url);
+        assert_eq!(item.price_cents, Some(4270));
+        assert_eq!(item.currency.as_deref(), Some("USD"));
+        assert_eq!(
+            item.image_url.as_deref(),
+            Some("https://cdn.example/kettle.jpg")
+        );
+        let different = Html::parse_document(&html.replace("42.70", "59.00"));
+        assert_eq!(extract_generic_metadata(&different, &url).currency, None);
+    }
+
+    #[test]
+    fn first_base_resolves_images_only_and_rejects_private_or_credentialed_hosts() {
+        let page = Url::parse("https://store.example/p/linen?size=XL").unwrap();
+        for (base, expected) in [
+            (
+                "https://cdn.example/files/",
+                "https://cdn.example/files/scarf.jpg",
+            ),
+            (
+                "http://127.0.0.1/media/",
+                "https://store.example/p/scarf.jpg",
+            ),
+            (
+                "https://user@cdn.example/",
+                "https://store.example/p/scarf.jpg",
+            ),
+        ] {
+            let doc = Html::parse_document(&format!(
+                r#"<base href="{base}"><base href="https://other.example/">
+                <meta property="og:image" content="scarf.jpg">"#
+            ));
+            let item = extract_generic_metadata(&doc, &page);
+            assert_eq!(item.url, page.as_str());
+            assert_eq!(item.image_url.as_deref(), Some(expected));
+        }
+    }
+
+    #[test]
     fn selectors_compile() {
-        assert!(SEL_JSON_LD.is_some());
+        assert!(SEL_BASE.is_some());
+        assert!(SEL_ITEM_SCOPE.is_some());
+        assert!(SEL_ITEMPROP_NAME.is_some());
+        assert!(SEL_ITEMPROP_DESCRIPTION.is_some());
         assert!(SEL_META.is_some());
         assert!(SEL_TITLE.is_some());
         assert!(SEL_H1.is_some());

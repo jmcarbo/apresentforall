@@ -117,6 +117,8 @@
 
 use vstd::prelude::*;
 
+#[path = "../src/adapters/outbound/scraper/image_policy.rs"]
+mod image_policy;
 #[path = "../src/domain/mail_policy.rs"]
 mod mail_policy;
 pub use mail_policy::MailEventKind;
@@ -24492,6 +24494,74 @@ pub mod grouped_mail_proofs {
             theorem_74_digest_filter(later, k, xs, e);
             assert(b.events[xs.len() as int] == e);
             assert(b.events.contains(e));
+        }
+    }
+}
+
+// Theorem 79 is the contract on BestImage::consider in image_policy.rs.
+// Candidate scores and URL validation are inputs to this selection proof.
+pub mod image_proofs {
+    use super::*;
+    pub type Candidate = (u32, Option<String>);
+
+    pub open spec fn selected(xs: Seq<Candidate>) -> Candidate
+        decreases xs.len(),
+    {
+        if xs.len() == 0 { (0u32, None) } else {
+            image_policy::next(selected(xs.drop_last()), xs.last().0, xs.last().1)
+        }
+    }
+
+    pub open spec fn eligible(c: Candidate) -> bool {
+        c.0 > 0 && c.1.is_some()
+    }
+
+    pub open spec fn no_better(xs: Seq<Candidate>, rank: u32) -> bool {
+        forall|i: int| 0 <= i < xs.len() && eligible(xs[i]) ==> xs[i].0 <= rank
+    }
+
+    pub open spec fn first_at(xs: Seq<Candidate>, winner: Candidate, i: int) -> bool {
+        &&& 0 <= i < xs.len()
+        &&& xs[i] == winner
+        &&& forall|j: int| 0 <= j < i && eligible(xs[j]) ==> xs[j].0 < winner.0
+    }
+
+    /// Theorem 80. For every finite scan, a URL is returned exactly when
+    /// at least one candidate is eligible. The first highest-scoring
+    /// eligible candidate supplies both the URL and the score.
+    pub proof fn theorem_80_stable_image_selection(xs: Seq<Candidate>)
+        ensures ({
+            let winner = selected(xs);
+            &&& winner.1.is_some() <==> (exists|i: int| 0 <= i < xs.len() && eligible(xs[i]))
+            &&& no_better(xs, winner.0)
+            &&& winner == (0u32, None) || (
+                eligible(winner) && exists|i: int| first_at(xs, winner, i)
+            )
+        }),
+        decreases xs.len(),
+    {
+        if xs.len() > 0 {
+            let prev = xs.drop_last();
+            let last = xs.last();
+            let best = selected(prev);
+            theorem_80_stable_image_selection(prev);
+            assert(xs =~= prev.push(last));
+            let winner = selected(xs);
+            assert forall|i: int| 0 <= i < xs.len() && eligible(xs[i]) implies xs[i].0 <= winner.0 by {
+                if i < prev.len() { assert(xs[i] == prev[i]); }
+            }
+            if last.0 > best.0 && last.1.is_some() {
+                assert forall|j: int| 0 <= j < prev.len() && eligible(xs[j]) implies xs[j].0 < last.0 by {
+                    assert(xs[j] == prev[j]);
+                }
+                assert(first_at(xs, winner, prev.len() as int));
+            } else if eligible(best) {
+                let i = choose|i: int| first_at(prev, best, i);
+                assert forall|j: int| 0 <= j < i && eligible(xs[j]) implies xs[j].0 < best.0 by {
+                    assert(xs[j] == prev[j]);
+                }
+                assert(first_at(xs, winner, i));
+            }
         }
     }
 }

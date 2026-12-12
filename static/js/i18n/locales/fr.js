@@ -114,7 +114,7 @@ export default {
     'Les autres membres peuvent réserver vos cadeaux pour éviter les doublons, mais leur statut reste strictement masqué sur le serveur afin de préserver la surprise.',
   'composer.title': 'Ajouter un souhait à votre liste',
   'composer.subtitle':
-    'Collez un lien produit pour préremplir le nom, la description, la photo et le prix — puis vérifiez avant d’enregistrer.',
+    'Collez le lien du produit ou glissez ici une photo avec un lien. Vérifiez les informations avant d’enregistrer.',
   'composer.url_label': 'Lien du produit',
   'composer.url_placeholder': 'https://exemple.fr/produit/bouilloire-ceramique',
   'composer.fetch_btn': 'Récupérer',
@@ -128,7 +128,7 @@ export default {
   'composer.target_self': 'Moi-même',
   'composer.target_family': 'Ma famille : {name}',
   'composer.image_label': 'URL d’image (facultatif)',
-  'composer.image_placeholder': 'Rempli automatiquement ou collez une URL d’image',
+  'composer.image_placeholder': 'Collez une photo du Web ou son URL',
   'composer.preview_label': 'Aperçu',
   'composer.preview_placeholder': 'L’aperçu s’affiche ici',
   'composer.preview_alt': 'Aperçu du cadeau sélectionné',
@@ -958,7 +958,10 @@ export default {
   'composer.url_filled_ready_with_site':
     'Champs remplis ({fields}) depuis {site}. Vérifiez ou modifiez avant d’enregistrer.',
   'composer.url_filled_link_only':
-    'La boutique était inaccessible. Les suggestions se basent uniquement sur le lien. Vérifiez votre souhait avant de l’enregistrer.',
+    'La boutique est inaccessible. Vérifiez les informations tirées du lien. Vous pouvez coller une photo du produit dans le champ URL de l’image.',
+  'composer.photo_needs_link': 'Photo ajoutée. Collez le lien du produit pour obtenir les détails.',
+  'composer.url_shared_photo':
+    'La photo partagée a été ajoutée. La boutique n’a pas pu confirmer toutes les informations. Vérifiez-les avant d’enregistrer.',
   'composer.url_filled_ready_generic':
     'Champs remplis ({fields}). Vérifiez ou modifiez avant d’enregistrer.',
   'composer.url_filled_check_currency_with_site':

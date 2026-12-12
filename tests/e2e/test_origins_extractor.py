@@ -72,7 +72,7 @@ def check_wish(page: Page, app: harness.RustAppServer, store: str, proof: bool) 
     page.context.grant_permissions(["clipboard-read", "clipboard-write"], origin=app.base_url)
     page.evaluate("url => navigator.clipboard.writeText(url)", MOBILE + PRODUCT + VARIANT)
     with page.expect_response("**/api/presents/extract-url") as extracted:
-        page.locator("#input-present-url").press("Control+v")
+        page.locator("#input-present-url").press("ControlOrMeta+v")
     data = extracted.value.json()
     assert data["url"] == DESKTOP + PRODUCT + VARIANT, data
     assert data["price_cents"] == 7600 and data["currency"] == "EUR", data

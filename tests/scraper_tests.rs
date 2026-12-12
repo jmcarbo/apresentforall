@@ -1,5 +1,5 @@
 use axum::Router;
-use axum::http::header;
+use axum::http::{StatusCode, header};
 use axum::response::{Html, Redirect};
 use axum::routing::get;
 use tokio::net::TcpListener;
@@ -11,6 +11,35 @@ use apresentforall::domain::errors::DomainError;
 
 async fn spawn_mock_store() -> String {
     let app = Router::new()
+        .route(
+            "/toys/A12345678-wooden-animals/",
+            get(|| async {
+                Html(r#"<h1>Wooden animals</h1>
+                    <picture class="product-gallery">
+                      <source data-srcset="/tiny.png 240w, https://cdn.example/resize=w:1200,h:900/bear.webp?color=red&amp;sig=a%2Bb 1200w">
+                      <img src="/placeholder.jpg">
+                    </picture>"#)
+            }),
+        )
+        .route(
+            "/products/red-kettle",
+            get(|| async { Redirect::temporary("/verify?token=private") }),
+        )
+        .route(
+            "/verify",
+            get(|| async {
+                Html(r#"<title>Just a moment…</title>
+                    <meta property="og:title" content="Company">
+                    <meta property="og:image" content="/verify.png">
+                    <p>Please complete the verification to access the store.</p>"#)
+            }),
+        )
+        .route(
+            "/outage/{code}/oak-box-l12345678",
+            get(|axum::extract::Path(code): axum::extract::Path<u16>| async move {
+                (StatusCode::from_u16(code).unwrap(), Html("<title>Store error</title>"))
+            }),
+        )
         .route(
             "/jsonld-product",
             get(|| async {
@@ -121,6 +150,63 @@ async fn spawn_mock_store() -> String {
         axum::serve(listener, app).await.unwrap();
     });
     format!("http://{addr}")
+}
+
+#[tokio::test]
+async fn scraper_repairs_only_malformed_share_paths_and_preserves_photo_signatures() {
+    let base = spawn_mock_store().await;
+    let fetcher = HttpUrlMetadataFetcher::new(true).unwrap();
+    let product = format!("{base}/toys/A12345678-wooden-animals/");
+    let url = Url::parse(&format!("{product}&utm_medium=app&utm_campaign=share")).unwrap();
+    let item = fetcher.fetch_metadata(&url).await.unwrap();
+    assert_eq!(item.url, product);
+    assert!(!item.link_only);
+    assert_eq!(item.name.as_deref(), Some("Wooden animals"));
+    assert_eq!(
+        item.image_url.as_deref(),
+        Some("https://cdn.example/resize=w:1200,h:900/bear.webp?color=red&sig=a%2Bb")
+    );
+}
+
+#[tokio::test]
+async fn scraper_keeps_the_submitted_product_on_denial_but_preserves_missing_product_errors() {
+    let base = spawn_mock_store().await;
+    let fetcher = HttpUrlMetadataFetcher::new(true).unwrap();
+    for code in [403, 429, 503, 404, 410] {
+        let url = Url::parse(&format!(
+            "{base}/outage/{code}/oak-box-l12345678?pelement=123&color=a%20b&color=z"
+        ))
+        .unwrap();
+        let result = fetcher.fetch_metadata(&url).await;
+        if matches!(code, 404 | 410) {
+            assert!(matches!(
+                result,
+                Err(DomainError::MetadataUnavailable { .. })
+            ));
+            continue;
+        }
+        let item = result.unwrap();
+        assert!(item.link_only);
+        assert_eq!(item.url, url.as_str());
+        assert_eq!(item.name.as_deref(), Some("Oak Box"));
+        assert_eq!(item.description.as_deref(), Some("127.0.0.1 · l12345678"));
+        assert_eq!(
+            (item.image_url, item.price_cents, item.currency),
+            (None, None, None)
+        );
+    }
+
+    let url = Url::parse(&format!("{base}/products/red-kettle?variant=red")).unwrap();
+    let item = fetcher.fetch_metadata(&url).await.unwrap();
+    assert!(item.link_only);
+    assert_eq!(item.url, url.as_str());
+    assert_eq!(item.name.as_deref(), Some("Red Kettle"));
+    assert_eq!(item.image_url, None);
+    let strict = HttpUrlMetadataFetcher::new(false).unwrap();
+    assert!(matches!(
+        strict.fetch_metadata(&url).await,
+        Err(DomainError::ValidationError(_))
+    ));
 }
 
 #[tokio::test]

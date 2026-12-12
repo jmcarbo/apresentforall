@@ -327,7 +327,9 @@ export function normalizePastedStoreUrl(raw) {
   const trimmed = raw.trim();
   if (!trimmed) return null;
 
-  const direct = sanitizeHttpUrl(trimmed);
+  // URL() can append a trailing note to a URL by encoding its spaces or
+  // dropping newlines. Never send the rest of a share message to the store.
+  const direct = /\s/.test(trimmed) ? null : sanitizeHttpUrl(trimmed);
   if (direct) return direct;
 
   const urlMatch = trimmed.match(/https?:\/\/[^\s<>"{}|\\^`]+/i);
@@ -943,10 +945,10 @@ export function populateAvatar(container, name, avatarUrl) {
   if (safeUrl && canLoadImageUrl(safeUrl)) {
     const img = el('img', {
       className: 'avatar__img',
-      src: safeUrl,
       alt: '',
       referrerpolicy: 'no-referrer',
       loading: 'lazy',
+      src: safeUrl,
     });
     img.addEventListener('error', () => {
       // The shared editor may have moved on to another person or family.
@@ -1201,10 +1203,10 @@ function buildPresentMedia(present, safeStoreUrl) {
     wrapper.classList.add('present-card__media--filled');
     const img = el('img', {
       className: 'present-card__img',
-      src: safeImg,
       alt: present.name || t('present.gift_photo_alt'),
       loading: 'lazy',
       referrerpolicy: 'no-referrer',
+      src: safeImg,
     });
     const fallbackToMonogram = () => {
       if (!img.isConnected) return;
@@ -2644,10 +2646,10 @@ export function buildBuyingItemRow(item, isBusy = false, currency = 'EUR', group
       thumb.classList.add('buying-item__thumb--filled');
       const img = el('img', {
         className: 'buying-item__img',
-        src: safeImg,
         alt: item.name || t('present.gift_photo_alt'),
         loading: 'lazy',
         referrerpolicy: 'no-referrer',
+        src: safeImg,
       });
       const fallbackToMonogram = () => {
         if (!img.isConnected) return;
