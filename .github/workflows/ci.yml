@@ -40,6 +40,7 @@ jobs:
       - run: python3 tests/e2e/test_ci_workflow.py
       - run: python3 tests/e2e/test_fly_deploy_script.py
       - run: python3 tests/e2e/test_origins_extractor.py
+      - run: python3 tests/e2e/test_wish_autofill.py
       - run: python3 tests/e2e/test_e2e_full.py
       - run: python3 tests/e2e/test_pqc_encryption.py
       - run: python3 tests/e2e/test_mail_grouping.py

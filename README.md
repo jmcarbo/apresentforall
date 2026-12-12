@@ -6,7 +6,7 @@ A warm, privacy-preserving gift coordination web app built in **Rust** with **He
 
 ## Core Promise
 
-- **Enter desired presents effortlessly**: Paste any product URL to automatically extract the present's name, description, and preview image (supporting JSON-LD `Product`, OpenGraph, Twitter Cards, and standard HTML metadata), or edit details before saving.
+- **Add a wish from a link.** Paste a store URL or drag a linked product photo into **Product link**. Review the suggested name, description, price and image before saving.
 - **Strict Recipient Blindness ("Surprise Shield")**: A person **never** sees who will buy their presents—or even whether a present has been claimed or purchased. Buyer/claim fields are omitted at the type level (`RecipientPresentView` / `RecipientPresentDto`), and self-claim/unclaim/purchase attempts fail with identical `403` responses before inspecting claim state (zero error-oracle leakage).
 - **Group Coordination (No Double-Buying)**: Everyone else in the group sees exactly which presents are available and who has claimed each present, preventing duplicate purchases.
 - **Presents I'm Buying**: Each member gets a private shopping checklist of all gifts they have committed to buy for others, with one-click purchase tracking and claim release.
@@ -28,13 +28,23 @@ Under `/api/groups/{group_id}/presents/{present_id}`, use `POST /share` to start
 
 On group wishlists and shopping lists, `shared_purchase` contains `buyers` in joining order (each with `id`, `name`, and `share_cents`), `is_lead`, and `my_share_cents`. The top-level price remains the full gift price. On group wishlists, `claimed_by_id` identifies the lead and `claimed_by_me` includes contributors. Solo and unclaimed wishes omit `shared_purchase`. Existing files without `co_buyers` require no migration.
 
-## ASICS apparel links
+## Product links and photos
+
+The app looks for the selected product and variant in JSON-LD, Schema.org microdata, embedded product catalogs, social cards and the product gallery. It preserves variant selectors and image query strings. In this [offline example](proofs/wish_autofill.png), the selected variant supplies both the price and the photo. A price in a different currency stays out of the circle's price field.
+
+When a store declines a lookup, a recognizable product path can still supply an editable name and reference. The warning identifies those details as suggestions. A link alone cannot supply an undisclosed price or image URL.
+
+- Drag a linked store photo into **Product link** or paste a copied link that includes a single web image. The store's selected photo takes priority when available. See [photo recovery after an HTTP 403](proofs/wish_photo_recovery.png).
+- For an existing wish, paste a web photo into **Image URL**. If the browser copies only image pixels, use **Copy image address** on the store page and paste that address instead.
+- External photos load only after you enable store previews. Saving keeps the URL. The store can change or expire that URL later.
+
+### ASICS apparel links
 
 Paste the [ASICS Core Jacket in size M](https://www.asics.com/es/en-es/asics-core-jacket/p/2012D180-001.html?size=M) into a wish. The selected size appears first in the description and stays in the saved link. This [autofill example](proofs/asics_autofill.png) uses a replay of the product page. The preview and [saved wish](proofs/asics_saved_wish.png) display the store photo once you allow external images.
 
 If the store times out, denies access or serves an empty page, the app offers an [editable draft](proofs/asics_link_only.png) for recognized apparel links. Review the suggested name, size and style code before saving. The app leaves the price and image fields empty.
 
-## Origins EU product links
+### Origins EU product links
 
 Paste a mobile product link into a wish. The app keeps the selected SKU when Origins redirects to the same product on its desktop site. Check the [autofill and saved wish](proofs/origins_autofill.png) for an example.
 
@@ -183,7 +193,7 @@ Both `./scripts/deploy_fly.sh` (via stdin `flyctl secrets import --stage` / `fly
 
 ## Verification & Proofs
 
-[CI](.github/workflows/ci.yml) runs on pull requests and every push to `main`, including merges. It runs two independent jobs with read-only repository access. One runs Clippy, Rust tests, workflow checks, mocked Fly deployment tests and the Origins, full application, encrypted export, grouped mail and mobile WebKit dialog suites. The other verifies the Verus proofs. Deployment remains manual.
+[CI](.github/workflows/ci.yml) runs on pull requests and every push to `main`, including merges. It runs two independent jobs with read-only repository access. One runs Clippy, Rust tests, workflow checks, mocked Fly deployment tests and the wish autofill, Origins, full application, encrypted export, grouped mail and mobile WebKit dialog suites. The other verifies the Verus proofs. Deployment remains manual.
 
 ### 1. Verus Formal Verification
 
@@ -206,6 +216,7 @@ Formally proves in [`formal/gift_protocol_proofs.rs`](formal/gift_protocol_proof
 - The encryption model covers key validation, path binding, startup, group isolation, epoch transitions and export admission (Theorems 61–66). See [verification scope](docs/POST_QUANTUM_ENCRYPTION.md#verification-scope).
 - Shared purchase model (Theorems 67–70) covering eligible and distinct buyers, lead succession, purchase authority, recipient blindness and exact division of cents. [HTTP tests](tests/shared_purchase_tests.rs) check the corresponding behavior on disk and through the real router.
 - Grouped mail (Theorems 71–78) covers window isolation, stable retries, selective erasure and conservation of pending events across finite crash and recovery sequences. Verus also checks the [production Rust policy](src/domain/mail_policy.rs) for grouping, wish visibility and bounded counts. See [proof scope and recovery](docs/EMAIL_RESEND_SETUP.md#verification-scope) and [mail integration tests](tests/mail_resend_tests.rs).
+- Theorems 79–81 verify the [image ranking code](src/adapters/outbound/scraper/image_policy.rs). A finite scan returns the first highest-scoring accepted URL with a positive score, or no URL if none qualify. Skipping a source that cannot beat the current score preserves that result. The proofs take eligibility and source tiers as inputs. [Scraper tests](tests/scraper_tests.rs) and [browser tests](tests/e2e/test_wish_autofill.py) cover page parsing, URL checks, photo consent and persistence.
 
 ### 2. Rust Unit, Concurrency, SSRF, CSRF & API Integration Tests
 
@@ -224,6 +235,7 @@ cargo build --locked
 python3 tests/e2e/test_ci_workflow.py
 python3 tests/e2e/test_fly_deploy_script.py
 python3 tests/e2e/test_origins_extractor.py --proof  # Replay the Origins mobile redirect and simulate an outage
+python3 tests/e2e/test_wish_autofill.py --proofs  # Replay variant selection, a denied store and photo recovery
 python3 tests/e2e/test_e2e_full.py       # 12 E2E scenarios incl. OAuth2+PKCE, URL scraping, blindness, CSRF, restart persistence
 python3 tests/e2e/test_mail_grouping.py --proofs  # Capture settings and a grouped email with mock Resend
 python3 tests/e2e/test_shared_purchase.py --proofs  # Regenerate the group buy screenshots

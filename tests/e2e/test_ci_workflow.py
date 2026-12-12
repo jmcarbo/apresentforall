@@ -35,6 +35,7 @@ class TestCIWorkflow(unittest.TestCase):
                 "python3 tests/e2e/test_ci_workflow.py",
                 "python3 tests/e2e/test_fly_deploy_script.py",
                 "python3 tests/e2e/test_origins_extractor.py",
+                "python3 tests/e2e/test_wish_autofill.py",
                 "python3 tests/e2e/test_e2e_full.py",
                 "python3 tests/e2e/test_pqc_encryption.py",
                 "python3 tests/e2e/test_mail_grouping.py",
@@ -72,23 +73,28 @@ class TestCIWorkflow(unittest.TestCase):
         with tempfile.TemporaryDirectory() as tmp:
             root = Path(tmp)
             (root / "scripts").mkdir()
-            (root / "formal").mkdir()
             script = root / "scripts/verify_formal.sh"
             shutil.copy(ROOT / "scripts/verify_formal.sh", script)
-            proof = root / "formal/gift_protocol_proofs.rs"
-            policy = root / "src/domain/mail_policy.rs"
-            policy.parent.mkdir(parents=True)
-            for source in (proof, policy):
+            sources = (
+                root / "formal/gift_protocol_proofs.rs",
+                root / "src/domain/mail_policy.rs",
+                root / "src/adapters/outbound/scraper/image_policy.rs",
+            )
+            for source in sources:
+                source.parent.mkdir(parents=True, exist_ok=True)
+                source.touch()
+            verifier = shutil.which("true")
+            self.assertIsNotNone(verifier)
+            for source in sources:
                 with self.subTest(source=source.name):
-                    proof.write_text("")
-                    policy.write_text("")
                     source.write_text("assume(false);\n" + "assert(true);\n" * 100_000)
                     result = subprocess.run(
                         [script],
-                        env={**os.environ, "VERUS_BIN": "/bin/true"},
+                        env={**os.environ, "VERUS_BIN": verifier},
                         capture_output=True,
                         text=True,
                     )
+                    source.write_text("")
                     self.assertNotEqual(result.returncode, 0)
                     self.assertIn("forbidden shortcut", result.stderr)
 
