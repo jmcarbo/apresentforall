@@ -4,6 +4,7 @@ use std::sync::{Arc, Mutex};
 use chrono::{DateTime, Duration, Utc};
 use zeroize::Zeroizing;
 
+use crate::application::mail_service::MailService;
 use crate::application::ports::{
     AvatarRepository, BudgetRepository, Clock, ConsentRepository, GroupLock, GroupRepository,
     MailActivityRepository, MailPreferencesRepository, PqExportPermit, PresentRepository,
@@ -56,6 +57,7 @@ pub struct ComplianceService {
     consents: Arc<dyn ConsentRepository>,
     mail_prefs: Arc<dyn MailPreferencesRepository>,
     mail_activity: Arc<dyn MailActivityRepository>,
+    mail: Option<Arc<MailService>>,
     group_lock: Arc<dyn GroupLock>,
     clock: Arc<dyn Clock>,
     legal: LegalConfig,
@@ -97,6 +99,7 @@ impl ComplianceService {
             consents,
             mail_prefs,
             mail_activity,
+            mail: None,
             group_lock,
             clock,
             legal,
@@ -109,6 +112,11 @@ impl ComplianceService {
             pq_export_sealer: None,
             pq_export_rate_buckets: Mutex::new(HashMap::new()),
         }
+    }
+
+    pub fn with_mail_service(mut self, mail: Arc<MailService>) -> Self {
+        self.mail = Some(mail);
+        self
     }
 
     pub fn with_avatar_repo(mut self, avatars: Arc<dyn AvatarRepository>) -> Self {
@@ -619,12 +627,13 @@ impl ComplianceService {
     ///    - Releases active claims held by `actor` (preserving `updated_at`).
     ///    - Deletes all `AccountUser(actor)` presents.
     ///    - Applies `apply_erase_user_from_group`:
-    ///      - If empty, deletes remaining presents, budgets & ALL group-owned avatars FIRST, then deletes the empty group.
+    ///      - If empty, discards pending mail, deletes remaining presents, budgets and all
+    ///        group-owned avatars, then deletes the empty group.
     ///      - If other members remain, scrubs `created_by` on surviving presents to `new_creator`
     ///        (preferring a remaining co-admin), commits the group mutation atomically, and wipes
     ///        any erased member/pending avatars for `actor` on disk.
-    /// 4. Deletes remaining private budgets, mail preferences, mail activity, consent records,
-    ///    custom user avatar file, and finally `users/<actor>.json`.
+    /// 4. Deletes pending notifications, remaining private budgets, mail preferences, mail
+    ///    activity, consent records, custom user avatar file, and finally `users/<actor>.json`.
     pub async fn erase_my_account(
         &self,
         actor: &UserId,
@@ -686,6 +695,9 @@ impl ComplianceService {
             let mut preview = fresh_group.clone();
             match apply_erase_user_from_group(&mut preview, actor, &user.email) {
                 GroupErasureOutcome::DeletedEmptyGroup => {
+                    if let Some(mail) = &self.mail {
+                        mail.discard_group(&candidate.id).await?;
+                    }
                     presents_deleted += self.presents.delete_by_group(&candidate.id).await?;
                     budgets_deleted += self.budgets.delete_by_group(&candidate.id).await?;
                     if let Some(ref avatars) = self.avatars {
@@ -746,6 +758,10 @@ impl ComplianceService {
         }
 
         // Step 3: Delete remaining personal collections, custom avatar file, and user profile.
+        // Other members' notifications can also refer to the erased actor or wish target.
+        if let Some(mail) = &self.mail {
+            mail.discard_account(actor).await?;
+        }
         budgets_deleted += self.budgets.delete_by_user(actor).await?;
 
         let mail_preferences_deleted = self.mail_prefs.find(actor).await?.is_some();

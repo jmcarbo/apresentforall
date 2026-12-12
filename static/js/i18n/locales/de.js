@@ -724,6 +724,16 @@ export default {
     'Wenn ein von dir reserviertes Geschenk geändert/entfernt wird oder ein Wunsch frei wird — der Überraschungsschutz schützt immer deine eigenen Wünsche',
   'mail.pref_lifecycle_title': 'Hinweise zur Kreisschließung',
   'mail.pref_lifecycle_desc': 'Wenn ein Organisator einen Kreis dauerhaft löscht',
+  'mail.grouping_title': 'E-Mails bündeln',
+  'mail.grouping_hint':
+    'Wir bündeln Meldungen derselben Art aus demselben Kreis für bis zu 5 Minuten. Hinweise zur Kreisschließung und angeforderte E-Mails versenden wir sofort.',
+  'mail.grouping_smart': 'Häufige Meldungen (Standard)',
+  'mail.grouping_smart_desc': 'Neue Wünsche, neue Mitglieder und wieder freie Wünsche bündeln.',
+  'mail.grouping_all': 'Alle üblichen Meldungen',
+  'mail.grouping_all_desc':
+    'Auch Meldungen bündeln, wenn deine reservierten Wünsche geändert oder gelöscht werden.',
+  'mail.grouping_immediate': 'Einzeln senden',
+  'mail.grouping_immediate_desc': 'Jede Meldung sofort versenden.',
   'mail.prefs_shield_note':
     'Automatische Koordinations-E-Mails verraten niemals, wer deine eigenen oder familiären Wünsche reserviert hat.',
   'mail.prefs_save': 'Einstellungen speichern',

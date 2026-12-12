@@ -724,6 +724,17 @@ export default {
     'Si un cadeau réservé est modifié/supprimé ou si un souhait redevient libre — le Bouclier Surprise protège toujours vos propres souhaits',
   'mail.pref_lifecycle_title': 'Avis de fermeture du cercle',
   'mail.pref_lifecycle_desc': 'Si un organisateur supprime définitivement un cercle',
+  'mail.grouping_title': 'Regroupement des e-mails',
+  'mail.grouping_hint':
+    'Nous regroupons les notifications de même type pour un même cercle pendant 5 minutes au maximum. Les avis de fermeture du cercle et les e-mails que vous demandez partent immédiatement.',
+  'mail.grouping_smart': 'Notifications fréquentes (par défaut)',
+  'mail.grouping_smart_desc':
+    'Regrouper les nouveaux souhaits, les arrivées de membres et les souhaits à nouveau disponibles.',
+  'mail.grouping_all': 'Toutes les notifications courantes',
+  'mail.grouping_all_desc':
+    'Regrouper aussi les modifications et suppressions des souhaits que vous avez réservés.',
+  'mail.grouping_immediate': 'Envoi séparé',
+  'mail.grouping_immediate_desc': 'Envoyer chaque notification dès que l’événement se produit.',
   'mail.prefs_shield_note':
     'Les e-mails automatiques de coordination ne révèlent jamais qui a réservé vos propres souhaits ou ceux de votre famille.',
   'mail.prefs_save': 'Enregistrer les préférences',

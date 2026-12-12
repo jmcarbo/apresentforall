@@ -188,7 +188,7 @@ Every email capability enforces **Recipient Blindness ("Surprise Shield")** at t
 
 ## Per-User Notification Preferences & Activity Privacy
 
-Each user controls their own email preferences (stored per user in plain JSON on disk, opted in by default):
+Each user controls their own notification categories. The app saves these preferences per account and encrypts them with the instance key when storage encryption is enabled.
 
 - **`all_emails_enabled`**: Master switch—turning this off pauses all automatic notifications immediately.
 - **`notify_invites_and_membership`**: Controls `member_joined` notifications.
@@ -196,11 +196,52 @@ Each user controls their own email preferences (stored per user in plain JSON on
 - **`notify_gift_coordination`**: Controls buyer-only `claimed_wish_edited`, `claimed_wish_removed`, and non-recipient `claim_released` notifications.
 - **`notify_circle_lifecycle`**: Controls `group_deleted` notifications.
 
+### Email grouping
+
+In **Mail → Email & Notifications**, choose a delivery option and save preferences. Three new wishes in the same circle within five minutes produce one summary by default. A fourth wish in another circle gets its own email.
+
+| Option | `grouping` | What waits for a summary |
+| --- | --- | --- |
+| Frequent updates (default) | `smart` | New wishes, member joins and released claims |
+| All routine updates | `all` | Frequent updates plus edits and removals of wishes you claimed |
+| Send separately | `immediate` | Nothing. Each enabled event uses its individual email. |
+
+Invitations, shopping lists, reminders, test emails and circle closure notices always bypass grouping. Existing permissions and category switches still apply. The first eligible event starts a five-minute window for one account, circle and event type. Later events do not reset it. Each summary shows the circle and event count, even for one event. Open the app for details. The app records one personal activity entry per delivery when logging succeeds.
+
+`GET /api/mail/preferences` returns the selected `grouping`. Existing files without the field use `smart` and retain all opt-outs. A `PUT` that omits the field preserves the saved choice. Changing the option affects future events. Muting a category or pausing automatic mail clears matching queued events.
+
+The app checks eligibility when adding events and again before sending. It uses current circle membership, the verified account address and the latest preferences. Deleted circles and unavailable wishes cannot trigger stale wishlist summaries. A release must still be open for the same recipient. Only previous buyers can receive summaries about edits and removals. A grouped edit is excluded if the buyer has since become a recipient of the gift.
+
+See the [desktop options](../proofs/mail_grouping_en.png), [Arabic mobile options](../proofs/mail_grouping_ar.png) and [rendered email](../proofs/mail_grouping_email.png).
+
+### Delivery recovery
+
+Keep `DATA_DIR/mail_outbox/` on persistent storage with one server per data directory. Each grouped delivery has one file containing identifiers, event counts, the original deadline and a seal flag. Names, addresses and message bodies stay out of these files. The app uses atomic file replacement and applies instance-key encryption when configured.
+
+- **Restart.** Open windows resume with the time remaining. Overdue windows run immediately. Before the first provider call, the app seals the record so new events start another window. Graceful shutdown tries to send early for up to seven seconds. Unfinished records survive a timeout or crash. Disabling mail pauses recovery.
+- **Retry.** A failed send, seal or eligibility lookup keeps the batch pending. Once the provider reports success, a logging failure alone does not trigger a resend. The server retries after 30 seconds, doubling the interval to a maximum of 15 minutes. A throttled contributor defers the whole summary. Each attempt rechecks eligibility. Opt-outs, erasure, circle deletion and stale events can cancel delivery. An authorized circle deletion cancels pending mail as its first cleanup step, even if a later deletion step fails. A successful send or cancellation retires the record.
+- **Duplicate protection.** Retries use the original activity ID and Resend idempotency key. If the process died before removing the file, the worker skips resending while a matching success remains in the most recent 100 activity entries. A provider acceptance followed by a crash before logging can still produce duplicates outside the provider’s idempotency window. Restoring an old backup can also replay mail.
+- **Operations.** Investigate recurring delivery warnings, invalid provider credentials and insufficient disk space. Rejected messages remain pending until resolved or cancelled. Invalid outbox records stop startup so an operator can recover the data. At 2,048 windows or 65,536 occurrences, or if an initial write fails before rename, the server logs the problem and attempts an individual notification without evicting pending work. If the rename succeeds but the directory sync repeatedly fails, the worker keeps that delivery ID, logs the uncertainty and requires a durable seal before sending. A power failure before a successful sync can lose the latest write.
+
+For **new wishes**, the app writes grouped notifications before saving the wish. The circle lock keeps delivery from reading the wish mid-write, even if the request disconnects. After a crash, the worker checks the fresh wish ID against the saved wishes. A wish absent on disk contributes nothing to the summary. Other wishes in the same window still count. Individual messages are dispatched only after successful creation.
+
+For **member joins and claim releases**, the request waits for the outbox after the change. Buyer-only edits and removals enter the queue in a background task to keep claim-dependent I/O off the request path. A crash between these changes and their outbox writes can still miss a notification. The recovery guarantee covers committed outbox entries. Individual delivery remains best effort.
+
+### Verification scope
+
+Run `./scripts/verify_formal.sh` with the Verus version pinned in CI. It verifies the [Rust delivery policy](../src/domain/mail_policy.rs) together with the [protocol model](../formal/gift_protocol_proofs.rs). The grouping rules, wish eligibility check and bounded addition of compressed counts are the functions used by the server.
+
+- Theorems 71–76 cover grouping, fixed windows, exclusive attempts, eligibility filtering, recovery and replay of the same delivery ID.
+- Theorem 77 proves an accounting identity by induction over every finite sequence of modeled operations. For each batch, recipient, circle, event kind and event, **initial copies + accepted copies = pending copies + retired copies + cancelled copies**. Retries, failed writes and crashes cannot silently remove a copy. Selective account erasure preserves unrelated copies. Retirement counts the source occurrences in a successfully handled batch. Some may no longer be eligible for the outgoing count.
+- Theorem 78 covers staging a fresh wish ID. Recovery preserves a staged occurrence. It can affect a summary only when the wish exists in the circle and passes the current eligibility checks.
+
+The model assumes fresh IDs, atomic file operations, a consistent circle snapshot and a single writer. A write counts as saved when it commits to persistent storage. Provider acceptance, filesystem implementation and task scheduling are outside the proof. Eventual delivery depends on the worker running, continued eligibility, available quota and recovery of storage and the provider. [Rust integration tests](../tests/mail_resend_tests.rs) exercise failed creation and restart. The [browser test](../tests/e2e/test_mail_grouping.py) kills the server with encrypted records pending and checks the recovered messages against a mock provider.
+
 ### Isolated Per-User Email Activity Logs
 
 Delivery history (`MailActivityRecord`) is partitioned by `owner_user_id`. Each member can see their own manual sends and automatic delivery attempts addressed to them. Each buyer alert appears only in the receiving buyer’s log.
 
-If a wish moves to the former buyer or their subgroup, the former buyer can still receive and see the notice about their own released claim. The notice omits the suggestion to claim the gift again. Moving a wish never triggers a group-wide `claim_released` notification.
+With immediate buyer alerts (including the default setting), a former buyer whose wish moves to them or their subgroup can still receive the notice about their own released claim. The notice omits the suggestion to claim the gift again. Moving a wish never triggers a group-wide `claim_released` notification.
 
 ---
 

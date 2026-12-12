@@ -5,6 +5,9 @@ edition = "2024"
 description = "A Present For All — Blind group wishlist and gift coordination web app"
 default-run = "apresentforall"
 
+[lints.rust]
+unexpected_cfgs = { level = "warn", check-cfg = ['cfg(verus_keep_ghost)'] }
+
 [dependencies]
 argon2 = { version = "0.5", features = ["zeroize"] }
 async-trait = "0.1"
@@ -40,5 +43,6 @@ x25519-dalek = { version = "2", features = ["static_secrets", "zeroize"] }
 zeroize = { version = "1.9", features = ["derive"] }
 
 [dev-dependencies]
+tokio = { version = "1", features = ["test-util"] }
 http-body-util = "0.1"
 tower = { version = "0.5", features = ["util"] }

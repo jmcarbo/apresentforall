@@ -117,6 +117,10 @@
 
 use vstd::prelude::*;
 
+#[path = "../src/domain/mail_policy.rs"]
+mod mail_policy;
+pub use mail_policy::MailEventKind;
+
 verus! {
 
 // ============================================================================
@@ -238,21 +242,6 @@ pub struct MailPreferences {
     pub notify_wishlist_updates: bool,
     pub notify_gift_coordination: bool,
     pub notify_circle_lifecycle: bool,
-}
-
-/// All supported email notification & explicit mail event kinds.
-#[derive(Debug, PartialEq, Eq, Clone, Copy)]
-pub enum MailEventKind {
-    CircleInvite,
-    ShoppingListSummary,
-    WishlistReminder,
-    TestEmail,
-    MemberJoined,
-    WishAdded,
-    ClaimedWishEdited,
-    ClaimedWishRemoved,
-    ClaimReleased,
-    GroupDeleted,
 }
 
 /// Mail delivery log entry scoped strictly to `owner`.
@@ -13754,6 +13743,8 @@ impl ExecSystemState {
         res
     }
 
+    // Isolate this quantifier-heavy loop from the rest of the solver state.
+    #[verifier::spinoff_prover]
     fn filter_budgets_not_in_group(
         bs: &Vec<ExecBudgetRecord>,
         group_id: GroupId,
@@ -24028,6 +24019,480 @@ pub mod shared_purchase_proofs {
             assert(q + r <= p);
         }
         Some(q + if index < r { 1 } else { 0 })
+    }
+}
+
+// ============================================================================
+// GROUPED AUTOMATIC MAIL (Theorems 71–78)
+// ============================================================================
+pub mod grouped_mail_proofs {
+    use super::*;
+
+    // Theorem 71 verifies MailGrouping::groups in the shared mail_policy module.
+
+    pub ghost struct Key {
+        pub recipient: UserId,
+        pub circle: GroupId,
+        pub kind: MailEventKind,
+    }
+
+    // Expand each (event, count) into its individual occurrences. The sequence
+    // models multiplicity, not delivery order. No addresses or content are queued.
+    pub ghost struct Event {
+        pub actor: UserId,
+        pub wish: Option<(PresentId, RecipientTarget)>,
+    }
+
+    // The creation path supplies a fresh ID. Its scope is the whole batch,
+    // including the recipient and circle, not an individual delivery attempt.
+    pub type BatchId = nat;
+    pub ghost struct Bucket {
+        pub key: Key,
+        pub opened: nat,
+        pub events: Seq<Event>,
+    }
+
+    pub ghost struct Queue {
+        // The atomic storage snapshot contains the batches and their seal bits.
+        pub records: Map<BatchId, Bucket>,
+        pub sealed: Set<BatchId>,
+        // Timers and workers are process-local.
+        pub scheduled: Set<BatchId>,
+        pub active: Set<BatchId>,
+    }
+
+    pub open spec fn append(q: Queue, id: BatchId, k: Key, e: Event, now: nat, saved: bool) -> Queue {
+        let b = if q.records.contains_key(id) { q.records[id] } else {
+            Bucket { key: k, opened: now, events: Seq::empty() }
+        };
+        if !saved || q.sealed.contains(id) || b.key != k || now >= b.opened + 300 {
+            q
+        } else {
+            Queue { records: q.records.insert(id, Bucket { events: b.events.push(e), ..b }), ..q }
+        }
+    }
+
+    pub open spec fn schedule(q: Queue, id: BatchId) -> Queue {
+        if q.records.contains_key(id) {
+            Queue { scheduled: q.scheduled.insert(id), ..q }
+        } else { q }
+    }
+
+    /// Theorem 72. Within capacity a successful append adds exactly one
+    /// occurrence to its own window without extending the deadline. A failed
+    /// initial write cannot start a timer. Closed batches cannot be reopened.
+    pub proof fn theorem_72_fixed_window(
+        q: Queue, id: BatchId, other: BatchId, k: Key, e: Event, now: nat, saved: bool,
+    )
+        requires q.scheduled.subset_of(q.records.dom()),
+        ensures ({
+            let next = append(q, id, k, e, now, saved);
+            let fresh = !q.records.contains_key(id);
+            let opened = if fresh { now } else { q.records[id].opened };
+            let old = if fresh { Seq::empty() } else { q.records[id].events };
+            let accept = saved && !q.sealed.contains(id) && now < opened + 300
+                && (fresh || q.records[id].key == k);
+            &&& !accept ==> next == q
+            &&& accept ==> {
+                &&& next.records.contains_key(id)
+                &&& schedule(next, id).scheduled.contains(id)
+                &&& next.records[id].key == k && next.records[id].opened == opened
+                &&& next.records[id].events == old.push(e)
+                &&& next.records[id].events.len() == old.len() + 1
+            }
+            &&& fresh && !accept ==> !schedule(next, id).scheduled.contains(id)
+            &&& id != other ==> next.records.contains_key(other) == q.records.contains_key(other)
+            &&& id != other && q.records.contains_key(other) ==> next.records[other] == q.records[other]
+        }),
+    {}
+
+    // A worker must durably seal its batch before the first provider call,
+    // even if shutdown wakes the timer early. A retry reuses that seal.
+    pub open spec fn take(q: Queue, id: BatchId, now: nat, shutdown: bool, saved: bool)
+        -> (Queue, Option<(BatchId, Bucket)>)
+    {
+        if q.records.contains_key(id) && q.scheduled.contains(id) && !q.active.contains(id)
+            && (q.sealed.contains(id) || (saved && (shutdown || now >= q.records[id].opened + 300)))
+        {
+            (Queue { sealed: q.sealed.insert(id), active: q.active.insert(id), ..q },
+                Some((id, q.records[id])))
+        } else { (q, None) }
+    }
+
+    /// Theorem 73. Taking a batch retains every durable occurrence and grants
+    /// at most one live worker per ID. Concurrent timers cannot double-send.
+    pub proof fn theorem_73_claim_once(q: Queue, id: BatchId, now: nat, shutdown: bool, saved: bool)
+        ensures ({
+            let (next, attempt) = take(q, id, now, shutdown, saved);
+            &&& next.records == q.records
+            &&& attempt.is_some() ==> {
+                &&& q.records.contains_key(id) && next.sealed.contains(id)
+                &&& q.sealed.contains(id) || (saved && (shutdown || now >= q.records[id].opened + 300))
+                &&& attempt == Some((id, q.records[id]))
+                &&& take(next, id, now, true, true).1.is_none()
+            }
+        }),
+    {}
+
+    pub open spec fn target_recipient(s: SystemState, target: RecipientTarget, u: UserId) -> bool {
+        match target {
+            RecipientTarget::AccountUser(owner) => owner == u,
+            RecipientTarget::ManagedPerson(_) => false,
+            RecipientTarget::Subgroup(sg) =>
+                s.subgroups.contains_key(sg) && s.subgroups[sg].account_members.contains(u),
+        }
+    }
+
+    // The input is already selected for the recipient at event time (in
+    // particular, edits and removals went only to eligible previous buyers).
+    // Model the extra checks against a fresh snapshot at dispatch. Provider
+    // availability, valid addresses and quotas may suppress further sends.
+    pub open spec fn allowed(s: SystemState, k: Key, e: Event) -> bool {
+        let u = k.recipient;
+        let g = k.circle;
+        &&& s.groups.contains_key(g)
+        &&& s.groups[g].members.contains(u)
+        &&& s.groups[g].members.contains(e.actor)
+        &&& u != e.actor
+        &&& should_deliver_auto_mail(user_mail_prefs(s, u), k.kind)
+        &&& match e.wish {
+            None => k.kind == MailEventKind::MemberJoined && s.groups[g].created_by == u,
+            Some((id, target)) => {
+                let exists = s.presents.contains_key(id) && s.presents[id].group_id == g;
+                let current = s.presents[id];
+                let target_present = match target {
+                    RecipientTarget::AccountUser(owner) => s.groups[g].members.contains(owner),
+                    _ => true,
+                };
+                let snapshot = if exists && k.kind != MailEventKind::ClaimedWishRemoved {
+                    Some(mail_policy::CurrentWish {
+                        recipient: is_recipient(s, current, u),
+                        same_target: current.target == target,
+                        claimed: current.claimed_by.is_some(),
+                    })
+                } else { None };
+                target_present && mail_policy::visible_wish(
+                    k.kind, target_recipient(s, target, u), snapshot)
+            },
+        }
+    }
+
+    /// Theorem 74. Revalidation partitions every occurrence exactly once,
+    /// including duplicates. An ineligible event cannot change the count or
+    /// any retained entry. Claim information stays hidden from recipients.
+    pub proof fn theorem_74_digest_filter(s: SystemState, k: Key, batch: Seq<Event>, e: Event)
+        ensures ({
+            let keep = |x: Event| allowed(s, k, x);
+            let digest = batch.filter(keep);
+            &&& digest.len() + batch.filter(|x: Event| !allowed(s, k, x)).len() == batch.len()
+            &&& digest.contains(e) == (batch.contains(e) && allowed(s, k, e))
+            &&& !allowed(s, k, e) ==> batch.push(e).filter(keep) == digest
+            &&& digest.contains(e) ==> {
+                &&& s.groups.contains_key(k.circle) && s.groups[k.circle].members.contains(k.recipient)
+                &&& k.recipient != e.actor
+                &&& user_mail_prefs(s, k.recipient).all_emails_enabled
+                &&& mail_event_category_enabled(user_mail_prefs(s, k.recipient), k.kind)
+                &&& kind_reveals_claim_info(k.kind) ==> e.wish.is_some()
+                    && !target_recipient(s, e.wish.unwrap().1, k.recipient)
+                &&& k.kind == MailEventKind::ClaimReleased || k.kind == MailEventKind::ClaimedWishEdited
+                    ==> !is_recipient(s, s.presents[e.wish.unwrap().0], k.recipient)
+            }
+        }),
+        decreases batch.len(),
+    {
+        let keep = |x: Event| allowed(s, k, x);
+        let reject = |x: Event| !allowed(s, k, x);
+        if batch.len() > 0 {
+            let prefix = batch.drop_last();
+            theorem_74_digest_filter(s, k, prefix, e);
+            assert(batch =~= prefix.push(batch.last()));
+            prefix.lemma_filter_push(batch.last(), keep);
+            prefix.lemma_filter_push(batch.last(), reject);
+        }
+        batch.lemma_filter_push(e, keep);
+        if batch.filter(keep).contains(e) {
+            batch.lemma_filter_contains_rev(keep, e);
+            batch.lemma_filter_pred(keep, batch.filter(keep).index_of(e));
+        }
+        if batch.contains(e) && allowed(s, k, e) {
+            batch.lemma_filter_contains(keep, batch.index_of(e));
+        }
+    }
+
+    pub ghost enum Outcome { Sent, Cancelled, Retry }
+
+    pub open spec fn finish(q: Queue, id: BatchId, outcome: Outcome, saved: bool) -> Queue {
+        if saved && (outcome == Outcome::Cancelled || (outcome == Outcome::Sent && q.active.contains(id))) {
+            Queue {
+                records: q.records.remove(id), sealed: q.sealed.remove(id),
+                scheduled: q.scheduled.remove(id), active: q.active.remove(id),
+            }
+        } else {
+            Queue { active: q.active.remove(id), ..q }
+        }
+    }
+
+    pub open spec fn crash(q: Queue) -> Queue {
+        Queue { scheduled: Set::empty(), active: Set::empty(), ..q }
+    }
+
+    pub open spec fn recover(q: Queue) -> Queue {
+        Queue { scheduled: q.records.dom(), ..q }
+    }
+
+    /// Theorem 75. Crashes, including the interval after a successful write
+    /// but before scheduling, preserve all accepted events. Only a committed
+    /// success or explicit cancellation retires a batch. Other IDs are intact.
+    pub proof fn theorem_75_recovery_conservation(
+        q: Queue, id: BatchId, other: BatchId, outcome: Outcome, saved: bool,
+    )
+        requires q.records.contains_key(id),
+        ensures ({
+            let restored = recover(crash(q));
+            let next = recover(crash(finish(q, id, outcome, saved)));
+            let retired = saved && (outcome == Outcome::Cancelled
+                || (outcome == Outcome::Sent && q.active.contains(id)));
+            &&& restored.records == q.records && restored.sealed == q.sealed
+            &&& restored.scheduled == q.records.dom() && restored.active.is_empty()
+            &&& take(restored, id, q.records[id].opened + 300, false, true).1
+                == Some((id, q.records[id]))
+            &&& next.scheduled.contains(id) == !retired
+            &&& next.records.contains_key(id) == !retired
+            &&& !retired ==> next.records == q.records && next.sealed == q.sealed
+            &&& id != other ==> next.records.contains_key(other) == q.records.contains_key(other)
+                && next.sealed.contains(other) == q.sealed.contains(other)
+            &&& id != other && q.records.contains_key(other) ==> next.records[other] == q.records[other]
+        }),
+    {}
+
+    /// Theorem 76. A crash during delivery or after a lost acknowledgement
+    /// replays precisely the same ID and source batch, even for an early seal.
+    /// Eligibility is checked again. External provider deduplication is separate.
+    pub proof fn theorem_76_replay_stability(
+        q: Queue, id: BatchId, now: nat, shutdown: bool, later: nat, k: Key, e: Event,
+    )
+        ensures ({
+            let (sending, attempt) = take(q, id, now, shutdown, true);
+            let restored = recover(crash(sending));
+            let retry = recover(crash(finish(sending, id, Outcome::Retry, true)));
+            let lost_ack = recover(crash(finish(sending, id, Outcome::Sent, false)));
+            &&& attempt.is_some() ==> {
+                &&& take(restored, id, later, false, false).1 == attempt
+                &&& take(retry, id, later, false, false).1 == attempt
+                &&& take(lost_ack, id, later, false, false).1 == attempt
+                &&& append(restored, id, k, e, later, true) == restored
+                &&& take(recover(crash(finish(sending, id, Outcome::Sent, true))),
+                    id, later, true, true).1.is_none()
+            }
+        }),
+    {}
+
+    // Erasure rewrites each affected file separately. A crash may occur
+    // between any two rewrites. Unrelated occurrences in a mixed batch survive.
+    pub open spec fn mentions(k: Key, e: Event, user: UserId) -> bool {
+        k.recipient == user || e.actor == user || match e.wish {
+            Some((_, target)) => target == RecipientTarget::AccountUser(user),
+            None => false,
+        }
+    }
+
+    pub open spec fn erase(q: Queue, id: BatchId, user: UserId, saved: bool) -> Queue {
+        if !saved || !q.records.contains_key(id) { q } else {
+            let b = q.records[id];
+            let kept = b.events.filter(|e: Event| !mentions(b.key, e, user));
+            if kept.len() == 0 {
+                finish(q, id, Outcome::Cancelled, true)
+            } else {
+                Queue { records: q.records.insert(id, Bucket { events: kept, ..b }), ..q }
+            }
+        }
+    }
+
+    pub ghost enum Step {
+        Append(BatchId, Key, Event, nat, bool),
+        Schedule(BatchId),
+        Attempt(BatchId, nat, bool, bool),
+        Finish(BatchId, Outcome, bool),
+        Erase(BatchId, UserId, bool),
+        Crash,
+        Recover,
+    }
+
+    pub open spec fn step(q: Queue, a: Step) -> Queue {
+        match a {
+            Step::Append(id, k, e, now, saved) => append(q, id, k, e, now, saved),
+            Step::Schedule(id) => schedule(q, id),
+            Step::Attempt(id, now, shutdown, saved) => take(q, id, now, shutdown, saved).0,
+            Step::Finish(id, outcome, saved) => finish(q, id, outcome, saved),
+            Step::Erase(id, user, saved) => erase(q, id, user, saved),
+            Step::Crash => crash(q),
+            Step::Recover => recover(q),
+        }
+    }
+
+    pub open spec fn same(e: Event) -> spec_fn(Event) -> bool {
+        |x: Event| x == e
+    }
+
+    // Count one arbitrary (batch ID, recipient, circle, kind, event) tuple.
+    // Counting globally would miss a lost event replaced by an unrelated one.
+    pub open spec fn copies(q: Queue, id: BatchId, k: Key, e: Event) -> nat {
+        if q.records.contains_key(id) && q.records[id].key == k {
+            q.records[id].events.filter(same(e)).len()
+        } else { 0 }
+    }
+
+    proof fn filter_copies(xs: Seq<Event>, keep: spec_fn(Event) -> bool, e: Event)
+        ensures xs.filter(keep).filter(same(e)).len() ==
+            if keep(e) { xs.filter(same(e)).len() } else { 0nat },
+        decreases xs.len(),
+    {
+        if xs.len() > 0 {
+            let prev = xs.drop_last();
+            let eq = same(e);
+            filter_copies(prev, keep, e);
+            assert(xs =~= prev.push(xs.last()));
+            prev.lemma_filter_push(xs.last(), keep);
+            prev.lemma_filter_push(xs.last(), eq);
+            prev.filter(keep).lemma_filter_push(xs.last(), eq);
+        }
+    }
+
+    // Credits and debits depend only on the operation and its pre-state.
+    // No action can report a credit merely because storage grew, or charge a
+    // cancellation by inspecting what disappeared from the next state.
+    pub open spec fn changes(q: Queue, a: Step, id: BatchId, k: Key, e: Event) -> (nat, nat, nat) {
+        let n = copies(q, id, k, e);
+        match a {
+            Step::Append(i, key, event, now, saved) if saved && i == id && key == k && event == e
+                && !q.sealed.contains(id) && (!q.records.contains_key(id)
+                    || (q.records[id].key == k && now < q.records[id].opened + 300)) => (1, 0, 0),
+            Step::Finish(i, Outcome::Sent, true) if i == id && q.active.contains(id) => (0, n, 0),
+            Step::Finish(i, Outcome::Cancelled, true) if i == id => (0, 0, n),
+            Step::Erase(i, user, true) if i == id && mentions(k, e, user) => (0, 0, n),
+            _ => (0, 0, 0),
+        }
+    }
+
+    proof fn balance_step(q: Queue, a: Step, id: BatchId, k: Key, e: Event)
+        ensures ({
+            let (added, retired, cancelled) = changes(q, a, id, k, e);
+            copies(q, id, k, e) + added == copies(step(q, a), id, k, e) + retired + cancelled
+        }),
+    {
+        assert(Seq::<Event>::empty().filter(same(e)).len() == 0);
+        match a {
+            Step::Append(i, key, event, now, saved) => {
+                let xs = if q.records.contains_key(i) { q.records[i].events } else { Seq::empty() };
+                xs.lemma_filter_push(event, same(e));
+            },
+            Step::Erase(i, user, saved) if i == id && saved && q.records.contains_key(id) => {
+                let b = q.records[id];
+                let keep = |x: Event| !mentions(b.key, x, user);
+                filter_copies(b.events, keep, e);
+                if b.events.filter(keep).len() == 0 {
+                    assert(b.events.filter(keep) =~= Seq::<Event>::empty());
+                }
+            },
+            _ => {},
+        }
+    }
+
+    pub open spec fn run(q: Queue, steps: Seq<Step>, id: BatchId, k: Key, e: Event)
+        -> (Queue, nat, nat, nat)
+        decreases steps.len(),
+    {
+        if steps.len() == 0 { (q, 0, 0, 0) } else {
+            let (prev, a, r, c) = run(q, steps.drop_last(), id, k, e);
+            let (da, dr, dc) = changes(prev, steps.last(), id, k, e);
+            (step(prev, steps.last()), a + da, r + dr, c + dc)
+        }
+    }
+
+    /// Theorem 77. Occurrence conservation for every finite trace, including
+    /// failed writes, arbitrary crash points, retries, and partial erasures.
+    /// Retirement counts source events in a successfully handled batch. It
+    /// does not count provider requests or promise exactly-once delivery.
+    pub proof fn theorem_77_trace_conservation(q: Queue, steps: Seq<Step>, id: BatchId, k: Key, e: Event)
+        ensures ({
+            let (end, added, retired, cancelled) = run(q, steps, id, k, e);
+            copies(q, id, k, e) + added == copies(end, id, k, e) + retired + cancelled
+        }),
+        decreases steps.len(),
+    {
+        if steps.len() > 0 {
+            let prefix = steps.drop_last();
+            theorem_77_trace_conservation(q, prefix, id, k, e);
+            balance_step(run(q, prefix, id, k, e).0, steps.last(), id, k, e);
+        }
+    }
+
+    // Two separate commits under the circle lock. A crash may expose the
+    // outbox alone. A full or unavailable outbox takes the individual path,
+    // outside the guarantee for successfully queued events.
+    pub open spec fn stage_wish(s: SystemState, q: Queue, id: BatchId, p: Present,
+        u: UserId, now: nat, saved: bool) -> Queue
+    {
+        if s.presents.contains_key(p.id) { q } else {
+            let k = Key { recipient: u, circle: p.group_id, kind: MailEventKind::WishAdded };
+            let e = Event { actor: p.created_by, wish: Some((p.id, p.target)) };
+            append(q, id, k, e, now, saved)
+        }
+    }
+
+    /// Theorem 78. A staged addition survives recovery before or after wish
+    /// creation. Prior to publication its occurrence cannot affect a digest.
+    /// After publication only eligible members see it. A later deletion,
+    /// opt-out, or membership change is evaluated against the current data.
+    pub proof fn theorem_78_write_ahead_wish(
+        s: SystemState, q: Queue, id: BatchId, p: Present, u: UserId, now: nat,
+        saved: bool, created: bool, later: SystemState,
+    )
+        ensures ({
+            let k = Key { recipient: u, circle: p.group_id, kind: MailEventKind::WishAdded };
+            let e = Event { actor: p.created_by, wish: Some((p.id, p.target)) };
+            let staged = stage_wish(s, q, id, p, u, now, saved);
+            let restored = recover(crash(staged));
+            let published = if created {
+                SystemState { presents: s.presents.insert(p.id, p), ..s }
+            } else { s };
+            &&& !saved || s.presents.contains_key(p.id) ==> staged == q
+            &&& saved && !s.presents.contains_key(p.id) && !q.records.contains_key(id)
+                && !q.sealed.contains(id) ==> staged != q
+            &&& staged != q ==> {
+                let b = restored.records[id];
+                let visible = |x: Event| allowed(later, k, x);
+                &&& restored.scheduled.contains(id) && b.key == k
+                &&& copies(restored, id, k, e) == copies(q, id, k, e) + 1
+                &&& !created ==> !allowed(published, k, e)
+                &&& created && s.groups.contains_key(p.group_id)
+                    && s.groups[p.group_id].members.contains(p.created_by)
+                    && (match p.target {
+                        RecipientTarget::AccountUser(owner) => s.groups[p.group_id].members.contains(owner),
+                        _ => true,
+                    }) ==> allowed(published, k, e) == mail_recipients_for_present_event(
+                        published, p.created_by, p.id, k.kind).contains(u)
+                &&& b.events.filter(visible).contains(e) == allowed(later, k, e)
+                &&& !later.presents.contains_key(p.id) ==> !b.events.filter(visible).contains(e)
+                &&& !allowed(later, k, e) ==> b.events.filter(visible) == b.events.drop_last().filter(visible)
+            }
+        }),
+    {
+        let k = Key { recipient: u, circle: p.group_id, kind: MailEventKind::WishAdded };
+        let e = Event { actor: p.created_by, wish: Some((p.id, p.target)) };
+        let staged = stage_wish(s, q, id, p, u, now, saved);
+        if staged != q {
+            let b = staged.records[id];
+            let xs = if q.records.contains_key(id) { q.records[id].events } else { Seq::empty() };
+            assert(b.events == xs.push(e));
+            assert(b.events.drop_last() =~= xs);
+            xs.lemma_filter_push(e, same(e));
+            assert(Seq::<Event>::empty().filter(same(e)).len() == 0);
+            theorem_74_digest_filter(later, k, b.events, e);
+            theorem_74_digest_filter(later, k, xs, e);
+            assert(b.events[xs.len() as int] == e);
+            assert(b.events.contains(e));
+        }
     }
 }
 

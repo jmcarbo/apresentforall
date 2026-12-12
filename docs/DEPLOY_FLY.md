@@ -164,6 +164,7 @@ fly deploy --config fly.toml --app my-family-presents --remote-only --ha=false -
 ├── presents/<present_id>.json
 ├── sessions/<session_id>.json
 ├── budgets/<group_id>/<user_id>.json
+├── mail_outbox/<activity_id>.json    # Pending grouped notification
 ├── mail_prefs/<user_id>.json
 ├── mail_logs/<user_id>.json          # Bounded 100-entry ring buffer per user
 └── consents/<subject_key>.json       # 180-day CNIL TTL consent audit records (user:<uid> or anon:<apfa_consent_id>)
@@ -171,6 +172,7 @@ fly deploy --config fly.toml --app my-family-presents --remote-only --ha=false -
 
 - **No split-brain**: Each Fly Volume is a local NVMe block device attached to a single Fly Machine. Deploying with `--ha=false` guarantees exactly **one** machine owns `apfa_data`, so in-process async `RwLock` + atomic `temp+fsync+rename` writes preserve strict exclusivity (no double-buying) across concurrent requests.
 - **Privilege separation**: The Docker image keeps `/app/apresentforall` and `/app/static` owned by `root:root` (read-only to `appuser`). On boot, `docker-entrypoint.sh` ensures `/data` is owned by `appuser` (UID `1000`) with strict `0700` permissions (using `chown -RP` without following symlinks) and immediately drops root privileges via `exec gosu appuser /app/apresentforall`. The Rust server runs strictly as non-root `appuser` as PID 1 and handles `SIGTERM` cleanly within `kill_timeout = 10` seconds.
+- Keep `mail_outbox/` on the same persistent volume as the other records. A single server owns that directory. Restarting it restores the original notification windows. For a backup restore, start with email disabled until you have checked snapshot freshness and reconciled pending messages with provider history. See [delivery recovery](EMAIL_RESEND_SETUP.md#delivery-recovery).
 - **Auto-stop & conservative auto-extend**: `fly.toml` stops the `256mb` machine automatically when idle (`auto_stop_machines = "stop"`, `min_machines_running = 0`), cold-starts cleanly on incoming HTTPS traffic (`auto_start_machines = true`), and extends the `1gb` volume by `1gb` only if disk usage ever reaches `90%`, capped at a strict `auto_extend_size_limit = "2gb"` (`initial_size + 1gb` when deployed via `./scripts/deploy_fly.sh`).
 - **In-memory OAuth PKCE state + auto-stop note**: Short-lived OAuth2 PKCE challenge/state tokens are kept in `InMemoryOAuthStateRepository`. If the machine happens to auto-stop while a user leaves the Google consent screen open for several minutes before clicking Allow, the callback will safely reject the expired state — simply click **Continue with Google** again to complete login seamlessly (once signed in, user sessions are persisted on `/data/sessions/` and survive restarts).
 

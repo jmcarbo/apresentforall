@@ -724,6 +724,16 @@ export default {
     'Si s’edita o s’elimina un regal que has reservat, o si queda lliure el desig d’un altre membre — l’Escut Sorpresa protegeix sempre els teus propis desitjos',
   'mail.pref_lifecycle_title': 'Avisos de tancament del cercle',
   'mail.pref_lifecycle_desc': 'Si qui organitza elimina un cercle permanentment',
+  'mail.grouping_title': 'Agrupació de correus',
+  'mail.grouping_hint':
+    'Agrupem els avisos del mateix tipus i cercle durant un màxim de 5 minuts. Els avisos de tancament del cercle i els correus que demanis s’envien immediatament.',
+  'mail.grouping_smart': 'Avisos freqüents (per defecte)',
+  'mail.grouping_smart_desc':
+    'Agrupa els desitjos nous, els membres nous i els desitjos que tornin a estar disponibles.',
+  'mail.grouping_all': 'Tots els avisos habituals',
+  'mail.grouping_all_desc': 'Agrupa també els canvis i les eliminacions dels desitjos que has reservat.',
+  'mail.grouping_immediate': 'Envia per separat',
+  'mail.grouping_immediate_desc': 'Envia cada avís tan bon punt es produeixi.',
   'mail.prefs_shield_note':
     'Els correus automàtics de coordinació mai no revelen qui ha reservat els teus propis desitjos ni els de la teva família.',
   'mail.prefs_save': 'Desa les preferències',

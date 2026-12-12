@@ -374,10 +374,39 @@ struct CircleFixture {
 }
 
 async fn setup_circle_fixture(app: &Router, idp: &MockIdpState) -> CircleFixture {
+    setup_circle_with_delivery(app, idp, false).await
+}
+
+async fn setup_circle_with_delivery(
+    app: &Router,
+    idp: &MockIdpState,
+    immediate: bool,
+) -> CircleFixture {
     let alice_cookie = login_user(app, idp, "alice").await;
     let bob_cookie = login_user(app, idp, "bob").await;
     let carol_cookie = login_user(app, idp, "carol").await;
     let dave_cookie = login_user(app, idp, "dave").await;
+
+    if immediate {
+        for cookie in [&alice_cookie, &bob_cookie, &carol_cookie] {
+            let (status, _) = api_json(
+                app,
+                Method::PUT,
+                "/api/mail/preferences",
+                cookie,
+                Some(json!({
+                    "all_emails_enabled": true,
+                    "notify_invites_and_membership": true,
+                    "notify_wishlist_updates": true,
+                    "notify_gift_coordination": true,
+                    "notify_circle_lifecycle": true,
+                    "grouping": "immediate"
+                })),
+            )
+            .await;
+            assert_eq!(status, StatusCode::OK);
+        }
+    }
 
     let (_, me_a) = api_json(app, Method::GET, "/api/me", &alice_cookie, None).await;
     let (_, me_b) = api_json(app, Method::GET, "/api/me", &bob_cookie, None).await;
@@ -1172,7 +1201,7 @@ async fn edit_present_target_mail_notifications_surprise_shield_and_503_non_orac
     let (idp_base, idp) = spawn_mock_google_idp().await;
     let (resend_base, resend) = spawn_mock_resend().await;
     let app = build_app(&test_config(&dir, &idp_base, Some(&resend_base))).unwrap();
-    let fx = setup_circle_fixture(&app, &idp).await;
+    let fx = setup_circle_with_delivery(&app, &idp, true).await;
     // Wait for the 2 MemberJoined emails (Bob & Carol joining Alice's circle), then clear
     let joined_emails = resend.wait_for_count(2).await;
     assert_eq!(joined_emails.len(), 2);

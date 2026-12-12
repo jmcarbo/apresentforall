@@ -110,10 +110,14 @@ pub fn ensure_group_pending_member_limit(current_count: usize) -> Result<(), Dom
 /// - `ManagedPerson(_)` -> `false` (children / non-login people never log in)
 /// - `Subgroup(sg_id)`  -> `actor` is assigned to `sg_id` in `group.member_subgroups`
 pub fn is_present_recipient(present: &Present, actor: &UserId, group: &Group) -> bool {
-    match present.effective_target() {
-        RecipientTarget::AccountUser(uid) => &uid == actor,
+    is_target_recipient(&present.effective_target(), actor, group)
+}
+
+pub fn is_target_recipient(target: &RecipientTarget, actor: &UserId, group: &Group) -> bool {
+    match target {
+        RecipientTarget::AccountUser(uid) => uid == actor,
         RecipientTarget::ManagedPerson(_) => false,
-        RecipientTarget::Subgroup(sg_id) => group.member_subgroups.get(actor) == Some(&sg_id),
+        RecipientTarget::Subgroup(sg_id) => group.member_subgroups.get(actor) == Some(sg_id),
     }
 }
 

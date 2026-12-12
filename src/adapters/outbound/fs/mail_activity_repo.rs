@@ -10,7 +10,7 @@ use crate::adapters::outbound::fs::storage::{
     read_json_with_cipher,
 };
 use crate::application::ports::{MailActivityRepository, StorageCipher};
-use crate::domain::entities::MailActivityRecord;
+use crate::domain::entities::{MailActivityRecord, MailDeliveryStatus};
 use crate::domain::errors::DomainError;
 use crate::domain::ids::UserId;
 use crate::domain::pqc::KeyScope;
@@ -71,6 +71,16 @@ impl MailActivityRepository for FileMailActivityRepository {
                 &KeyScope::Instance,
             )?
             .unwrap_or_default();
+            // A crash between recording delivery and retiring the outbox file
+            // can replay this ID. Never duplicate a row or downgrade a success.
+            if let Some(index) = entries.iter().position(|row| row.id == new_record.id) {
+                if entries[index].status == MailDeliveryStatus::Sent
+                    || new_record.status != MailDeliveryStatus::Sent
+                {
+                    return Ok(());
+                }
+                entries.remove(index);
+            }
             entries.insert(0, new_record);
             if entries.len() > MAX_MAIL_ACTIVITY_PER_USER {
                 entries.truncate(MAX_MAIL_ACTIVITY_PER_USER);
@@ -127,5 +137,44 @@ impl MailActivityRepository for FileMailActivityRepository {
         tokio::task::spawn_blocking(move || delete_file(&path))
             .await
             .map_err(|e| DomainError::StorageError(format!("task join error: {e}")))?
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::domain::entities::{MailDirection, MailEventKind};
+
+    #[tokio::test]
+    async fn replay_records_one_delivery_and_never_downgrades_success() {
+        let temp = tempfile::tempdir().unwrap();
+        let repo = FileMailActivityRepository::new(temp.path()).unwrap();
+        let failed = MailActivityRecord {
+            id: "batch".into(),
+            owner_user_id: "member".into(),
+            group_id: Some("family".into()),
+            group_name: Some("Family".to_owned()),
+            event_kind: MailEventKind::WishAdded,
+            direction: MailDirection::DeliveredToMe,
+            recipient_email: "member@example.org".to_owned(),
+            recipient_name: None,
+            subject: "2 new wishes".to_owned(),
+            status: MailDeliveryStatus::Failed,
+            provider: "resend".to_owned(),
+            provider_message_id: None,
+            error_summary: Some("timeout".to_owned()),
+            created_at: chrono::Utc::now(),
+        };
+        let sent = MailActivityRecord {
+            status: MailDeliveryStatus::Sent,
+            provider_message_id: Some("receipt".to_owned()),
+            error_summary: None,
+            ..failed.clone()
+        };
+        for record in [&failed, &sent, &sent, &failed] {
+            repo.append(record).await.unwrap();
+        }
+        let history = repo.list_for_user(&failed.owner_user_id, 10).await.unwrap();
+        assert_eq!(history, vec![sent]);
     }
 }

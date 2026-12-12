@@ -2,6 +2,7 @@ pub mod avatar;
 pub mod entities;
 pub mod errors;
 pub mod ids;
+pub(crate) mod mail_policy;
 pub mod mail_templates;
 pub mod pqc;
 pub mod rules;

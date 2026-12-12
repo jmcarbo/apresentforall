@@ -14,8 +14,9 @@ use crate::domain::entities::{BudgetPlan, Group, Present};
 use crate::domain::errors::DomainError;
 use crate::domain::ids::GroupId;
 use crate::domain::pqc::{
-    KeyScope, PQC_ENVELOPE_OVERHEAD_BYTES, PQC_ENVELOPE_VERSION, PQC_MAX_JSON_ENVELOPE_BYTES,
-    PQC_SCOPE_KIND_GROUP, PQC_SCOPE_KIND_INSTANCE, PqMigrationReport, validate_canonical_rel_path,
+    KeyScope, PQC_ENVELOPE_OVERHEAD_BYTES, PQC_ENVELOPE_VERSION, PQC_INSTANCE_SCOPED_COLLECTIONS,
+    PQC_MAX_JSON_ENVELOPE_BYTES, PQC_SCOPE_KIND_GROUP, PQC_SCOPE_KIND_INSTANCE, PqMigrationReport,
+    validate_canonical_rel_path,
 };
 
 const MAX_SEGMENT_LEN: usize = 140;
@@ -251,20 +252,40 @@ pub fn atomic_write_json_with_cipher<T: Serialize>(
     cipher: &dyn StorageCipher,
     scope: &KeyScope,
 ) -> Result<(), DomainError> {
+    sync_directory(replace_json_with_cipher(data_dir, path, value, cipher, scope)?)
+}
+
+/// A successful rename is already visible. The caller must sync the returned
+/// directory before treating the replacement as durable across power failure.
+pub(super) fn replace_json_with_cipher<'a, T: Serialize>(
+    data_dir: &Path,
+    path: &'a Path,
+    value: &T,
+    cipher: &dyn StorageCipher,
+    scope: &KeyScope,
+) -> Result<&'a Path, DomainError> {
     let mut plaintext = Zeroizing::new(
         serde_json::to_vec_pretty(value)
             .map_err(|e| DomainError::StorageError(format!("failed to serialize JSON: {e}")))?,
     );
     plaintext.push(b'\n');
     if !cipher.mode().is_enabled() {
-        return atomic_write_with_ext(path, &plaintext, "json");
+        return replace_with_ext(path, &plaintext, "json");
     }
     let rel_path = canonical_rel_path(data_dir, path)?;
     let sealed = cipher.encrypt(scope, &rel_path, &plaintext)?;
-    atomic_write_with_ext(path, &sealed, "json")
+    replace_with_ext(path, &sealed, "json")
 }
 
 fn atomic_write_with_ext(path: &Path, payload: &[u8], tmp_ext: &str) -> Result<(), DomainError> {
+    sync_directory(replace_with_ext(path, payload, tmp_ext)?)
+}
+
+fn replace_with_ext<'a>(
+    path: &'a Path,
+    payload: &[u8],
+    tmp_ext: &str,
+) -> Result<&'a Path, DomainError> {
     // Never replace a readable record with a file too large for the bounded reader.
     if tmp_ext == "json" && payload.len() > PQC_MAX_JSON_ENVELOPE_BYTES {
         return Err(DomainError::StorageError(format!(
@@ -314,18 +335,22 @@ fn atomic_write_with_ext(path: &Path, payload: &[u8], tmp_ext: &str) -> Result<(
         )));
     }
 
-    // Key creation and rotation must not report success until the
-    // directory entry pointing to the new keyring is durable too.
+    Ok(parent)
+}
+
+/// Commit a directory entry change, including an atomic rename or unlink.
+pub(super) fn sync_directory(dir: &Path) -> Result<(), DomainError> {
     #[cfg(unix)]
-    File::open(parent)
+    File::open(dir)
         .and_then(|dir| dir.sync_all())
         .map_err(|err| {
             DomainError::StorageError(format!(
-                "failed to sync directory {} after rename: {err}",
-                parent.display()
+                "failed to sync directory {}: {err}",
+                dir.display()
             ))
         })?;
-
+    #[cfg(not(unix))]
+    let _ = dir;
     Ok(())
 }
 
@@ -478,7 +503,7 @@ pub fn entity_file_path(dir: &Path, id: &str) -> Result<PathBuf, DomainError> {
 
 /// Entity collections that store application records (migrated to PQC envelopes).
 /// Intentionally excludes `"pq_keys"` so migration NEVER encrypts keyring files with themselves.
-pub const ENTITY_COLLECTIONS: [&str; 9] = [
+pub const ENTITY_COLLECTIONS: [&str; 10] = [
     "users",
     "groups",
     "presents",
@@ -486,25 +511,12 @@ pub const ENTITY_COLLECTIONS: [&str; 9] = [
     "budgets",
     "mail_prefs",
     "mail_logs",
+    "mail_outbox",
     "consents",
     "avatars",
 ];
 
-/// Directories scanned recursively for orphaned `.tmp-*` crash files (all 9 collections + `pq_keys`).
-const TEMP_CLEANUP_DIRS: [&str; 10] = [
-    "users",
-    "groups",
-    "presents",
-    "sessions",
-    "budgets",
-    "mail_prefs",
-    "mail_logs",
-    "consents",
-    "avatars",
-    "pq_keys",
-];
-
-/// Scans `{users,groups,presents,sessions,budgets,mail_prefs,mail_logs,consents,avatars,pq_keys}`
+/// Scans all entity collections and `pq_keys`
 /// (including nested subdirectories such as `budgets/<group_id>/` and `pq_keys/groups/`) under
 /// `data_dir` and removes any orphaned `.tmp-*` crash-recovery file whose modification timestamp
 /// is older than `max_age`.
@@ -512,7 +524,7 @@ pub fn cleanup_stale_temp_files(data_dir: &Path, max_age: Duration) -> Result<us
     let now = SystemTime::now();
     let mut removed = 0usize;
 
-    for sub in TEMP_CLEANUP_DIRS {
+    for sub in ENTITY_COLLECTIONS.into_iter().chain(["pq_keys"]) {
         let dir = data_dir.join(sub);
         if !directory_exists(&dir)? {
             continue;
@@ -763,7 +775,7 @@ fn decrypt_for_group_migration(
 ///
 /// Executed BEFORE `TcpListener::bind` so zero HTTP requests can race with migration.
 /// Dependency order:
-/// 1. Instance-scoped collections (`users`, `sessions`, `consents`, `mail_prefs`, `mail_logs`, `avatars`)
+/// 1. All instance-scoped collections, including pending mail and binary avatars
 /// 2. `groups/<gid>.json` -> provisions per-group X-Wing keyring & seals under `KeyScope::Group(gid)`
 /// 3. `presents/<pid>.json` -> seals under `KeyScope::Group(present.group_id)` (skips orphans whose group is absent)
 /// 4. `budgets/<gid>/<uid>.json` -> verifies `plan.group_id == gid` & seals under `KeyScope::Group(gid)`
@@ -778,14 +790,7 @@ pub fn migrate_data_dir_to_pqc(
     }
 
     // Pass 1: Instance-scoped JSON collections + binary avatars
-    for sub in [
-        "users",
-        "sessions",
-        "consents",
-        "mail_prefs",
-        "mail_logs",
-        "avatars",
-    ] {
+    for sub in PQC_INSTANCE_SCOPED_COLLECTIONS {
         let dir = data_dir.join(sub);
         if !directory_exists(&dir)? {
             continue;
@@ -1185,11 +1190,15 @@ pub fn find_stale_orphaned_group_key_ids(
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::adapters::outbound::crypto::storage_cipher::PostQuantumStorageCipher;
+    use crate::adapters::outbound::crypto::storage_cipher::{
+        PassthroughStorageCipher, PostQuantumStorageCipher,
+    };
     use crate::adapters::outbound::fs::group_repo::FileGroupRepository;
+    use crate::adapters::outbound::fs::mail_outbox_repo::FileMailOutboxRepository;
     use crate::adapters::outbound::fs::present_repo::FilePresentRepository;
-    use crate::application::ports::{GroupRepository, PresentRepository};
+    use crate::application::ports::{GroupRepository, MailOutboxRepository, PresentRepository};
     use crate::config::PqcConfig;
+    use crate::domain::entities::{MailBatch, MailEventKind, PendingMailEvent};
     use crate::domain::pqc::PqEncryptionMode;
     use chrono::Utc;
     use serde_json::json;
@@ -1276,6 +1285,85 @@ mod tests {
         assert_eq!(presents.list_by_groups(&selected).await.unwrap(), [next]);
         assert_eq!(fs::read(sibling_path).unwrap(), sealed);
         assert_eq!(verify_strict_storage(dir, cipher.as_ref()).unwrap(), 0);
+    }
+
+    fn pending_batch() -> MailBatch {
+        MailBatch {
+            id: "batch".into(),
+            recipient: "alice".into(),
+            group: "family".into(),
+            kind: MailEventKind::MemberJoined,
+            deadline: Utc::now(),
+            sealed: false,
+            events: vec![PendingMailEvent {
+                actor: "bob".into(),
+                wish: None,
+                count: 1,
+            }],
+        }
+    }
+
+    #[test]
+    fn outbox_rejects_misnamed_invalid_and_oversized_plaintext_batches() {
+        let temp = tempfile::tempdir().unwrap();
+        let dir = temp.path();
+        let repo = FileMailOutboxRepository::with_cipher(dir, Arc::new(PassthroughStorageCipher))
+            .unwrap();
+        let path = dir.join("mail_outbox/batch.json");
+        let mut batch = pending_batch();
+        batch.id = "different".into();
+        atomic_write_json(&path, &batch).unwrap();
+        assert!(repo.load().is_err());
+        batch = pending_batch();
+        batch.events[0].actor = "../bad".into();
+        atomic_write_json(&path, &batch).unwrap();
+        assert!(repo.load().is_err());
+        batch = pending_batch();
+        let limit = crate::domain::entities::MAX_PENDING_MAIL_EVENTS;
+        batch.events = vec![batch.events[0].clone(); limit + 1];
+        let bytes = serde_json::to_vec(&batch).unwrap();
+        assert!(bytes.len() < PQC_MAX_JSON_ENVELOPE_BYTES);
+        fs::write(&path, bytes).unwrap();
+        assert!(repo.load().is_err());
+    }
+
+    #[tokio::test]
+    async fn outbox_migrates_recovers_and_binds_batches_to_their_path() {
+        let temp = tempfile::tempdir().unwrap();
+        let dir = temp.path();
+        let cipher = strict_cipher(dir);
+        let repo = FileMailOutboxRepository::with_cipher(dir, cipher.clone()).unwrap();
+        let mut batch = pending_batch();
+        let path = dir.join("mail_outbox/batch.json");
+        atomic_write_json(&path, &batch).unwrap();
+        assert_eq!(verify_strict_storage(dir, cipher.as_ref()).unwrap(), 1);
+        let report = migrate_data_dir_to_pqc(dir, cipher.as_ref(), false).unwrap();
+        assert_eq!(report.files_migrated, 1);
+        assert_eq!(repo.load().unwrap(), vec![batch.clone()]);
+        batch.sealed = true;
+        repo.save(&batch).await.unwrap().require_durable().unwrap();
+        let raw = fs::read(&path).unwrap();
+        assert_eq!(cipher.peek_envelope_scope(&raw), Some(KeyScope::Instance));
+        assert_eq!(verify_strict_storage(dir, cipher.as_ref()).unwrap(), 0);
+        #[cfg(unix)]
+        {
+            use std::os::unix::fs::PermissionsExt;
+            assert_eq!(
+                fs::metadata(&path).unwrap().permissions().mode() & 0o777,
+                0o600
+            );
+        }
+        fs::write(dir.join("mail_outbox/.tmp-incomplete.json"), b"{").unwrap();
+        let reopened = FileMailOutboxRepository::with_cipher(dir, cipher).unwrap();
+        assert_eq!(reopened.load().unwrap(), vec![batch.clone()]);
+        assert_eq!(cleanup_stale_temp_files(dir, Duration::ZERO).unwrap(), 1);
+        let moved = dir.join("mail_outbox/other.json");
+        fs::rename(&path, &moved).unwrap();
+        assert!(reopened.load().is_err());
+        fs::rename(&moved, &path).unwrap();
+        reopened.delete(&batch.id).await.unwrap();
+        reopened.delete(&batch.id).await.unwrap();
+        assert!(reopened.load().unwrap().is_empty());
     }
 
     #[test]

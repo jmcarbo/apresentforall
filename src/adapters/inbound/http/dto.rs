@@ -6,7 +6,7 @@ use serde::{Deserialize, Serialize};
 use crate::config::sanitize_deploy_repo_url;
 use crate::domain::entities::{
     AvatarSource, BudgetPlan, BudgetStatus, ConsentRecord, ExtractedPresentMetadata,
-    MailActivityRecord, MailDeliveryStatus, MailDirection, MailEventKind, MailPreferences,
+    MailActivityRecord, MailDeliveryStatus, MailDirection, MailEventKind, MailGrouping, MailPreferences,
     RecipientTarget, ReminderScope, SubgroupAssignmentTarget, User,
 };
 use crate::domain::errors::DomainError;
@@ -1233,6 +1233,7 @@ pub struct MailPreferencesDto {
     pub notify_wishlist_updates: bool,
     pub notify_gift_coordination: bool,
     pub notify_circle_lifecycle: bool,
+    pub grouping: MailGrouping,
     pub updated_at: DateTime<Utc>,
 }
 
@@ -1245,6 +1246,7 @@ impl From<MailPreferences> for MailPreferencesDto {
             notify_wishlist_updates: p.notify_wishlist_updates,
             notify_gift_coordination: p.notify_gift_coordination,
             notify_circle_lifecycle: p.notify_circle_lifecycle,
+            grouping: p.grouping,
             updated_at: p.updated_at,
         }
     }
@@ -1262,6 +1264,7 @@ pub struct UpdateMailPreferencesRequest {
     pub notify_wishlist_updates: bool,
     pub notify_gift_coordination: bool,
     pub notify_circle_lifecycle: bool,
+    pub grouping: Option<MailGrouping>,
 }
 
 #[derive(Debug, Serialize)]

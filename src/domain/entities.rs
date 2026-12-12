@@ -39,7 +39,7 @@ impl User {
     }
 }
 
-#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[derive(Debug, Clone, PartialEq, Eq, Hash, Serialize, Deserialize)]
 #[serde(tag = "kind", content = "id", rename_all = "snake_case")]
 pub enum RecipientTarget {
     AccountUser(UserId),
@@ -491,6 +491,31 @@ pub struct ValidatedPresentInput {
     pub price_cents: Option<u64>,
 }
 
+pub use super::mail_policy::{MAX_PENDING_MAIL_EVENTS, MailEventKind, MailGrouping};
+
+pub const MAX_MAIL_BATCHES: usize = 2048;
+
+/// One pending delivery. The id doubles as its activity id and provider retry key.
+/// Sealing freezes the window before the first attempt, even on early shutdown.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct MailBatch {
+    pub id: MailActivityId,
+    pub recipient: UserId,
+    pub group: GroupId,
+    pub kind: MailEventKind,
+    pub deadline: DateTime<Utc>,
+    pub sealed: bool,
+    pub events: Vec<PendingMailEvent>,
+}
+
+/// Only identifiers needed to recheck authorization survive a restart.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct PendingMailEvent {
+    pub actor: UserId,
+    pub wish: Option<(PresentId, RecipientTarget)>,
+    pub count: usize,
+}
+
 /// Per-user email notification preferences.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct MailPreferences {
@@ -500,6 +525,8 @@ pub struct MailPreferences {
     pub notify_wishlist_updates: bool,
     pub notify_gift_coordination: bool,
     pub notify_circle_lifecycle: bool,
+    #[serde(default)]
+    pub grouping: MailGrouping,
     pub updated_at: DateTime<Utc>,
 }
 
@@ -513,25 +540,10 @@ impl MailPreferences {
             notify_wishlist_updates: true,
             notify_gift_coordination: true,
             notify_circle_lifecycle: true,
+            grouping: MailGrouping::default(),
             updated_at: now,
         }
     }
-}
-
-/// All supported gifting email event kinds (manual and automatic).
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Serialize, Deserialize)]
-#[serde(rename_all = "snake_case")]
-pub enum MailEventKind {
-    CircleInvite,
-    ShoppingListSummary,
-    WishlistReminder,
-    TestEmail,
-    MemberJoined,
-    WishAdded,
-    ClaimedWishEdited,
-    ClaimedWishRemoved,
-    ClaimReleased,
-    GroupDeleted,
 }
 
 impl MailEventKind {

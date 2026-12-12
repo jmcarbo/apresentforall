@@ -42,6 +42,7 @@ jobs:
       - run: python3 tests/e2e/test_origins_extractor.py
       - run: python3 tests/e2e/test_e2e_full.py
       - run: python3 tests/e2e/test_pqc_encryption.py
+      - run: python3 tests/e2e/test_mail_grouping.py
 
       # Playwright 1.62's WebKit no longer reproduces the collapsed dialog.
       - name: Install WebKit 26.4 in an isolated environment

@@ -4,7 +4,7 @@ use url::Url;
 
 use crate::domain::avatar::AvatarFormat;
 use crate::domain::entities::{
-    BudgetPlan, ConsentRecord, ExtractedPresentMetadata, Group, MailActivityRecord,
+    BudgetPlan, ConsentRecord, ExtractedPresentMetadata, Group, MailActivityRecord, MailBatch,
     MailPreferences, OAuthPendingState, OAuthUserProfile, Present, RecipientTarget, Session, User,
 };
 use crate::domain::errors::DomainError;
@@ -294,6 +294,32 @@ pub trait MailPreferencesRepository: Send + Sync {
     async fn find(&self, user_id: &UserId) -> Result<Option<MailPreferences>, DomainError>;
     async fn save(&self, prefs: &MailPreferences) -> Result<(), DomainError>;
     async fn delete(&self, user_id: &UserId) -> Result<(), DomainError>;
+}
+
+/// A failed directory sync does not undo a successful rename. Keep the
+/// published version in memory, but do not claim that it is durable.
+#[must_use]
+pub enum MailOutboxWrite {
+    Durable,
+    Published(DomainError),
+}
+
+impl MailOutboxWrite {
+    pub fn require_durable(self) -> Result<(), DomainError> {
+        match self {
+            Self::Durable => Ok(()),
+            Self::Published(err) => Err(err),
+        }
+    }
+}
+
+#[async_trait]
+pub trait MailOutboxRepository: Send + Sync {
+    /// Recover pending deliveries at startup, before any notification workers run.
+    fn load(&self) -> Result<Vec<MailBatch>, DomainError>;
+    /// Return an error only if the replacement was not published.
+    async fn save(&self, batch: &MailBatch) -> Result<MailOutboxWrite, DomainError>;
+    async fn delete(&self, id: &MailActivityId) -> Result<(), DomainError>;
 }
 
 #[async_trait]
