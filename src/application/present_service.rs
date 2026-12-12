@@ -5,7 +5,7 @@ use crate::application::mail_service::MailService;
 use crate::application::ports::{
     Clock, GroupLock, GroupRepository, IdGenerator, PresentRepository, UserRepository,
 };
-use crate::domain::entities::{Group, Present, RecipientTarget, User};
+use crate::domain::entities::{Group, MailEventKind, Present, RecipientTarget, User};
 use crate::domain::errors::DomainError;
 use crate::domain::ids::{GroupId, ManagedPersonId, PresentId, SubgroupId, UserId};
 use crate::domain::rules::{
@@ -115,10 +115,27 @@ impl PresentService {
             updated_at: now,
         };
 
-        self.presents.create(&present).await?;
-        if let Some(ref mail) = self.mail {
-            mail.notify_wish_added(&group, actor, &present).await;
-        }
+        // A grouped wish is visible only if this fresh ID exists in this circle.
+        // Persist its notifications first, so even a crash immediately after
+        // create cannot strand a committed wish without its accepted deliveries.
+        // Keep the lock in the task through the blocking rename, even if the
+        // request is cancelled while create is in flight.
+        let presents = self.presents.clone();
+        let mail = self.mail.clone();
+        let author = actor.clone();
+        let (_group_guard, group, present) = tokio::spawn(async move {
+            let guard = _group_guard;
+            if let Some(mail) = mail {
+                let immediate = mail.prepare_wish_added(&group, &author, &present).await;
+                presents.create(&present).await?;
+                mail.spawn_immediate(&group, &author, MailEventKind::WishAdded, immediate);
+            } else {
+                presents.create(&present).await?;
+            }
+            Ok::<_, DomainError>((guard, group, present))
+        })
+        .await
+        .map_err(|err| DomainError::StorageError(format!("wish creation task failed: {err}")))??;
         let users_map = self.load_group_users_map(&group).await?;
         let target_name = resolve_target_name(&present, &group, &users_map);
         project_for_recipient(&present, actor, &group, target_name)

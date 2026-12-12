@@ -16,6 +16,7 @@ use crate::domain::entities::{
 };
 use crate::domain::errors::DomainError;
 use crate::domain::ids::{GroupId, MailActivityId, UserId};
+use crate::domain::mail_policy::{CurrentWish, pending_count};
 use crate::domain::mail_templates::render_grouped_email;
 use crate::domain::rules::{
     is_present_recipient, is_target_recipient, resolve_member_email, should_deliver_auto_mail,
@@ -63,13 +64,11 @@ impl Pending {
         let mut count = self.count;
         for event in &batch.events {
             if event.actor == batch.recipient
-                || event.count == 0
-                || event.count > MAX_PENDING_MAIL_EVENTS - count
                 || event.wish.is_none() != (batch.kind == MailEventKind::MemberJoined)
             {
                 return Err(invalid());
             }
-            count += event.count;
+            count = pending_count(count, event.count).ok_or_else(invalid)?;
         }
         self.count = count;
         self.entries.insert(
@@ -159,9 +158,10 @@ impl MailQueue {
                     .filter(|e| remove(old, e))
                     .map(|e| e.count)
                     .sum();
-                self.store.save(&next).await?;
+                let write = self.store.save(&next).await?;
                 pending.entries.get_mut(&id).unwrap().batch = next;
                 pending.count -= removed;
+                write.require_durable()?;
             }
         }
         Ok(())
@@ -268,7 +268,12 @@ impl MailService {
         // cannot be interrupted between the rename and an opt-out or erasure.
         let service = Arc::clone(self);
         let commit = tokio::spawn(async move {
-            service.queue.store.save(&batch).await?;
+            // A visible replacement must join the worker even if the directory
+            // sync failed. Falling back now would create a second delivery ID.
+            let write = service.queue.store.save(&batch).await?;
+            if let Err(err) = write.require_durable() {
+                tracing::error!(error = %err, "mail batch published but durability unconfirmed");
+            }
             pending.count += 1;
             if let Some(entry) = pending.entries.get_mut(&batch.id) {
                 entry.batch = batch;
@@ -357,7 +362,7 @@ impl MailService {
             let mut batch = entry.batch.clone();
             if !batch.sealed {
                 batch.sealed = true;
-                self.queue.store.save(&batch).await?;
+                self.queue.store.save(&batch).await?.require_durable()?;
                 entry.batch.sealed = true;
             }
             batch
@@ -392,24 +397,21 @@ impl MailService {
         if matches!(old_target, RecipientTarget::AccountUser(target) if !group.is_member(target)) {
             return Ok(false);
         }
-        if batch.kind != WishAdded && is_target_recipient(old_target, &batch.recipient, group) {
-            return Ok(false);
-        }
-        if batch.kind == ClaimedWishRemoved {
-            return Ok(true);
-        }
-        let Some(wish) = self.presents.find_by_id(id).await? else {
-            return Ok(false);
+        let original_recipient = is_target_recipient(old_target, &batch.recipient, group);
+        let current = if batch.kind == ClaimedWishRemoved {
+            None
+        } else {
+            self.presents
+                .find_by_id(id)
+                .await?
+                .filter(|wish| wish.group_id == group.id)
+                .map(|wish| CurrentWish {
+                    recipient: is_present_recipient(&wish, &batch.recipient, group),
+                    same_target: wish.effective_target() == *old_target,
+                    claimed: wish.claimed_by.is_some(),
+                })
         };
-        if wish.group_id != group.id {
-            return Ok(false);
-        }
-        Ok(match batch.kind {
-            WishAdded => true,
-            ClaimReleased => wish.claimed_by.is_none() && wish.effective_target() == *old_target,
-            ClaimedWishEdited => !is_present_recipient(&wish, &batch.recipient, group),
-            _ => false,
-        })
+        Ok(batch.kind.includes_wish(original_recipient, current))
     }
 
     /// Only confirmed delivery or a deliberate eligibility cancellation returns
@@ -427,7 +429,9 @@ impl MailService {
         for event in &batch.events {
             if self.still_visible(batch, event, &group).await? {
                 actors.insert(event.actor.clone());
-                count += event.count;
+                count = pending_count(count, event.count).ok_or_else(|| {
+                    DomainError::StorageError("invalid mail summary count".into())
+                })?;
             }
         }
         if count == 0 {

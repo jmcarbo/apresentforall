@@ -6,10 +6,10 @@ use async_trait::async_trait;
 use tokio::sync::Mutex;
 
 use super::storage::{
-    atomic_write_json_with_cipher, delete_file, directory_exists, ensure_dir, entity_file_path,
-    read_json_with_cipher, sync_directory,
+    delete_file, directory_exists, ensure_dir, entity_file_path, read_json_with_cipher,
+    replace_json_with_cipher, sync_directory,
 };
-use crate::application::ports::{MailOutboxRepository, StorageCipher};
+use crate::application::ports::{MailOutboxRepository, MailOutboxWrite, StorageCipher};
 use crate::domain::entities::{
     MAX_MAIL_BATCHES, MAX_PENDING_MAIL_EVENTS, MailBatch, RecipientTarget,
 };
@@ -34,6 +34,7 @@ impl FileMailOutboxRepository {
         let dir = data_dir.join("mail_outbox");
         ensure_dir(&dir)?;
         sync_directory(&data_dir)?;
+        sync_directory(&dir)?;
         Ok(Self {
             data_dir,
             dir,
@@ -73,6 +74,37 @@ impl FileMailOutboxRepository {
             ));
         }
         Ok(())
+    }
+
+    async fn save_with_sync(
+        &self,
+        batch: &MailBatch,
+        sync: fn(&std::path::Path) -> Result<(), DomainError>,
+    ) -> Result<MailOutboxWrite, DomainError> {
+        let path = self.path(&batch.id)?;
+        Self::validate_ids(batch)?;
+        let data_dir = self.data_dir.clone();
+        let cipher = self.cipher.clone();
+        // A cancelled async caller cannot release the lock while the blocking
+        // rename is still in flight and resurrect a batch after deletion.
+        let guard = self.writes.clone().lock_owned().await;
+        let batch = batch.clone();
+        tokio::task::spawn_blocking(move || {
+            let _guard = guard;
+            let dir = replace_json_with_cipher(
+                &data_dir,
+                &path,
+                &batch,
+                cipher.as_ref(),
+                &KeyScope::Instance,
+            )?;
+            Ok(match sync(dir).or_else(|_| sync(dir)) {
+                Ok(()) => MailOutboxWrite::Durable,
+                Err(err) => MailOutboxWrite::Published(err),
+            })
+        })
+        .await
+        .map_err(|e| DomainError::StorageError(format!("task join error: {e}")))?
     }
 }
 
@@ -121,35 +153,8 @@ impl MailOutboxRepository for FileMailOutboxRepository {
         Ok(batches)
     }
 
-    async fn save(&self, batch: &MailBatch) -> Result<(), DomainError> {
-        let path = self.path(&batch.id)?;
-        Self::validate_ids(batch)?;
-        let data_dir = self.data_dir.clone();
-        let cipher = self.cipher.clone();
-        // A cancelled async caller cannot release the lock while the blocking
-        // rename is still in flight and resurrect a batch after deletion.
-        let guard = self.writes.clone().lock_owned().await;
-        let batch = batch.clone();
-        tokio::task::spawn_blocking(move || {
-            let _guard = guard;
-            let scope = KeyScope::Instance;
-            if let Err(err) =
-                atomic_write_json_with_cipher(&data_dir, &path, &batch, cipher.as_ref(), &scope)
-            {
-                // A failed directory sync can follow a successful rename. If the
-                // exact batch is visible, retry the sync rather than sending an
-                // individual fallback that would duplicate the recovered event.
-                let visible =
-                    read_json_with_cipher::<MailBatch>(&data_dir, &path, cipher.as_ref(), &scope)?;
-                if visible.as_ref() != Some(&batch) {
-                    return Err(err);
-                }
-                sync_directory(path.parent().expect("outbox file has a parent"))?;
-            }
-            Ok(())
-        })
-        .await
-        .map_err(|e| DomainError::StorageError(format!("task join error: {e}")))?
+    async fn save(&self, batch: &MailBatch) -> Result<MailOutboxWrite, DomainError> {
+        self.save_with_sync(batch, sync_directory).await
     }
 
     async fn delete(&self, id: &MailActivityId) -> Result<(), DomainError> {
@@ -166,5 +171,46 @@ impl MailOutboxRepository for FileMailOutboxRepository {
         })
         .await
         .map_err(|e| DomainError::StorageError(format!("task join error: {e}")))?
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::adapters::outbound::crypto::storage_cipher::PassthroughStorageCipher;
+    use crate::domain::entities::{MailEventKind, PendingMailEvent};
+
+    #[tokio::test]
+    async fn failed_sync_after_rename_preserves_the_published_batch() {
+        let data = tempfile::tempdir().unwrap();
+        let repo =
+            FileMailOutboxRepository::with_cipher(data.path(), Arc::new(PassthroughStorageCipher))
+                .unwrap();
+        let mut batch = MailBatch {
+            id: "batch".into(),
+            recipient: "recipient".into(),
+            group: "circle".into(),
+            kind: MailEventKind::MemberJoined,
+            deadline: chrono::Utc::now(),
+            sealed: false,
+            events: vec![PendingMailEvent {
+                actor: "member".into(),
+                wish: None,
+                count: 1,
+            }],
+        };
+        let published = repo
+            .save_with_sync(&batch, |_| {
+                Err(DomainError::StorageError(
+                    "injected directory sync failure".into(),
+                ))
+            })
+            .await
+            .unwrap();
+        assert!(published.require_durable().is_err());
+        assert_eq!(repo.load().unwrap(), vec![batch.clone()]);
+        batch.sealed = true;
+        repo.save(&batch).await.unwrap().require_durable().unwrap();
+        assert_eq!(repo.load().unwrap(), vec![batch]);
     }
 }

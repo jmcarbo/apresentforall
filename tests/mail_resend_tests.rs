@@ -1741,6 +1741,94 @@ async fn re_enabling_mail_after_an_interrupted_opt_out_does_not_revive_old_event
     assert!(outbox(&data).is_empty());
 }
 
+#[cfg(unix)]
+#[tokio::test]
+async fn staged_wish_survives_failed_create_but_only_committed_wishes_count_after_restart() {
+    use apresentforall::domain::entities::MailBatch;
+    use std::fs;
+    use std::os::unix::fs::symlink;
+
+    let data = TempDir::new().unwrap();
+    let assets = TempDir::new().unwrap();
+    let (config, idp, resend) = mail_config(&data, &assets, "fake-staging-key").await;
+    let initial = config.clone();
+    let provider = resend.clone();
+    before_restart(async move {
+        let runtime = build_app_runtime(&initial).unwrap();
+        let app = &runtime.router;
+        let alice = login_user(app, &idp, "alice").await;
+        let bob = login_user(app, &idp, "bob").await;
+        let carol = login_user(app, &idp, "carol").await;
+        let circle = create_circle(app, &alice, "Family", &[&bob, &carol]).await;
+        runtime.mail_service.flush_pending().await;
+        provider.clear_requests().await;
+        request_ok(
+            app,
+            &carol,
+            Method::PUT,
+            "/api/mail/preferences",
+            Some(mail_preferences("immediate")),
+        )
+        .await;
+        add_wish(app, &alice, &circle, "Puzzle").await;
+        add_wish(app, &alice, &circle, "Teapot").await;
+        runtime.mail_service.wait_for_notifications().await;
+        assert_eq!(provider.requests.lock().await.len(), 2);
+        provider.clear_requests().await;
+
+        // Listing still sees the two saved wishes, but atomic writes reject
+        // a symlink as their destination directory, even when running as root.
+        let presents = initial.data_dir.join("presents");
+        let saved = initial.data_dir.join("saved-presents");
+        fs::rename(&presents, &saved).unwrap();
+        symlink(&saved, &presents).unwrap();
+        let (status, _, _) = send_json(
+            app,
+            Method::POST,
+            &format!("{circle}/presents"),
+            Some(&alice),
+            Some(wish("Unsaved")),
+        )
+        .await;
+        assert_eq!(status, StatusCode::INTERNAL_SERVER_ERROR);
+        runtime.mail_service.wait_for_notifications().await;
+        fs::remove_file(&presents).unwrap();
+        fs::rename(saved, presents).unwrap();
+    })
+    .await;
+
+    assert!(
+        resend.requests.lock().await.is_empty(),
+        "no immediate mail for a failed create"
+    );
+    let pending = outbox(&data);
+    assert_eq!(pending.len(), 1);
+    let batch: MailBatch = serde_json::from_str(&pending[0]).unwrap();
+    assert_eq!(
+        batch.events.len(),
+        3,
+        "the failed create must already have been staged"
+    );
+    let saved = data.path().join("presents");
+    let missing = batch
+        .events
+        .iter()
+        .filter(|event| {
+            let id = &event.wish.as_ref().unwrap().0;
+            !saved.join(format!("{id}.json")).exists()
+        })
+        .count();
+    assert_eq!(missing, 1);
+
+    let recovered = build_app_runtime(&config).unwrap();
+    recovered.mail_service.flush_pending().await;
+    let sent = resend.requests.lock().await.clone();
+    assert_eq!(sent.len(), 1);
+    assert_eq!(sent[0].payload["to"], json!(["bob@example.com"]));
+    assert_eq!(sent[0].payload["subject"], r#"2 new wishes in "Family""#);
+    assert!(outbox(&data).is_empty());
+}
+
 #[tokio::test]
 async fn recovered_windows_respect_opt_out_and_account_erasure_before_delivery() {
     let data = TempDir::new().unwrap();

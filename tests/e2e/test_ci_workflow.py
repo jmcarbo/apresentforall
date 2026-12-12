@@ -76,15 +76,21 @@ class TestCIWorkflow(unittest.TestCase):
             script = root / "scripts/verify_formal.sh"
             shutil.copy(ROOT / "scripts/verify_formal.sh", script)
             proof = root / "formal/gift_protocol_proofs.rs"
-            proof.write_text("assume(false);\n" + "assert(true);\n" * 100_000)
-            result = subprocess.run(
-                [script],
-                env={**os.environ, "VERUS_BIN": "/bin/true"},
-                capture_output=True,
-                text=True,
-            )
-            self.assertNotEqual(result.returncode, 0)
-            self.assertIn("forbidden shortcut", result.stderr)
+            policy = root / "src/domain/mail_policy.rs"
+            policy.parent.mkdir(parents=True)
+            for source in (proof, policy):
+                with self.subTest(source=source.name):
+                    proof.write_text("")
+                    policy.write_text("")
+                    source.write_text("assume(false);\n" + "assert(true);\n" * 100_000)
+                    result = subprocess.run(
+                        [script],
+                        env={**os.environ, "VERUS_BIN": "/bin/true"},
+                        capture_output=True,
+                        text=True,
+                    )
+                    self.assertNotEqual(result.returncode, 0)
+                    self.assertIn("forbidden shortcut", result.stderr)
 
 
 if __name__ == "__main__":

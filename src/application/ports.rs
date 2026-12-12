@@ -296,11 +296,29 @@ pub trait MailPreferencesRepository: Send + Sync {
     async fn delete(&self, user_id: &UserId) -> Result<(), DomainError>;
 }
 
+/// A failed directory sync does not undo a successful rename. Keep the
+/// published version in memory, but do not claim that it is durable.
+#[must_use]
+pub enum MailOutboxWrite {
+    Durable,
+    Published(DomainError),
+}
+
+impl MailOutboxWrite {
+    pub fn require_durable(self) -> Result<(), DomainError> {
+        match self {
+            Self::Durable => Ok(()),
+            Self::Published(err) => Err(err),
+        }
+    }
+}
+
 #[async_trait]
 pub trait MailOutboxRepository: Send + Sync {
     /// Recover pending deliveries at startup, before any notification workers run.
     fn load(&self) -> Result<Vec<MailBatch>, DomainError>;
-    async fn save(&self, batch: &MailBatch) -> Result<(), DomainError>;
+    /// Return an error only if the replacement was not published.
+    async fn save(&self, batch: &MailBatch) -> Result<MailOutboxWrite, DomainError>;
     async fn delete(&self, id: &MailActivityId) -> Result<(), DomainError>;
 }
 

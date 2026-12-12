@@ -252,20 +252,40 @@ pub fn atomic_write_json_with_cipher<T: Serialize>(
     cipher: &dyn StorageCipher,
     scope: &KeyScope,
 ) -> Result<(), DomainError> {
+    sync_directory(replace_json_with_cipher(data_dir, path, value, cipher, scope)?)
+}
+
+/// A successful rename is already visible. The caller must sync the returned
+/// directory before treating the replacement as durable across power failure.
+pub(super) fn replace_json_with_cipher<'a, T: Serialize>(
+    data_dir: &Path,
+    path: &'a Path,
+    value: &T,
+    cipher: &dyn StorageCipher,
+    scope: &KeyScope,
+) -> Result<&'a Path, DomainError> {
     let mut plaintext = Zeroizing::new(
         serde_json::to_vec_pretty(value)
             .map_err(|e| DomainError::StorageError(format!("failed to serialize JSON: {e}")))?,
     );
     plaintext.push(b'\n');
     if !cipher.mode().is_enabled() {
-        return atomic_write_with_ext(path, &plaintext, "json");
+        return replace_with_ext(path, &plaintext, "json");
     }
     let rel_path = canonical_rel_path(data_dir, path)?;
     let sealed = cipher.encrypt(scope, &rel_path, &plaintext)?;
-    atomic_write_with_ext(path, &sealed, "json")
+    replace_with_ext(path, &sealed, "json")
 }
 
 fn atomic_write_with_ext(path: &Path, payload: &[u8], tmp_ext: &str) -> Result<(), DomainError> {
+    sync_directory(replace_with_ext(path, payload, tmp_ext)?)
+}
+
+fn replace_with_ext<'a>(
+    path: &'a Path,
+    payload: &[u8],
+    tmp_ext: &str,
+) -> Result<&'a Path, DomainError> {
     // Never replace a readable record with a file too large for the bounded reader.
     if tmp_ext == "json" && payload.len() > PQC_MAX_JSON_ENVELOPE_BYTES {
         return Err(DomainError::StorageError(format!(
@@ -315,7 +335,7 @@ fn atomic_write_with_ext(path: &Path, payload: &[u8], tmp_ext: &str) -> Result<(
         )));
     }
 
-    sync_directory(parent)
+    Ok(parent)
 }
 
 /// Commit a directory entry change, including an atomic rename or unlink.
@@ -1321,7 +1341,7 @@ mod tests {
         assert_eq!(report.files_migrated, 1);
         assert_eq!(repo.load().unwrap(), vec![batch.clone()]);
         batch.sealed = true;
-        repo.save(&batch).await.unwrap();
+        repo.save(&batch).await.unwrap().require_durable().unwrap();
         let raw = fs::read(&path).unwrap();
         assert_eq!(cipher.peek_envelope_scope(&raw), Some(KeyScope::Instance));
         assert_eq!(verify_strict_storage(dir, cipher.as_ref()).unwrap(), 0);

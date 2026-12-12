@@ -491,29 +491,9 @@ pub struct ValidatedPresentInput {
     pub price_cents: Option<u64>,
 }
 
-/// Delivery cadence is independent of the master switch and category opt-outs.
-#[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Serialize, Deserialize)]
-#[serde(rename_all = "snake_case")]
-pub enum MailGrouping {
-    Immediate,
-    #[default]
-    Smart,
-    All,
-}
-
-impl MailGrouping {
-    pub fn groups(self, kind: MailEventKind) -> bool {
-        use MailEventKind::*;
-        match kind {
-            MemberJoined | WishAdded | ClaimReleased => self != Self::Immediate,
-            ClaimedWishEdited | ClaimedWishRemoved => self == Self::All,
-            CircleInvite | ShoppingListSummary | WishlistReminder | TestEmail | GroupDeleted => false,
-        }
-    }
-}
+pub use super::mail_policy::{MAX_PENDING_MAIL_EVENTS, MailEventKind, MailGrouping};
 
 pub const MAX_MAIL_BATCHES: usize = 2048;
-pub const MAX_PENDING_MAIL_EVENTS: usize = 65_536;
 
 /// One pending delivery. The id doubles as its activity id and provider retry key.
 /// Sealing freezes the window before the first attempt, even on early shutdown.
@@ -564,22 +544,6 @@ impl MailPreferences {
             updated_at: now,
         }
     }
-}
-
-/// All supported gifting email event kinds (manual and automatic).
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Serialize, Deserialize)]
-#[serde(rename_all = "snake_case")]
-pub enum MailEventKind {
-    CircleInvite,
-    ShoppingListSummary,
-    WishlistReminder,
-    TestEmail,
-    MemberJoined,
-    WishAdded,
-    ClaimedWishEdited,
-    ClaimedWishRemoved,
-    ClaimReleased,
-    GroupDeleted,
 }
 
 impl MailEventKind {

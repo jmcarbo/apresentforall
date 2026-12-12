@@ -935,7 +935,7 @@ impl MailService {
 
     /// Keep delivery order within an event. The worker does not inherit
     /// the mutation lock, so slow provider calls cannot hold it up.
-    fn spawn_immediate(
+    pub(super) fn spawn_immediate(
         self: &Arc<Self>,
         group: &Group,
         actor: &UserId,
@@ -1048,14 +1048,17 @@ impl MailService {
         );
     }
 
-    pub async fn notify_wish_added(
+    /// Queue the grouped recipients before committing this fresh wish ID.
+    /// The caller holds the exclusive group lock until creation finishes.
+    /// Only then may it dispatch the returned individual messages.
+    pub(super) async fn prepare_wish_added(
         self: &Arc<Self>,
         group: &Group,
         actor_id: &UserId,
         present: &Present,
-    ) {
+    ) -> Vec<(UserId, String, String, RenderedEmail)> {
         if !self.email_gateway.is_configured() {
-            return;
+            return Vec::new();
         }
         let recipient_ids = select_mail_recipients_for_present_event(
             group,
@@ -1064,10 +1067,10 @@ impl MailService {
             MailEventKind::WishAdded,
         );
         if recipient_ids.is_empty() {
-            return;
+            return Vec::new();
         }
         let Ok(users_map) = self.load_group_users_map(group).await else {
-            return;
+            return Vec::new();
         };
         let author_name = users_map
             .get(actor_id)
@@ -1106,7 +1109,7 @@ impl MailService {
             );
             immediate.push((uid, email, recipient.name.clone(), rendered));
         }
-        self.spawn_immediate(group, actor_id, MailEventKind::WishAdded, immediate);
+        immediate
     }
 
     pub async fn notify_claimed_wish_edited(

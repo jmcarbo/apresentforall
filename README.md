@@ -205,7 +205,7 @@ Formally proves in [`formal/gift_protocol_proofs.rs`](formal/gift_protocol_proof
 
 - The encryption model covers key validation, path binding, startup, group isolation, epoch transitions and export admission (Theorems 61–66). See [verification scope](docs/POST_QUANTUM_ENCRYPTION.md#verification-scope).
 - Shared purchase model (Theorems 67–70) covering eligible and distinct buyers, lead succession, purchase authority, recipient blindness and exact division of cents. [HTTP tests](tests/shared_purchase_tests.rs) check the corresponding behavior on disk and through the real router.
-- Grouped mail model (Theorems 71–76) covering policy, window isolation, eligibility, durable sealing, crash recovery and stable delivery IDs. [Mail integration tests](tests/mail_resend_tests.rs) exercise timers, retries, restarts, preferences and recipient changes.
+- Grouped mail (Theorems 71–78) covers window isolation, stable retries, selective erasure and conservation of pending events across finite crash and recovery sequences. Verus also checks the [production Rust policy](src/domain/mail_policy.rs) for grouping, wish visibility and bounded counts. See [proof scope and recovery](docs/EMAIL_RESEND_SETUP.md#verification-scope) and [mail integration tests](tests/mail_resend_tests.rs).
 
 ### 2. Rust Unit, Concurrency, SSRF, CSRF & API Integration Tests
 
