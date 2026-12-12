@@ -95,6 +95,7 @@ import {
   getLocale,
   formatNumber,
   formatList,
+  formatDate,
   formatDateTime,
   onLocaleChange,
 } from './i18n/index.js';
@@ -5534,12 +5535,13 @@ async function extractIntoWishForm(kind, rawUrl, { isAuto = false, sharedPhoto =
   }
 
   setWishFieldError(ctx.urlInput, ctx.errors.url, '');
+  // Re-pasting a resolved share link must keep the canonical URL in the form.
+  const alreadyRequested = ctx.state.lastAutoUrls.has(safeUrl);
+  if (isAuto && alreadyRequested && !sharedPhoto) return;
+
   if (ctx.urlInput && ctx.urlInput.value.trim() !== safeUrl) {
     ctx.urlInput.value = safeUrl;
   }
-
-  const alreadyRequested = ctx.state.lastAutoUrls.has(safeUrl);
-  if (isAuto && alreadyRequested && !sharedPhoto) return;
 
   abortWishFormExtraction(kind);
   const sameProduct = alreadyRequested || ctx.state.sourceUrl === safeUrl;
@@ -5574,8 +5576,6 @@ async function extractIntoWishForm(kind, rawUrl, { isAuto = false, sharedPhoto =
   setPriceCurrencyNote(ctx.priceNoteBox, '', ctx.priceInput);
   setFetchStatus(ctx.statusBox, 'loading', t('toast.url_fetching'));
 
-  const shouldClearMissing = (fieldName) => ctx.state.autoFilled.has(fieldName);
-
   try {
     const meta = await api.extractUrlMetadata(safeUrl, {
       signal: controller ? controller.signal : undefined,
@@ -5593,7 +5593,12 @@ async function extractIntoWishForm(kind, rawUrl, { isAuto = false, sharedPhoto =
     }
     ctx.state.sourceUrl = effectiveUrl;
 
-    const canOverwrite = (fieldName, inputEl) => inputEl && !ctx.state.dirty.has(fieldName);
+    // Dated listings may fill gaps, but cannot supersede a live result,
+    // a supplied photo, or a field the user edited during the lookup.
+    const catalogDate = meta?.catalog_date;
+    const canOverwrite = (fieldName, inputEl) =>
+      inputEl && !ctx.state.dirty.has(fieldName) && !(catalogDate && inputEl.value.trim());
+    const shouldClearMissing = (fieldName) => !catalogDate && ctx.state.autoFilled.has(fieldName);
 
     const filledFieldKeys = [];
     let skippedDirtyCount = 0;
@@ -5679,7 +5684,7 @@ async function extractIntoWishForm(kind, rawUrl, { isAuto = false, sharedPhoto =
     const storePhoto = sanitizeHttpUrl(meta?.image_url);
     if (ctx.imageInput) {
       if (storePhoto) {
-        if (fillWishPhoto(ctx, storePhoto)) {
+        if (canOverwrite('image', ctx.imageInput) && fillWishPhoto(ctx, storePhoto)) {
           ctx.state.hasSharedPhoto = false;
           filledFieldKeys.push('composer.field_photo');
         } else {
@@ -5695,7 +5700,17 @@ async function extractIntoWishForm(kind, rawUrl, { isAuto = false, sharedPhoto =
     const hasDescNow = Boolean(ctx.descInput?.value.trim());
     const fieldsFormatted = formatLocalizedFieldList(filledFieldKeys);
 
-    if (ctx.state.hasSharedPhoto) {
+    if (catalogDate) {
+      // Format a calendar day in local time, including west of UTC.
+      const date = formatDate(`${catalogDate}T12:00:00`);
+      setFetchStatus(
+        ctx.statusBox,
+        hasNameNow && hasDescNow ? 'success' : 'warning',
+        filledFieldKeys.length
+          ? t('composer.catalog_filled', { fields: fieldsFormatted, date })
+          : t('composer.catalog_kept', { date })
+      );
+    } else if (ctx.state.hasSharedPhoto) {
       setFetchStatus(ctx.statusBox, 'warning', t('composer.url_shared_photo'));
     } else if (meta?.link_only === true) {
       setFetchStatus(ctx.statusBox, 'warning', t('composer.url_filled_link_only'));
@@ -6035,9 +6050,10 @@ function openEditPresentModal(presentId) {
   if (!present) return;
 
   abortWishFormExtraction('edit');
+  // A saved link has not been looked up in this dialog yet. Allow an
+  // explicit paste of the same URL to recover a missing photo or price.
   wishFormState.edit.lastAutoUrls.clear();
   wishFormState.edit.hasSharedPhoto = false;
-  if (present.url) wishFormState.edit.lastAutoUrls.add(present.url);
   wishFormState.edit.sourceUrl = present.url || '';
   wishFormState.edit.dirty.clear();
   wishFormState.edit.autoFilled.clear();

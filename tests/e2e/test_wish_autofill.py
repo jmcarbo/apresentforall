@@ -286,11 +286,85 @@ def check_wishes(page: Page, app: harness.RustAppServer, store: str, proofs: boo
     with page.expect_response(LOOKUP):
         page.click("#btn-fetch-url")
     expect(page.locator("#fetch-status.fetch-status--success")).to_be_visible()
+    # A dated fallback on a subsequent retry cannot downgrade live details.
+    page.route(LOOKUP, lambda r: r.fulfill(json={
+        "url": PRODUCT, "catalog_date": "2026-03-03", "name": "Older title",
+        "price_cents": 1200, "currency": "EUR", "image_url": SHARED,
+    }), times=1)
+    with page.expect_response(LOOKUP):
+        page.click("#btn-fetch-url")
+    expect(page.locator("#fetch-status")).to_contain_text("2026")
+    expect(name).to_have_value("Watercolor gift wrap set")
+    expect(price).to_have_value("24.50")
+    expect(photo).to_have_value(PHOTO)
     link.fill(DENIED)
     expect(photo).to_have_value("")
     expect(name).to_have_value("")
+    check_catalog_edit(page, app)
     assert all(url in (PHOTO, SHARED) and not referrer for url, referrer in images), images
     tracker.assert_clean()
+
+
+def check_catalog_edit(page: Page, app: harness.RustAppServer) -> None:
+    # The Rust timeout test covers both merchant URLs. Replay the dated
+    # response here so a new calendar day cannot change the UI assertions.
+    shared = DENIED + "&utm_medium=app"
+    lookups = []
+
+    def dated(route: Route) -> None:
+        lookups.append(route.request.post_data_json["url"])
+        route.fulfill(json={
+            "url": DENIED, "catalog_date": "2026-03-03", "image_url": SHARED,
+            "name": "Paper boxes", "description": "Set of three",
+            "price_cents": 1495, "currency": "EUR",
+        })
+
+    page.route(LOOKUP, dated)
+    page.click("#btn-reset-present-form")
+    page.select_option("#lang-select-app", "ca")
+    expect(page.locator("html")).to_have_attribute("lang", "ca")
+    page.fill("#input-present-url", shared)
+    page.fill("#input-present-name", "Caixes de paper")
+    page.fill("#input-present-description", "Les blaves")
+    with page.expect_response("**/api/groups/*/presents") as created:
+        page.click("#btn-add-present")
+    assert created.value.status == 201
+
+    page.set_viewport_size({"width": 390, "height": 844})
+    card = page.locator("#my-wishlist-grid .present-card").filter(has_text="Caixes de paper")
+    card.locator('[data-action="edit-present"]').first.click()
+    link = page.locator("#edit-present-url")
+    expect(link).to_have_value(shared)
+    link.press("Tab")
+    assert not lookups
+    with page.expect_response(LOOKUP):
+        transfer(link, shared, "")
+    status = page.locator("#edit-fetch-status")
+    expect(status).to_contain_text("catàleg")
+    expect(status).to_contain_text("foto")
+    expect(status).to_contain_text("2026")
+    expect(link).to_have_value(DENIED)
+    transfer(link, shared, "")
+    expect(link).to_have_value(DENIED)
+    expect(page.locator("#edit-present-name")).to_have_value("Caixes de paper")
+    expect(page.locator("#edit-present-description")).to_have_value("Les blaves")
+    expect(page.locator("#input-edit-price")).to_have_value("14.95")
+    expect(page.locator("#edit-present-image-url")).to_have_value(SHARED)
+    loaded(page.locator("#preview-edit-image-box img"), SHARED)
+
+    with page.expect_response(lambda r: r.request.method == "PUT" and "/presents/" in r.url) as edit:
+        page.click("#btn-save-present")
+    assert edit.value.ok, edit.value.text()
+    expect(page.locator("#modal-edit-present[open]")).to_have_count(0)
+    app.restart()
+    page.reload()
+    expect(card.locator(".present-card__store-link")).to_have_attribute("href", DENIED)
+    # This profile consented only to external media, not saved preferences.
+    page.select_option("#lang-select-app", "ca")
+    expect(card.locator(".present-card__desc")).to_have_text("Les blaves")
+    expect(card.locator(".price-badge")).to_contain_text("14,95")
+    loaded(card.locator(".present-card__img"), SHARED)
+    assert lookups == [shared]
 
 
 def save(page: Page, product: str, photo: str) -> None:

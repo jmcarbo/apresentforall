@@ -956,6 +956,9 @@ export default {
     'Enllaç assolit, però no s’han trobat detalls del producte. El teu enllaç és llest: completa els detalls a sota.',
   'composer.url_filled_ready_with_site':
     'S’ha emplenat {fields} des de {site}. Revisa-ho o edita-ho abans de desar.',
+  'composer.catalog_filled':
+    'Hem afegit {fields} amb les dades del catàleg del {date}. Revisa el desig abans de desar-lo.',
+  'composer.catalog_kept': 'Catàleg consultat el {date}. Hem conservat les teves dades.',
   'composer.url_filled_link_only':
     'La botiga no està disponible. Revisa les dades suggerides a partir de l’enllaç. Pots enganxar una foto del producte al camp URL de la imatge.',
   'composer.photo_needs_link': 'Foto afegida. Enganxa l’enllaç del producte per consultar-ne les dades.',

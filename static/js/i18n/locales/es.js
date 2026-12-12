@@ -957,6 +957,9 @@ export default {
     'Enlace alcanzado, pero no se encontraron datos del producto. Tu enlace está listo: completa los detalles abajo.',
   'composer.url_filled_ready_with_site':
     'Se rellenó {fields} desde {site}. Revísalo o edítalo antes de guardar.',
+  'composer.catalog_filled':
+    'Se han completado los campos de {fields} con datos del catálogo del {date}. Revísalos antes de guardar.',
+  'composer.catalog_kept': 'Catálogo consultado el {date}. Se han conservado tus datos.',
   'composer.url_filled_link_only':
     'La tienda no está disponible. Revisa los datos sugeridos a partir del enlace. Puedes pegar una foto del producto en el campo de la URL de imagen.',
   'composer.photo_needs_link': 'Foto añadida. Pega el enlace del producto para buscar los datos.',

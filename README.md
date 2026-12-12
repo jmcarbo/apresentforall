@@ -32,11 +32,19 @@ On group wishlists and shopping lists, `shared_purchase` contains `buyers` in jo
 
 The app looks for the selected product and variant in JSON-LD, Schema.org microdata, embedded product catalogs, social cards and the product gallery. It preserves variant selectors and image query strings. In this [offline example](proofs/wish_autofill.png), the selected variant supplies both the price and the photo. A price in a different currency stays out of the circle's price field.
 
-When a store declines a lookup, a recognizable product path can still supply an editable name and reference. The warning identifies those details as suggestions. A link alone cannot supply an undisclosed price or image URL.
+When a store declines a lookup, times out or returns a verification page, the app checks for an exact match in a small public catalog. A match can fill missing fields, including the photo, and the form shows when the listing was checked. The price is offered on that UTC date and the next six days. After that, the photo and product details remain available. Existing prices, photos and notes stay intact. To [recover a missing photo on a saved wish](proofs/wish_catalog_recovery.png), open **Edit**, choose **Fetch Details**, review the suggestions and save.
+
+Without a matching listing, a recognizable product path can still supply an editable name and reference. The [warning](proofs/wish_dialog_warning.png) flags those suggestions for review. A link alone cannot supply an undisclosed price or image URL.
 
 - Drag a linked store photo into **Product link** or paste a copied link that includes a single web image. The store's selected photo takes priority when available. See [photo recovery after an HTTP 403](proofs/wish_photo_recovery.png).
 - For an existing wish, paste a web photo into **Image URL**. If the browser copies only image pixels, use **Copy image address** on the store page and paste that address instead.
 - External photos load only after you enable store previews. Saving keeps the URL. The store can change or expire that URL later.
+
+### Maintaining public listings
+
+The server reads [`static/product-catalog.json`](static/product-catalog.json) once at startup. To cover another store, add a verified HTTPS product URL, name, description, direct photo URL and `checked_on` date, then restart the server. An `offer` in integer cents and a supported currency is optional. Only update the date after checking the listing again. The entire file is public. Keep personal notes, account links, access tokens and tracking parameters out of it.
+
+Matching ignores recognized UTM tracking pairs and preserves product selectors, fragments and other query data. A mobile path can have one explicit `alias` on the same origin with the same query and fragment. Ambiguous matches are ignored. A missing, malformed or oversized file (over 512 KiB) disables the catalog without preventing live extraction. The app never copies wish data into the catalog or requests another page after a denial.
 
 ### ASICS apparel links
 
@@ -217,6 +225,7 @@ Formally proves in [`formal/gift_protocol_proofs.rs`](formal/gift_protocol_proof
 - Shared purchase model (Theorems 67–70) covering eligible and distinct buyers, lead succession, purchase authority, recipient blindness and exact division of cents. [HTTP tests](tests/shared_purchase_tests.rs) check the corresponding behavior on disk and through the real router.
 - Grouped mail (Theorems 71–78) covers window isolation, stable retries, selective erasure and conservation of pending events across finite crash and recovery sequences. Verus also checks the [production Rust policy](src/domain/mail_policy.rs) for grouping, wish visibility and bounded counts. See [proof scope and recovery](docs/EMAIL_RESEND_SETUP.md#verification-scope) and [mail integration tests](tests/mail_resend_tests.rs).
 - Theorems 79–81 verify the [image ranking code](src/adapters/outbound/scraper/image_policy.rs). A finite scan returns the first highest-scoring accepted URL with a positive score, or no URL if none qualify. Skipping a source that cannot beat the current score preserves that result. The proofs take eligibility and source tiers as inputs. [Scraper tests](tests/scraper_tests.rs) and [browser tests](tests/e2e/test_wish_autofill.py) cover page parsing, URL checks, photo consent and persistence.
+- Theorems 82–83 verify the [catalog policy](src/adapters/outbound/scraper/catalog_policy.rs). The normalized lookup key must equal the canonical key or an explicit alias. The price window includes exactly seven UTC calendar days, beginning on the check date. [Catalog tests](src/adapters/outbound/scraper/catalog.rs) cover normalization, duplicate listings, photos and price expiry. The proofs take the keys and dates as inputs and cannot establish the accuracy of store data.
 
 ### 2. Rust Unit, Concurrency, SSRF, CSRF & API Integration Tests
 
