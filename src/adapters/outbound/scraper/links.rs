@@ -43,20 +43,28 @@ pub(super) fn interstitial(title: &str) -> bool {
         .unwrap_or(title)
         .trim_end_matches(['.', '!', '…', ' '])
         .to_ascii_lowercase();
+    // A gate may append a shop name. Restrict dash matching to explicit
+    // denial messages so titles such as "Forbidden - A Novel" still work.
+    let prefix = [" - ", " – ", " — "]
+        .into_iter()
+        .find_map(|sep| title.split_once(sep).map(|(prefix, _)| prefix))
+        .unwrap_or(&title);
     matches!(
-        title.as_str(),
+        prefix,
         "access denied"
             | "acceso denegado"
             | "403 forbidden"
-            | "forbidden"
             | "service unavailable"
             | "request rejected"
-            | "just a moment"
-            | "please wait"
             | "security check"
             | "checking your browser"
             | "verify you are human"
             | "robot check"
+    ) || matches!(
+        title.as_str(),
+        "forbidden"
+            | "just a moment"
+            | "please wait"
             | "pardon our interruption"
             | "attention required"
             | "enable javascript"

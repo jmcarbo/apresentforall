@@ -120,6 +120,16 @@ def check_wishes(page: Page, app: harness.RustAppServer, store: str, proofs: boo
     expect(link).to_have_value("")
     expect(warning).to_contain_text("Paste the product link")
     page.click("#btn-reset-present-form")
+    # A lazy store image may carry only responsive candidates. Retain the
+    # original CDN transform and signature, never the spacer or private host.
+    responsive = "https://images.example/w_900,h_900/wrap.jpg?sig=p%2Bq&v=1"
+    transfer(link, "", f"""<img src="https://images.example/blank.gif"
+        data-srcset="https://images.example/small.jpg 200w, {escape(responsive)} 900w,
+        https://127.0.0.1/large.jpg 2000w, https://images.example/placeholder.jpg 2400w">""")
+    expect(photo).to_have_value(responsive)
+    expect(link).to_have_value("")
+    assert not requests and not images
+    page.click("#btn-reset-present-form")
     transfer(link, "", "", PRODUCT + " Personal note")
     transfer(link, "", f'<img width="1" src="{escape(SHARED)}">', SHARED)
     expect(link).to_have_value("")
