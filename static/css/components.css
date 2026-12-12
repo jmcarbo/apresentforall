@@ -789,6 +789,8 @@ html[data-contrast="high"] .select {
 
 .fetch-status {
   display: flex;
+  /* Keep wrapped messages at their full height inside scrolling dialog bodies. */
+  flex-shrink: 0;
   align-items: flex-start;
   gap: var(--space-2);
   margin-top: var(--space-2);
