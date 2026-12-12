@@ -1,144 +1,214 @@
-//! Best-effort automatic mail. Only identifiers enter the queue, never addresses,
-//! rendered messages, or snapshots of wish details and buyer lists.
-use std::collections::HashMap;
-use std::sync::{Arc, Mutex};
+//! Durable grouped mail. A single worker owns each id. The record remains
+//! recoverable through timer expiry, provider I/O and activity logging.
+use std::collections::{HashMap, HashSet};
+use std::sync::Arc;
 use std::time::Duration;
 
-use tokio::sync::{Semaphore, watch};
+use chrono::{DateTime, Utc};
+use tokio::sync::{Mutex, Semaphore, oneshot, watch};
 use tokio::time::{Instant, sleep_until};
 
 use super::MailService;
-use crate::domain::entities::{Group, MailEventKind, MailPreferences, Present, RecipientTarget};
-use crate::domain::ids::{GroupId, PresentId, UserId};
+use crate::application::ports::MailOutboxRepository;
+use crate::domain::entities::{
+    Group, MAX_MAIL_BATCHES, MAX_PENDING_MAIL_EVENTS, MailBatch, MailDeliveryStatus, MailEventKind,
+    MailGrouping, MailPreferences, PendingMailEvent, Present, RecipientTarget,
+};
+use crate::domain::errors::DomainError;
+use crate::domain::ids::{GroupId, MailActivityId, UserId};
 use crate::domain::mail_templates::render_grouped_email;
 use crate::domain::rules::{
     is_present_recipient, is_target_recipient, resolve_member_email, should_deliver_auto_mail,
 };
 
-const MAX_BUCKETS: usize = 2048;
-const MAX_EVENTS: usize = 65_536;
-const WINDOW: Duration = Duration::from_secs(5 * 60);
+const WINDOW: Duration = Duration::from_secs(300);
+const RETRY_DELAY: Duration = Duration::from_secs(30);
+const MAX_RETRY_DELAY: Duration = Duration::from_secs(15 * 60);
+// Even with maximum-length ids, a full record fits the 4 MiB encrypted file limit.
+const MAX_DISTINCT_PER_BATCH: usize = 4096;
 
-#[derive(Clone, Debug, Eq, Hash, PartialEq)]
-struct Key {
-    recipient: UserId,
-    group: GroupId,
-    kind: MailEventKind,
+fn remaining_delay(batch: &MailBatch, now: DateTime<Utc>) -> Duration {
+    if batch.sealed {
+        return Duration::ZERO;
+    }
+    (batch.deadline - now)
+        .to_std()
+        .unwrap_or_default()
+        .min(WINDOW)
 }
 
-#[derive(Eq, Hash, PartialEq)]
-struct Event {
-    actor: UserId,
-    wish: Option<(PresentId, RecipientTarget)>,
-}
-
-// Coalesce repeated edits by the same actor without losing their multiplicity.
-// A burst of edits then requires only one storage read per distinct event.
-type Events = HashMap<Event, usize>;
-
-struct Batch {
-    deadline: Instant,
-    events: Events,
+struct Entry {
+    batch: MailBatch,
+    // Removing a record also wakes its sleeping worker to release its resources.
+    cancel: Option<oneshot::Sender<()>>,
 }
 
 #[derive(Default)]
 struct Pending {
-    // A provider backlog can leave expired windows waiting for delivery slots.
-    // They remain bounded and cancellable, separate from the next window.
-    buckets: HashMap<Key, Vec<Batch>>,
-    windows: usize,
+    entries: HashMap<MailActivityId, Entry>,
     count: usize,
 }
 
 impl Pending {
-    /// Returns a deadline only when the caller must start a new timer.
-    fn push(&mut self, key: &Key, event: Event) -> Option<Instant> {
-        let now = Instant::now();
-        let open = self
-            .buckets
-            .get_mut(key)
-            .and_then(|b| b.last_mut())
-            .filter(|b| b.deadline > now);
-        if self.count >= MAX_EVENTS || (open.is_none() && self.windows >= MAX_BUCKETS) {
-            tracing::warn!(
-                event = key.kind.as_str(),
-                "automatic email queue full, dropping event"
-            );
-            return None;
+    fn restore(&mut self, batch: MailBatch) -> Result<(), DomainError> {
+        let invalid = || DomainError::StorageError("invalid mail outbox record".into());
+        if !MailGrouping::All.groups(batch.kind)
+            || batch.events.is_empty()
+            || batch.events.len() > MAX_DISTINCT_PER_BATCH
+            || self.entries.len() >= MAX_MAIL_BATCHES
+            || self.entries.contains_key(&batch.id)
+        {
+            return Err(invalid());
         }
-        self.count += 1;
-        if let Some(batch) = open {
-            *batch.events.entry(event).or_default() += 1;
-            return None;
+        let mut count = self.count;
+        for event in &batch.events {
+            if event.actor == batch.recipient
+                || event.count == 0
+                || event.count > MAX_PENDING_MAIL_EVENTS - count
+                || event.wish.is_none() != (batch.kind == MailEventKind::MemberJoined)
+            {
+                return Err(invalid());
+            }
+            count += event.count;
         }
-        let deadline = now + WINDOW;
-        self.buckets.entry(key.clone()).or_default().push(Batch {
-            deadline,
-            events: HashMap::from([(event, 1)]),
-        });
-        self.windows += 1;
-        Some(deadline)
+        self.count = count;
+        self.entries.insert(
+            batch.id.clone(),
+            Entry {
+                batch,
+                cancel: None,
+            },
+        );
+        Ok(())
     }
 
-    fn take(&mut self, key: &Key, deadline: Instant) -> Events {
-        let Some(batches) = self.buckets.get_mut(key) else {
-            return Events::new();
-        };
-        let Some(index) = batches.iter().position(|b| b.deadline == deadline) else {
-            return Events::new();
-        };
-        let events = batches.remove(index).events;
-        if batches.is_empty() {
-            self.buckets.remove(key);
+    fn remove(&mut self, id: &MailActivityId) {
+        if let Some(entry) = self.entries.remove(id) {
+            self.count -= entry.batch.events.iter().map(|e| e.count).sum::<usize>();
         }
-        self.windows -= 1;
-        self.count -= events.values().sum::<usize>();
-        events
+    }
+
+    fn open(
+        &self,
+        recipient: &UserId,
+        group: &GroupId,
+        kind: MailEventKind,
+        now: DateTime<Utc>,
+    ) -> Option<&MailBatch> {
+        self.entries.values().map(|e| &e.batch).find(|b| {
+            !b.sealed
+                && b.deadline > now
+                && b.recipient == *recipient
+                && b.group == *group
+                && b.kind == kind
+                && b.events.len() < MAX_DISTINCT_PER_BATCH
+        })
     }
 }
 
 pub(super) struct MailQueue {
-    pending: Mutex<Pending>,
+    store: Arc<dyn MailOutboxRepository>,
+    pending: Arc<Mutex<Pending>>,
     flush: watch::Sender<()>,
     deliveries: Semaphore,
 }
 
-impl Default for MailQueue {
-    fn default() -> Self {
-        Self {
-            pending: Mutex::default(),
+impl MailQueue {
+    pub(super) fn load(store: Arc<dyn MailOutboxRepository>) -> Result<Self, DomainError> {
+        let mut pending = Pending::default();
+        for batch in store.load()? {
+            pending.restore(batch)?;
+        }
+        Ok(Self {
+            store,
+            pending: Arc::new(Mutex::new(pending)),
             flush: watch::Sender::new(()),
             deliveries: Semaphore::new(8),
-        }
+        })
     }
-}
 
-impl MailQueue {
-    pub(super) fn discard_muted(&self, prefs: &MailPreferences) {
-        let mut pending = self.pending.lock().unwrap();
-        let Pending { buckets, count, .. } = &mut *pending;
-        // Leave the timer in place so it cannot consume a later bucket.
-        for (key, batches) in buckets {
-            if key.recipient == prefs.user_id && !should_deliver_auto_mail(prefs, key.kind) {
-                for batch in batches {
-                    *count -= batch.events.values().sum::<usize>();
-                    batch.events = Events::new();
-                }
+    async fn retire(&self, id: &MailActivityId) -> Result<(), DomainError> {
+        let mut pending = self.pending.lock().await;
+        self.store.delete(id).await?;
+        pending.remove(id);
+        Ok(())
+    }
+
+    // Serialize deletion with admission and sealing. Never write a worker's stale
+    // snapshot back over a more recent cancellation or account erasure.
+    async fn discard(
+        &self,
+        remove: impl Fn(&MailBatch, &PendingMailEvent) -> bool,
+    ) -> Result<(), DomainError> {
+        let mut pending = self.pending.lock().await;
+        let ids: Vec<_> = pending.entries.keys().cloned().collect();
+        for id in ids {
+            let old = &pending.entries[&id].batch;
+            if !old.events.iter().any(|e| remove(old, e)) {
+                continue;
+            }
+            let mut next = old.clone();
+            next.events.retain(|e| !remove(old, e));
+            if next.events.is_empty() {
+                self.store.delete(&id).await?;
+                pending.remove(&id);
+            } else {
+                let removed: usize = old
+                    .events
+                    .iter()
+                    .filter(|e| remove(old, e))
+                    .map(|e| e.count)
+                    .sum();
+                self.store.save(&next).await?;
+                pending.entries.get_mut(&id).unwrap().batch = next;
+                pending.count -= removed;
             }
         }
-    }
-}
-
-async fn wait_for_window(deadline: Instant, flush: &mut watch::Receiver<()>) {
-    tokio::select! {
-        _ = sleep_until(deadline) => (),
-        _ = flush.changed() => (),
+        Ok(())
     }
 }
 
 impl MailService {
-    /// After recipient selection and address validation, queue grouped events
-    /// and return true only for immediate, opted-in notifications.
+    pub(super) fn resume_pending(self: &Arc<Self>) -> Result<(), DomainError> {
+        // Called once at construction, before the service is shared. Mail can
+        // be temporarily disabled without destroying or sending pending work.
+        let mut pending = self
+            .queue
+            .pending
+            .try_lock()
+            .expect("unpublished mail queue");
+        if !self.email_gateway.is_configured() || pending.entries.is_empty() {
+            return Ok(());
+        }
+        tokio::runtime::Handle::try_current().map_err(|_| {
+            DomainError::StorageError("mail recovery requires a running Tokio runtime".into())
+        })?;
+        for entry in pending.entries.values_mut() {
+            self.schedule(entry);
+        }
+        Ok(())
+    }
+
+    pub(super) async fn discard_muted(&self, prefs: &MailPreferences) -> Result<(), DomainError> {
+        self.queue
+            .discard(|b, _| {
+                b.recipient == prefs.user_id && !should_deliver_auto_mail(prefs, b.kind)
+            })
+            .await
+    }
+
+    pub(crate) async fn discard_group(&self, group: &GroupId) -> Result<(), DomainError> {
+        self.queue.discard(|b, _| b.group == *group).await
+    }
+
+    pub(crate) async fn discard_account(&self, user: &UserId) -> Result<(), DomainError> {
+        self.queue.discard(|b, e| {
+            b.recipient == *user || e.actor == *user
+                || matches!(&e.wish, Some((_, RecipientTarget::AccountUser(target))) if target == user)
+        }).await
+    }
+
+    /// The caller already selected eligible recipients under the group lock.
     pub(super) async fn should_send_now(
         self: &Arc<Self>,
         group: &Group,
@@ -147,8 +217,6 @@ impl MailService {
         kind: MailEventKind,
         present: Option<&Present>,
     ) -> bool {
-        // An opt-out cannot discard this user's pending mail between reading
-        // their preferences and inserting an event based on the old settings.
         let _guard = self.preference_updates.read().await;
         let Ok(prefs) = self.get_preferences(recipient).await else {
             tracing::warn!("failed to load mail preferences, skipping automatic email");
@@ -161,29 +229,102 @@ impl MailService {
             return true;
         }
 
-        let key = Key {
+        let mut pending = self.queue.pending.clone().lock_owned().await;
+        let now = self.clock.now();
+        let existing = pending.open(recipient, &group.id, kind, now);
+        if pending.count >= MAX_PENDING_MAIL_EVENTS
+            || (existing.is_none() && pending.entries.len() >= MAX_MAIL_BATCHES)
+        {
+            // Do not evict accepted deliveries or silently lose a new event.
+            tracing::warn!("mail outbox full, falling back to individual delivery");
+            return true;
+        }
+        let mut batch = existing.cloned().unwrap_or_else(|| MailBatch {
+            id: self.id_gen.next_mail_activity_id(),
             recipient: recipient.clone(),
             group: group.id.clone(),
             kind,
-        };
-        let event = Event {
-            actor: actor.clone(),
-            wish: present.map(|p| (p.id.clone(), p.effective_target())),
-        };
-        if let Some(deadline) = self.queue.pending.lock().unwrap().push(&key, event) {
-            let service = Arc::clone(self);
-            let mut flush = self.queue.flush.subscribe();
-            tokio::spawn(async move {
-                wait_for_window(deadline, &mut flush).await;
-                let _permit = service.queue.deliveries.acquire().await.unwrap();
-                let events = service.queue.pending.lock().unwrap().take(&key, deadline);
-                if !events.is_empty() {
-                    service.deliver_grouped(&key, events).await;
-                }
-                drop(flush);
+            deadline: now + WINDOW,
+            sealed: false,
+            events: Vec::new(),
+        });
+        let wish = present.map(|p| (p.id.clone(), p.effective_target()));
+        if let Some(e) = batch
+            .events
+            .iter_mut()
+            .find(|e| e.actor == *actor && e.wish == wish)
+        {
+            e.count += 1;
+        } else {
+            batch.events.push(PendingMailEvent {
+                actor: actor.clone(),
+                wish,
+                count: 1,
             });
         }
-        false
+
+        // The filesystem rename can finish even if the request is cancelled.
+        // Move the guard into the commit task so publication and scheduling
+        // cannot be interrupted between the rename and an opt-out or erasure.
+        let service = Arc::clone(self);
+        let commit = tokio::spawn(async move {
+            service.queue.store.save(&batch).await?;
+            pending.count += 1;
+            if let Some(entry) = pending.entries.get_mut(&batch.id) {
+                entry.batch = batch;
+            } else {
+                let mut entry = Entry {
+                    batch,
+                    cancel: None,
+                };
+                service.schedule(&mut entry);
+                pending.entries.insert(entry.batch.id.clone(), entry);
+            }
+            Ok::<_, DomainError>(())
+        });
+        match commit.await {
+            Ok(Ok(())) => false,
+            Ok(Err(err)) => {
+                tracing::error!(error = %err, "mail outbox unavailable, falling back to individual delivery");
+                true
+            }
+            Err(err) => {
+                tracing::error!(error = %err, "mail outbox task interrupted");
+                false
+            }
+        }
+    }
+
+    fn schedule(self: &Arc<Self>, entry: &mut Entry) {
+        let batch = &entry.batch;
+        let id = batch.id.clone();
+        let mut wake = Instant::now() + remaining_delay(batch, self.clock.now());
+        let weak = Arc::downgrade(self);
+        let mut flush = self.queue.flush.subscribe();
+        let (cancel, mut cancelled) = oneshot::channel();
+        entry.cancel = Some(cancel);
+        tokio::spawn(async move {
+            let mut delay = RETRY_DELAY;
+            loop {
+                let shutdown = tokio::select! {
+                    _ = &mut cancelled => break,
+                    _ = sleep_until(wake) => false,
+                    _ = flush.changed() => true,
+                };
+                let Some(service) = weak.upgrade() else { break };
+                let _permit = service.queue.deliveries.acquire().await.unwrap();
+                match service.attempt(&id).await {
+                    Ok(()) => break,
+                    Err(err) => tracing::warn!(error = %err, "retaining pending mail for retry"),
+                }
+                // During graceful stop, leave unsuccessful work for the next boot.
+                if shutdown || flush.has_changed().unwrap_or(true) {
+                    break;
+                }
+                wake = Instant::now() + delay;
+                delay = (delay * 2).min(MAX_RETRY_DELAY);
+            }
+        });
     }
 
     /// After HTTP shutdown, finish dispatching accepted mutations and wake all
@@ -207,87 +348,142 @@ impl MailService {
         self.queue.flush.closed().await;
     }
 
-    async fn still_visible(&self, key: &Key, event: &Event, group: &Group) -> bool {
-        use MailEventKind::*;
-        if event.actor == key.recipient || !group.is_member(&event.actor) {
-            return false;
-        }
-        let Some((id, old_target)) = &event.wish else {
-            return key.kind == MemberJoined && group.created_by == key.recipient;
+    async fn attempt(&self, id: &MailActivityId) -> Result<(), DomainError> {
+        let batch = {
+            let mut pending = self.queue.pending.lock().await;
+            let Some(entry) = pending.entries.get_mut(id) else {
+                return Ok(());
+            };
+            let mut batch = entry.batch.clone();
+            if !batch.sealed {
+                batch.sealed = true;
+                self.queue.store.save(&batch).await?;
+                entry.batch.sealed = true;
+            }
+            batch
         };
-        // For removal only the buyer selection at mutation time and the old
-        // target survive. Recheck subgroup membership even for a deleted wish.
-        if key.kind != WishAdded && is_target_recipient(old_target, &key.recipient, group) {
-            return false;
+        // A crash between recording success and unlinking the outbox file must
+        // not issue another request, even after provider idempotency expires.
+        if !self
+            .mail_activity
+            .list_for_user(&batch.recipient, 100)
+            .await?
+            .iter()
+            .any(|r| r.id == *id && r.status == MailDeliveryStatus::Sent)
+        {
+            self.deliver_grouped(&batch).await?;
         }
-        if key.kind == ClaimedWishRemoved {
-            return true;
-        }
-        let Ok(Some(wish)) = self.presents.find_by_id(id).await else {
-            return false;
-        };
-        if wish.group_id != group.id {
-            return false;
-        }
-        match key.kind {
-            // Neither presence nor count of wishlist updates depends on claim state.
-            WishAdded => true,
-            ClaimReleased => wish.claimed_by.is_none() && wish.effective_target() == *old_target,
-            ClaimedWishEdited => !is_present_recipient(&wish, &key.recipient, group),
-            _ => false,
-        }
+        self.queue.retire(id).await
     }
 
-    async fn deliver_grouped(&self, key: &Key, events: Events) {
-        let guard = self.group_lock.read_lock(&key.group).await;
-        let Ok(Some(group)) = self.groups.find_by_id(&key.group).await else {
-            return;
-        };
-        if !group.is_member(&key.recipient) {
-            return;
+    async fn still_visible(
+        &self,
+        batch: &MailBatch,
+        event: &PendingMailEvent,
+        group: &Group,
+    ) -> Result<bool, DomainError> {
+        use MailEventKind::*;
+        if event.actor == batch.recipient || !group.is_member(&event.actor) {
+            return Ok(false);
         }
-        let mut counts = HashMap::new();
-        for (event, n) in events {
-            if self.still_visible(key, &event, &group).await {
-                *counts.entry(event.actor).or_insert(0usize) += n;
+        let Some((id, old_target)) = &event.wish else {
+            return Ok(batch.kind == MemberJoined && group.created_by == batch.recipient);
+        };
+        if matches!(old_target, RecipientTarget::AccountUser(target) if !group.is_member(target)) {
+            return Ok(false);
+        }
+        if batch.kind != WishAdded && is_target_recipient(old_target, &batch.recipient, group) {
+            return Ok(false);
+        }
+        if batch.kind == ClaimedWishRemoved {
+            return Ok(true);
+        }
+        let Some(wish) = self.presents.find_by_id(id).await? else {
+            return Ok(false);
+        };
+        if wish.group_id != group.id {
+            return Ok(false);
+        }
+        Ok(match batch.kind {
+            WishAdded => true,
+            ClaimReleased => wish.claimed_by.is_none() && wish.effective_target() == *old_target,
+            ClaimedWishEdited => !is_present_recipient(&wish, &batch.recipient, group),
+            _ => false,
+        })
+    }
+
+    /// Only confirmed delivery or a deliberate eligibility cancellation returns
+    /// success. Storage errors, provider failures and throttling retain the record.
+    async fn deliver_grouped(&self, batch: &MailBatch) -> Result<(), DomainError> {
+        let guard = self.group_lock.read_lock(&batch.group).await;
+        let Some(group) = self.groups.find_by_id(&batch.group).await? else {
+            return Ok(());
+        };
+        if !group.is_member(&batch.recipient) {
+            return Ok(());
+        }
+        let mut actors = HashSet::new();
+        let mut count = 0;
+        for event in &batch.events {
+            if self.still_visible(batch, event, &group).await? {
+                actors.insert(event.actor.clone());
+                count += event.count;
             }
         }
-        if counts.is_empty() {
-            return;
+        if count == 0 {
+            return Ok(());
         }
-        let Ok(Some(user)) = self.users.find_by_id(&key.recipient).await else {
-            return;
+        let Some(user) = self.users.find_by_id(&batch.recipient).await? else {
+            return Ok(());
         };
         let Some(email) = resolve_member_email(&user) else {
-            return;
+            return Ok(());
         };
-        let Ok(prefs) = self.get_preferences(&key.recipient).await else {
-            return;
-        };
-        if !should_deliver_auto_mail(&prefs, key.kind) {
-            return;
+        let prefs = self.get_preferences(&batch.recipient).await?;
+        if !should_deliver_auto_mail(&prefs, batch.kind) {
+            return Ok(());
         }
-        // Charge each contributing actor once per delivery, excluding only the
-        // throttled actor's events from a mixed summary.
-        let mut count = 0;
-        for (actor, n) in counts {
-            if self.try_consume_auto_rate_limit(&actor).await {
-                count += n;
+        {
+            let pending = self.queue.pending.lock().await;
+            let Some(entry) = pending.entries.get(&batch.id) else {
+                return Ok(());
+            };
+            if entry.batch != *batch {
+                return Err(DomainError::Conflict(
+                    "pending recipients changed during delivery".into(),
+                ));
             }
         }
-        drop(guard);
-        if count == 0 {
-            return;
+        if !self.try_consume_auto_rate_limit(&actors).await {
+            return Err(DomainError::RateLimited(
+                "automatic email quota reached".into(),
+            ));
         }
+        drop(guard);
         let rendered = render_grouped_email(
             &user.name,
             &group.name,
-            key.kind,
+            batch.kind,
             count,
             &self.app_public_url,
         );
-        self.send_auto_email(&key.recipient, &group, key.kind, email, user.name, rendered)
-            .await;
+        if !self
+            .send_auto_email(
+                batch.id.clone(),
+                &batch.recipient,
+                &group,
+                batch.kind,
+                email,
+                user.name,
+                rendered,
+            )
+            .await
+        {
+            return Err(DomainError::ExternalServiceError(
+                "grouped email delivery failed".into(),
+            ));
+        }
+        Ok(())
     }
 }
 
@@ -319,67 +515,75 @@ mod tests {
         }
     }
 
-    fn key() -> Key {
-        Key {
+    fn batch(id: &str, deadline: DateTime<Utc>) -> MailBatch {
+        MailBatch {
+            id: id.into(),
             recipient: "alice".into(),
             group: "family".into(),
             kind: MailEventKind::MemberJoined,
+            deadline,
+            sealed: false,
+            events: vec![PendingMailEvent {
+                actor: "bob".into(),
+                wish: None,
+                count: 2,
+            }],
         }
-    }
-
-    fn joined() -> Event {
-        Event {
-            actor: "bob".into(),
-            wish: None,
-        }
-    }
-
-    #[tokio::test(start_paused = true)]
-    async fn delayed_delivery_does_not_extend_or_replay_a_window() {
-        let mut pending = Pending::default();
-        let start = Instant::now();
-        let first = pending.push(&key(), joined()).unwrap();
-        assert_eq!(first, start + Duration::from_secs(300));
-        tokio::time::advance(Duration::from_secs(299)).await;
-        assert!(pending.push(&key(), joined()).is_none());
-        let (_tx, mut rx) = watch::channel(());
-        wait_for_window(first, &mut rx).await;
-        assert_eq!(Instant::now(), first);
-
-        // A new event arrives while the previous batch waits for a permit.
-        let second = pending.push(&key(), joined()).unwrap();
-        assert_eq!((pending.count, pending.windows), (3, 2));
-        assert_eq!(pending.take(&key(), first)[&joined()], 2);
-        assert!(pending.take(&key(), first).is_empty());
-        assert_eq!(pending.take(&key(), second)[&joined()], 1);
-        assert_eq!((pending.count, pending.windows), (0, 0));
-        assert!(pending.buckets.is_empty());
     }
 
     #[test]
-    fn queue_rejects_overflow_and_recovers_capacity() {
+    fn recovery_preserves_the_deadline_and_never_extends_a_closed_window() {
+        let start = Utc::now();
+        let first = batch("first", start + WINDOW);
         let mut pending = Pending::default();
-        let first = pending.push(&key(), joined()).unwrap();
-        for i in 1..MAX_BUCKETS {
-            let other = Key {
-                group: GroupId::new(format!("other-{i}")),
-                ..key()
-            };
-            assert!(pending.push(&other, joined()).is_some());
-        }
-        let extra = Key {
-            recipient: "carol".into(),
-            ..key()
+        pending.restore(first.clone()).unwrap();
+        let now = start + Duration::from_secs(299);
+        let open = |pending: &Pending, time| {
+            pending
+                .open(&first.recipient, &first.group, first.kind, time)
+                .map(|b| b.id.clone())
         };
-        assert!(pending.push(&extra, joined()).is_none());
-        for _ in MAX_BUCKETS..=MAX_EVENTS {
-            pending.push(&key(), joined());
+        assert_eq!(open(&pending, now), Some(first.id.clone()));
+        assert_eq!(remaining_delay(&first, now), Duration::from_secs(1));
+        assert_eq!(open(&pending, first.deadline), None);
+        assert_eq!(remaining_delay(&first, first.deadline), Duration::ZERO);
+
+        let mut sealed = batch("sealed", first.deadline + WINDOW);
+        sealed.sealed = true;
+        assert_eq!(remaining_delay(&sealed, now), Duration::ZERO);
+        pending.restore(sealed).unwrap();
+        assert_eq!(open(&pending, first.deadline), None);
+        pending
+            .restore(batch("next", first.deadline + WINDOW))
+            .unwrap();
+        pending.remove(&first.id);
+        pending.remove(&first.id);
+        assert_eq!(pending.count, 4);
+        assert_eq!(open(&pending, first.deadline), Some("next".into()));
+    }
+
+    #[test]
+    fn recovery_rejects_malformed_or_excess_work_without_evicting_batches() {
+        let now = Utc::now();
+        let mut pending = Pending::default();
+        let mut full = batch("full", now);
+        full.events[0].count = MAX_PENDING_MAIL_EVENTS;
+        pending.restore(full.clone()).unwrap();
+        assert!(pending.restore(batch("over", now)).is_err());
+        assert_eq!(pending.count, MAX_PENDING_MAIL_EVENTS);
+        pending.remove(&full.id);
+        let mut malformed = batch("bad", now);
+        malformed.events[0].count = usize::MAX;
+        assert!(pending.restore(malformed).is_err());
+        let mut manual = batch("manual", now);
+        manual.kind = MailEventKind::TestEmail;
+        assert!(pending.restore(manual).is_err());
+        assert_eq!(pending.count, 0);
+        for i in 0..MAX_MAIL_BATCHES {
+            pending.restore(batch(&format!("id-{i}"), now)).unwrap();
         }
-        assert_eq!(pending.count, MAX_EVENTS);
-        assert_eq!(
-            pending.take(&key(), first)[&joined()],
-            MAX_EVENTS - MAX_BUCKETS + 1
-        );
-        assert!(pending.push(&extra, joined()).is_some());
+        assert!(pending.restore(batch("overflow", now)).is_err());
+        pending.remove(&"id-0".into());
+        pending.restore(batch("recovered", now)).unwrap();
     }
 }

@@ -380,6 +380,15 @@ async fn mail_app(
     temp_static: &TempDir,
     resend_secret: &str,
 ) -> (AppRuntime, MockIdpState, MockResendState) {
+    let (config, idp, resend) = mail_config(temp_data, temp_static, resend_secret).await;
+    (build_app_runtime(&config).unwrap(), idp, resend)
+}
+
+async fn mail_config(
+    temp_data: &TempDir,
+    temp_static: &TempDir,
+    resend_secret: &str,
+) -> (AppConfig, MockIdpState, MockResendState) {
     std::fs::write(
         temp_static.path().join("index.html"),
         "<!doctype html><html><body>APFA SPA</body></html>",
@@ -420,7 +429,7 @@ async fn mail_app(
         pqc: Default::default(),
     };
 
-    (build_app_runtime(&config).unwrap(), idp_state, resend_state)
+    (config, idp_state, resend_state)
 }
 
 fn mail_preferences(grouping: &str) -> Value {
@@ -1342,6 +1351,13 @@ async fn smart_groups_by_circle_recipient_and_kind_and_rechecks_eligibility() {
     }
 }
 
+// Only skip the window or retry delay. Keep file and mock-provider I/O on real time.
+async fn advance_mail_clock(seconds: u64) {
+    tokio::time::pause();
+    tokio::time::advance(Duration::from_secs(seconds)).await;
+    tokio::time::resume();
+}
+
 #[tokio::test]
 async fn release_summary_excludes_peers_who_join_the_recipient_subgroup_before_delivery() {
     let data = TempDir::new().unwrap();
@@ -1393,12 +1409,8 @@ async fn release_summary_excludes_peers_who_join_the_recipient_subgroup_before_d
         Some(json!({"target_kind":"account_user", "target_id":me["id"], "subgroup_id":household})),
     )
     .await;
-    // Advance the actual timer without requesting a shutdown flush. Resume the
-    // clock before waiting for file and mock-provider I/O.
     assert!(resend.requests.lock().await.is_empty());
-    tokio::time::pause();
-    tokio::time::advance(Duration::from_secs(301)).await;
-    tokio::time::resume();
+    advance_mail_clock(301).await;
     tokio::time::timeout(Duration::from_secs(5), mail.wait_for_grouped_delivery())
         .await
         .expect("release timer did not finish");
@@ -1519,6 +1531,235 @@ async fn shared_buyers_choose_independent_delivery_and_deleted_circles_cancel_pe
         2,
         "no stale wish after deletion"
     );
+}
+
+// The mock servers stay alive on the test executor. Dropping this separate
+// runtime stops every app timer, just as a process exit would.
+async fn before_restart<T: Send + 'static>(work: impl Future<Output = T> + Send + 'static) -> T {
+    tokio::task::spawn_blocking(move || {
+        tokio::runtime::Builder::new_current_thread()
+            .enable_all()
+            .build()
+            .unwrap()
+            .block_on(work)
+    })
+    .await
+    .unwrap()
+}
+
+fn outbox(data: &TempDir) -> Vec<String> {
+    std::fs::read_dir(data.path().join("mail_outbox"))
+        .unwrap()
+        .map(|entry| entry.unwrap().path())
+        .filter(|path| path.extension().is_some_and(|ext| ext == "json"))
+        .map(|path| std::fs::read_to_string(path).unwrap())
+        .collect()
+}
+
+#[tokio::test]
+async fn failed_group_retries_on_its_own_timer_without_a_restart_or_new_event() {
+    let data = TempDir::new().unwrap();
+    let assets = TempDir::new().unwrap();
+    let (runtime, idp, resend) = mail_app(&data, &assets, "fake-retry-key").await;
+    let app = &runtime.router;
+    let alice = login_user(app, &idp, "alice").await;
+    let bob = login_user(app, &idp, "bob").await;
+    create_circle(app, &alice, "Family", &[&bob]).await;
+    runtime.mail_service.wait_for_notifications().await;
+    resend.queue_status(StatusCode::SERVICE_UNAVAILABLE).await;
+    resend.queue_status(StatusCode::SERVICE_UNAVAILABLE).await;
+    advance_mail_clock(301).await;
+
+    // Wait for the first failed attempt to finish writing its activity record
+    // before advancing the retry clock. Keep loopback HTTP on real time.
+    tokio::time::timeout(Duration::from_secs(5), async {
+        let mut poll = tokio::time::interval(Duration::from_millis(10));
+        loop {
+            poll.tick().await;
+            let log = request_ok(app, &alice, Method::GET, "/api/mail/activity", None).await;
+            if log["activity"][0]["status"] == "failed" {
+                break;
+            }
+        }
+    })
+    .await
+    .expect("group did not reach the retry queue");
+    assert_eq!(resend.requests.lock().await.len(), 2);
+    assert_eq!(outbox(&data).len(), 1);
+    advance_mail_clock(31).await;
+    tokio::time::timeout(
+        Duration::from_secs(5),
+        runtime.mail_service.wait_for_grouped_delivery(),
+    )
+    .await
+    .expect("automatic retry did not finish");
+
+    let requests = resend.requests.lock().await.clone();
+    assert_eq!(requests.len(), 3);
+    assert_eq!(requests[2].status_returned, 200);
+    assert_eq!(requests[0].idempotency_key, requests[2].idempotency_key);
+    assert!(outbox(&data).is_empty());
+}
+
+#[tokio::test]
+async fn failed_group_survives_restart_and_reuses_delivery_and_activity_ids() {
+    let data = TempDir::new().unwrap();
+    let assets = TempDir::new().unwrap();
+    let (config, idp, resend) = mail_config(&data, &assets, "fake-recovery-key").await;
+    let initial = config.clone();
+    let provider = resend.clone();
+    let (bob, activity_id) = before_restart(async move {
+        let runtime = build_app_runtime(&initial).unwrap();
+        let app = &runtime.router;
+        let alice = login_user(app, &idp, "alice").await;
+        let bob = login_user(app, &idp, "bob").await;
+        let circle = create_circle(app, &alice, "Family", &[&bob]).await;
+        runtime.mail_service.flush_pending().await;
+        provider.clear_requests().await;
+
+        add_wish(app, &alice, &circle, "Telescope").await;
+        add_wish(app, &alice, &circle, "Compass").await;
+        // Exhaust the gateway's own retry. Only a later attempt can succeed.
+        provider.queue_status(StatusCode::SERVICE_UNAVAILABLE).await;
+        provider.queue_status(StatusCode::SERVICE_UNAVAILABLE).await;
+        tokio::time::timeout(Duration::from_secs(5), runtime.mail_service.flush_pending())
+            .await
+            .expect("shutdown drain waited for a future retry");
+        let log = request_ok(app, &bob, Method::GET, "/api/mail/activity", None).await;
+        assert_eq!(log["activity"].as_array().unwrap().len(), 1);
+        assert_eq!(log["activity"][0]["status"], "failed");
+        (bob, log["activity"][0]["id"].clone())
+    })
+    .await;
+
+    let pending = outbox(&data);
+    assert_eq!(pending.len(), 1);
+    let batch: Value = serde_json::from_str(&pending[0]).unwrap();
+    assert_eq!(batch["id"], activity_id);
+    assert_eq!(batch["sealed"], true, "retries must not absorb new events");
+    for secret in [
+        "bob@example.com",
+        "Bob Builder",
+        "Telescope",
+        "Compass",
+        "shop.example.com",
+        "<html",
+    ] {
+        assert!(!pending[0].contains(secret), "outbox persisted {secret}");
+    }
+    assert_eq!(resend.requests.lock().await.len(), 2);
+
+    // A boot without credentials must neither dispatch nor discard sealed mail.
+    let mut paused = config.clone();
+    paused.mail = MailConfig::default();
+    let disabled = build_app_runtime(&paused).unwrap();
+    disabled.mail_service.flush_pending().await;
+    assert_eq!(outbox(&data), pending);
+    assert_eq!(resend.requests.lock().await.len(), 2);
+    drop(disabled);
+
+    let recovered = build_app_runtime(&config).unwrap();
+    recovered.mail_service.flush_pending().await;
+    let requests = resend.requests.lock().await.clone();
+    assert_eq!(requests.len(), 3);
+    assert_eq!(requests[0].status_returned, 503);
+    assert_eq!(requests[1].status_returned, 503);
+    assert_eq!(requests[2].status_returned, 200);
+    assert_eq!(requests[2].payload["to"], json!(["bob@example.com"]));
+    assert_eq!(requests[2].payload["subject"], r#"2 new wishes in "Family""#);
+    let key = requests[0].idempotency_key.as_deref().unwrap();
+    for request in &requests {
+        assert_eq!(request.idempotency_key.as_deref(), Some(key));
+        assert_eq!(request.payload, requests[0].payload);
+    }
+    let log = request_ok(
+        &recovered.router,
+        &bob,
+        Method::GET,
+        "/api/mail/activity",
+        None,
+    )
+    .await;
+    assert_eq!(log["activity"].as_array().unwrap().len(), 1);
+    let sent = &log["activity"][0];
+    assert_eq!(sent["id"], activity_id);
+    assert_eq!(sent["status"], "sent");
+    assert!(sent["provider_message_id"].is_string());
+    assert!(sent["error_summary"].is_null());
+    assert!(outbox(&data).is_empty());
+    drop(recovered);
+
+    // Reproduce a crash after the success log was committed but before the
+    // sealed file was unlinked. Recovery should retire it without contacting Resend.
+    let id = activity_id.as_str().unwrap();
+    let path = config.data_dir.join("mail_outbox").join(format!("{id}.json"));
+    std::fs::write(path, &pending[0]).unwrap();
+    let restarted = build_app_runtime(&config).unwrap();
+    restarted.mail_service.flush_pending().await;
+    assert_eq!(resend.requests.lock().await.len(), 3);
+    assert!(outbox(&data).is_empty());
+}
+
+#[tokio::test]
+async fn recovered_windows_respect_opt_out_and_account_erasure_before_delivery() {
+    let data = TempDir::new().unwrap();
+    let assets = TempDir::new().unwrap();
+    let (config, idp, resend) = mail_config(&data, &assets, "fake-recovery-key").await;
+    let initial = config.clone();
+    let (bob, carol) = before_restart(async move {
+        let runtime = build_app_runtime(&initial).unwrap();
+        let app = &runtime.router;
+        let alice = login_user(app, &idp, "alice").await;
+        let bob = login_user(app, &idp, "bob").await;
+        let carol = login_user(app, &idp, "carol").await;
+        let dave = login_user(app, &idp, "dave").await;
+        let circle = create_circle(app, &alice, "Family", &[&bob, &carol, &dave]).await;
+        runtime.mail_service.flush_pending().await;
+
+        add_wish(app, &alice, &circle, "Puzzle").await;
+        add_wish(app, &alice, &circle, "Board game").await;
+        add_wish(app, &carol, &circle, "Teapot").await;
+        runtime.mail_service.wait_for_notifications().await;
+        (bob, carol) // Stop without flushing the still-open windows.
+    })
+    .await;
+    assert_eq!(outbox(&data).len(), 4);
+    resend.clear_requests().await;
+
+    let recovered = build_app_runtime(&config).unwrap();
+    let app = &recovered.router;
+    let mut prefs = mail_preferences("smart");
+    prefs["all_emails_enabled"] = json!(false);
+    request_ok(app, &bob, Method::PUT, "/api/mail/preferences", Some(prefs)).await;
+    assert_eq!(outbox(&data).len(), 3);
+
+    // Carol was a recipient, an actor in Alice's window and one of two actors
+    // in Dave's window. Only Alice's updates for Dave should survive.
+    let result = request_ok(
+        app,
+        &carol,
+        Method::DELETE,
+        "/api/compliance/account",
+        Some(json!({"confirm":"DELETE MY ACCOUNT"})),
+    )
+    .await;
+    let erased = result["erased"]["erased_user_id"].as_str().unwrap();
+    let pending = outbox(&data);
+    assert_eq!(pending.len(), 1);
+    assert!(!pending[0].contains(erased));
+    assert!(resend.requests.lock().await.is_empty());
+
+    recovered.mail_service.flush_pending().await;
+    let sent = resend.requests.lock().await.clone();
+    assert_eq!(sent.len(), 1);
+    assert_eq!(sent[0].payload["to"], json!(["dave@example.com"]));
+    assert!(
+        sent[0].payload["subject"]
+            .as_str()
+            .unwrap()
+            .starts_with("2 new wishes")
+    );
+    assert!(outbox(&data).is_empty());
 }
 
 #[tokio::test]

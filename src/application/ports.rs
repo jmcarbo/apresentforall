@@ -4,7 +4,7 @@ use url::Url;
 
 use crate::domain::avatar::AvatarFormat;
 use crate::domain::entities::{
-    BudgetPlan, ConsentRecord, ExtractedPresentMetadata, Group, MailActivityRecord,
+    BudgetPlan, ConsentRecord, ExtractedPresentMetadata, Group, MailActivityRecord, MailBatch,
     MailPreferences, OAuthPendingState, OAuthUserProfile, Present, RecipientTarget, Session, User,
 };
 use crate::domain::errors::DomainError;
@@ -294,6 +294,14 @@ pub trait MailPreferencesRepository: Send + Sync {
     async fn find(&self, user_id: &UserId) -> Result<Option<MailPreferences>, DomainError>;
     async fn save(&self, prefs: &MailPreferences) -> Result<(), DomainError>;
     async fn delete(&self, user_id: &UserId) -> Result<(), DomainError>;
+}
+
+#[async_trait]
+pub trait MailOutboxRepository: Send + Sync {
+    /// Recover pending deliveries at startup, before any notification workers run.
+    fn load(&self) -> Result<Vec<MailBatch>, DomainError>;
+    async fn save(&self, batch: &MailBatch) -> Result<(), DomainError>;
+    async fn delete(&self, id: &MailActivityId) -> Result<(), DomainError>;
 }
 
 #[async_trait]

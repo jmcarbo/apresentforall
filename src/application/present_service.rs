@@ -117,7 +117,7 @@ impl PresentService {
 
         self.presents.create(&present).await?;
         if let Some(ref mail) = self.mail {
-            mail.spawn_notify_wish_added(group.clone(), actor.clone(), present.clone());
+            mail.notify_wish_added(&group, actor, &present).await;
         }
         let users_map = self.load_group_users_map(&group).await?;
         let target_name = resolve_target_name(&present, &group, &users_map);
@@ -506,7 +506,7 @@ impl PresentService {
         if let Some(ref mail) = self.mail
             && updated.claimed_by.is_none()
         {
-            mail.spawn_notify_claim_released(group.clone(), actor.clone(), updated.clone());
+            mail.notify_claim_released(&group, actor, &updated).await;
         }
 
         self.project_single_for_group_member(&updated, actor, &group)

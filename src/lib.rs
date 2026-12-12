@@ -24,6 +24,7 @@ use crate::adapters::outbound::fs::group_repo::FileGroupRepository;
 use crate::adapters::outbound::fs::mail_activity_repo::{
     FileMailActivityRepository, MAX_MAIL_ACTIVITY_PER_USER,
 };
+use crate::adapters::outbound::fs::mail_outbox_repo::FileMailOutboxRepository;
 use crate::adapters::outbound::fs::mail_prefs_repo::FileMailPreferencesRepository;
 use crate::adapters::outbound::fs::oauth_state_repo::InMemoryOAuthStateRepository;
 use crate::adapters::outbound::fs::present_repo::FilePresentRepository;
@@ -237,10 +238,11 @@ pub fn build_app_runtime(config: &AppConfig) -> Result<AppRuntime, DomainError> 
         MailProviderKind::Disabled => Arc::new(DisabledEmailGateway),
     };
 
-    let mail_service = Arc::new(MailService::new(
+    let mail_service = MailService::new(
         email_gateway.clone(),
         mail_prefs_repo.clone(),
         mail_activity_repo.clone(),
+        Arc::new(FileMailOutboxRepository::with_cipher(&config.data_dir, storage_cipher.clone())?),
         group_lock.clone(),
         group_repo.clone(),
         present_repo.clone(),
@@ -249,7 +251,7 @@ pub fn build_app_runtime(config: &AppConfig) -> Result<AppRuntime, DomainError> 
         id_gen.clone(),
         clock.clone(),
         config.mail.app_public_url.clone(),
-    ));
+    )?;
 
     let auth_service = Arc::new(AuthService::new(
         user_repo.clone(),
@@ -360,6 +362,7 @@ pub fn build_app_runtime(config: &AppConfig) -> Result<AppRuntime, DomainError> 
             mail_subprocessor_name,
             MAX_MAIL_ACTIVITY_PER_USER,
         )
+        .with_mail_service(mail_service.clone())
         .with_avatar_repo(avatar_repo)
         .with_storage_cipher(storage_cipher.clone())
         .with_pq_export_sealer(pq_export_sealer),

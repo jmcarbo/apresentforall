@@ -117,12 +117,13 @@ pub const PQC_EXPORT_FORMAT_VERSION: &str = "apfa-pqc-export-v1";
 pub const PQC_GROUP_SCOPED_COLLECTIONS: [&str; 3] = ["groups", "presents", "budgets"];
 
 /// Storage collections encrypted under the instance-wide X-Wing keypair.
-pub const PQC_INSTANCE_SCOPED_COLLECTIONS: [&str; 6] = [
+pub const PQC_INSTANCE_SCOPED_COLLECTIONS: [&str; 7] = [
     "users",
     "sessions",
     "consents",
     "mail_prefs",
     "mail_logs",
+    "mail_outbox",
     "avatars",
 ];
 

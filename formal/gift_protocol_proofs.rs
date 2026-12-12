@@ -24034,7 +24034,7 @@ pub mod shared_purchase_proofs {
 }
 
 // ============================================================================
-// GROUPED AUTOMATIC MAIL (Theorems 71–74)
+// GROUPED AUTOMATIC MAIL (Theorems 71–76)
 // ============================================================================
 pub mod grouped_mail_proofs {
     use super::*;
@@ -24074,55 +24074,94 @@ pub mod grouped_mail_proofs {
         pub wish: Option<(PresentId, RecipientTarget)>,
     }
 
+    // The creation path supplies a fresh ID. Its scope is the whole batch,
+    // including the recipient and circle, not an individual delivery attempt.
+    pub type BatchId = nat;
     pub ghost struct Bucket {
+        pub key: Key,
         pub opened: nat,
         pub events: Seq<Event>,
     }
 
-    // Only the open window for each key. Logical take occurs at the deadline
-    // (or shutdown), before any later append. A closed batch can still wait
-    // for a delivery slot in storage, identified by its original deadline.
-    pub type Queue = Map<Key, Bucket>;
-
-    pub open spec fn append(q: Queue, k: Key, e: Event, now: nat) -> Queue {
-        let b = if q.contains_key(k) { q[k] } else { Bucket { opened: now, events: Seq::empty() } };
-        q.insert(k, Bucket { events: b.events.push(e), ..b })
+    pub ghost struct Queue {
+        // The atomic storage snapshot contains the batches and their seal bits.
+        pub records: Map<BatchId, Bucket>,
+        pub sealed: Set<BatchId>,
+        // Timers and workers are process-local.
+        pub scheduled: Set<BatchId>,
+        pub active: Set<BatchId>,
     }
 
-    pub open spec fn due(q: Queue, k: Key, now: nat, shutdown: bool) -> bool {
-        q.contains_key(k) && (shutdown || now >= q[k].opened + 300)
+    pub open spec fn append(q: Queue, id: BatchId, k: Key, e: Event, now: nat, saved: bool) -> Queue {
+        let b = if q.records.contains_key(id) { q.records[id] } else {
+            Bucket { key: k, opened: now, events: Seq::empty() }
+        };
+        if !saved || q.sealed.contains(id) || b.key != k || now >= b.opened + 300 {
+            q
+        } else {
+            Queue { records: q.records.insert(id, Bucket { events: b.events.push(e), ..b }), ..q }
+        }
     }
 
-    pub open spec fn take(q: Queue, k: Key, now: nat, shutdown: bool) -> (Queue, Seq<Event>) {
-        if due(q, k, now, shutdown) { (q.remove(k), q[k].events) } else { (q, Seq::empty()) }
+    pub open spec fn schedule(q: Queue, id: BatchId) -> Queue {
+        if q.records.contains_key(id) {
+            Queue { scheduled: q.scheduled.insert(id), ..q }
+        } else { q }
     }
 
-    /// Theorem 72. Within capacity an accepted event extends only its own
-    /// bucket by one. Even a continuous burst cannot postpone the deadline.
-    pub proof fn theorem_72_fixed_window(q: Queue, k: Key, other: Key, e: Event, now: nat, t: nat)
+    /// Theorem 72. Within capacity a successful append adds exactly one
+    /// occurrence to its own window without extending the deadline. A failed
+    /// initial write cannot start a timer. Closed batches cannot be reopened.
+    pub proof fn theorem_72_fixed_window(
+        q: Queue, id: BatchId, other: BatchId, k: Key, e: Event, now: nat, saved: bool,
+    )
+        requires q.scheduled.subset_of(q.records.dom()),
         ensures ({
-            let next = append(q, k, e, now);
-            let opened = if q.contains_key(k) { q[k].opened } else { now };
-            let old = if q.contains_key(k) { q[k].events } else { Seq::empty() };
-            &&& next.contains_key(k)
-            &&& next[k].events == old.push(e)
-            &&& next[k].events.len() == old.len() + 1
-            &&& due(next, k, t, false) == (t >= opened + 300)
-            &&& k != other ==> next.contains_key(other) == q.contains_key(other)
-            &&& k != other && q.contains_key(other) ==> next[other] == q[other]
+            let next = append(q, id, k, e, now, saved);
+            let fresh = !q.records.contains_key(id);
+            let opened = if fresh { now } else { q.records[id].opened };
+            let old = if fresh { Seq::empty() } else { q.records[id].events };
+            let accept = saved && !q.sealed.contains(id) && now < opened + 300
+                && (fresh || q.records[id].key == k);
+            &&& !accept ==> next == q
+            &&& accept ==> {
+                &&& next.records.contains_key(id)
+                &&& schedule(next, id).scheduled.contains(id)
+                &&& next.records[id].key == k && next.records[id].opened == opened
+                &&& next.records[id].events == old.push(e)
+                &&& next.records[id].events.len() == old.len() + 1
+            }
+            &&& fresh && !accept ==> !schedule(next, id).scheduled.contains(id)
+            &&& id != other ==> next.records.contains_key(other) == q.records.contains_key(other)
+            &&& id != other && q.records.contains_key(other) ==> next.records[other] == q.records[other]
         }),
     {}
 
-    /// Theorem 73. Atomic take is lossless before filtering and cannot
-    /// return the same batch twice, even if shutdown races an expired timer.
-    pub proof fn theorem_73_drain_once(q: Queue, k: Key, other: Key, now: nat, shutdown: bool)
+    // A worker must durably seal its batch before the first provider call,
+    // even if shutdown wakes the timer early. A retry reuses that seal.
+    pub open spec fn take(q: Queue, id: BatchId, now: nat, shutdown: bool, saved: bool)
+        -> (Queue, Option<(BatchId, Bucket)>)
+    {
+        if q.records.contains_key(id) && q.scheduled.contains(id) && !q.active.contains(id)
+            && (q.sealed.contains(id) || (saved && (shutdown || now >= q.records[id].opened + 300)))
+        {
+            (Queue { sealed: q.sealed.insert(id), active: q.active.insert(id), ..q },
+                Some((id, q.records[id])))
+        } else { (q, None) }
+    }
+
+    /// Theorem 73. Taking a batch retains every durable occurrence and grants
+    /// at most one live worker per ID. Concurrent timers cannot double-send.
+    pub proof fn theorem_73_claim_once(q: Queue, id: BatchId, now: nat, shutdown: bool, saved: bool)
         ensures ({
-            let (next, batch) = take(q, k, now, shutdown);
-            &&& !due(q, k, now, shutdown) ==> next == q && batch.len() == 0
-            &&& due(q, k, now, shutdown) ==> batch == q[k].events && !next.contains_key(k)
-                && take(next, k, now, true).1.len() == 0
-            &&& k != other ==> next.contains_key(other) == q.contains_key(other)
-            &&& k != other && q.contains_key(other) ==> next[other] == q[other]
+            let (next, attempt) = take(q, id, now, shutdown, saved);
+            &&& next.records == q.records
+            &&& attempt.is_some() ==> {
+                &&& q.records.contains_key(id) && next.sealed.contains(id)
+                &&& q.sealed.contains(id) || (saved && (shutdown || now >= q.records[id].opened + 300))
+                &&& attempt == Some((id, q.records[id]))
+                &&& take(next, id, now, true, true).1.is_none()
+            }
         }),
     {}
 
@@ -24206,6 +24245,74 @@ pub mod grouped_mail_proofs {
             batch.lemma_filter_contains(keep, batch.index_of(e));
         }
     }
+
+    pub ghost enum Outcome { Sent, Cancelled, Retry }
+
+    pub open spec fn finish(q: Queue, id: BatchId, outcome: Outcome, saved: bool) -> Queue {
+        if saved && (outcome == Outcome::Cancelled || (outcome == Outcome::Sent && q.active.contains(id))) {
+            Queue {
+                records: q.records.remove(id), sealed: q.sealed.remove(id),
+                scheduled: q.scheduled.remove(id), active: q.active.remove(id),
+            }
+        } else {
+            Queue { active: q.active.remove(id), ..q }
+        }
+    }
+
+    pub open spec fn crash(q: Queue) -> Queue {
+        Queue { scheduled: Set::empty(), active: Set::empty(), ..q }
+    }
+
+    pub open spec fn recover(q: Queue) -> Queue {
+        Queue { scheduled: q.records.dom(), ..q }
+    }
+
+    /// Theorem 75. Crashes, including the interval after a successful write
+    /// but before scheduling, preserve all accepted events. Only a committed
+    /// success or explicit cancellation retires a batch. Other IDs are intact.
+    pub proof fn theorem_75_recovery_conservation(
+        q: Queue, id: BatchId, other: BatchId, outcome: Outcome, saved: bool,
+    )
+        requires q.records.contains_key(id),
+        ensures ({
+            let restored = recover(crash(q));
+            let next = recover(crash(finish(q, id, outcome, saved)));
+            let retired = saved && (outcome == Outcome::Cancelled
+                || (outcome == Outcome::Sent && q.active.contains(id)));
+            &&& restored.records == q.records && restored.sealed == q.sealed
+            &&& restored.scheduled == q.records.dom() && restored.active.is_empty()
+            &&& take(restored, id, q.records[id].opened + 300, false, true).1
+                == Some((id, q.records[id]))
+            &&& next.scheduled.contains(id) == !retired
+            &&& next.records.contains_key(id) == !retired
+            &&& !retired ==> next.records == q.records && next.sealed == q.sealed
+            &&& id != other ==> next.records.contains_key(other) == q.records.contains_key(other)
+                && next.sealed.contains(other) == q.sealed.contains(other)
+            &&& id != other && q.records.contains_key(other) ==> next.records[other] == q.records[other]
+        }),
+    {}
+
+    /// Theorem 76. A crash during delivery or after a lost acknowledgement
+    /// replays precisely the same ID and source batch, even for an early seal.
+    /// Eligibility is checked again. External provider deduplication is separate.
+    pub proof fn theorem_76_replay_stability(
+        q: Queue, id: BatchId, now: nat, shutdown: bool, later: nat, k: Key, e: Event,
+    )
+        ensures ({
+            let (sending, attempt) = take(q, id, now, shutdown, true);
+            let restored = recover(crash(sending));
+            let retry = recover(crash(finish(sending, id, Outcome::Retry, true)));
+            let lost_ack = recover(crash(finish(sending, id, Outcome::Sent, false)));
+            &&& attempt.is_some() ==> {
+                &&& take(restored, id, later, false, false).1 == attempt
+                &&& take(retry, id, later, false, false).1 == attempt
+                &&& take(lost_ack, id, later, false, false).1 == attempt
+                &&& append(restored, id, k, e, later, true) == restored
+                &&& take(recover(crash(finish(sending, id, Outcome::Sent, true))),
+                    id, later, true, true).1.is_none()
+            }
+        }),
+    {}
 }
 
 fn main() {

@@ -20,6 +20,17 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
     let config = AppConfig::from_env();
     let bind_addr = config.bind_addr();
 
+    // A second server must not recover or rewrite the live server's batches.
+    // Hold the advisory lock through the shutdown drain, even with mail disabled.
+    #[cfg(unix)]
+    let _outbox_lock = {
+        let dir = config.data_dir.join("mail_outbox");
+        apresentforall::adapters::outbound::fs::storage::ensure_dir(&dir)?;
+        let handle = std::fs::File::open(dir)?;
+        handle.try_lock().map_err(|err| format!("cannot acquire exclusive mail outbox lock: {err}"))?;
+        handle
+    };
+
     let runtime = build_app_runtime(&config)?;
 
     if let Some(ref mig) = runtime.pqc_migration_report {

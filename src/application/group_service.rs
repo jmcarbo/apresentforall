@@ -821,7 +821,7 @@ impl GroupService {
                     if newly_added.load(Ordering::SeqCst) {
                         claimed_count += 1;
                         if let Some(ref mail) = self.mail {
-                            mail.spawn_notify_member_joined(updated, user.clone());
+                            mail.notify_member_joined(&updated, user).await;
                         }
                     }
                 }
@@ -1015,7 +1015,7 @@ impl GroupService {
             && let Some(ref mail) = self.mail
             && let Some(joined_user) = joining_user
         {
-            mail.spawn_notify_member_joined(updated.clone(), joined_user);
+            mail.notify_member_joined(&updated, &joined_user).await;
         }
 
         self.hydrate_group_detail(&updated, actor).await
@@ -1099,7 +1099,7 @@ impl GroupService {
     ///    budget writes, subgroup assignments, joins, and duplicate delete requests.
     /// 2. Enforces `ensure_can_delete_group` BEFORE `validate_delete_group_confirmation` so
     ///    unauthorized users always get `403` and can never probe confirmation text.
-    /// 3. Deletes dependent presents, budgets, and all group-owned avatars BEFORE deleting
+    /// 3. Deletes pending mail, presents, budgets, and all group-owned avatars BEFORE deleting
     ///    the group file so a partial I/O failure can never leave invisible orphaned files on disk.
     /// 4. Returns `GroupDeleteResultView` with zero buyer/claim counts (Surprise Shield).
     pub async fn delete_group(
@@ -1132,6 +1132,9 @@ impl GroupService {
         };
 
         // Delete dependent aggregates BEFORE removing the group file
+        if let Some(mail) = &self.mail {
+            mail.discard_group(group_id).await?;
+        }
         let deleted_presents = self.presents.delete_by_group(group_id).await?;
         let deleted_budgets = self.budgets.delete_by_group(group_id).await?;
         let group_avatar_ids = group.all_group_avatar_ids();

@@ -212,9 +212,18 @@ Invitations, shopping lists, reminders, test emails and circle closure notices a
 
 The app checks eligibility when adding events and again before sending. It uses current circle membership, the verified account address and the latest preferences. Deleted circles and unavailable wishes cannot trigger stale wishlist summaries. A release must still be open for the same recipient. Only previous buyers can receive summaries about edits and removals. A grouped edit is excluded if the buyer has since become a recipient of the gift.
 
-**Delivery limits.** Like other automatic notifications, summaries are best effort. Each server process holds up to 65,536 pending event occurrences across 2,048 windows in memory. Only identifiers, counts and deadlines are queued. At capacity, the server logs a warning and drops the excess event. Each contributing actor uses one of their 30 automatic sends per five minutes for a summary. If one actor is over quota, other eligible contributions still go out. Graceful shutdown drains windows early for up to seven seconds. Crashes, forced stops and shutdown timeouts can lose pending mail.
-
 See the [desktop options](../proofs/mail_grouping_en.png), [Arabic mobile options](../proofs/mail_grouping_ar.png) and [rendered email](../proofs/mail_grouping_email.png).
+
+### Delivery recovery
+
+Keep `DATA_DIR/mail_outbox/` on persistent storage with one server per data directory. Each grouped delivery has one file containing identifiers, event counts, the original deadline and a seal flag. Names, addresses and message bodies stay out of these files. The app uses atomic file replacement and applies instance-key encryption when configured.
+
+- **Restart.** Open windows resume with the time remaining. Overdue windows run immediately. Before the first provider call, the app seals the record so new events start another window. Graceful shutdown tries to send early for up to seven seconds. Unfinished records survive a timeout or crash. Disabling mail pauses recovery.
+- **Retry.** Provider and storage failures after admission keep the batch pending. The server retries after 30 seconds, doubling the interval to a maximum of 15 minutes. A throttled contributor defers the whole summary. Each attempt rechecks eligibility. Opt-outs, erasure, deleted circles and stale events can cancel delivery. A successful send or cancellation retires the record.
+- **Duplicate protection.** Retries use the original activity ID and Resend idempotency key. A recorded success skips resending if the process died before removing the file. Delivery is at least once for eligible queued work under eventual service availability. A provider acceptance followed by a crash before logging can still produce duplicates outside the provider’s idempotency window. Restoring an old backup can also replay mail.
+- **Operations.** Investigate recurring delivery warnings, invalid provider credentials and insufficient disk space. Rejected messages remain pending until resolved or cancelled. Invalid outbox records stop startup so an operator can recover the data. At 2,048 windows or 65,536 occurrences, or if an initial write fails, the server logs the problem and attempts an individual notification without evicting pending work.
+
+The guarantee begins when the outbox write commits. Wish additions, releases and joins wait for local admission. Buyer-only edits and removals enter the queue in a background task to keep claim-dependent I/O off the request path. A crash between a domain change and its outbox write can still miss a notification. Individual emails use the existing immediate path.
 
 ### Isolated Per-User Email Activity Logs
 

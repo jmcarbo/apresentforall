@@ -4,6 +4,7 @@
 from __future__ import annotations
 
 import secrets
+import signal
 import sys
 import tempfile
 from pathlib import Path
@@ -81,6 +82,27 @@ def check_settings(page: Page) -> None:
     assert len(labels) == len(LOCALES)
 
 
+def crash_before_delivery(server: MailRustAppServer, resend: MockResendServer) -> set[str]:
+    # One join window for Alice and one wish window for Bob. Only Carol's
+    # immediate notification may have been sent when the process dies.
+    first = resend.wait_for_message(lambda m: m["event"] == "wish_added" and m["to"] == [CAROL])
+    outbox = server.data_dir / "mail_outbox"
+    pending = {path: path.read_bytes() for path in outbox.glob("*.json")}
+    assert len(pending) == 2
+    assert all(record.startswith(b"APFAPQ01") for record in pending.values())
+    assert resend.get_messages() == [first]
+
+    assert server.proc is not None
+    server.proc.kill()
+    exit_code = server.proc.wait(timeout=5)
+    assert exit_code == -signal.SIGKILL
+    server.restart()
+    # Startup must retain the unexpired windows without dispatching them.
+    assert {path: path.read_bytes() for path in outbox.glob("*.json")} == pending
+    assert resend.get_messages() == [first]
+    return {path.stem for path in pending}
+
+
 def exercise(alice: Page, bob: Page, carol: Page, server: MailRustAppServer, resend: MockResendServer) -> None:
     circle = "Winter gift exchange"
     group_id, code = create_group_via_ui(alice, circle)
@@ -92,12 +114,15 @@ def exercise(alice: Page, bob: Page, carol: Page, server: MailRustAppServer, res
     # The same burst goes to two people with different delivery preferences.
     gifts = ("Walnut keyboard", "Merino blanket", "Ceramic coffee set")
     paths = []
+    pending_ids = set()
     for index, name in enumerate(gifts):
         status, result = api_fetch_json(alice, "POST", f"/api/groups/{group_id}/presents", {
             "url": f"https://shop.example/gift-{index}", "name": name, "description": "Forest green",
         })
         assert status == 201, result
         paths.append(f"/api/groups/{group_id}/presents/{result['present']['id']}")
+        if index == 0:
+            pending_ids = crash_before_delivery(server, resend)
     immediate = resend.wait_for_messages(
         lambda m: m["event"] == "wish_added" and m["to"] == [CAROL], min_count=3,
     )
@@ -105,11 +130,15 @@ def exercise(alice: Page, bob: Page, carol: Page, server: MailRustAppServer, res
     # SIGTERM drains pending groups before shutdown without waiting five minutes.
     assert resend.get_messages() == immediate
     server.restart()
+    assert not list((server.data_dir / "mail_outbox").glob("*.json"))
     joins = resend.wait_for_message(lambda m: m["event"] == "member_joined")
     assert_resend_envelope(joins, expected_to="alice.rivera@example.com", expected_event="member_joined")
     assert "2 new members" in joins["subject"]
     grouped = resend.wait_for_message(lambda m: m["event"] == "wish_added" and m["to"] == [BOB])
     assert_resend_envelope(grouped, expected_to=BOB, expected_event="wish_added")
+    assert {
+        m["idempotency_key"].removeprefix(m["event"] + "-") for m in (joins, grouped)
+    } == pending_ids
     assert grouped["group_id"] == group_id
     for part in ("subject", "html", "text"):
         assert "3 new wishes" in grouped[part] and circle in grouped[part]
@@ -197,4 +226,4 @@ def run() -> None:
 
 if __name__ == "__main__":
     run()
-    print("PASS: grouped and immediate mail, buyer privacy, preferences, six locales and RTL")
+    print("PASS: encrypted crash recovery, grouped and immediate mail, buyer privacy, preferences, six locales and RTL")

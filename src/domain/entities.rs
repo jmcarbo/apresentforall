@@ -512,6 +512,30 @@ impl MailGrouping {
     }
 }
 
+pub const MAX_MAIL_BATCHES: usize = 2048;
+pub const MAX_PENDING_MAIL_EVENTS: usize = 65_536;
+
+/// One pending delivery. The id doubles as its activity id and provider retry key.
+/// Sealing freezes the window before the first attempt, even on early shutdown.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct MailBatch {
+    pub id: MailActivityId,
+    pub recipient: UserId,
+    pub group: GroupId,
+    pub kind: MailEventKind,
+    pub deadline: DateTime<Utc>,
+    pub sealed: bool,
+    pub events: Vec<PendingMailEvent>,
+}
+
+/// Only identifiers needed to recheck authorization survive a restart.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct PendingMailEvent {
+    pub actor: UserId,
+    pub wish: Option<(PresentId, RecipientTarget)>,
+    pub count: usize,
+}
+
 /// Per-user email notification preferences.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct MailPreferences {

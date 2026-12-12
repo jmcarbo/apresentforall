@@ -12,14 +12,14 @@ use grouping::MailQueue;
 
 use crate::application::ports::{
     BudgetRepository, Clock, EmailGateway, GroupLock, GroupRepository, IdGenerator, MailActivityRepository,
-    MailPreferencesRepository, OutboundEmail, PresentRepository, UserRepository,
+    MailOutboxRepository, MailPreferencesRepository, OutboundEmail, PresentRepository, UserRepository,
 };
 use crate::domain::entities::{
     Group, MailActivityRecord, MailDeliveryStatus, MailDirection, MailEventKind, MailGrouping, MailPreferences,
     Present, RecipientTarget, ReminderScope, User,
 };
 use crate::domain::errors::DomainError;
-use crate::domain::ids::{GroupId, UserId};
+use crate::domain::ids::{GroupId, MailActivityId, UserId};
 use crate::domain::mail_templates::{
     RenderedEmail, render_circle_invite_email, render_claim_released_email,
     render_claimed_wish_edited_email, render_claimed_wish_removed_email, render_group_deleted_email,
@@ -272,6 +272,7 @@ impl MailService {
         email_gateway: Arc<dyn EmailGateway>,
         mail_prefs: Arc<dyn MailPreferencesRepository>,
         mail_activity: Arc<dyn MailActivityRepository>,
+        outbox: Arc<dyn MailOutboxRepository>,
         group_lock: Arc<dyn GroupLock>,
         groups: Arc<dyn GroupRepository>,
         presents: Arc<dyn PresentRepository>,
@@ -280,13 +281,13 @@ impl MailService {
         id_gen: Arc<dyn IdGenerator>,
         clock: Arc<dyn Clock>,
         app_public_url: String,
-    ) -> Self {
-        Self {
+    ) -> Result<Arc<Self>, DomainError> {
+        let service = Arc::new(Self {
             email_gateway,
             mail_prefs,
             mail_activity,
             group_lock,
-            queue: MailQueue::default(),
+            queue: MailQueue::load(outbox)?,
             preference_updates: RwLock::new(()),
             notifications: watch::Sender::new(()),
             groups,
@@ -299,7 +300,9 @@ impl MailService {
             rate_limiter: Mutex::new(HashMap::new()),
             auto_rate_limiter: Mutex::new(HashMap::new()),
             invite_limiter: Arc::new(StdMutex::new(InviteSendLimiter::new())),
-        }
+        });
+        service.resume_pending()?;
+        Ok(service)
     }
 
     pub fn status(&self) -> MailStatusView {
@@ -346,7 +349,7 @@ impl MailService {
             updated_at: self.clock.now(),
         };
         self.mail_prefs.save(&prefs).await?;
-        self.queue.discard_muted(&prefs);
+        self.discard_muted(&prefs).await?;
         Ok(prefs)
     }
 
@@ -903,9 +906,10 @@ impl MailService {
     }
 
     // -------------------------------------------------------------------------
-    // Automatic best-effort notification hooks (fire-and-forget via tokio::spawn
-    // so mutations NEVER pay email latency and NEVER expose a Surprise Shield
-    // timing or error oracle).
+    // Automatic notifications. Joins, new wishes and releases await local
+    // admission under the mutation lock. Buyer-only edits and removals keep
+    // claim-dependent disk writes off the request path to protect the surprise.
+    // No mutation waits for the email provider.
     // -------------------------------------------------------------------------
 
     /// Each worker owns a receiver until its last enqueue or immediate delivery.
@@ -928,20 +932,36 @@ impl MailService {
         self.notifications.closed().await;
     }
 
-    pub fn spawn_notify_member_joined(self: &Arc<Self>, group: Group, joined_user: User) {
-        self.spawn_notification(|svc| async move {
-            svc.notify_member_joined(&group, &joined_user).await;
-        });
-    }
-
-    pub fn spawn_notify_wish_added(
+    /// Keep delivery order within an event. The worker does not inherit
+    /// the mutation lock, so slow provider calls cannot hold it up.
+    fn spawn_immediate(
         self: &Arc<Self>,
-        group: Group,
-        actor_id: UserId,
-        present: Present,
+        group: &Group,
+        actor: &UserId,
+        kind: MailEventKind,
+        messages: Vec<(UserId, String, String, RenderedEmail)>,
     ) {
-        self.spawn_notification(|svc| async move {
-            svc.notify_wish_added(&group, &actor_id, &present).await;
+        if messages.is_empty() {
+            return;
+        }
+        let group = group.clone();
+        let actor = actor.clone();
+        self.spawn_notification(move |svc| async move {
+            for (recipient, email, name, rendered) in messages {
+                // Earlier recipients may have kept this worker waiting on the provider.
+                // Never send to a stale address or someone who opted out meanwhile.
+                if !matches!(svc.groups.find_by_id(&group.id).await, Ok(Some(g))
+                    if g.is_member(&recipient) && g.is_member(&actor))
+                    || !matches!(svc.users.find_by_id(&recipient).await, Ok(Some(user))
+                        if resolve_member_email(&user).as_ref() == Some(&email))
+                    || !matches!(svc.get_preferences(&recipient).await, Ok(prefs)
+                        if should_deliver_auto_mail(&prefs, kind))
+                {
+                    continue;
+                }
+                svc.deliver_and_log_auto(&actor, &recipient, &group, kind, email, name, rendered)
+                    .await;
+            }
         });
     }
 
@@ -970,17 +990,6 @@ impl MailService {
         });
     }
 
-    pub fn spawn_notify_claim_released(
-        self: &Arc<Self>,
-        group: Group,
-        actor_id: UserId,
-        present: Present,
-    ) {
-        self.spawn_notification(|svc| async move {
-            svc.notify_claim_released(&group, &actor_id, &present).await;
-        });
-    }
-
     pub fn spawn_notify_group_deleted(
         self: &Arc<Self>,
         group: Group,
@@ -1001,6 +1010,7 @@ impl MailService {
             &joined_user.id,
             MailEventKind::MemberJoined,
         );
+        let mut immediate = Vec::new();
         for uid in recipient_ids {
             let Ok(Some(organizer)) = self.users.find_by_id(&uid).await else {
                 continue;
@@ -1027,17 +1037,14 @@ impl MailService {
                 group.member_ids.len(),
                 &self.app_public_url,
             );
-            self.deliver_and_log_auto(
-                &joined_user.id,
-                &uid,
-                group,
-                MailEventKind::MemberJoined,
-                email,
-                organizer.name,
-                rendered,
-            )
-            .await;
+            immediate.push((uid, email, organizer.name, rendered));
         }
+        self.spawn_immediate(
+            group,
+            &joined_user.id,
+            MailEventKind::MemberJoined,
+            immediate,
+        );
     }
 
     pub async fn notify_wish_added(
@@ -1067,6 +1074,7 @@ impl MailService {
             .unwrap_or_else(|| "A member".to_owned());
         let wish_target_name = resolve_target_name(present, group, &users_map);
 
+        let mut immediate = Vec::new();
         for uid in recipient_ids {
             let Some(recipient) = users_map.get(&uid) else {
                 continue;
@@ -1095,17 +1103,9 @@ impl MailService {
                 &group.currency,
                 &self.app_public_url,
             );
-            self.deliver_and_log_auto(
-                actor_id,
-                &uid,
-                group,
-                MailEventKind::WishAdded,
-                email,
-                recipient.name.clone(),
-                rendered,
-            )
-            .await;
+            immediate.push((uid, email, recipient.name.clone(), rendered));
         }
+        self.spawn_immediate(group, actor_id, MailEventKind::WishAdded, immediate);
     }
 
     pub async fn notify_claimed_wish_edited(
@@ -1127,13 +1127,28 @@ impl MailService {
         if recipient_ids.is_empty() {
             return;
         }
-        let Ok(users_map) = self.load_group_users_map(group).await else {
+        let _guard = self.group_lock.read_lock(&group.id).await;
+        let Ok(Some(current)) = self.groups.find_by_id(&group.id).await else {
+            return;
+        };
+        if !current.is_member(actor_id)
+            || matches!(previous_present.effective_target(), RecipientTarget::AccountUser(ref id) if !current.is_member(id))
+        {
+            return;
+        }
+        let Ok(users_map) = self.load_group_users_map(&current).await else {
             return;
         };
         let previous_target_name = resolve_target_name(previous_present, group, &users_map);
         let updated_target_name = resolve_target_name(updated_present, group, &users_map);
 
+        let mut immediate = Vec::new();
         for buyer_id in recipient_ids {
+            if !current.is_member(&buyer_id)
+                || is_present_recipient(previous_present, &buyer_id, &current)
+            {
+                continue;
+            }
             let Some(buyer) = users_map.get(&buyer_id) else {
                 continue;
             };
@@ -1164,17 +1179,9 @@ impl MailService {
                 &group.currency,
                 &self.app_public_url,
             );
-            self.deliver_and_log_auto(
-                actor_id,
-                &buyer_id,
-                group,
-                MailEventKind::ClaimedWishEdited,
-                email,
-                buyer.name.clone(),
-                rendered,
-            )
-            .await;
+            immediate.push((buyer_id, email, buyer.name.clone(), rendered));
         }
+        self.spawn_immediate(group, actor_id, MailEventKind::ClaimedWishEdited, immediate);
     }
 
     pub async fn notify_claimed_wish_removed(
@@ -1195,12 +1202,27 @@ impl MailService {
         if recipient_ids.is_empty() {
             return;
         }
-        let Ok(users_map) = self.load_group_users_map(group).await else {
+        let _guard = self.group_lock.read_lock(&group.id).await;
+        let Ok(Some(current)) = self.groups.find_by_id(&group.id).await else {
+            return;
+        };
+        if !current.is_member(actor_id)
+            || matches!(removed_present.effective_target(), RecipientTarget::AccountUser(ref id) if !current.is_member(id))
+        {
+            return;
+        }
+        let Ok(users_map) = self.load_group_users_map(&current).await else {
             return;
         };
         let wish_target_name = resolve_target_name(removed_present, group, &users_map);
 
+        let mut immediate = Vec::new();
         for buyer_id in recipient_ids {
+            if !current.is_member(&buyer_id)
+                || is_present_recipient(removed_present, &buyer_id, &current)
+            {
+                continue;
+            }
             let Some(buyer) = users_map.get(&buyer_id) else {
                 continue;
             };
@@ -1227,17 +1249,14 @@ impl MailService {
                 &group.currency,
                 &self.app_public_url,
             );
-            self.deliver_and_log_auto(
-                actor_id,
-                &buyer_id,
-                group,
-                MailEventKind::ClaimedWishRemoved,
-                email,
-                buyer.name.clone(),
-                rendered,
-            )
-            .await;
+            immediate.push((buyer_id, email, buyer.name.clone(), rendered));
         }
+        self.spawn_immediate(
+            group,
+            actor_id,
+            MailEventKind::ClaimedWishRemoved,
+            immediate,
+        );
     }
 
     pub async fn notify_claim_released(
@@ -1263,6 +1282,7 @@ impl MailService {
         };
         let wish_target_name = resolve_target_name(present, group, &users_map);
 
+        let mut immediate = Vec::new();
         for peer_id in recipient_ids {
             let Some(peer) = users_map.get(&peer_id) else {
                 continue;
@@ -1290,17 +1310,9 @@ impl MailService {
                 &group.currency,
                 &self.app_public_url,
             );
-            self.deliver_and_log_auto(
-                actor_id,
-                &peer_id,
-                group,
-                MailEventKind::ClaimReleased,
-                email,
-                peer.name.clone(),
-                rendered,
-            )
-            .await;
+            immediate.push((peer_id, email, peer.name.clone(), rendered));
         }
+        self.spawn_immediate(group, actor_id, MailEventKind::ClaimReleased, immediate);
     }
 
     pub async fn notify_group_deleted(
@@ -1481,7 +1493,7 @@ impl MailService {
     /// Per-actor sliding-window rate limiter for background automatic notifications
     /// (max 30 auto-emails per 5 minutes per triggering actor). Silently returns `false`
     /// when exceeded to protect Resend quotas while preserving zero error oracle.
-    async fn try_consume_auto_rate_limit(&self, actor_id: &UserId) -> bool {
+    async fn try_consume_auto_rate_limit(&self, actors: &HashSet<UserId>) -> bool {
         let now = self.clock.now();
         let cutoff = now - Duration::minutes(AUTO_RATE_LIMIT_WINDOW_MINUTES);
         let mut map = self.auto_rate_limiter.lock().await;
@@ -1493,11 +1505,14 @@ impl MailService {
             !queue.is_empty()
         });
 
-        let entry = map.entry(actor_id.clone()).or_default();
-        if entry.len() >= AUTO_RATE_LIMIT_MAX {
+        // Reserve all contributors atomically so a throttled actor cannot
+        // cause a partial summary or charge other actors for a deferred send.
+        if actors.iter().any(|id| map.get(id).is_some_and(|q| q.len() >= AUTO_RATE_LIMIT_MAX)) {
             return false;
         }
-        entry.push_back(now);
+        for id in actors {
+            map.entry(id.clone()).or_default().push_back(now);
+        }
         true
     }
 
@@ -1512,7 +1527,7 @@ impl MailService {
         recipient_name: String,
         rendered: RenderedEmail,
     ) {
-        if !self.try_consume_auto_rate_limit(actor_id).await {
+        if !self.try_consume_auto_rate_limit(&HashSet::from([actor_id.clone()])).await {
             tracing::warn!(
                 actor_id = %actor_id,
                 event = event_kind.as_str(),
@@ -1523,6 +1538,7 @@ impl MailService {
         }
 
         self.send_auto_email(
+            self.id_gen.next_mail_activity_id(),
             recipient_user_id,
             group,
             event_kind,
@@ -1533,16 +1549,17 @@ impl MailService {
         .await;
     }
 
+    #[allow(clippy::too_many_arguments)]
     async fn send_auto_email(
         &self,
+        activity_id: MailActivityId,
         recipient_user_id: &UserId,
         group: &Group,
         event_kind: MailEventKind,
         recipient_email: String,
         recipient_name: String,
         rendered: RenderedEmail,
-    ) {
-        let activity_id = self.id_gen.next_mail_activity_id();
+    ) -> bool {
         let idempotency_key = format!("{}-{}", event_kind.as_str(), activity_id);
         let outbound = OutboundEmail {
             to: recipient_email.clone(),
@@ -1601,13 +1618,14 @@ impl MailService {
             }
         };
 
+        let sent = record.status == MailDeliveryStatus::Sent;
         // Erasure removes circle membership before deleting activity. Recheck
         // under the shared lock so a slow provider cannot recreate those logs.
         let _guard = self.group_lock.read_lock(&group.id).await;
         if event_kind != MailEventKind::GroupDeleted
             && !matches!(self.groups.find_by_id(&group.id).await, Ok(Some(g)) if g.is_member(recipient_user_id))
         {
-            return;
+            return sent;
         }
         if let Err(err) = self.mail_activity.append(&record).await {
             tracing::warn!(
@@ -1616,6 +1634,7 @@ impl MailService {
                 "failed to persist automatic mail activity record"
             );
         }
+        sent
     }
 
     async fn load_group_users_map(

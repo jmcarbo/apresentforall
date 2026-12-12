@@ -24,6 +24,8 @@ use apresentforall::adapters::outbound::fs::budget_repo::FileBudgetRepository;
 use apresentforall::adapters::outbound::fs::group_lock::InMemoryGroupLock;
 use apresentforall::adapters::outbound::fs::group_repo::FileGroupRepository;
 use apresentforall::adapters::outbound::fs::mail_activity_repo::FileMailActivityRepository;
+use apresentforall::adapters::outbound::crypto::storage_cipher::PassthroughStorageCipher;
+use apresentforall::adapters::outbound::fs::mail_outbox_repo::FileMailOutboxRepository;
 use apresentforall::adapters::outbound::fs::mail_prefs_repo::FileMailPreferencesRepository;
 use apresentforall::adapters::outbound::fs::present_repo::FilePresentRepository;
 use apresentforall::adapters::outbound::fs::user_repo::FileUserRepository;
@@ -1471,10 +1473,11 @@ async fn service_concurrency_lock_free_io_clock_cooldown_and_toctou_removal() {
     let clock = Arc::new(ControllableClock::new(Utc::now()));
     let gateway = Arc::new(BarrierEmailGateway::new(true));
 
-    let mail_service = Arc::new(MailService::new(
+    let mail_service = MailService::new(
         gateway.clone(),
         mail_prefs,
         mail_activity,
+        Arc::new(FileMailOutboxRepository::with_cipher(dir.path(), Arc::new(PassthroughStorageCipher)).unwrap()),
         group_lock.clone(),
         groups.clone(),
         presents.clone(),
@@ -1483,7 +1486,7 @@ async fn service_concurrency_lock_free_io_clock_cooldown_and_toctou_removal() {
         id_gen.clone(),
         clock.clone(),
         "https://gifts.example.com".to_owned(),
-    ));
+    ).unwrap();
     let group_service = Arc::new(
         GroupService::new(
             groups.clone(),

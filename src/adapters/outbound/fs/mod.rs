@@ -4,6 +4,7 @@ pub mod consent_repo;
 pub mod group_lock;
 pub mod group_repo;
 pub mod mail_activity_repo;
+pub mod mail_outbox_repo;
 pub mod mail_prefs_repo;
 pub mod oauth_state_repo;
 pub mod present_repo;

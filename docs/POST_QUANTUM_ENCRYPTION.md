@@ -52,7 +52,7 @@ Use **Actions secrets** for `PQ_MASTER_KEY` and `PQ_PREVIOUS_MASTER_KEY`. The wo
 
 | Scope | Keyring | Collections |
 | --- | --- | --- |
-| Instance | `pq_keys/keyring.json` | users, sessions, mail preferences, mail logs, consents, avatars |
+| Instance | `pq_keys/keyring.json` | users, sessions, mail preferences, mail logs, pending mail, consents, avatars |
 | Group | `pq_keys/groups/<group_id>.json` | groups, presents and budgets for that group |
 
 Deleting a group or erasing its sole member removes the live group key. The server drains active key users, evicts the cached keys, renames the keyring to a pending `.shredding` file, overwrites and syncs it, then unlinks it. Startup resumes pending deletions. Periodic maintenance also checks for abandoned group keys. Up to 256 group keyrings are cached, with a separate index for locating keys.

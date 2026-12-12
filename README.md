@@ -94,6 +94,7 @@ data/
 ├── presents/<present_id>.json
 ├── sessions/<session_id>.json
 ├── budgets/<group_id>/<user_id>.json
+├── mail_outbox/<activity_id>.json    # Pending grouped notification
 ├── mail_prefs/<user_id>.json
 ├── mail_logs/<user_id>.json          # Bounded 100-entry ring buffer per user
 └── consents/<subject_key>.json       # 180-day CNIL TTL consent audit records (user:<uid> or anon:<apfa_consent_id>)
@@ -150,7 +151,7 @@ See the complete guides in [`docs/GOOGLE_CLOUD_SETUP.md`](docs/GOOGLE_CLOUD_SETU
 
 ## Optional post-quantum encryption
 
-The server can encrypt all nine collections with X-Wing (ML-KEM-768 and X25519), HKDF-SHA256 and XChaCha20-Poly1305. Each circle has its own key for groups, presents and budgets. Deleting a circle removes its live key. **Backups containing the old keyring can still be decrypted with the matching master key.**
+The server can encrypt all ten collections with X-Wing (ML-KEM-768 and X25519), HKDF-SHA256 and XChaCha20-Poly1305. Each circle has its own key for groups, presents and budgets. Deleting a circle removes its live key. **Backups containing the old keyring can still be decrypted with the matching master key.**
 
 Google OAuth and Resend offer hybrid TLS 1.3 with classical fallback. Users can also download encrypted personal exports and decrypt them offline with `apfa_pqc_tool`.
 
@@ -176,7 +177,7 @@ Both `./scripts/deploy_fly.sh` (via stdin `flyctl secrets import --stage` / `fly
 ## Internationalization (6 Locales + Arabic RTL), Multi-Country Compliance & Accessibility
 
 - **6-Locale i18n & Native Arabic RTL**: Full 100% key-parity translations in **English (`en`)**, **Español (`es`)**, **Català (`ca`)**, **Français (`fr`)**, **Deutsch (`de`)**, and **العربية (`ar`, native `dir="rtl"`)** using CSS logical properties, locale-aware `Intl` currency/date formatting, consent-free in-memory locale switching, and RTL-reversed WAI-ARIA tab arrow navigation.
-- **Multi-Country Privacy & Cookie Controls**: Engineered for EU/EEA GDPR & ePrivacy, UK GDPR/PECR, German DDG § 5 *Impressum* & *LG München I* (zero external Google Fonts CDN), Spanish LSSI-CE, French LCEN / CNIL (equal-prominence 1-click reject banner & 180-day consent TTL via `HttpOnly` `apfa_consent_id` + `/data/consents/<subject_key>.json`), US CCPA/CPRA + automatic **Global Privacy Control (`Sec-GPC: 1`)**, US COPPA / GDPR Art. 8 minor data minimization (`parental_consent_attested` + zero email), CAN-SPAM, Brazil LGPD, Canada PIPEDA / Quebec Law 25, and Japan APPI. Includes self-service GDPR Art. 15/20 JSON export (`GET /api/compliance/export`, preserving Art. 15(4) Surprise Shield buyer-blindness even for reveal-toggled group admins) and immediate GDPR Art. 17 account erasure (`DELETE /api/compliance/account`, releasing claims, transferring circle ownership with admin priority, and wiping `mail_prefs/`, `mail_logs/`, `budgets/`, `sessions/`, and `consents/`).
+- **Multi-Country Privacy & Cookie Controls**: Engineered for EU/EEA GDPR & ePrivacy, UK GDPR/PECR, German DDG § 5 *Impressum* & *LG München I* (zero external Google Fonts CDN), Spanish LSSI-CE, French LCEN / CNIL (equal-prominence 1-click reject banner & 180-day consent TTL via `HttpOnly` `apfa_consent_id` + `/data/consents/<subject_key>.json`), US CCPA/CPRA + automatic **Global Privacy Control (`Sec-GPC: 1`)**, US COPPA / GDPR Art. 8 minor data minimization (`parental_consent_attested` + zero email), CAN-SPAM, Brazil LGPD, Canada PIPEDA / Quebec Law 25, and Japan APPI. Includes self-service GDPR Art. 15/20 JSON export (`GET /api/compliance/export`, preserving Art. 15(4) Surprise Shield buyer-blindness even for reveal-toggled group admins) and immediate GDPR Art. 17 account erasure (`DELETE /api/compliance/account`, releasing claims, transferring circle ownership with admin priority, removing pending notification references, and wiping `mail_prefs/`, `mail_logs/`, `budgets/`, `sessions/`, and `consents/`).
 - **WCAG 2.2 AA / EAA Accessibility**: Built-in Accessibility Settings (`Alt+A` shortcut) with **21:1 AAA High Contrast** (`data-contrast="high"`, auto-honoring `prefers-contrast: more`), **115% / 130% Text Scale** (`data-text-scale`), **Reduced Motion** (`data-reduced-motion="true"`), **WCAG 1.4.12 Reading Spacing** (`data-reading-spacing="true"`), strict `<dialog>` focus traps & restoration, dual ARIA live announcers, and `≥ 44px` Fitts's Law touch targets.
 - **Full Blueprint & Operator Checklist**: See [`docs/COMPLIANCE_AND_ACCESSIBILITY.md`](docs/COMPLIANCE_AND_ACCESSIBILITY.md) for the complete regulatory matrix, cookie/storage inventory, PR #5/#6/#7 compliance architecture, Verus formal verification mapping (Theorems 30–37), measurable acceptance criteria (`COMP-01..15`, `I18N-01..06`, `A11Y-01..10`), and `LEGAL_*` operator setup checklist.
 
@@ -204,7 +205,7 @@ Formally proves in [`formal/gift_protocol_proofs.rs`](formal/gift_protocol_proof
 
 - The encryption model covers key validation, path binding, startup, group isolation, epoch transitions and export admission (Theorems 61–66). See [verification scope](docs/POST_QUANTUM_ENCRYPTION.md#verification-scope).
 - Shared purchase model (Theorems 67–70) covering eligible and distinct buyers, lead succession, purchase authority, recipient blindness and exact division of cents. [HTTP tests](tests/shared_purchase_tests.rs) check the corresponding behavior on disk and through the real router.
-- Grouped mail model (Theorems 71–74) covering policy, window isolation, one-time drain and eligibility filtering. [Mail integration tests](tests/mail_resend_tests.rs) exercise the real timer, mock provider, preferences and recipient changes.
+- Grouped mail model (Theorems 71–76) covering policy, window isolation, eligibility, durable sealing, crash recovery and stable delivery IDs. [Mail integration tests](tests/mail_resend_tests.rs) exercise timers, retries, restarts, preferences and recipient changes.
 
 ### 2. Rust Unit, Concurrency, SSRF, CSRF & API Integration Tests
 
