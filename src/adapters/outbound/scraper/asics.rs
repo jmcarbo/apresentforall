@@ -69,6 +69,7 @@ impl<'a> ProductLink<'a> {
     pub(super) fn draft(&self) -> ExtractedPresentMetadata {
         ExtractedPresentMetadata {
             link_only: true,
+            catalog_date: None,
             url: self.url.to_string(),
             name: humanize_url_slug(self.slug).map(|name| name.replacen("Asics ", "ASICS ", 1)),
             description: Some(format!("Size {} · ASICS {}", self.size, self.style)),

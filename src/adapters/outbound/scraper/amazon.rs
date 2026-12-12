@@ -584,6 +584,7 @@ pub fn extract_amazon_metadata(
 
     ExtractedPresentMetadata {
         link_only: false,
+        catalog_date: None,
         url: canonical_url,
         name,
         description,

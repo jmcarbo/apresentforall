@@ -471,6 +471,9 @@ pub struct ExtractedPresentMetadata {
     /// The store was unavailable. Only details inferred from the submitted URL are present.
     #[serde(default)]
     pub link_only: bool,
+    /// Date of the public listing used when the store refused a live lookup.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub catalog_date: Option<chrono::NaiveDate>,
     pub url: String,
     pub name: Option<String>,
     pub description: Option<String>,

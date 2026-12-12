@@ -237,6 +237,7 @@ pub(super) fn extract_for_submission(
         return super::product_from_link(submitted).unwrap_or_else(|| ExtractedPresentMetadata {
             url: submitted.to_string(),
             link_only: false,
+            catalog_date: None,
             site_name: None,
             name: None,
             description: None,
@@ -266,6 +267,7 @@ pub(super) fn extract_for_submission(
 
     ExtractedPresentMetadata {
         link_only: false,
+        catalog_date: None,
         url: base_url.to_string(),
         name: raw_name
             .or_else(|| super::links::draft(base_url)?.name)

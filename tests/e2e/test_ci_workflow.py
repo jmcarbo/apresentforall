@@ -79,6 +79,7 @@ class TestCIWorkflow(unittest.TestCase):
                 root / "formal/gift_protocol_proofs.rs",
                 root / "src/domain/mail_policy.rs",
                 root / "src/adapters/outbound/scraper/image_policy.rs",
+                root / "src/adapters/outbound/scraper/catalog_policy.rs",
             )
             for source in sources:
                 source.parent.mkdir(parents=True, exist_ok=True)

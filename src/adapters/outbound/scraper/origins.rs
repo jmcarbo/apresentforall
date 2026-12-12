@@ -77,6 +77,7 @@ pub(super) fn product_from_link(url: &Url) -> Option<ExtractedPresentMetadata> {
         price_cents: None,
         currency: None,
         link_only: true,
+        catalog_date: None,
     })
 }
 
