@@ -15,7 +15,7 @@ use crate::adapters::outbound::scraper::amazon::{
     detect_amazon_block_with_context, extract_amazon_metadata, extract_pre_dp_slug,
     is_amazon_shortener_url, parse_amazon_product_url,
 };
-use crate::adapters::outbound::scraper::generic::extract_generic_metadata;
+use crate::adapters::outbound::scraper::generic::{extract_for_submission, extract_generic_metadata};
 use crate::adapters::outbound::scraper::origins;
 use crate::adapters::outbound::scraper::ssrf::{
     MAX_REDIRECT_URL_LEN, SsrfBlockedError, SsrfSafeResolver, validate_url_precheck,
@@ -202,7 +202,8 @@ impl HttpUrlMetadataFetcher {
         budget: &mut RequestBudget,
         permit: &mut Option<OwnedSemaphorePermit>,
     ) -> Result<ExtractedPresentMetadata, DomainError> {
-        let mut current_url = initial_url.clone();
+        let submitted = super::links::clean_share_link(initial_url);
+        let mut current_url = submitted.clone();
 
         for hop in 0..=MAX_REDIRECTS {
             validate_url_precheck(&current_url, self.allow_private_urls, hop > 0)?;
@@ -256,7 +257,8 @@ impl HttpUrlMetadataFetcher {
             // Do not retry access denials or transient store outages. Leave
             // validation failures, missing products and SSRF errors untouched.
             if matches!(status, 403 | 429 | 500..=599)
-                && let Some(draft) = super::product_from_link(&current_url)
+                && market_opt.is_none()
+                && let Some(draft) = super::product_from_link(&submitted)
             {
                 return Ok(draft);
             }
@@ -323,7 +325,7 @@ impl HttpUrlMetadataFetcher {
                 });
             }
 
-            return parse_generic_off_thread(html, current_url, permit.take()).await;
+            return parse_generic_off_thread(html, current_url, submitted, permit.take()).await;
         }
 
         Err(DomainError::MetadataUnavailable {
@@ -699,11 +701,12 @@ fn merge_prefer_richer(
 async fn parse_generic_off_thread(
     html: String,
     url: Url,
+    submitted: Url,
     permit: Option<OwnedSemaphorePermit>,
 ) -> Result<ExtractedPresentMetadata, DomainError> {
     tokio::task::spawn_blocking(move || {
         let _permit = permit;
-        extract_metadata_from_html(&html, &url)
+        extract_for_submission(&Html::parse_document(&html), &url, &submitted)
     })
     .await
     .map_err(|e| DomainError::ExternalServiceError(format!("HTML parser task failed: {e}")))
@@ -1021,7 +1024,7 @@ impl UrlMetadataFetcher for HttpUrlMetadataFetcher {
                     code: "scrape_timeout",
                     ..
                 },
-            ) => super::product_from_link(url).ok_or(err),
+            ) => super::product_from_link(&super::links::clean_share_link(url)).ok_or(err),
             other => other,
         }
     }
@@ -1112,6 +1115,7 @@ mod tests {
         fetcher.http = reqwest::Client::builder()
             .no_proxy()
             .resolve("m.origins.eu", addr)
+            .resolve("shop.example", addr)
             .timeout(Duration::from_millis(150))
             .build()
             .unwrap();
@@ -1128,6 +1132,14 @@ mod tests {
         )
         .unwrap();
         assert_eq!(wish.url, ORIGINS_LINK);
+
+        let shared =
+            Url::parse("https://shop.example/gifts/A12345678-blue-bird/&utm_source=app").unwrap();
+        let draft = fetcher.fetch_metadata(&shared).await.unwrap();
+        assert!(draft.link_only);
+        assert_eq!(draft.url, "https://shop.example/gifts/A12345678-blue-bird/");
+        assert_eq!(draft.name.as_deref(), Some("Blue Bird"));
+        assert!(draft.price_cents.is_none() && draft.image_url.is_none());
 
         let other = Url::parse("https://m.origins.eu/help").unwrap();
         assert!(matches!(

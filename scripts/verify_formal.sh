@@ -5,6 +5,7 @@ SCRIPT_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
 REPO_ROOT="$(cd "${SCRIPT_DIR}/.." && pwd)"
 PROOF_FILE="${REPO_ROOT}/formal/gift_protocol_proofs.rs"
 MAIL_POLICY="${REPO_ROOT}/src/domain/mail_policy.rs"
+IMAGE_POLICY="${REPO_ROOT}/src/adapters/outbound/scraper/image_policy.rs"
 
 if [[ -n "${VERUS_BIN:-}" && -x "${VERUS_BIN}" ]]; then
     VERUS="${VERUS_BIN}"
@@ -19,7 +20,7 @@ else
     exit 1
 fi
 
-for source in "${PROOF_FILE}" "${MAIL_POLICY}"; do
+for source in "${PROOF_FILE}" "${MAIL_POLICY}" "${IMAGE_POLICY}"; do
     if [[ ! -f "${source}" ]]; then
         echo "ERROR: formal proof file not found: ${source}" >&2
         exit 1
