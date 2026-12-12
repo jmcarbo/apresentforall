@@ -333,11 +333,12 @@ impl MailService {
         grouping: Option<MailGrouping>,
     ) -> Result<MailPreferences, DomainError> {
         let _guard = self.preference_updates.write().await;
+        // A crash can leave muted preferences committed before their outbox
+        // cleanup. Finish that cancellation before a category can be re-enabled.
+        let previous = self.get_preferences(actor).await?;
+        self.discard_muted(&previous).await?;
         // Older clients omit the field. Keep their saved choice on category changes.
-        let grouping = match grouping {
-            Some(value) => value,
-            None => self.get_preferences(actor).await?.grouping,
-        };
+        let grouping = grouping.unwrap_or(previous.grouping);
         let prefs = MailPreferences {
             user_id: actor.clone(),
             all_emails_enabled,

@@ -21,7 +21,7 @@ pub struct FileMailPreferencesRepository {
     data_dir: PathBuf,
     dir: PathBuf,
     cipher: Arc<dyn StorageCipher>,
-    lock: RwLock<()>,
+    lock: Arc<RwLock<()>>,
 }
 
 impl FileMailPreferencesRepository {
@@ -40,7 +40,7 @@ impl FileMailPreferencesRepository {
             data_dir,
             dir,
             cipher,
-            lock: RwLock::new(()),
+            lock: Arc::default(),
         })
     }
 }
@@ -73,12 +73,15 @@ impl MailPreferencesRepository for FileMailPreferencesRepository {
                 "invalid user identifier".to_owned(),
             ));
         }
-        let _guard = self.lock.write().await;
+        // A cancelled request must not let a later preference read or erasure
+        // overtake an in-flight rename.
+        let guard = self.lock.clone().write_owned().await;
         let data_dir = self.data_dir.clone();
         let cipher = self.cipher.clone();
         let path = entity_file_path(&self.dir, prefs.user_id.as_str())?;
         let cloned = prefs.clone();
         tokio::task::spawn_blocking(move || {
+            let _guard = guard;
             atomic_write_json_with_cipher(
                 &data_dir,
                 &path,

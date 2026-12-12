@@ -1701,6 +1701,47 @@ async fn failed_group_survives_restart_and_reuses_delivery_and_activity_ids() {
 }
 
 #[tokio::test]
+async fn re_enabling_mail_after_an_interrupted_opt_out_does_not_revive_old_events() {
+    let data = TempDir::new().unwrap();
+    let assets = TempDir::new().unwrap();
+    let (config, idp, resend) = mail_config(&data, &assets, "fake-recovery-key").await;
+    let initial = config.clone();
+    let alice = before_restart(async move {
+        let runtime = build_app_runtime(&initial).unwrap();
+        let app = &runtime.router;
+        let alice = login_user(app, &idp, "alice").await;
+        let bob = login_user(app, &idp, "bob").await;
+        create_circle(app, &alice, "Family", &[&bob]).await;
+
+        let mut files = std::fs::read_dir(initial.data_dir.join("mail_outbox")).unwrap();
+        let path = files.next().unwrap().unwrap().path();
+        let pending = std::fs::read(&path).unwrap();
+        let mut prefs = mail_preferences("smart");
+        prefs["notify_invites_and_membership"] = json!(false);
+        request_ok(app, &alice, Method::PUT, "/api/mail/preferences", Some(prefs)).await;
+        assert!(!path.exists());
+
+        // Recreate a crash after the preference write but before the unlink.
+        std::fs::write(path, pending).unwrap();
+        alice
+    })
+    .await;
+
+    let recovered = build_app_runtime(&config).unwrap();
+    request_ok(
+        &recovered.router,
+        &alice,
+        Method::PUT,
+        "/api/mail/preferences",
+        Some(mail_preferences("smart")),
+    )
+    .await;
+    recovered.mail_service.flush_pending().await;
+    assert!(resend.requests.lock().await.is_empty());
+    assert!(outbox(&data).is_empty());
+}
+
+#[tokio::test]
 async fn recovered_windows_respect_opt_out_and_account_erasure_before_delivery() {
     let data = TempDir::new().unwrap();
     let assets = TempDir::new().unwrap();
