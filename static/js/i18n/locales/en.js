@@ -955,6 +955,9 @@ export default {
     'Link reached, but no product details were found. Your link is ready — fill in the wish details below.',
   'composer.url_filled_ready_with_site':
     'Filled {fields} from {site}. Review or edit before saving.',
+  'composer.catalog_filled':
+    'Filled {fields} from the catalog checked on {date}. Review the details before saving.',
+  'composer.catalog_kept': 'The catalog was checked on {date}. Your details were preserved.',
   'composer.url_filled_link_only':
     'The store was unavailable. Check the details suggested from the link. You can paste a product photo into the Image URL field.',
   'composer.photo_needs_link': 'Photo added. Paste the product link to look up the details.',

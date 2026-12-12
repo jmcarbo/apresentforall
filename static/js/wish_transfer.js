@@ -8,7 +8,7 @@ import { normalizePastedStoreUrl, sanitizeHttpUrl } from './components.js';
 function sharedImageUrl(value) {
   const safe = sanitizeHttpUrl(value?.startsWith('//') ? `https:${value}` : value);
   if (!safe || safe.length > 2048) return null;
-  const { protocol, hostname, port, origin } = new URL(safe);
+  const { protocol, hostname, port, origin, pathname } = new URL(safe);
   const host = hostname.replace(/\.+$/, '');
   // A literal IP, a local service or a request back into this app is not
   // a shared product photo.
@@ -17,7 +17,33 @@ function sharedImageUrl(value) {
     !host.includes('.') || host.split('.').includes('') || host.includes(':') || /^[\d.]+$/.test(host) ||
     /(?:^|\.)(localhost|local|localdomain|internal|flycast|home\.arpa|lan|corp)$/.test(host)
   ) return null;
+  const file = pathname.split('/').pop().toLowerCase().replaceAll('_', '-');
+  if (/^(?:blank|pixel|spacer|transparent|1x1|logo)\./.test(file) ||
+      /placeholder|no-?image/.test(file)) return null;
   return safe;
+}
+
+// Some stores copy a placeholder plus a responsive list instead of the
+// displayed URL. Keep commas inside CDN transforms and reject hidden origins.
+function responsivePhoto(img) {
+  for (const attr of ['data-srcset', 'data-lazy-srcset', 'srcset']) {
+    const set = img.getAttribute(attr);
+    if (!set || set.length > 16384) continue;
+    let best = null;
+    let score = 0;
+    for (const candidate of set.trim().split(/,\s+/, 32)) {
+      const [address, size = '1x', extra] = candidate.split(/\s+/, 3);
+      if (extra || !/^(?:\d+w|\d+(?:\.\d+)?x)$/.test(size)) continue;
+      const rank = Number.parseFloat(size) * (size.endsWith('x') ? 1000 : 1);
+      if (!Number.isFinite(rank) || rank <= score) continue;
+      const url = sharedImageUrl(address);
+      if (!url) continue;
+      best = url;
+      score = rank;
+    }
+    if (best) return best;
+  }
+  return null;
 }
 
 function hiddenOrTiny(img) {
@@ -51,7 +77,8 @@ function readLinkedPhoto(html) {
     return { src };
   }
   const image = sharedImageUrl(img.getAttribute('src')) ||
-    sharedImageUrl(img.getAttribute('data-src')) || sharedImageUrl(img.getAttribute('data-lazy-src'));
+    sharedImageUrl(img.getAttribute('data-src')) || sharedImageUrl(img.getAttribute('data-lazy-src')) ||
+    sharedImageUrl(img.getAttribute('data-original')) || responsivePhoto(img);
   return { src, href: href === src || href === image ? null : href, image };
 }
 

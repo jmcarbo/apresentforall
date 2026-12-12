@@ -663,6 +663,8 @@ pub struct ExtractUrlRequest {
 pub struct ExtractUrlResponse {
     #[serde(skip_serializing_if = "std::ops::Not::not")]
     pub link_only: bool,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub catalog_date: Option<chrono::NaiveDate>,
     pub url: String,
     pub name: Option<String>,
     pub description: Option<String>,
@@ -676,6 +678,7 @@ impl From<ExtractedPresentMetadata> for ExtractUrlResponse {
     fn from(m: ExtractedPresentMetadata) -> Self {
         Self {
             link_only: m.link_only,
+            catalog_date: m.catalog_date,
             url: m.url,
             name: m.name,
             description: m.description,

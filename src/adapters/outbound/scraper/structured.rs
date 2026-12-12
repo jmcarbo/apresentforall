@@ -30,6 +30,7 @@ pub(super) struct Product {
     pub(super) name: Option<String>,
     pub(super) description: Option<String>,
     pub(super) image: Option<String>,
+    pub(super) fallback_image: Option<String>,
     pub(super) price: Option<Price>,
     pub(super) variant: Option<String>,
 }
@@ -110,7 +111,8 @@ pub(super) fn extract(
         graph.add(doc, false, 0);
     }
     let mut result = Product::default();
-    if let Some(item) = graph.primary(&page).or(asics_group.as_ref()) {
+    let primary = graph.primary(&page).or(asics_group.as_ref());
+    if let Some(item) = primary {
         result = graph.read(item, &page, image_base);
         if asics.is_none()
             && let Some(selected) = graph.variant(item, &page, image_base)
@@ -128,7 +130,8 @@ pub(super) fn extract(
             let Some(value) = read_json(script, &mut remaining) else {
                 continue;
             };
-            if script.attr("id") != Some("__NEXT_DATA__")
+            let next_data = script.attr("id") == Some("__NEXT_DATA__");
+            if !next_data
                 && let Some(selection) = &page.selection
                 && let Some(variant) =
                     catalog_variant(&value, page.url, selection, image_base, social_price)
@@ -136,7 +139,8 @@ pub(super) fn extract(
                 result.apply_variant(variant);
                 break;
             }
-            if page.selection.is_none()
+            if result.image.is_none()
+                && (page.selection.is_none() || next_data)
                 && let Some(item) = catalog_product(&value, &page, image_base)
             {
                 if result.is_empty() {
@@ -144,11 +148,16 @@ pub(super) fn extract(
                 } else {
                     result.image = item.image;
                 }
-                if result.image.is_some() {
+                if page.selection.is_none() && result.image.is_some() {
                     break;
                 }
             }
         }
+    }
+    if result.image.is_none()
+        && let Some(item) = primary
+    {
+        result.fallback_image = graph.page_image(item, &page, image_base);
     }
     result
 }
@@ -341,6 +350,44 @@ impl<'a> Graph<'a> {
             })
     }
 
+    /// Only a page for this exact selection whose main entity is the
+    /// chosen product may supply a last-resort photo. Never fetch graph IDs.
+    fn page_image(&self, item: &Value, page: &Page<'_>, base: &Url) -> Option<String> {
+        let mut pages = self.nodes.iter().filter_map(|(node, _)| {
+            let image = node.get("primaryImageOfPage")?;
+            let kind = node.get("@type")?.as_str()?.rsplit('/').next()?;
+            if !matches!(kind, "WebPage" | "ItemPage")
+                || !std::ptr::eq(self.resolve(node.get("mainEntity")?), item)
+            {
+                return None;
+            }
+            if page.selection.is_some() {
+                let raw = node.get("url").or_else(|| node.get("@id"))?.as_str()?;
+                if !page.explicit_selection(raw) || page.identity(node) != Identity::Selected {
+                    return None;
+                }
+            } else if page.identity(node) != Identity::Page {
+                return None;
+            }
+            Some(self.resolve(image))
+        });
+        let image = pages.next()?;
+        if pages.next().is_some()
+            || image.get("@type").is_some_and(|kind| {
+                kind.as_str().and_then(|s| s.rsplit('/').next()) != Some("ImageObject")
+            })
+        {
+            return None;
+        }
+        // A graph ID is not a photo URL. Accept one literal image address
+        // or a resolved object with an explicit URL, never arbitrary arrays.
+        let address = image
+            .as_str()
+            .or_else(|| image.get("contentUrl")?.as_str())
+            .or_else(|| image.get("url")?.as_str())?;
+        images::resolve(&decode_basic_html_entities(address), base)
+    }
+
     fn read(&self, item: &Value, page: &Page<'_>, base: &Url) -> Product {
         let offer = item
             .get("offers")
@@ -374,6 +421,7 @@ impl<'a> Graph<'a> {
                         _ => None,
                     }
                 }),
+            fallback_image: None,
             price: offer.price,
             variant: None,
         }
@@ -504,34 +552,7 @@ impl Selection {
             .query_pairs()
             .filter(|(key, _)| matches!(key.as_ref(), "variant" | "sku"));
         let Some((key, id)) = selectors.next() else {
-            // Match page-declared option URLs even when the shop uses
-            // separate style, color or size fields. Ignore tracking keys.
-            let mut options = Vec::new();
-            for (key, value) in url.query_pairs() {
-                let key = key.to_ascii_lowercase();
-                if matches!(
-                    key.as_str(),
-                    "id" | "pid"
-                        | "productid"
-                        | "product_id"
-                        | "pelement"
-                        | "color"
-                        | "colour"
-                        | "size"
-                        | "style"
-                ) {
-                    if value.is_empty()
-                        || value.len() > 80
-                        || options.len() == 8
-                        || options.iter().any(|(k, _)| k == &key)
-                    {
-                        return Some(Self::Ambiguous);
-                    }
-                    options.push((key, value.into_owned()));
-                }
-            }
-            options.sort_unstable();
-            return (!options.is_empty()).then_some(Self::Options(options));
+            return Self::options(url);
         };
         // A conflicting selector is different from no preference. In particular,
         // it must not fall through to the first price in an array of offers.
@@ -544,6 +565,37 @@ impl Selection {
                 Self::Variant(id.into_owned())
             },
         )
+    }
+
+    fn options(url: &Url) -> Option<Self> {
+        // Match page-declared option URLs even when the shop uses
+        // separate style, color or size fields. Ignore tracking keys.
+        let mut options = Vec::new();
+        for (key, value) in url.query_pairs() {
+            let key = key.to_ascii_lowercase();
+            if matches!(
+                key.as_str(),
+                "id" | "pid"
+                    | "productid"
+                    | "product_id"
+                    | "pelement"
+                    | "color"
+                    | "colour"
+                    | "size"
+                    | "style"
+            ) {
+                if value.is_empty()
+                    || value.len() > 80
+                    || options.len() == 8
+                    || options.iter().any(|(k, _)| k == &key)
+                {
+                    return Some(Self::Ambiguous);
+                }
+                options.push((key, value.into_owned()));
+            }
+        }
+        options.sort_unstable();
+        (!options.is_empty()).then_some(Self::Options(options))
     }
 }
 
@@ -619,6 +671,24 @@ impl<'a> Page<'a> {
             canonical,
             selection: Selection::parse(url),
         }
+    }
+
+    /// A canonical alias or fragment inheriting the request query cannot
+    /// independently establish which option the store selected.
+    fn explicit_selection(&self, raw: &str) -> bool {
+        if !raw.split('#').next().is_some_and(|s| s.contains('?'))
+            || url_identity(raw, self.url) != Identity::Selected
+        {
+            return false;
+        }
+        // A SKU or variant ID takes precedence in the general page ranking.
+        // These fallback photos must also match any secondary options.
+        let options = Selection::options(self.url);
+        options != Some(Selection::Ambiguous)
+            && self
+                .url
+                .join(raw)
+                .is_ok_and(|url| Selection::options(&url) == options)
     }
 
     fn compare(&self, raw: &str, graph_id: bool) -> Identity {
@@ -712,8 +782,21 @@ fn offer_amount(offer: &Value, currency: Option<&str>, selected: bool) -> Option
 /// Only read the declared product, never search arbitrary app state or infer
 /// a price scale from an integer. A handle or URL must identify this page.
 fn catalog_product(value: &Value, page: &Page<'_>, base: &Url) -> Option<Product> {
-    let item = value.pointer("/props/pageProps/product").unwrap_or(value);
-    if let Some(url) = item.get("url").and_then(Value::as_str) {
+    let embedded = value.pointer("/props/pageProps/product");
+    let item = embedded.unwrap_or(value);
+    if let Some(selection) = &page.selection {
+        // A selected Next.js product must declare its own matching URL. A
+        // handle, canonical alias or fragment inheriting the query isn't enough.
+        let url = embedded?.get("url")?.as_str()?;
+        if !page.explicit_selection(url) {
+            return None;
+        }
+        if let Selection::Sku(id) = selection
+            && item.get("sku").is_some_and(|sku| !matches_id(sku, id))
+        {
+            return None;
+        }
+    } else if let Some(url) = item.get("url").and_then(Value::as_str) {
         if page.compare(url, false) != Identity::Page {
             return None;
         }
@@ -781,6 +864,7 @@ fn catalog_variant(
             .and_then(Value::as_str)
             .and_then(json_ld_description),
         image: photo,
+        fallback_image: None,
         price,
         variant: text(variant, "public_title")
             .or_else(|| text(variant, "title"))
@@ -797,6 +881,52 @@ mod tests {
     fn extract_page(path: &str, html: &str) -> ExtractedPresentMetadata {
         let url = Url::parse(&format!("https://store.example{path}")).unwrap();
         extract_generic_metadata(&Html::parse_document(html), &url)
+    }
+
+    #[test]
+    fn primary_page_photo_requires_the_matching_page_product_and_selection() {
+        let html = r##"<script type="application/ld+json">{"@graph":[
+            {"@type":"WebPage","url":"/tea","mainEntity":{"@id":"#pot"},
+             "primaryImageOfPage":{"@id":"#photo"}},
+            {"@type":"Product","@id":"#pot","name":"Teapot"},
+            {"@type":"ImageObject","@id":"#photo","contentUrl":"/pot.jpg?w=900&amp;v=1"}
+        ]}</script>"##;
+        let photo = Some("https://store.example/pot.jpg?w=900&v=1");
+        assert_eq!(extract_page("/tea", html).image_url.as_deref(), photo);
+        for unrelated in [
+            html.replace("/tea", "/coffee"),
+            html.replacen("#pot", "#other", 1),
+            html.replace("ImageObject", "Organization"),
+            html.replacen("#photo", "https://store.example/graph-id", 1),
+            html.replace(
+                r##"{"@id":"#photo"}"##,
+                r#"[{"@type":"Organization","url":"/brand"}]"#,
+            ),
+            html.replace("/pot.jpg", "https://127.0.0.1/pot.jpg"),
+            html.replace("/pot.jpg", "/placeholder.jpg"),
+        ] {
+            assert!(extract_page("/tea", &unrelated).image_url.is_none());
+        }
+        let selected = "/tea?sku=red";
+        assert!(extract_page(selected, html).image_url.is_none());
+        assert!(
+            extract_page(selected, &html.replace("/tea", "#page"))
+                .image_url
+                .is_none()
+        );
+        let alias = format!(r#"<link rel="canonical" href="/tea">{html}"#);
+        assert!(
+            extract_page("/teapot?color=red", &alias)
+                .image_url
+                .is_none()
+        );
+        let exact = html.replace("/tea", selected);
+        assert_eq!(extract_page(selected, &exact).image_url.as_deref(), photo);
+        let social = format!(r#"{html}<meta property="og:image" content="/better.jpg">"#);
+        assert_eq!(
+            extract_page("/tea", &social).image_url.as_deref(),
+            Some("https://store.example/better.jpg")
+        );
     }
 
     #[test]
@@ -1231,6 +1361,79 @@ mod tests {
             assert_eq!(found.price_cents, None);
             assert_eq!(extract_page("/products/other-item", html).image_url, None);
         }
+    }
+
+    #[test]
+    fn selected_next_product_requires_an_explicit_matching_url() {
+        let html = r#"<script type="application/json" id="__NEXT_DATA__">
+            {"props":{"pageProps":{"product":{"name":"Red teapot","handle":"teapot",
+              "url":"/products/teapot?sku=red","sku":"red","price":2999,
+              "images":[{"src":"https://cdn.example/red.jpg"}]}}}}
+        </script>"#;
+        let path = "/products/teapot?sku=red&utm_source=share";
+        for item in [
+            extract_page(path, html),
+            extract_page(
+                "/products/teapot?sku=red&size=M",
+                &html.replace("sku=red", "size=M&sku=red"),
+            ),
+            extract_page(
+                "/products/teapot?size=M&color=red",
+                &html.replace("sku=red", "color=red&size=M"),
+            ),
+        ] {
+            assert_eq!(item.name.as_deref(), Some("Red teapot"));
+            assert_eq!(
+                item.image_url.as_deref(),
+                Some("https://cdn.example/red.jpg")
+            );
+            assert_eq!(item.price_cents, None);
+        }
+        for item in [
+            extract_page("/products/teapot?sku=blue", html),
+            extract_page(
+                "/products/teapot?sku=red&color=red",
+                &html.replace("sku=red", "sku=red&color=blue"),
+            ),
+            extract_page("/products/teapot?sku=red&size=M", html),
+            extract_page(
+                "/products/teapot?sku=red&size=M&size=M",
+                &html.replace("sku=red", "sku=red&size=M&size=M"),
+            ),
+            extract_page("/products/teapot?sku=red&sku=red", html),
+            extract_page("/products/other?sku=red", html),
+            extract_page(path, &html.replace("?sku=red", "")),
+            extract_page(path, &html.replace(r#""url":"#, r#""unused":"#)),
+            extract_page(path, &html.replace(r#""sku":"red""#, r#""sku":"blue""#)),
+            extract_page(path, &html.replace("/products/teapot?sku=red", "#product")),
+        ] {
+            assert_eq!(item.image_url, None);
+            assert_ne!(item.name.as_deref(), Some("Red teapot"));
+        }
+    }
+
+    #[test]
+    fn selected_next_product_only_supplies_a_missing_structured_photo() {
+        let html = r#"<script type="application/ld+json">
+            {"@type":"Product","url":"?variant=42","name":"Travel mug","image":"/main.jpg"}
+          </script>
+          <script type="application/json" id="__NEXT_DATA__">
+            {"props":{"pageProps":{"product":{
+              "name":"Mug","url":"?variant=42","image":"/backup.jpg"
+            }}}}
+          </script>"#;
+        let path = "/mug?variant=42";
+        let item = extract_page(path, html);
+        assert_eq!(
+            item.image_url.as_deref(),
+            Some("https://store.example/main.jpg")
+        );
+        let missing = extract_page(path, &html.replace("/main.jpg", "/placeholder.png"));
+        assert_eq!(missing.name.as_deref(), Some("Travel mug"));
+        assert_eq!(
+            missing.image_url.as_deref(),
+            Some("https://store.example/backup.jpg")
+        );
     }
 
     #[test]

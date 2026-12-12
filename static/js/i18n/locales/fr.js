@@ -957,6 +957,9 @@ export default {
     'Lien atteint, mais aucun détail produit n’a été trouvé. Votre lien est prêt : complétez les détails ci-dessous.',
   'composer.url_filled_ready_with_site':
     'Champs remplis ({fields}) depuis {site}. Vérifiez ou modifiez avant d’enregistrer.',
+  'composer.catalog_filled':
+    'Les informations de {fields} proviennent du catalogue du {date}. Vérifiez les détails avant d’enregistrer.',
+  'composer.catalog_kept': 'Catalogue consulté le {date}. Vos informations ont été conservées.',
   'composer.url_filled_link_only':
     'La boutique est inaccessible. Vérifiez les informations tirées du lien. Vous pouvez coller une photo du produit dans le champ URL de l’image.',
   'composer.photo_needs_link': 'Photo ajoutée. Collez le lien du produit pour obtenir les détails.',

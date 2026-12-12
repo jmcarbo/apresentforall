@@ -19,7 +19,7 @@ const MICRODATA: u8 = 5;
 
 /// Check each candidate *before* selecting it. Otherwise a private address or
 /// placeholder can mask a perfectly good later photo, even after sanitization.
-fn resolve(raw: &str, base: &Url) -> Option<String> {
+pub(super) fn resolve(raw: &str, base: &Url) -> Option<String> {
     let raw = raw.trim();
     if raw.is_empty()
         || raw.len() > MAX_IMAGE_URL_LEN

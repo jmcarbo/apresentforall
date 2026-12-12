@@ -1,5 +1,7 @@
 pub mod amazon;
 mod asics;
+mod catalog;
+mod catalog_policy;
 pub mod generic;
 pub mod http_scraper;
 mod image_policy;

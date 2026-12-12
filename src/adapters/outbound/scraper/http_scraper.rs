@@ -15,7 +15,10 @@ use crate::adapters::outbound::scraper::amazon::{
     detect_amazon_block_with_context, extract_amazon_metadata, extract_pre_dp_slug,
     is_amazon_shortener_url, parse_amazon_product_url,
 };
-use crate::adapters::outbound::scraper::generic::{extract_for_submission, extract_generic_metadata};
+use crate::adapters::outbound::scraper::catalog::Catalog;
+use crate::adapters::outbound::scraper::generic::{
+    extract_for_submission, extract_generic_metadata,
+};
 use crate::adapters::outbound::scraper::origins;
 use crate::adapters::outbound::scraper::ssrf::{
     MAX_REDIRECT_URL_LEN, SsrfBlockedError, SsrfSafeResolver, validate_url_precheck,
@@ -106,6 +109,7 @@ struct FetchedPage {
 
 pub struct HttpUrlMetadataFetcher {
     http: reqwest::Client,
+    catalog: Catalog,
     allow_private_urls: bool,
     concurrency_limit: Arc<Semaphore>,
     #[cfg(test)]
@@ -131,11 +135,23 @@ impl HttpUrlMetadataFetcher {
 
         Ok(Self {
             http,
+            catalog: Catalog::default(),
             allow_private_urls,
             concurrency_limit: Arc::new(Semaphore::new(MAX_CONCURRENT_FETCHES)),
             #[cfg(test)]
             amazon_base_override: None,
         })
+    }
+
+    pub fn with_public_catalog(mut self, path: &std::path::Path) -> Self {
+        self.catalog = Catalog::load(path);
+        self
+    }
+
+    fn unavailable_product(&self, submitted: &Url) -> Option<ExtractedPresentMetadata> {
+        self.catalog
+            .lookup(submitted, chrono::Utc::now().date_naive())
+            .or_else(|| super::product_from_link(submitted))
     }
 
     #[cfg(test)]
@@ -258,7 +274,7 @@ impl HttpUrlMetadataFetcher {
             // validation failures, missing products and SSRF errors untouched.
             if matches!(status, 403 | 429 | 500..=599)
                 && market_opt.is_none()
-                && let Some(draft) = super::product_from_link(&submitted)
+                && let Some(draft) = self.unavailable_product(&submitted)
             {
                 return Ok(draft);
             }
@@ -315,6 +331,7 @@ impl HttpUrlMetadataFetcher {
                 }
                 return Ok(ExtractedPresentMetadata {
                     link_only: false,
+                    catalog_date: None,
                     url: current_url.to_string(),
                     name: None,
                     description: None,
@@ -325,7 +342,23 @@ impl HttpUrlMetadataFetcher {
                 });
             }
 
-            return parse_generic_off_thread(html, current_url, submitted, permit.take()).await;
+            let result =
+                parse_generic_off_thread(html, current_url, submitted.clone(), permit.take())
+                    .await?;
+            // A verification page can also return HTTP 200. Only use the
+            // original product as the key, never the challenge or redirect.
+            let empty = result.name.is_none()
+                && result.image_url.is_none()
+                && result.price_cents.is_none()
+                && result.description.is_none();
+            if (result.link_only || empty)
+                && let Some(listing) = self
+                    .catalog
+                    .lookup(&submitted, chrono::Utc::now().date_naive())
+            {
+                return Ok(listing);
+            }
+            return Ok(result);
         }
 
         Err(DomainError::MetadataUnavailable {
@@ -481,6 +514,7 @@ impl HttpUrlMetadataFetcher {
             None if (200..300).contains(&fallback_page.status) => {
                 let fallback_meta = extracted_opt.unwrap_or(ExtractedPresentMetadata {
                     link_only: false,
+                    catalog_date: None,
                     url: target
                         .canonical_dp_url()
                         .map(|u| u.to_string())
@@ -1024,7 +1058,9 @@ impl UrlMetadataFetcher for HttpUrlMetadataFetcher {
                     code: "scrape_timeout",
                     ..
                 },
-            ) => super::product_from_link(&super::links::clean_share_link(url)).ok_or(err),
+            ) => self
+                .unavailable_product(&super::links::clean_share_link(url))
+                .ok_or(err),
             other => other,
         }
     }
@@ -1104,6 +1140,59 @@ mod tests {
                 .fragment(),
             None
         );
+    }
+
+    #[tokio::test]
+    async fn stalled_store_recovers_only_the_reviewed_product_and_variant() {
+        // Force a TLS timeout locally. Neither merchant is contacted.
+        let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let addr = listener.local_addr().unwrap();
+        let path =
+            std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("static/product-catalog.json");
+        let mut fetcher = HttpUrlMetadataFetcher::new(false)
+            .unwrap()
+            .with_public_catalog(&path);
+        fetcher.http = reqwest::Client::builder()
+            .no_proxy()
+            .resolve("www.zarahome.com", addr)
+            .resolve("www.elcorteingles.es", addr)
+            .timeout(Duration::from_millis(150))
+            .build()
+            .unwrap();
+
+        let animals = "https://www.elcorteingles.es/juguetes/A30255886-figuras-animales-salvajes-el-corte-ingles/";
+        let box_url =
+            "https://www.zarahome.com/es/es/joyero-madera-grande-l46178452?pelement=542894768";
+        for (shared, canonical, photo) in [
+            (
+                format!(
+                    "{animals}&utm_medium=shared_referral&utm_campaign=shared_referral_icon_app&utm_source=social_media_app"
+                ),
+                animals,
+                "www-001059770200216-00.jpg",
+            ),
+            (
+                format!(
+                    "{box_url}&utm_campaign=productShare&utm_medium=mobile_sharing_iOS&utm_source=mobile_sharing"
+                ),
+                "https://www.zarahome.com/es/joyero-madera-grande-l46178452?pelement=542894768",
+                "46178452700-a7.jpg",
+            ),
+        ] {
+            let url = Url::parse(&shared).unwrap();
+            let meta = fetcher.fetch_metadata(&url).await.unwrap();
+            assert!(!meta.link_only);
+            assert!(meta.catalog_date.is_some());
+            assert_eq!(meta.url, canonical);
+            let image = Url::parse(&meta.image_url.unwrap()).unwrap();
+            assert!(image.path().ends_with(photo));
+        }
+
+        let other = Url::parse(&box_url.replace("542894768", "542894769")).unwrap();
+        let draft = fetcher.fetch_metadata(&other).await.unwrap();
+        assert!(draft.link_only);
+        assert!(draft.catalog_date.is_none());
+        assert!(draft.price_cents.is_none() && draft.image_url.is_none());
     }
 
     #[tokio::test]
@@ -1350,6 +1439,7 @@ mod tests {
         let strict = HttpUrlMetadataFetcher::new(false).unwrap();
         let mut meta = ExtractedPresentMetadata {
             link_only: false,
+            catalog_date: None,
             url: "https://shop.example.com/item".to_owned(),
             name: Some("Item".to_owned()),
             description: None,
@@ -1363,6 +1453,7 @@ mod tests {
 
         let mut public_meta = ExtractedPresentMetadata {
             link_only: false,
+            catalog_date: None,
             url: "https://www.amazon.es/dp/B00004RFRU".to_owned(),
             name: Some("Bialetti".to_owned()),
             description: None,

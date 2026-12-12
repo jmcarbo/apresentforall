@@ -117,6 +117,9 @@
 
 use vstd::prelude::*;
 
+// Theorems 82–83 verify the executable listing and price freshness policies.
+#[path = "../src/adapters/outbound/scraper/catalog_policy.rs"]
+mod catalog_policy;
 #[path = "../src/adapters/outbound/scraper/image_policy.rs"]
 mod image_policy;
 #[path = "../src/domain/mail_policy.rs"]

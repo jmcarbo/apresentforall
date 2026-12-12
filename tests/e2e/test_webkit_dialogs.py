@@ -30,6 +30,38 @@ def check_dialog(page: Page, name: str, field: str) -> None:
         }"""), f"{name}: {selector} is covered"
 
 
+def check_wish_dialog(page: Page, fetch: str) -> None:
+    page.tap(fetch)
+    dialog = page.locator("dialog[open]")
+    status = dialog.locator(".fetch-status--warning")
+    expect(status).to_be_visible()
+    # The body normally scrolls. A short landscape viewport scrolls the entire form.
+    for width, height, scroll_area in [
+        (660, 765, ".modal__body"),
+        (390, 844, ".modal__body"),
+        (568, 240, "form"),
+    ]:
+        page.set_viewport_size({"width": width, "height": height})
+        # A visible callout can shrink to 24px while its text spills onto the name label.
+        assert status.evaluate("""el => {
+            const text = el.querySelector('span');
+            const message = text.getBoundingClientRect();
+            const box = el.getBoundingClientRect();
+            const label = el.closest('form').querySelector('label[for$="present-name"]');
+            return message.height > parseFloat(getComputedStyle(text).lineHeight)
+                && message.bottom <= box.bottom
+                && box.bottom < label.getBoundingClientRect().top;
+        }"""), f"{fetch} at {width}×{height}: wrapped message clipped or overlapping"
+        scroller = dialog.locator(scroll_area)
+        expect(scroller).to_have_css("overflow-y", "auto")
+        assert scroller.evaluate("el => el.scrollHeight > el.clientHeight")
+        image = dialog.locator('input[name="image_url"]')
+        image.tap()
+        expect(image).to_be_in_viewport(ratio=0.99)
+    page.keyboard.press("Escape")
+    expect(dialog).to_have_count(0)
+
+
 def test_webkit_dialogs() -> None:
     with ExitStack() as stack:
         tmp = stack.enter_context(tempfile.TemporaryDirectory())
@@ -84,6 +116,34 @@ def test_webkit_dialogs() -> None:
         expect(confirm).to_be_in_viewport(ratio=0.99)
         page.keyboard.press("Escape")
         expect(page.locator("dialog[open]")).to_have_count(0)
+
+        # Replay an unavailable store so both dialogs render the long Catalan warning.
+        page.set_viewport_size({"width": 660, "height": 765})
+        page.select_option("#lang-select-app", "ca")
+        expect(page.locator("html")).to_have_attribute("lang", "ca")
+        draft = {
+            "url": "https://shop.example/gifts/blue-glass-kettle-123456",
+            "link_only": True,
+            "name": "Tetera de vidre blau",
+            "description": "shop.example · 123456",
+        }
+        page.route("**/api/presents/extract-url", lambda route: route.fulfill(json=draft))
+        page.tap("#tab-my-wishlist")
+        page.fill("#input-present-url", draft["url"])
+        page.tap("#btn-fetch-url")
+        expect(page.locator("#fetch-status.fetch-status--warning")).to_be_visible()
+        page.tap("#btn-add-present")
+        page.locator('#my-wishlist-grid [data-action="edit-present"]').first.tap()
+        check_wish_dialog(page, "#btn-edit-fetch-url")
+
+        page.set_viewport_size({"width": 660, "height": 765})
+        page.tap("#tab-people-families")
+        page.tap("#btn-add-managed-person")
+        page.fill("#input-person-name", "Laia")
+        page.tap("#btn-save-person")
+        page.locator('#people-list [data-action="add-for-target"]').first.tap()
+        page.fill("#input-target-present-url", draft["url"])
+        check_wish_dialog(page, "#btn-target-fetch-url")
 
 
 if __name__ == "__main__":

@@ -8,6 +8,16 @@ use super::generic::{
 use crate::domain::entities::ExtractedPresentMetadata;
 use crate::domain::rules::MAX_URL_LEN;
 
+pub(super) fn is_tracking_pair(pair: &str) -> bool {
+    pair.split_once('=').is_some_and(|(key, value)| {
+        matches!(
+            key,
+            "utm_medium" | "utm_campaign" | "utm_source" | "utm_content" | "utm_term" | "utm_id"
+        ) && !value.is_empty()
+            && !value.contains('/')
+    })
+}
+
 /// Some share sheets append "/&utm_…" to a path instead of starting a query.
 /// Repair that exact case only. Ordinary queries may contain variants, required
 /// signatures and even duplicate keys, so preserve them byte for byte.
@@ -16,20 +26,7 @@ pub(super) fn clean_share_link(url: &Url) -> Url {
     if url.query().is_none()
         && let Some((path, tail)) = url.path().rsplit_once("/&")
         && !path.is_empty()
-        && tail.split('&').all(|pair| {
-            pair.split_once('=').is_some_and(|(key, value)| {
-                matches!(
-                    key,
-                    "utm_medium"
-                        | "utm_campaign"
-                        | "utm_source"
-                        | "utm_content"
-                        | "utm_term"
-                        | "utm_id"
-                ) && !value.is_empty()
-                    && !value.contains('/')
-            })
-        })
+        && tail.split('&').all(is_tracking_pair)
     {
         result.set_path(&format!("{path}/"));
     }
@@ -43,20 +40,28 @@ pub(super) fn interstitial(title: &str) -> bool {
         .unwrap_or(title)
         .trim_end_matches(['.', '!', '…', ' '])
         .to_ascii_lowercase();
+    // A gate may append a shop name. Restrict dash matching to explicit
+    // denial messages so titles such as "Forbidden - A Novel" still work.
+    let prefix = [" - ", " – ", " — "]
+        .into_iter()
+        .find_map(|sep| title.split_once(sep).map(|(prefix, _)| prefix))
+        .unwrap_or(&title);
     matches!(
-        title.as_str(),
+        prefix,
         "access denied"
             | "acceso denegado"
             | "403 forbidden"
-            | "forbidden"
             | "service unavailable"
             | "request rejected"
-            | "just a moment"
-            | "please wait"
             | "security check"
             | "checking your browser"
             | "verify you are human"
             | "robot check"
+    ) || matches!(
+        title.as_str(),
+        "forbidden"
+            | "just a moment"
+            | "please wait"
             | "pardon our interruption"
             | "attention required"
             | "enable javascript"
@@ -143,6 +148,7 @@ pub(super) fn draft(url: &Url) -> Option<ExtractedPresentMetadata> {
     }
     Some(ExtractedPresentMetadata {
         link_only: true,
+        catalog_date: None,
         url: url.to_string(),
         name: Some(name),
         description: Some(code.map_or_else(|| site.to_owned(), |id| format!("{site} · {id}"))),

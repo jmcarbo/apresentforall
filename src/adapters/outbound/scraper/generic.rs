@@ -203,9 +203,8 @@ pub(super) fn extract_for_submission(
         .filter(|_| selected)
         .and_then(|item| images::from_selected_product(item, image_base))
         .or(product.image)
-        .or_else(|| {
-            images::from_document(document, image_base, raw_name.as_deref(), micro_product)
-        });
+        .or_else(|| images::from_document(document, image_base, raw_name.as_deref(), micro_product))
+        .or(product.fallback_image);
     let micro_price = microdata_price(document, micro_product);
     let (price, fallback) = if selected {
         (micro_price.or(product.price), None)
@@ -238,6 +237,7 @@ pub(super) fn extract_for_submission(
         return super::product_from_link(submitted).unwrap_or_else(|| ExtractedPresentMetadata {
             url: submitted.to_string(),
             link_only: false,
+            catalog_date: None,
             site_name: None,
             name: None,
             description: None,
@@ -267,6 +267,7 @@ pub(super) fn extract_for_submission(
 
     ExtractedPresentMetadata {
         link_only: false,
+        catalog_date: None,
         url: base_url.to_string(),
         name: raw_name
             .or_else(|| super::links::draft(base_url)?.name)
@@ -1131,6 +1132,32 @@ mod tests {
         assert_eq!(item.name.as_deref(), Some("Red kettle"));
         assert_eq!(item.image_url, None);
         assert_eq!(item.price_cents, None);
+    }
+
+    #[test]
+    fn a_denial_with_a_store_suffix_is_not_a_product() {
+        let url = Url::parse("https://store.example/products/red-kettle").unwrap();
+        let extract = |html: &str| extract_generic_metadata(&Html::parse_document(html), &url);
+        for title in [
+            "Access Denied - Store",
+            "Acceso denegado — Tienda",
+            "403 Forbidden – Shop",
+        ] {
+            let item = extract(&format!(
+                "<title>{title}</title><meta property='og:image' content='/gate.jpg'>"
+            ));
+            assert!(item.link_only);
+            assert_eq!(item.name.as_deref(), Some("Red Kettle"));
+            assert!(item.image_url.is_none());
+        }
+        let book = extract("<title>Forbidden - A Novel</title>");
+        assert_eq!(book.name.as_deref(), Some("Forbidden - A Novel"));
+        let product = extract(
+            r#"<title>Access Denied - Store</title>
+            <script type="application/ld+json">{"@type":"Product","name":"Red kettle"}</script>"#,
+        );
+        assert_eq!(product.name.as_deref(), Some("Red kettle"));
+        assert!(!product.link_only);
     }
 
     #[test]

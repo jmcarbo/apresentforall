@@ -956,6 +956,9 @@ export default {
     'Link erreicht, aber keine Produktdetails gefunden. Dein Link ist bereit — ergänze die Angaben unten.',
   'composer.url_filled_ready_with_site':
     '{fields} von {site} ausgefüllt. Vor dem Speichern prüfen oder anpassen.',
+  'composer.catalog_filled':
+    'Wir haben {fields} aus dem Katalog vom {date} ergänzt. Bitte prüfe die Angaben vor dem Speichern.',
+  'composer.catalog_kept': 'Der Katalog wurde am {date} geprüft. Deine Angaben bleiben erhalten.',
   'composer.url_filled_link_only':
     'Der Shop war nicht erreichbar. Prüfe die Angaben aus dem Link. Du kannst ein Produktfoto in das Feld für die Bild-URL einfügen.',
   'composer.photo_needs_link': 'Foto eingefügt. Füge den Produktlink ein, um die Details abzurufen.',

@@ -213,9 +213,10 @@ pub fn build_app_runtime(config: &AppConfig) -> Result<AppRuntime, DomainError> 
     let group_lock = Arc::new(InMemoryGroupLock::new());
 
     let oauth_gateway = Arc::new(GoogleOAuthGateway::new(config.google_oauth.clone())?);
-    let url_fetcher = Arc::new(HttpUrlMetadataFetcher::new(
-        config.allow_private_scrape_urls,
-    )?);
+    let url_fetcher = Arc::new(
+        HttpUrlMetadataFetcher::new(config.allow_private_scrape_urls)?
+            .with_public_catalog(&config.static_dir.join("product-catalog.json")),
+    );
 
     let email_gateway: Arc<dyn EmailGateway> = match config.mail.provider {
         MailProviderKind::Resend if config.mail.is_resend_ready() => {

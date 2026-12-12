@@ -1,0 +1,37 @@
+[
+  {
+    "url": "https://www.elcorteingles.es/juguetes/A30255886-figuras-animales-salvajes-el-corte-ingles/",
+    "name": "Figuras animales salvajes El Corte Inglés",
+    "description": "El Corte Inglés · R8011T · Ref. 001059770200216",
+    "image_url": "https://dam.elcorteingles.es/producto/www-001059770200216-00.jpg?impolicy=frontWeb&width=1200&shape=square",
+    "checked_on": "2026-12-12",
+    "offer": { "price_cents": 1495, "currency": "EUR" }
+  },
+  {
+    "url": "https://www.zarahome.com/es/joyero-madera-grande-l46178452?pelement=542894768",
+    "alias": "https://www.zarahome.com/es/es/joyero-madera-grande-l46178452?pelement=542894768",
+    "name": "Joyero de madera grande",
+    "description": "Zara Home · 17 × 38 × 25 cm · Ref. 6178/452/700",
+    "image_url": "https://static.zarahome.net//assets/public/c4c2/0db5/329940c394c8/78dedf9effa4/46178452700-a7/46178452700-a7.jpg?ts=1796056232885&f=auto&w=768&f=auto",
+    "checked_on": "2026-12-12",
+    "offer": { "price_cents": 7999, "currency": "EUR" }
+  },
+  {
+    "url": "https://www.zarahome.com/es/bol-con-tapa-borosilicato-rayas-l44277217?pelement=542881103",
+    "alias": "https://www.zarahome.com/es/es/bol-con-tapa-borosilicato-rayas-l44277217?pelement=542881103",
+    "name": "Bol de borosilicato a rayas con tapa",
+    "description": "Zara Home · Vidrio de borosilicato · 44277217",
+    "image_url": "https://static.zarahome.net//assets/public/dd19/10a4/ff1744b78152/f9e9dc51f751/44277217990-a7/44277217990-a7.jpg?ts=1775824016631&f=auto&w=768&f=auto",
+    "checked_on": "2026-12-12",
+    "offer": { "price_cents": 999, "currency": "EUR" }
+  },
+  {
+    "url": "https://www.zarahome.com/es/jarra-lechera-borosilicato-relieve-l44277214?pelement=542897916",
+    "alias": "https://www.zarahome.com/es/es/jarra-lechera-borosilicato-relieve-l44277214?pelement=542897916",
+    "name": "Jarra lechera de borosilicato con relieve",
+    "description": "Zara Home · 9,2 × 5,2 × 9 cm · Ref. 4277/214/990",
+    "image_url": "https://static.zarahome.net//assets/public/983d/f3b3/d8ad4846bd06/bfe5b88cb631/44277214990-a7/44277214990-a7.jpg?ts=1776425943578&f=auto&w=768&f=auto",
+    "checked_on": "2026-12-12",
+    "offer": { "price_cents": 599, "currency": "EUR" }
+  }
+]
